@@ -66,7 +66,11 @@ export default function GroupsPane() {
             </div>
             <div className="g-tools" style={{ display: "flex" }}>
               {tools.map((t) => (
-                <span className={"g-chip" + (t.sensitive ? " lock" : "")} key={t.name} title={t.description}>
+                <span
+                  className={"g-chip" + (t.sensitive ? " lock" : "") + (t.active ? "" : " dim")}
+                  key={t.name}
+                  title={t.description + (t.active ? "" : "（未注入：开启该组后生效）")}
+                >
                   {t.name}
                   {t.sensitive ? " 🔒" : ""}
                 </span>

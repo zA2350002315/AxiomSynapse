@@ -9,13 +9,14 @@
     pytest -q                          # 全量（含 e2e）
 """
 import subprocess
+import os
 import sys
 import urllib.request
 from pathlib import Path
 
 import pytest
 
-BASE = "http://127.0.0.1:8765"
+BASE = os.environ.get("E2E_BASE", "http://127.0.0.1:8765")  # 服务可绑非回环地址（SA_HOST），e2e 用 E2E_BASE 指向
 ROOT = Path(__file__).resolve().parent.parent
 RUN_JS = ROOT / "tests" / "e2e_run.js"
 
@@ -35,6 +36,7 @@ def test_frontend_e2e():
         ["node", str(RUN_JS)],
         capture_output=True, text=True, timeout=180,
         cwd=str(ROOT),
+        env={**os.environ, "E2E_BASE": BASE},  # JS 端 BASE 同步（与 skipif 检查一致）
     )
     print("\n" + (proc.stdout or "") + (proc.stderr or ""))
     assert proc.returncode == 0, f"e2e 失败（exit={proc.returncode}）"

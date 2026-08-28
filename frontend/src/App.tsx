@@ -11,6 +11,7 @@ import ErrorBar from "./components/ErrorBar";
 import DirPicker from "./components/DirPicker";
 import { useConsole } from "./store/console";
 import { useTrace } from "./store/trace";
+import { useUi } from "./store/ui";
 
 /* ================= 根组件：三栏布局 + 全局浮层 =================
    首屏逻辑（等价于旧 app.js 的 init）：
@@ -30,6 +31,36 @@ export default function App() {
     } else if (active) {
       void loadForThread(active);
     }
+
+    // e2e 兼容垫片：tests/e2e_run.js 沿用旧 vanilla 前端的 window.* 驱动契约，
+    // React 迁移后在此桥接到 zustand store（仅暴露测试动作，无业务逻辑）。
+    const w = window as unknown as Record<string, unknown>;
+    w.openSettings = () => useUi.getState().openSettings();
+    w.closeSettings = () => useUi.getState().closeSettings();
+    w.switchTab = (t: string) => {
+      const ui = useUi.getState();
+      if (!ui.settingsOpen) ui.openSettings();
+      ui.switchTab(t as Parameters<typeof ui.switchTab>[0]);
+    };
+    w.confirmYes = () => useUi.getState().confirmYes();
+    w.toggleGroup = async (g: string) => {
+      const r = await fetch("/api/tools");
+      const d = (await r.json()) as { tools?: { source?: string }[]; active_groups: string[] | "all" };
+      const toolsArr = d.tools || [];
+      const groups = Array.from(new Set(toolsArr.map((t) => t.source as string))).sort();
+      const cur = d.active_groups;
+      const next = cur === "all"
+        ? groups.filter((x: string) => x !== g)
+        : cur.includes(g)
+          ? cur.filter((x: string) => x !== g)
+          : [...cur, g];
+      await fetch("/api/groups", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ groups: next }),
+      });
+    };
+
     // 仅首屏执行一次
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

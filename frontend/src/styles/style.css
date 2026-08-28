@@ -349,6 +349,7 @@ body{
 .grp-card.open .g-tools{display:flex}
 .g-chip{font-family:Consolas,Menlo,monospace;font-size:12px;padding:3px 9px;border-radius:8px;background:rgba(255,255,255,.05);border:1px solid var(--line);color:var(--txt2)}
 .g-chip.lock{color:var(--amber);border-color:rgba(255,206,125,.35)}
+.g-chip.dim{opacity:.38;text-decoration:line-through;border-style:dashed}
 
 /* switch */
 .switch{width:36px;height:20px;border-radius:12px;background:rgba(255,255,255,.12);position:relative;cursor:pointer;flex:none;transition:background .2s;border:none}

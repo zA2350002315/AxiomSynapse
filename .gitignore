@@ -26,6 +26,7 @@ nohup.out
 
 # ===== 备份与临时 =====
 _backup/
+_archive/
 _*.py
 _*.js
 _*.txt
