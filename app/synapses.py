@@ -19,7 +19,9 @@ from typing import Any, Dict, List, Optional, Tuple
 # SA_SYNAPSE_DB 可覆盖学习态落盘位置（隔离实例/灰度 A/B 用，避免污染生产 synapses.json）
 _DB_ENV = os.environ.get("SA_SYNAPSE_DB")
 DB_PATH = Path(_DB_ENV).resolve() if _DB_ENV else Path(__file__).resolve().parents[1] / "synapses.json"
-_LOCK = threading.Lock()
+# 可重入锁：ingest_events 持锁期间会调用 record()（内部再次加锁），
+# threading.Lock 会死锁，必须 RLock。
+_LOCK = threading.RLock()
 
 # edge_key: "from>to" -> {count, ok, fail, dur_sum}
 _WEIGHTS: Dict[str, Dict[str, float]] = {}
@@ -129,12 +131,15 @@ def ingest_events(events: List[dict]) -> int:
                 to_n = b.get("node")
                 if from_n and to_n:
                     fp = (tid, run, a.get("ts"), f"{from_n}>{to_n}")
-                    if fp in _SEEN:
-                        continue
-                    _SEEN.add(fp)
-                    record(from_n, to_n, ok=(a.get("status") != "error"),
-                           duration_ms=a.get("duration_ms") or 0)
-                    n += 1
+                    # 整段判重+记账持锁（RLock：内部 record() 重入安全）——
+                    # 并发 ingest 时防 _SEEN 竞态导致重复记账
+                    with _LOCK:
+                        if fp in _SEEN:
+                            continue
+                        _SEEN.add(fp)
+                        record(from_n, to_n, ok=(a.get("status") != "error"),
+                               duration_ms=a.get("duration_ms") or 0)
+                        n += 1
     return n
 
 
@@ -252,24 +257,26 @@ def decision_record(dp: str, choice: str, ok: bool) -> None:
     if not dp or not choice:
         return
     _load()
-    d = _DECISIONS.setdefault(dp, {})
-    c = d.setdefault(choice, {"count": 0, "ok": 0, "fail": 0, "last_ts": 0.0})
-    c["count"] += 1
-    c["ok"] += 1 if ok else 0
-    c["fail"] += 0 if ok else 1
-    c["last_ts"] = time.time()
-    _persist()
+    with _LOCK:
+        d = _DECISIONS.setdefault(dp, {})
+        c = d.setdefault(choice, {"count": 0, "ok": 0, "fail": 0, "last_ts": 0.0})
+        c["count"] += 1
+        c["ok"] += 1 if ok else 0
+        c["fail"] += 0 if ok else 1
+        c["last_ts"] = time.time()
+        _persist()
 
 
 def decision_stat(dp: str, choice: str) -> Dict[str, Any]:
     """读单条决策选项的统计：样本数与 ok_rate（无数据 count=0, ok_rate=None）。"""
     _load()
-    c = _DECISIONS.get(dp, {}).get(choice)
-    if not c or not c.get("count"):
-        return {"count": 0, "ok_rate": None}
-    cnt = int(c["count"])
-    ok = int(c["ok"])
-    return {"count": cnt, "ok_rate": round(ok / cnt, 3)}
+    with _LOCK:
+        c = _DECISIONS.get(dp, {}).get(choice)
+        if not c or not c.get("count"):
+            return {"count": 0, "ok_rate": None}
+        cnt = int(c["count"])
+        ok = int(c["ok"])
+        return {"count": cnt, "ok_rate": round(ok / cnt, 3)}
 
 
 def best_choice(dp: str, choices: List[str], min_samples: int = 3,
@@ -283,41 +290,43 @@ def best_choice(dp: str, choices: List[str], min_samples: int = 3,
     命中切换时写回 last_switch 并落盘。返回推荐选项或 None（调用方用默认）。
     """
     _load()
-    d = _DECISIONS.get(dp, {})
-    scored = []
-    for ch in choices:
-        c = d.get(ch)
-        if c and c.get("count", 0) >= min_samples:
-            scored.append((ch, c["ok"] / c["count"], c["count"]))
-    if not scored:
-        return None
-    scored.sort(key=lambda x: -x[1])
-    best_ch, best_rate = scored[0][0], scored[0][1]
-    if len(scored) >= 2 and (best_rate - scored[1][1]) < margin:
-        return None  # 优势不足，不横跳
-    default = _DECISION_DEFAULTS.get(dp)
-    if best_ch == default:
-        return None  # 推荐项恰是默认，无需切换
-    if time.time() - _LAST_SWITCH.get(dp, 0.0) < _COOLDOWN:
-        return None  # 冷却中，不切换
-    _LAST_SWITCH[dp] = time.time()
-    _persist()
-    return best_ch
+    with _LOCK:
+        d = _DECISIONS.get(dp, {})
+        scored = []
+        for ch in choices:
+            c = d.get(ch)
+            if c and c.get("count", 0) >= min_samples:
+                scored.append((ch, c["ok"] / c["count"], c["count"]))
+        if not scored:
+            return None
+        scored.sort(key=lambda x: -x[1])
+        best_ch, best_rate = scored[0][0], scored[0][1]
+        if len(scored) >= 2 and (best_rate - scored[1][1]) < margin:
+            return None  # 优势不足，不横跳
+        default = _DECISION_DEFAULTS.get(dp)
+        if best_ch == default:
+            return None  # 推荐项恰是默认，无需切换
+        if time.time() - _LAST_SWITCH.get(dp, 0.0) < _COOLDOWN:
+            return None  # 冷却中，不切换
+        _LAST_SWITCH[dp] = time.time()
+        _persist()
+        return best_ch
 
 
 def decision_summary(dp: str) -> str:
     """单决策点信用汇总（日志/前端文本）。"""
     _load()
-    d = _DECISIONS.get(dp, {})
-    if not d:
-        return ""
-    lines = [f"[突触决策·{dp}]"]
-    for ch, c in d.items():
-        cnt = int(c.get("count", 0))
-        ok = int(c.get("ok", 0))
-        rate = round(ok / cnt * 100, 0) if cnt else 0
-        lines.append(f"  {ch}: {cnt}次 · 成功率 {rate:.0f}%")
-    return "\n".join(lines)
+    with _LOCK:
+        d = _DECISIONS.get(dp, {})
+        if not d:
+            return ""
+        lines = [f"[突触决策·{dp}]"]
+        for ch, c in d.items():
+            cnt = int(c.get("count", 0))
+            ok = int(c.get("ok", 0))
+            rate = round(ok / cnt * 100, 0) if cnt else 0
+            lines.append(f"  {ch}: {cnt}次 · 成功率 {rate:.0f}%")
+        return "\n".join(lines)
 
 
 # ============================================================================

@@ -48,6 +48,14 @@ E_SERVER_ERROR = -32000
 _TASKS: Dict[str, Dict[str, Any]] = {}
 _CTX_INDEX: Dict[str, str] = {}  # contextId -> task_id（幂等：同 contextId 不重复执行）
 _LOCK = threading.Lock()
+# 任务变更通知：SSE 订阅用条件变量等待替代 sleep 轮询（唤醒及时且不丢变更）
+_TASKS_COND = threading.Condition()
+
+
+def wait_task_change(timeout: float = 0.5) -> None:
+    """等待任意任务状态变更（最多 timeout 秒）；由 _save_task 在写入后广播。"""
+    with _TASKS_COND:
+        _TASKS_COND.wait(timeout)
 _LOADED = False  # 任务表惰性加载标记（首次访问时从 a2a_tasks.json 恢复）
 
 
@@ -101,6 +109,9 @@ def _save_task(task: Dict[str, Any]) -> None:
         _CTX_INDEX[task["contextId"]] = task["id"]
     _trim()
     _persist()
+    # 广播变更（在 _LOCK 外通知，唤醒 SSE 等待者）
+    with _TASKS_COND:
+        _TASKS_COND.notify_all()
 
 
 def read_task(task_id: str) -> Optional[Dict[str, Any]]:
