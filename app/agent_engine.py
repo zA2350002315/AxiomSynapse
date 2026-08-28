@@ -589,7 +589,7 @@ class ToolAgent:
             "generated_images", "tools_used", "tool_calls_log", "thinking_logs",
             "skills_used", "_rules_count", "_engine_warns", "_credit_note",
             "_truncated", "anomaly_warning", "_credit_note",
-            "_a2a_delegations",
+            "_a2a_delegations", "_tool_tokens", "_citation_nudged", "_plan_nudges",
         ):
             state.scratchpad.pop(_turn_key, None)
         try:

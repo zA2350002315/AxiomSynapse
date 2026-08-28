@@ -119,13 +119,13 @@ def test_tool_error_then_llm_self_heal():
 def test_multi_turn_session_keeps_context():
     engine = build_engine([
         tc("get_weather", {"city": "北京"}),
-        "北京 20°C，晴。",
+        "北京 26°C，多云。",
         '{"ok": true}',   # reflect 评估通过（脚本化 LLM 需为评估调用预留）
         "好的，这就是北京的天气喵~",
         '{"ok": true}',   # 第二轮 reflect 评估通过
     ])
     out1 = run(engine.run("t5", "北京天气？"))
-    assert "20°C" in out1["reply"]
+    assert "26°C" in out1["reply"]
     out2 = run(engine.run("t5", "再总结一下"))
     assert out2["reply"] == "好的，这就是北京的天气喵~"
     # 多轮上下文：第二轮 messages 包含第一轮历史

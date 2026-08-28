@@ -84,11 +84,11 @@ def test_reflection_capped_at_max(tmp_path):
     """多次评估不过 → 修订轮数达上限后强制放行（防死循环）。"""
     script = [
         {"id": "c1", "function": {"name": "get_weather", "arguments": '{"city": "深圳"}'}},
-        "答一",                                        # 初答
+        "答一：深圳 26 度",                              # 初答（含工具结果引用）
         '{"ok": false, "issues": ["太短"]}',
-        "答二",                                        # 修订1
+        "答二：深圳 26 度，多云。",                      # 修订1
         '{"ok": false, "issues": ["还是太短"]}',
-        "答三",                                        # 修订2
+        "答三：深圳 26 度，多云，湿度适中。",            # 修订2
         '{"ok": false, "issues": ["依旧太短"]}',
     ]
     agent = make_agent(tmp_path, script)

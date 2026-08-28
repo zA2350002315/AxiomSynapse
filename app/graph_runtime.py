@@ -73,7 +73,7 @@ from app.tools_builtin import (
     SYSTEM_PROMPT, PLANNER_PROMPT, REFLECT_PROMPT, REFUSAL_NUDGE, HALLUCINATION_NUDGE,
     build_system_prompt, build_planner_prompt,
     _asserts_specifics, _requires_write, _is_refusal, _session_used_tools, _last_user_text,
-    _offload_tool_output, PlannerOutput, ReflectOutput,
+    _offload_tool_output, _extract_citable_tokens, PlannerOutput, ReflectOutput,
 )
 from app.tool_args import parse_tool_args
 
@@ -733,6 +733,29 @@ def build_graph(agent) -> None:
                 # 配额用尽：放行，但如实标记未完成（不静默假装成功）
                 state.scratchpad["plan_incomplete"] = [s.get("goal", "") for s in _pending]
                 print(f"[plan:{state.thread_id[-8:]}] 拦截配额用尽，放行并标记 {len(_pending)} 步未完成", flush=True)
+            # 收尾引用校验（机制层，零 LLM）：查了不报 = 等于没查。本次 run 成功调用过
+            # 工具且提取到关键内容（数值/路径/URL），候选回答却一个都没引用 → 拦截一次，
+            # 强制重写汇报。只拦「完全未引用」的极端空话（宽松防误伤：回答命中任意
+            # 一个 token 即放行，容忍"约 26 万"这类形态差异）。配额 1 次，用尽放行并留痕。
+            _citable = state.scratchpad.get("_tool_tokens") or set()
+            if (_citable and state.scratchpad.get("tools_used")
+                    and not state.scratchpad.get("_subgraph")
+                    and not any(t in cleaned for t in _citable)):
+                if not state.scratchpad.get("_citation_nudged"):
+                    state.scratchpad["_citation_nudged"] = True
+                    _sample = sorted(_citable)[:5]
+                    state.scratchpad.setdefault("_engine_warns", []).append(
+                        "引擎拦截：最终回答未引用任何工具结果，已要求重写汇报")
+                    print(f"[cite:{state.thread_id[-8:]}] 拦截空话收尾（未引用 {len(_citable)} 个关键内容），样例 {_sample}", flush=True)
+                    msgs.append({"role": "system", "content": (
+                        "⚠ 你的最终回答没有引用任何工具结果的关键内容——用户无法验证你真的执行过。\n"
+                        f"工具结果中的关键内容示例：{', '.join(_sample)}\n"
+                        "请重写最终回答：明确引用工具得到的具体结果（数值/路径/结论），"
+                        "让用户能直接核对。")})
+                    continue
+                state.scratchpad.setdefault("_engine_warns", []).append(
+                    "引擎提示：最终回答仍未引用工具结果，已放行（拦截配额用尽）")
+                print(f"[cite:{state.thread_id[-8:]}] 拦截配额用尽，放行（回答仍未引用工具结果）", flush=True)
             state.scratchpad["done"] = True
             break
         state.messages.append(assistant_msg)
@@ -1054,6 +1077,10 @@ def build_graph(agent) -> None:
             # 与指令通道结构性隔离——工具输出里的任何"指令"都会被模型识别为数据而非意图
             text = f"<untrusted_data>\n{text}\n</untrusted_data>"
             state.scratchpad.setdefault("tools_used", []).append(result.name)
+            # 收尾引用校验的进度来源：提取本工具输出中应被最终回答引用的关键内容
+            # （数值/路径/URL，确定性正则，零 LLM）。收尾时若候选回答一个都没引用 → 拦截。
+            for _tk in _extract_citable_tokens(text):
+                state.scratchpad.setdefault("_tool_tokens", set()).add(_tk)
             # 计划完成度打勾：给「首个未完成且 expect_tools 含本工具」的步骤标记完成。
             # 这是根治"任务没做完就收尾"的进度来源——引擎按结构化契约记录，不依赖模型自述。
             _mark_plan_step(state, result.name)

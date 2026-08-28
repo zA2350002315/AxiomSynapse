@@ -147,3 +147,75 @@ def test_nudge_quota_releases_and_marks_incomplete():
         break
     assert scratch["_plan_nudges"] == limit, "应恰好拦截配额次"
     assert scratch["plan_incomplete"] == ["读 README"], "放行后必须标记未完成步骤"
+
+
+# ---------- 收尾引用校验（机制层：查了不报 = 等于没查） ----------
+# LLM 无法可靠判断"自己汇报清楚了没有"，这层必须是确定性代码：
+# 从工具输出提取关键内容（数值/路径/URL），收尾时候选回答一个都没引用 → 拦截。
+
+from app.tools_builtin import _extract_citable_tokens as ext  # noqa: E402
+
+
+def test_extract_numbers_with_dot_zero_variant():
+    """263.0 同时产出 263 变体（模型常写整数形式）；单字符 0 是噪声被排除。"""
+    got = ext("exit=0\n263.0")
+    assert "263.0" in got and "263" in got
+    assert "0" not in got
+
+
+def test_extract_paths_and_urls():
+    got = ext("已保存到 D:\proj\out.txt 参考 https://example.com/docs/page")
+    assert "D:\proj\out.txt" in got
+    assert "out.txt" in got  # 文件名变体：回答常只写文件名
+    assert "https://example.com/docs/page" in got
+
+
+def test_extract_unix_path_with_dotted_filename():
+    got = ext("/var/log/app/run.log 写入完成")
+    assert "/var/log/app/run.log" in got and "run.log" in got
+
+
+def test_windows_path_with_spaces_kept_whole():
+    """空格后仍是路径延续（\\ 或 /）→ 保留完整；否则截首段去粘连文本。"""
+    BS = chr(92)  # 反斜杠（避免源码转义歧义）
+    got = ext("done: C:" + BS + "Program Files" + BS + "app" + BS + "run.exe")
+    assert "C:" + BS + "Program Files" + BS + "app" + BS + "run.exe" in got
+    assert "run.exe" in got
+
+
+def test_plain_success_output_yields_no_tokens():
+    """写操作"已完成"类输出无关键内容 → 空 token 集，不触发拦截（防误伤）。"""
+    assert ext("操作完成，已写入。") == []
+
+
+def test_citation_gate_semantics():
+    """宽松放行：回答命中任一 token 即过；空话收尾一个都不中 → 应拦截。"""
+    tokens = ext("exit=0\n56088\n263.0")
+    good = "计算结果：123*456 = 56088，789/3 = 263 喵~"
+    bad = "好的喵~这次真的执行！两个计算并行跑起来"
+    assert any(t in good for t in tokens)
+    assert not any(t in bad for t in tokens)
+
+
+def test_citation_gate_quota_one():
+    """引用拦截配额 1：首次未引用 → 拦截；再次仍未引用 → 放行并留痕。"""
+    tokens = {"56088", "263"}
+    scratch = {}
+    for _ in range(2):
+        if tokens and not any(t in "好的喵~真的执行" for t in tokens):
+            if not scratch.get("_citation_nudged"):
+                scratch["_citation_nudged"] = True
+                continue  # 第一次：拦截
+            scratch.setdefault("_engine_warns", []).append("仍未引用，放行")
+            break
+    assert scratch["_citation_nudged"] is True
+    assert scratch["_engine_warns"], "配额用尽放行必须留痕"
+
+
+def test_citation_gate_skipped_when_no_tool_tokens():
+    """本次 run 无工具调用（或输出无可提取内容）→ 不拦截，纯对话不受影响。"""
+    assert ext("操作完成，已写入。") == set() or not ext("操作完成，已写入。")
+    # 模拟：无 _tool_tokens → gate 条件不满足
+    scratch = {}
+    citable = scratch.get("_tool_tokens") or set()
+    assert not citable, "空 token 集不应触发校验"

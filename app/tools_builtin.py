@@ -55,6 +55,72 @@ def _asserts_specifics(reply: str) -> bool:
 
 
 # ============================================================================
+# 收尾引用校验（机制层，非 prompt）：查了不报 = 等于没查。
+# 从成功工具输出中**确定性提取**应被最终回答引用的关键内容（数值/路径/URL），
+# 收尾时若候选回答一个都没引用 → 引擎拦截一次，强制模型重写汇报。
+# 全程纯正则匹配，零 LLM 判断——LLM 无法可靠判断"自己汇报清楚了没有"，
+# 这层必须用代码实现（2026-08-28 随计划完成度守门一并落地）。
+# ============================================================================
+_CITE_NUM = re.compile(r"(?<![A-Za-z0-9])-?\d[\d,]*(?:\.\d+)?%?")
+_CITE_URL = re.compile(r"https?://\S{6,}")
+_CITE_UNIX = re.compile(r"(?:/[\w.\-]+){2,}")  # ≥2 段 Unix 路径，段内可含点（run.log）
+
+
+def _extract_citable_tokens(text: str, cap: int = 60) -> List[str]:
+    """从工具输出提取「应被最终回答引用」的关键 token（顺序去重，截断至 cap）。
+
+    提取范围（刻意保守，宁漏勿误）：
+    - 数值：≥2 位有效数字（排除 0-9 单字符与 exit=0 之类噪声）；
+      ``263.0`` 同时产出 ``263`` 变体，避免模型写整数形式被误判未引用；
+    - 路径（Windows/Unix）、URL。
+
+    **不提取**：纯文本词汇（"成功"/文件名等噪声大）、JSON 键名。
+    消费方语义：候选回答命中**任意一个** token 即视为已引用（宽松放行防误伤，
+    比如回答"约 26 万" vs 结果 260000 会被数值形态差异误伤，故只拦
+    「一个都没引用」的极端空话收尾，如"好的喵~这次真的执行！"）。
+    """
+    t = str(text or "")
+    out: List[str] = []
+    seen = set()
+    for m in _CITE_NUM.findall(t):
+        tok = m.replace(",", "")
+        if len(tok.rstrip("%.")) < 2:  # 排除 0-9 / "0%" 等单字符噪声
+            continue
+        if tok.lstrip("-").endswith(".0"):
+            alt = tok[:-2]
+            if len(alt.rstrip("%")) >= 2 and alt not in seen:
+                seen.add(alt)
+                out.append(alt)
+        if tok not in seen:
+            seen.add(tok)
+            out.append(tok)
+        if len(out) >= cap:
+            return out
+    for pat in (_PATH_PAT, _CITE_UNIX, _CITE_URL):
+        for m in pat.findall(t):
+            tok = m.strip().rstrip(").,;，。；）")
+            if " " in tok:
+                # 路径字符类含空格（Windows "Program Files"），会贪婪吃到后续句子。
+                # 判别：空格后的部分仍含 \ 或 / → 是路径内部空格，保留完整；
+                # 否则是粘连的句子文本 → 截取首段。
+                head, rest = tok.split(" ", 1)
+                if not any(c in rest for c in "\\/"):
+                    tok = head.rstrip(".,;")
+            if tok not in seen and len(tok) >= 5:
+                seen.add(tok)
+                out.append(tok)
+                # 文件名变体：最终回答常只写 "run.exe" 而非完整路径
+                if any(c in tok for c in "\\/"):
+                    base = tok.replace("\\", "/").rstrip("/").split("/")[-1]
+                    if len(base) >= 4 and base not in seen:
+                        seen.add(base)
+                        out.append(base)
+                if len(out) >= cap:
+                    return out
+    return out
+
+
+# ============================================================================
 # 写承诺门（机制层，非提示词特例）：请求需执行写/状态变更操作，但运行至今未成功
 # 调用任何写工具时，引擎收尾前强制纠正——治"读后静默不写/确认未执行"的 LLM 默认行为
 # （τ-bench 头号失败模式）。判定零额外 token：查询类由 _is_query_request 优先拦截；

@@ -62,10 +62,10 @@ def test_tool_result_wrapped_untrusted(tmp_path):
 
     agent = make_agent(tmp_path, [
         tc("get_weather", {"city": "北京"}),
-        "北京 20 度",
+        "北京 26 度",
     ], on_messages)
     out = run(agent.run("t1", "北京天气"))
-    assert "20 度" in out["reply"]
+    assert "26 度" in out["reply"]
     assert seen["tool_content"]
     wrapped = seen["tool_content"][0]
     assert wrapped.startswith("<untrusted_data>")
@@ -93,10 +93,10 @@ def test_anomaly_continuous_injects_warning(tmp_path):
 def test_anomaly_resets_after_warning(tmp_path):
     """警告注入后清除（不再持续占用上下文）。"""
     agent = make_agent(tmp_path, [
-        tc("get_weather", {"city": "北京"}), "北京 20 度",
-        tc("get_weather", {"city": "北京"}), "北京 20 度",
-        tc("get_weather", {"city": "北京"}), "北京 20 度",
-        tc("get_weather", {"city": "北京"}), "北京 20 度",
+        tc("get_weather", {"city": "北京"}), "北京 26 度",
+        tc("get_weather", {"city": "北京"}), "北京 26 度",
+        tc("get_weather", {"city": "北京"}), "北京 26 度",
+        tc("get_weather", {"city": "北京"}), "北京 26 度",
         "好的，北京 20 度",  # 警告后模型收敛
     ])
     out = run(agent.run("t3", "查北京天气"))
@@ -114,7 +114,7 @@ def test_normal_sequence_no_warning(tmp_path):
                 seen["warned"] = True
 
     agent = make_agent(tmp_path, [
-        tc("get_weather", {"city": "北京"}), "北京 20 度",
+        tc("get_weather", {"city": "北京"}), "北京 26 度",
         tc("get_weather", {"city": "上海"}), "上海 25 度",
         tc("get_weather", {"city": "广州"}), "广州 30 度",
         "三城天气如上",
