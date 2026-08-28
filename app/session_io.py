@@ -160,6 +160,16 @@ def trim_history(state: SynapseState, anchor_turns: int = 12,
                          for m in recent[1:]):
             break  # tool 在本窗口内，配对有效，保留
         recent.pop(0)
+    # 最近窗口**尾**若为孤立 assistant(tool_calls)（其 tool 响应落在 middle 被丢弃）→
+    # 剥离。2026-08-28 修复：此前只剥头部不剥尾部，reject/中断残留的孤儿调用会留在
+    # 历史末尾，喂给 DeepSeek thinking 模式即 400（unpaired tool_calls）。
+    while (recent and recent[-1].get("role") == "assistant"
+           and recent[-1].get("tool_calls")):
+        _tcid = recent[-1]["tool_calls"][0].get("id")
+        if _tcid and any(m.get("role") == "tool" and m.get("tool_call_id") == _tcid
+                         for m in recent[:-1]):
+            break  # tool 在本窗口内，配对有效，保留
+        recent.pop()
     state.messages = anchor + recent
     return middle
 

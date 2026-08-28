@@ -254,12 +254,12 @@ def test_enable_tool_group_dynamic_loading():
     assert "gh_search" in names
 
 
-@pytest.mark.xfail(reason="trim_history 尾部剥离逻辑缺失：孤儿 assistant(tool_calls) 落在 recent 窗口尾时未剥离其配对破损", strict=False)
 def test_trim_history_preserves_tool_pairing():
     """历史滑窗裁剪不拆散 assistant(tool_calls)/tool 配对，并清理 reject 孤儿。
 
-    2026-08-28 验证失败：trim_history 仅剥离 recent 窗口头部的孤立 tool_calls，
-    尾部孤立 assistant(tool_calls) 仍留在结果中——与下批次 P1 压缩写回堵点同源。
+    2026-08-28 修复：trim_history 此前只剥离 recent 窗口**头部**的孤立 tool_calls，
+    尾部孤儿（tool 响应落在 middle 被丢弃）会残留 → DeepSeek thinking 模式 400。
+    现已补尾部剥离。
     """
     from synapse_agent import SynapseState
 

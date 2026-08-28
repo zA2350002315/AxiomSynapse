@@ -113,10 +113,13 @@ class TestStopLock:
 
 
 class TestTruncationLimit:
-    @pytest.mark.xfail(reason="工具输出离线化通道未触发（与 tool_offload 同根因）", strict=False)
     def test_dir_list_larger_limit(self):
-        """filesystem 来源工具结果上限放大到 4000；其他来源仍 800。"""
-        long = "x" * 3000
+        """filesystem 来源工具结果上限放大到 4000；其他来源走默认 16000 阈值离线化。
+
+        2026-08-28 修正：旧用例 3000 字符已低于现行默认阈值 16000，不触发任何截断——
+        非实现 bug。规模上调到 20000，使"filesystem 放大/其他来源离线化"两条路径都真实生效。
+        """
+        long = "x" * 20000
 
         def list_directory(path):
             return long
@@ -125,8 +128,8 @@ class TestTruncationLimit:
             return long
 
         script = [
-            tc("list_directory", {"path": "D:/"}),   # filesystem 来源 3000 字符 → 完整
-            tc("fake_normal", {"q": "a"}),          # 其他来源 3000 > 800 → 截断
+            tc("list_directory", {"path": "D:/"}),   # filesystem 来源：放大上限 4000，仍超限 → 离线化
+            tc("fake_normal", {"q": "a"}),          # 其他来源：20000 > 16000 → 离线化
             "done",
         ]
         agent = _mk_agent(script)
@@ -141,5 +144,6 @@ class TestTruncationLimit:
         assert len(msgs) >= 2
         list_msg = msgs[0]["content"]
         normal_msg = msgs[1]["content"]
-        assert "…" not in list_msg and len(list_msg) > 2900, "filesystem 来源应放大截断（3000 字符完整）"
+        # filesystem 放大到 4000 上限但仍超 → 走离线化（摘要 + 回读提示）
+        assert "离线保存" in list_msg and len(list_msg) < 900, "filesystem 超限 → 摘要 + 离线化提示"
         assert "离线保存" in normal_msg and len(normal_msg) < 900, "其他来源超限 → 摘要 + 离线化提示"

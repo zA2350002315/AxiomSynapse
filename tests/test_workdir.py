@@ -10,6 +10,18 @@ from app import sandbox  # noqa: E402
 from app.agent_engine import code_exec  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _isolate_workdir_env(monkeypatch, tmp_path):
+    """隔离 SA_WORKDIR：测试应自洽，不读用户配置。
+
+    2026-08-28 修复：项目 .env 含用户设置面板写入的 SA_WORKDIR（如 E:\\新建文件夹），
+    任何导入 app.server 的测试（test_browse）会加载 .env 并注入 os.environ，
+    污染后续 test_workdir 使其断言 workspace 失败。此处强制指向 tmp 目录。
+    """
+    monkeypatch.setenv("SA_WORKDIR", str(tmp_path / "workspace"))
+    yield
+
+
 def _run(code, wd, timeout=10):
     return sandbox.run_code(code, workdir=wd, timeout=timeout)
 
