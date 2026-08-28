@@ -71,7 +71,7 @@ from app import synapses  # Tier2 因果化：action 级成败先验
 from app import artifacts  # 产物登记册：图片/文件落盘采集
 from app.tools_builtin import (
     SYSTEM_PROMPT, PLANNER_PROMPT, REFLECT_PROMPT, REFUSAL_NUDGE, HALLUCINATION_NUDGE,
-    build_system_prompt,
+    build_system_prompt, build_planner_prompt,
     _asserts_specifics, _requires_write, _is_refusal, _session_used_tools, _last_user_text,
     _offload_tool_output, PlannerOutput, ReflectOutput,
 )
@@ -189,6 +189,42 @@ def build_graph(agent) -> None:
     app = SynapseGraph(state_schema=SynapseState,
                        checkpoint_saver=agent._step_saver)
 
+    # ------------------------------------------------------------------
+    # 计划完成度校验（2026-08-28 根治「任务没做完就自己停止」）
+    # ------------------------------------------------------------------
+    # 原实现里「是否完成」完全由模型决定：llm_node 见到不带 tool_calls 的纯文本
+    # 就无条件 done=True（旧 :648），planner 生成的计划只是提示文本，引擎从不校验——
+    # 实测 43 次有计划任务中 23 次（53%）漏做步骤仍标记成功。
+    # 根治方式：把判定权拿回引擎——plan 存 expect_tools 契约，工具执行即打勾，
+    # 收尾时若仍有过期待办步骤则**拦截**（不设 done），强制模型继续。
+    _PLAN_NUDGE_LIMIT = 2  # 拦截配额：超过则放行，避免模型卡在某步导致死锁
+
+    def _plan_pending(state: SynapseState) -> List[Dict[str, Any]]:
+        """返回计划中仍未完成的步骤（无 expect_tools 的步骤视为自动完成）。"""
+        plan = state.scratchpad.get("plan")
+        if not isinstance(plan, list):
+            return []
+        out = []
+        for s in plan:
+            if not isinstance(s, dict) or s.get("done"):
+                continue
+            if s.get("expect_tools"):  # 空 = 无需工具 → 不算待办
+                out.append(s)
+        return out
+
+    def _mark_plan_step(state: SynapseState, tool_name: str) -> None:
+        """工具执行成功 → 给首个「未完成且 expect_tools 含该工具」的步骤打勾。"""
+        plan = state.scratchpad.get("plan")
+        if not isinstance(plan, list):
+            return
+        for s in plan:
+            if not isinstance(s, dict) or s.get("done"):
+                continue
+            if tool_name in (s.get("expect_tools") or []):
+                s["done"] = True
+                print(f"[plan:{state.thread_id[-8:]}] ✓ {tool_name} → 完成步骤「{s.get('goal','')[:28]}」", flush=True)
+                return
+
     async def planner_node(state: SynapseState) -> SynapseState:
         """规划（Plan-and-Execute）：首轮把用户目标拆解为执行计划。
 
@@ -219,8 +255,14 @@ def build_graph(agent) -> None:
             # 突触权重：注入路径健康度（图路由学习——避开高失败率路径）
             from app import synapses
             health_txt = synapses.health_summary()
+            # 工具名清单注入 PLANNER_PROMPT：expect_tools 契约要求模型填精确工具名，
+            # 只给目录（描述性文本）会让弱模型编造。取注册表真实工具名，按当前激活组过滤。
+            _avail = sorted({
+                str(spec.name) for spec in agent.registry.list_tools()
+                if str(spec.name) and not str(spec.name).startswith("_")
+            })
             r = await agent.router.chat(
-                [{"role": "system", "content": PLANNER_PROMPT},
+                [{"role": "system", "content": build_planner_prompt(", ".join(_avail))},
                  {"role": "user", "content": (
                      f"用户请求：{req}\n\n可用工具目录：\n{agent._catalog_prompt(state.thread_id)}"
                      + (f"\n\n以往经验（参考，同类任务可借鉴）：\n{exp_txt}" if exp_txt else "")
@@ -240,13 +282,29 @@ def build_graph(agent) -> None:
                     if isinstance(s, dict):
                         goal = str(s.get("goal", "")).strip()
                         tool = str(s.get("action", "") or s.get("tool", "")).strip()
+                        # expect_tools：计划完成度契约（引擎硬校验用），必须是**真实存在的工具名**。
+                        # 模型可能输出字符串而非数组、或编造工具名 → 归一化后按注册表过滤，
+                        # 过滤后为空则该步视为"无需工具"（自动完成），不参与拦截，避免弱模型幻觉导致死锁。
+                        raw_et = s.get("expect_tools")
+                        if isinstance(raw_et, str):
+                            raw_et = [raw_et]
+                        expect = [
+                            str(t).strip() for t in (raw_et or [])
+                            if str(t).strip() in _avail
+                        ]
                     else:
                         goal = str(s).strip()
                         tool = ""
+                        expect = []
                     if goal:
                         # 保留建议工具：执行轮注入"步骤 N：goal（工具：X）"，
                         # 让模型照规划选工具，避免每步重新乱试换工具
-                        steps.append({"goal": goal, "tool": tool})
+                        steps.append({
+                            "goal": goal,
+                            "tool": tool,          # 自由文本建议（展示用，不参与校验）
+                            "expect_tools": expect,  # 结构化契约（引擎校验用）
+                            "done": not expect,      # 无需工具的步骤自动视为已完成
+                        })
             if steps:
                 state.scratchpad["plan"] = steps
             print(f"[planner:{state.thread_id[-8:]}] needed={bool(steps)} 步骤={len(steps)}", flush=True)
@@ -289,6 +347,9 @@ def build_graph(agent) -> None:
             state.scratchpad.pop("parallel_groups", None)  # U4: 清空脏并行组
             logger.warning("[planner:%s] 规划失败降级（不阻塞执行）: %s: %s",
                            state.thread_id[-8:], type(exc).__name__, exc)
+            # 同级 print：规划降级是"任务退化为无计划执行"的重要信号，仅靠 logger
+            # 在默认级别下不可见，曾导致 planner 内部报错被误判为"模型不规划"。
+            print(f"[planner:{state.thread_id[-8:]}] ⚠ 规划降级: {type(exc).__name__}: {exc}", flush=True)
         return state
 
     async def route_planner(state: SynapseState) -> str:
@@ -464,10 +525,13 @@ def build_graph(agent) -> None:
             _hint = ""
             plan = state.scratchpad.get("plan")
             if isinstance(plan, list):
-                _wt = [str(s.get("tool", "")) for s in plan
-                       if isinstance(s, dict) and str(s.get("tool", ""))]
+                # 2026-08-28 修正：原按 `s["tool"]` 取值，但那是 planner 输出的自由文本
+                # （如"用 write_file 写文件"），拼进提示语义混乱。改用结构化契约 expect_tools
+                # （真实工具名数组），写承诺门的提示才指向可执行的具体工具。
+                _wt = [t for s in plan if isinstance(s, dict)
+                       for t in (s.get("expect_tools") or [])]
                 if _wt:
-                    _hint = f"（计划建议的写工具：{', '.join(_wt)}）"
+                    _hint = f"（计划建议的写工具：{', '.join(sorted(set(_wt)))}）"
             msgs.append({"role": "system", "content":
                          "（引擎提醒）此请求需要执行写/状态变更操作，但你上一轮没有调用任何写工具就准备收尾。"
                          "请立即调用正确的写工具完成操作，确认成功后再做总结。" + _hint})
@@ -645,6 +709,30 @@ def build_graph(agent) -> None:
                     "引擎提醒：回复含具体断言但未调用工具核实，已引导重新查证")
                 msgs.append({"role": "system", "content": HALLUCINATION_NUDGE})
                 continue
+            # 计划完成度守门（根治「没做完就收尾」）：模型准备收尾（无 tool_calls 的纯文本）时，
+            # 若计划仍有待办步骤 → **不设 done**，注入提示强制继续（引擎拦截，不是建议）。
+            # 配额保护：拦截达上限则放行并把待办写入 plan_incomplete，由 final_node 如实告知用户，
+            # 避免模型卡在某步时无限循环（旧行为是模型说完成就完成，无从拦截）。
+            _pending = _plan_pending(state)
+            if _pending and not state.scratchpad.get("_subgraph"):
+                _nudged = state.scratchpad.get("_plan_nudges", 0)
+                if _nudged < _PLAN_NUDGE_LIMIT:
+                    state.scratchpad["_plan_nudges"] = _nudged + 1
+                    _left = "\n".join(
+                        f"  {i}. {s.get('goal','')}（预计工具：{', '.join(s.get('expect_tools') or []) or '—'}）"
+                        for i, s in enumerate(_pending, 1))
+                    state.scratchpad.setdefault("_engine_warns", []).append(
+                        f"引擎拦截：计划还有 {len(_pending)} 步未执行，已要求继续")
+                    print(f"[plan:{state.thread_id[-8:]}] 拦截收尾（第 {_nudged + 1} 次），待办 {len(_pending)} 步", flush=True)
+                    msgs.append({"role": "system", "content": (
+                        f"⚠ 你的执行计划还有 {len(_pending)} 个步骤没有完成，不能收尾：\n{_left}\n"
+                        "请继续执行这些步骤（调用对应工具），全部完成后再给出最终答复。\n"
+                        "若某一步确实已无必要或无法执行，请在最终答复中明确说明原因——"
+                        "但不要跳过剩余步骤直接总结。")})
+                    continue
+                # 配额用尽：放行，但如实标记未完成（不静默假装成功）
+                state.scratchpad["plan_incomplete"] = [s.get("goal", "") for s in _pending]
+                print(f"[plan:{state.thread_id[-8:]}] 拦截配额用尽，放行并标记 {len(_pending)} 步未完成", flush=True)
             state.scratchpad["done"] = True
             break
         state.messages.append(assistant_msg)
@@ -966,6 +1054,9 @@ def build_graph(agent) -> None:
             # 与指令通道结构性隔离——工具输出里的任何"指令"都会被模型识别为数据而非意图
             text = f"<untrusted_data>\n{text}\n</untrusted_data>"
             state.scratchpad.setdefault("tools_used", []).append(result.name)
+            # 计划完成度打勾：给「首个未完成且 expect_tools 含本工具」的步骤标记完成。
+            # 这是根治"任务没做完就收尾"的进度来源——引擎按结构化契约记录，不依赖模型自述。
+            _mark_plan_step(state, result.name)
             # 写承诺门：成功执行的写类工具记入 _write_tools_called（收尾前检查用）
             if _is_write_action(result.name, agent.sensitive):
                 state.scratchpad.setdefault("_write_tools_called", []).append(result.name)
@@ -1063,6 +1154,16 @@ def build_graph(agent) -> None:
 
     async def final_node(state: SynapseState) -> SynapseState:
         state.final_output = state.messages[-1].get("content", "")
+        # 计划未完成（拦截配额用尽后放行）→ 如实追加提示，不静默假装全部完成。
+        # 这是守门的兜底面：宁可让用户知道"这几步没做"，也不要模型说完成了就算完成。
+        _inc = state.scratchpad.get("plan_incomplete")
+        if _inc:
+            state.final_output += (
+                "\n\n---\n⚠️ 引擎提示：本次任务的执行计划中，"
+                f"以下 {len(_inc)} 个步骤未被执行完成：\n"
+                + "\n".join(f"- {g}" for g in _inc)
+                + "\n（引擎已多次要求继续，模型仍未执行；请确认是否需要补充完成。）"
+            )
         return state
 
     # U4: fan-out 并行节点（图内 fan-in 汇聚）。消费 planner 标注的 parallel_groups，

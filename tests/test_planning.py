@@ -52,7 +52,10 @@ def test_complex_task_plans_and_injects(tmp_path):
     """复杂任务：planner 生成计划 → llm_node system 注入计划步骤。"""
     seen = []
     script = [
-        '{"needed": true, "steps": [{"goal": "查深圳天气", "action": "get_weather"}, {"goal": "汇总回答", "action": "回复"}]}',
+        # 2026-08-28：planner 契约升级，steps 带 expect_tools（引擎完成度校验用）
+        '{"needed": true, "steps": ['
+        '{"goal": "查深圳天气", "expect_tools": ["get_weather"], "action": "get_weather"}, '
+        '{"goal": "汇总回答", "expect_tools": [], "action": "回复"}]}',
         {"id": "c1", "function": {"name": "get_weather", "arguments": '{"city": "深圳"}'}},
         "深圳 26 度，湿度 65%",
         '{"ok": true}',
@@ -61,7 +64,14 @@ def test_complex_task_plans_and_injects(tmp_path):
     r = asyncio.run(agent.run("t1", "深圳天气怎么样？"))
     assert "26" in (r.get("reply") or "")
     plan = agent.sessions["t1"].scratchpad.get("plan")
-    assert plan == [{"goal": "查深圳天气", "tool": "get_weather"}, {"goal": "汇总回答", "tool": "回复"}]
+    # 2026-08-28：plan 升级为可校验契约（新增 expect_tools / done）
+    assert [s["goal"] for s in plan] == ["查深圳天气", "汇总回答"]
+    assert plan[0]["expect_tools"] == ["get_weather"]  # 真实工具名（经注册表校验保留）
+    # 打勾验证：get_weather 已执行 → 该步被标记完成（守门机制的进度来源）
+    assert plan[0]["done"] is True
+    assert plan[1]["expect_tools"] == []                # "回复" 非真实工具名 → 过滤为空
+    assert plan[1]["done"] is True                      # 无需工具 → 自动视为已完成
+    assert not agent.sessions["t1"].scratchpad.get("plan_incomplete"), "全部完成不应留未完成标记"
     assert any("优先用建议工具" in s for s in seen)  # 计划注入 llm 轮（含建议工具）
 
 

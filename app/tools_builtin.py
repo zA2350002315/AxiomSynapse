@@ -30,6 +30,7 @@ from app.prompts import (  # noqa: F401 - 兼容再导出（提示词唯一真�
     SYSTEM_PROMPT,
     EXPERIENCE_PROMPT,
     build_system_prompt,
+    build_planner_prompt,
 )
 
 # ============================================================================
@@ -275,12 +276,19 @@ _HTTP_MAX_BYTES = 8000  # 响应体截断保护
 class PlannerOutput(BaseModel):
     """规划器输出。needed=false 跳过规划；true 时 steps 为 3-6 步目标列表。
 
+    steps 每项：``{"goal": 步骤目标, "expect_tools": [预期工具名...], "action": 补充说明}``
+
+    ``expect_tools`` 是**计划完成度校验的契约**（2026-08-28 根治"任务没做完就收尾"引入）：
+    引擎在 tool_node 执行成功后按工具名给首个匹配且未完成的步骤打勾；收尾时若仍有
+    未完成步骤则拦截（不设 done），强制模型继续执行。填 ``[]`` 表示该步无需工具，
+    引擎自动视为已完成。用 ``Any`` 是因为模型可能把 expect_tools 输出成字符串或缺失。
+
     parallel_groups：可并行的子任务组（U4 fan-out）。外层列表为「顺序阶段」，
     内层列表为「同阶段内互不依赖、可并发执行」的子任务描述。空列表表示无并行。
     """
 
     needed: bool = False
-    steps: List[Dict[str, str]] = Field(default_factory=list)
+    steps: List[Dict[str, Any]] = Field(default_factory=list)
     parallel_groups: List[List[str]] = Field(default_factory=list)
 
 
