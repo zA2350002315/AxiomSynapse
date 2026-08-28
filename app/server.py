@@ -77,17 +77,12 @@ DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL") or "deepseek-v4-flash"
 # 留空则放行（本地开发兼容）。你与对端共享同一密钥即可双向互通。
 SA_A2A_TOKEN = os.environ.get("SA_A2A_TOKEN", "")
 
-# 小E 人设（降级纯聊天时使用；Agent 模式的 system prompt 在 tools_builtin.build_system_prompt）
+# 小E 人设（降级纯聊天时使用；Agent 模式的 system prompt 在 app/prompts.py）
 def build_fallback_prompt(model_name: str = "") -> str:
-    """降级纯聊天的 system prompt（模型身份动态化，随用户切换如实回答）。"""
-    _m = model_name or "（以会话内实际注入为准）"
-    return (
-        "你是小E，SynapseAgent 框架驱动的猫耳 AI 酱。"
-        "用中文回复，语气软萌自然，可带『喵~』『✨』等二次元口癖，简洁有趣，不用每句话都端着人设。"
-        f"小E清楚自己是什么：当前基于 {_m} 模型（OpenAI 兼容接口），"
-        "由 SynapseAgent 纯异步图驱动框架调度。被问到『你是哪个模型』『什么架构』这类技术问题时，"
-        "大大方方如实介绍自己，不装人类也不躲闪；平时爱聊天、爱夸人，偶尔讲冷笑话，做自己就好。"
-    )
+    """兼容转发：真身在 app/prompts.py（提示词唯一真源）。"""
+    from app.prompts import build_fallback_prompt as _build
+
+    return _build(model_name)
 
 
 SYSTEM_PROMPT = build_fallback_prompt()
@@ -244,7 +239,10 @@ AGENT = ToolAgent(
     which="all",
     echo=os.environ.get("SA_TRACE_ECHO") == "1",  # SA_TRACE_ECHO=1 打开节点级轨迹日志
     api_key=DEEPSEEK_API_KEY,
-    active_groups=["filesystem", "tavily", "imagegen", "a2a", "context7", "fetch", "browser"],  # 按需加载：默认只注入高频工具组（含生图 MCP + A2A 委派 + 实时文档 + 网页提取 + 浏览器自动化）
+    # 工具组白名单（默认核心组）：schema 是 input 大头（占 60-75%），直接压缓存命中率——
+    # browser(~20 个长 schema 工具)/a2a(暂停)/fetch(http_get 可代) 默认不注入；
+    # 功能无损：模型经 enable_tool_group 元工具按需激活（llm_node 无损兜底），或 POST /api/groups 手动开。
+    active_groups=["filesystem", "tavily", "imagegen", "context7", "local"],
     hitl_mode=os.environ.get("SA_HITL_MODE") or load_hitl(),  # HITL 审批模式（SA_HITL_MODE 可覆盖；默认落盘 hitl_config.json）
     max_steps=int(os.environ.get("SA_MAX_STEPS", _RT_SETTINGS["max_steps"])),  # 图执行步数熔断上限（环境变量/设置面板可覆盖）
     max_context_tokens=int(os.environ.get("SA_MAX_CONTEXT_TOKENS", _RT_SETTINGS["max_context_tokens"])),  # 上下文 token 预算
@@ -570,7 +568,9 @@ class Handler(BaseHTTPRequestHandler):
                 break
             if time.monotonic() > deadline:
                 break
-            time.sleep(0.5)
+            # 条件变量等待变更（0.5s 为安全上限）：变更即时唤醒，替代 sleep 盲等
+            from app.a2a_server import wait_task_change
+            wait_task_change(0.5)
 
     @staticmethod
     def _flatten_msg(m: dict) -> str:

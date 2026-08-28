@@ -81,16 +81,6 @@ def repair_tool_pairs(msgs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
-def sanitize_messages(state: SynapseState) -> None:
-    """清理消息历史中孤立的 assistant(tool_calls) / tool 消息（委托 repair_tool_pairs）。
-
-    用户点击"停止"可能在 tool_node 执行前切断，导致 assistant(tool_calls)
-    后无对应 tool 响应；并行调用 + 审批/中断恢复也可能留下半配对历史——
-    直接喂给 LLM 会触发 400 invalid_request_error。全量扫描并修复所有不配对块。
-    """
-    state.messages[:] = repair_tool_pairs(state.messages)
-
-
 # 内存会话上限（LRU 语义）：超出删除最旧会话。会话已由 SQLite 持久化，
 # 清理内存副本不影响重启恢复，仅防止长期运行 sessions dict 无限增长。
 _MAX_SESSIONS = 200

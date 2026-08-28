@@ -139,8 +139,8 @@ def _art_reg_image(thread_id: str, tool: str, url: str) -> None:
         uri = rel if rel else url
         artifacts.add(thread_id=thread_id, type="image", name=name, uri=uri,
                       source=tool, meta={"tool": tool, "staged": rel is not None})
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
 
 
 def _art_reg_file(thread_id: str, tool: str, text: str) -> None:
@@ -163,8 +163,8 @@ def _art_reg_file(thread_id: str, tool: str, text: str) -> None:
             uri = rel if rel else p
             artifacts.add(thread_id=thread_id, type=atype, name=_os.path.basename(p), uri=uri,
                           source=tool, meta={"size": _os.path.getsize(p), "ext": ext, "staged": rel is not None})
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
 
 
 def _preview_input(msgs: List[Dict[str, Any]], max_each: int = 400) -> str:
@@ -283,11 +283,12 @@ def build_graph(agent) -> None:
                 "type": "plan", "steps": [], "needed": False,
                 "error": f"规划输出结构漂移（{str(exc)[:60]}），已跳过规划",
             }
-        except Exception:  # noqa: BLE001 - 规划失败不影响执行
+        except Exception as exc:  # noqa: BLE001 - 规划失败不影响执行
             state.scratchpad.pop("_force_replan", None)
             state.scratchpad.pop("_replan_reason", None)
             state.scratchpad.pop("parallel_groups", None)  # U4: 清空脏并行组
-            pass
+            logger.warning("[planner:%s] 规划失败降级（不阻塞执行）: %s: %s",
+                           state.thread_id[-8:], type(exc).__name__, exc)
         return state
 
     async def route_planner(state: SynapseState) -> str:
@@ -429,8 +430,8 @@ def build_graph(agent) -> None:
                             msgs.append({"role": "system", "content":
                                          "历史相似任务路径（可参考，不必照搬）：\n- " + _pp["content"]})
                             print(f"[synapse:M3] 注入 1 条跨会话历史路径提示（mem_id={_pp.get('id')}）", flush=True)
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
         # 规则注入（动态内容）：从 msgs[0] 拆出、挪到末尾，避免破坏稳定缓存前缀。
         # 机制徽标：记录本轮注入的规则条数（前端回合 meta 展示）。
         if _rules_txt:
@@ -438,8 +439,8 @@ def build_graph(agent) -> None:
                 from app import rules
                 state.scratchpad["_rules_count"] = len(rules.all_rules())
                 print(f"[rules:{state.thread_id[-8:]}] 注入自我改进规则 {len(rules.all_rules())} 条", flush=True)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
             msgs.append({"role": "system", "content": _rules_txt})
             tail_sizes["rules"] = len(_rules_txt)
         # 异常序列检测注入：命中循环模式时提示换路（注入后清除，避免持续占用上下文）
@@ -600,8 +601,8 @@ def build_graph(agent) -> None:
                     for c in calls:
                         try:
                             synapses.record("llm_node", f"action:{c['action']}", neutral=True)
-                        except Exception:  # noqa: BLE001
-                            pass
+                        except Exception as exc:  # noqa: BLE001
+                            logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
                 assistant_msg["tool_calls"] = result.tool_calls
                 # 可视化：节点详情抽屉的「LLM 决策输出」（回复摘要 + 调用的工具）
                 _out_parts = []
@@ -808,7 +809,9 @@ def build_graph(agent) -> None:
                 # 创建 state 的浅拷贝用于并发执行，避免直接修改共享 state
                 local_state = copy.copy(state)
                 local_state.messages = list(state.messages)  # 独立的消息列表副本
-                local_state.scratchpad = dict(state.scratchpad)  # 独立的 scratchpad 副本
+                # scratchpad 必须 deepcopy：嵌套可变值（plan 等列表/字典）若共享引用，
+                # 并行分支会互相污染（浅 dict 拷贝只断开顶层）
+                local_state.scratchpad = copy.deepcopy(state.scratchpad)
                 # 列表型累加器（tools_used 等）断开共享引用并重置为空，
                 # 仅收集本并发单元的执行结果，合并时再累加到主 state（防并行互相覆盖丢失）
                 _LIST_KEYS = ("tools_used", "tool_calls_log", "generated_images",
@@ -894,8 +897,8 @@ def build_graph(agent) -> None:
         try:
             synapses.record(f"action:{result.name}", "llm_node",
                             ok=result.ok, duration_ms=_dur * 1000)
-        except Exception:  # noqa: BLE001 - 记账失败不影响工具执行
-            pass
+        except Exception as exc:  # noqa: BLE001 - 记账失败不影响工具执行
+            logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
         # 收集工具结果里落盘的图片 URL（/generated/...）→ 消息 images 字段，前端直接渲染画廊
         if result.ok:
             _res_txt = str(result.result)

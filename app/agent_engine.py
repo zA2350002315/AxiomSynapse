@@ -27,10 +27,6 @@ logger = logging.getLogger("synapse_agent.agent_engine")
 # 会话持久化默认库（项目根；测试经 conftest 隔离到临时目录防串台）
 _DEFAULT_CHECKPOINT_DB = str(Path(__file__).resolve().parents[1] / "synapse_checkpoints.db")
 
-# 内存会话上限（LRU 语义）：超出删除最旧会话。会话已由 SQLite 持久化，
-# 清理内存副本不影响重启恢复，仅防止长期运行 sessions dict 无限增长。
-_MAX_SESSIONS = 200
-
 from synapse_agent import (
     CoTProcessor,
     DeepSeekAdapter,
@@ -221,8 +217,8 @@ class ToolAgent:
             try:
                 from app import synapses
                 synapses.set_memory_store(self._memory)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
         # 超级进化记忆 · 第 1 层：原文存档（transcripts.db，FTS5 全文检索，独立 DB 可单独清理）
         self._transcripts = TranscriptStore(
             os.path.join(os.path.dirname(memory_path) or ".", "transcripts.db")
@@ -460,12 +456,12 @@ class ToolAgent:
         "search_files_recursive": "（全盘递归搜索，很慢——请先确认目标目录）",
     }
 
-    # 默认激活的核心工具组：仅常驻基础能力；其余组（github/browser/weather/tavily/...）
-    # 按需经 enable_tool_group 加载。收窄默认注入的 Schema 体积（~5k→~1k 稳定前缀），
-    # 可显著提升前缀缓存命中率并减轻弱模型（v4-flash）被 100+ 工具淹没导致的误选。
+    # 默认激活的核心工具组：仅常驻基础能力；其余组（github/browser/weather/fetch/a2a/...）
+    # 按需经 enable_tool_group 加载。收窄默认注入的 Schema 体积（schema 是 input 大头，
+    # 直接压缓存命中率），可显著提升前缀缓存命中率并减轻弱模型（v4-flash）被 100+ 工具淹没导致的误选。
     # 模型总能经 _catalog_prompt 发现全部工具名、并经 llm_node「无损兜底」自动激活，
     # 故功能无损。显式 set_active_groups(None) 仍表示全量注入。
-    DEFAULT_ACTIVE_GROUPS = ("local", "filesystem")
+    DEFAULT_ACTIVE_GROUPS = ("local", "filesystem", "tavily", "imagegen", "context7")
 
     # 传输层故障特征（子进程崩溃/管道断/超时）——区别于普通参数/业务错误
     TRANSPORT_MARKERS = (
@@ -602,8 +598,8 @@ class ToolAgent:
             if dropped:
                 try:
                     await session_io.compress_history(self, state, dropped)
-                except Exception:  # noqa: BLE001 - 压缩失败不影响主流程
-                    pass
+                except Exception as exc:  # noqa: BLE001 - 压缩失败不影响主流程
+                    logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
             state.messages.append({"role": "user", "content": user_message})
             final = await self.app.run(state)
             return self._finalize(thread_id, final)
@@ -664,8 +660,8 @@ class ToolAgent:
         # 内部节流（最多每天一次），失败/成功任务都跑，幂等无害。
         try:
             credit.apply_decay(window_days=30)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
         # "用户是否收到回复"以消息历史为准，不以 final_output 为准——
         # 流式路径下回答已实时推给前端，但复杂任务走"反思→回炉修订"时
         # 修订轮若输出工具调用（content 空），final_node 会取到空 → 误判失败。
@@ -701,16 +697,16 @@ class ToolAgent:
             try:
                 from app import rules
                 rules.note_success()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
             # 成功强化（M1/M2/M3 学习闭环）：把本次成功任务的路径/决策记为 ok，
             # path_record 达阈值自动固化捷径 → M3 写入记忆库跨会话存活。
             # 此前成功分支直接 return，导致学习层从不从成功中学习（M1/M2/M3 在生产中是 no-op）。
             try:
                 credit.analyze_trajectory(state.messages, 1.0)
                 print(f"[credit:{state.thread_id[-8:]}] 成功强化已记录（路径/决策 ok）", flush=True)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
             return
         r = credit.analyze_trajectory(state.messages, 0.0)
         print(f"[credit:{state.thread_id[-8:]}] failed={failed} error_type={r.get('error_type')} tools={len(state.messages)}", flush=True)
@@ -722,8 +718,8 @@ class ToolAgent:
             from app import rules
             if r.get("error_type") and r.get("error_type") != "unfinished":
                 rules.note_failure(r["error_type"])
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
         if r.get("error_type") and r.get("error_type") != "unfinished" and r.get("suggestion"):
             try:
                 # 机制徽标：归因结果记录（前端回合 meta 展示「本次失败归因」）
@@ -916,8 +912,8 @@ class ToolAgent:
                     spec = _json.load(_f)
                 if isinstance(spec, dict) and "nodes" in spec:
                     return spec
-        except Exception:  # noqa: BLE001 - 配置不可用时回退默认，不阻塞引擎启动
-            pass
+        except Exception as exc:  # noqa: BLE001 - 配置不可用时回退默认，不阻塞引擎启动
+            logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
         return default_spec
 
     def _finalize(self, thread_id: str, state: SynapseState) -> Dict[str, Any]:
@@ -928,8 +924,8 @@ class ToolAgent:
         try:
             from app import synapses
             synapses.ingest_events(self.tracer.events())
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
         # 信用归因（人脑「预测误差 → 信用分配」）：失败任务定位关键错误边并降权，
         # 教训写入记忆——误差驱动的突触学习（替代纯频率统计）
         try:
@@ -943,8 +939,8 @@ class ToolAgent:
                 self._memory.consolidate()
                 from app import rules
                 rules.sweep()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
         # 记忆反馈（记忆即决策·闭环）：正常产出 +0.5 强化，挂起/无产出 -1 衰减，score<=0 自动淘汰
         mem_ids = state.scratchpad.get("used_memories") or []
         if mem_ids:
@@ -993,8 +989,8 @@ class ToolAgent:
         # 产物登记：终回复中的代码块（type=code）
         try:
             _reg_code_artifacts(thread_id, state.final_output or "")
-        except Exception:  # noqa: BLE001 - 采集失败不影响主流程
-            pass
+        except Exception as exc:  # noqa: BLE001 - 采集失败不影响主流程
+            logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
         return {
             "reply": state.final_output,
             "tools_used": state.scratchpad.get("tools_used", []),
