@@ -1,8 +1,13 @@
-"""MCPToolAdapter — 官方 mcp SDK 客户端，将 stdio MCP Server 的工具动态接入 SynapseAgent ToolRegistry。
+"""MCPToolAdapter — 官方 mcp SDK 客户端，将 stdio / Streamable HTTP MCP Server 的工具动态接入 SynapseAgent ToolRegistry。
 
-实现基于官方 ``mcp`` SDK（ClientSession + stdio_client），不再手写 JSON-RPC 协议。
+实现基于官方 ``mcp`` SDK（ClientSession + stdio_client / streamablehttp_client），不再手写 JSON-RPC 协议。
 对外接口与旧版保持一致：``initialize()`` / ``close()`` / ``list_tools()`` /
 ``call_tool()`` / ``register_to_synapse()``，上层（agent_engine / mcp_servers）零改动。
+
+两种传输模式（2026-08-28 起）::
+
+    MCPToolAdapter(command=["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"])  # stdio 子进程
+    MCPToolAdapter(url="http://127.0.0.1:9000/mcp")                                           # Streamable HTTP（如 comfyui-mcp-server）
 
 运行 Demo::
 
@@ -23,6 +28,7 @@ from typing import Any, Dict, List, Optional, Union
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.client.streamable_http import streamablehttp_client  # noqa: F401 - 1.29 起标记 deprecated（新名 streamable_http_client 需自建 httpx client），签名带 timeout 仍最简
 from mcp.server.fastmcp import FastMCP, Image
 
 from synapse_agent import SynapseError, ToolRegistry
@@ -71,11 +77,14 @@ class MCPToolResult:
 
 
 class MCPToolAdapter:
-    """stdio 传输的 MCP Server 客户端：初始化握手 → tools/list → 动态注册 → tools/call 透传。
+    """MCP Server 客户端（stdio / Streamable HTTP 双传输）：握手 → tools/list → 动态注册 → tools/call 透传。
 
     用法::
 
+        # stdio 子进程模式（原有用法，完全兼容）
         adapter = MCPToolAdapter(command=["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"])
+        # Streamable HTTP 模式（2026-08-28 新增：官方 comfyui-mcp-server 等常驻 HTTP MCP）
+        adapter = MCPToolAdapter(url="http://127.0.0.1:9000/mcp", name="comfyui", timeout=200.0)
         async with adapter:
             names = adapter.register_to_synapse(registry)   # 自动注册全部 MCP 工具
             result = await registry.acall("read_file", path="/tmp/x.txt")
@@ -83,24 +92,39 @@ class MCPToolAdapter:
 
     def __init__(
         self,
-        command: Union[str, List[str]],
+        command: Union[str, List[str], None] = None,
         *,
-        name: str = "mcp-stdio",
+        url: Optional[str] = None,
+        name: str = "",
         timeout: float = 20.0,
         env: Optional[Dict[str, str]] = None,
         cwd: Optional[str] = None,
     ) -> None:
-        if isinstance(command, str):
-            command = command.split()
-        if not command:
-            raise ValueError("command 不能为空")
-        self._cmd = self._resolve_npx(list(command))
+        # 传输模式二选一：url（Streamable HTTP，常驻服务）或 command（stdio 子进程）
+        if not url and not command:
+            raise ValueError("command 与 url 必须二选一")
+        if url and command:
+            raise ValueError("command 与 url 只能二选一")
+        self._url: Optional[str] = None
+        self._cmd: Optional[List[str]] = None
+        if url:
+            self._url = str(url).strip()
+            if not self._url.startswith(("http://", "https://")):
+                raise ValueError(f"url 必须是 http(s) 地址: {self._url}")
+        else:
+            if isinstance(command, str):
+                command = command.split()
+            if not command:
+                raise ValueError("command 不能为空")
+            self._cmd = self._resolve_npx(list(command))
+        if not name:
+            name = "mcp-http" if self._url else "mcp-stdio"
         self.name = name
         self.timeout = timeout
         self._env = env
         self._cwd = cwd
         self._session: Optional[ClientSession] = None
-        self._client_ctx: Any = None   # stdio_client 上下文管理器
+        self._client_ctx: Any = None   # stdio_client / streamablehttp_client 上下文管理器
         self._session_ctx: Any = None  # ClientSession 上下文管理器
         self._tools: Dict[str, Dict[str, Any]] = {}
         self._server_info: Dict[str, Any] = {}
@@ -129,21 +153,31 @@ class MCPToolAdapter:
         await self.close()
 
     async def initialize(self) -> "MCPToolAdapter":
-        """启动子进程 → 官方 SDK 握手（initialize + initialized + tools/list）。"""
+        """建连（stdio 子进程或 Streamable HTTP）→ 官方 SDK 握手（initialize + tools/list）。"""
         if self._initialized:
             return self
-        env = dict(os.environ)
-        if self._env:
-            env.update(self._env)
-        params = StdioServerParameters(
-            command=self._cmd[0],
-            args=self._cmd[1:],
-            env=env,
-            cwd=self._cwd,
-        )
         try:
-            self._client_ctx = stdio_client(params)
-            read, write = await self._client_ctx.__aenter__()
+            if self._url:
+                # Streamable HTTP 模式：常驻服务（如 comfyui-mcp-server），无子进程生命周期。
+                # timeout=握手/请求超时；会话级读超时由 ClientSession.read_timeout_seconds 控制。
+                self._client_ctx = streamablehttp_client(
+                    self._url, timeout=max(self.timeout, 30.0)
+                )
+                read, write, _get_session_id = await self._client_ctx.__aenter__()
+            else:
+                # stdio 模式：启动子进程（env 全量继承 + 覆盖）
+                env = dict(os.environ)
+                if self._env:
+                    env.update(self._env)
+                params = StdioServerParameters(
+                    command=self._cmd[0],
+                    args=self._cmd[1:],
+                    env=env,
+                    cwd=self._cwd,
+                )
+                self._client_ctx = stdio_client(params)
+                read, write = await self._client_ctx.__aenter__()
+            # 以下握手 / tools/list / call_tool 两种传输完全复用
             self._session_ctx = ClientSession(read, write, read_timeout_seconds=timedelta(seconds=max(self.timeout, 30.0)))
             self._session = await self._session_ctx.__aenter__()
             init = await self._session.initialize()
@@ -170,8 +204,17 @@ class MCPToolAdapter:
             if isinstance(exc, MCPRPCError):
                 raise
             detail = f"{type(exc).__name__}: {exc}"
-            if isinstance(exc, (asyncio.TimeoutError, TimeoutError)) or "closed" in detail.lower():
+            lowered = detail.lower()
+            if isinstance(exc, (asyncio.TimeoutError, TimeoutError)) or "closed" in lowered:
                 detail = "连接超时/关闭（server 无响应或已退出）"
+            elif self._url and (
+                isinstance(exc, asyncio.CancelledError)
+                or "connect" in lowered or "refused" in lowered or "10061" in detail
+            ):
+                # Streamable HTTP 连不上时 task group 取消 scope，裸 CancelledError
+                # 无信息量——归类为「服务未启动」并带上 url（真外层取消场景极少且
+                # 异常仍会向上抛，只是文案更可读）。
+                detail = f"HTTP 连接失败（服务未启动？）：{self._url}"
             raise MCPRPCError(f"MCP initialize 失败: {detail}") from exc
 
     async def close(self) -> None:
