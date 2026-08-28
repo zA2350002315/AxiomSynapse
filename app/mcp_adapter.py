@@ -1,0 +1,355 @@
+"""MCPToolAdapter — 官方 mcp SDK 客户端，将 stdio MCP Server 的工具动态接入 SynapseAgent ToolRegistry。
+
+实现基于官方 ``mcp`` SDK（ClientSession + stdio_client），不再手写 JSON-RPC 协议。
+对外接口与旧版保持一致：``initialize()`` / ``close()`` / ``list_tools()`` /
+``call_tool()`` / ``register_to_synapse()``，上层（agent_engine / mcp_servers）零改动。
+
+运行 Demo::
+
+    python mcp_adapter.py            # 客户端模式：启动 mock MCP Server 子进程并完整演示
+    python mcp_adapter.py --mcp-server   # 子进程模式：作为 mock stdio MCP Server 运行（官方 FastMCP）
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import os
+import shutil
+import sys
+from dataclasses import dataclass
+from datetime import timedelta
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Union
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+from mcp.server.fastmcp import FastMCP, Image
+
+from synapse_agent import SynapseError, ToolRegistry
+
+# ============================================================================
+# 适配器层异常与结果包装
+# ============================================================================
+
+
+class MCPRPCError(SynapseError):
+    """MCP 传输层错误（RPC error / 超时 / 协议异常）。"""
+
+
+class MCPToolError(SynapseError):
+    """MCP 工具执行层错误（服务端 isError=true）。"""
+
+
+@dataclass
+class MCPToolResult:
+    """MCP tools/call 返回的标准包装（文本 / 图片 / 结构化数据）。"""
+
+    content: List[Dict[str, Any]]
+    is_error: bool = False
+    structured: Any = None
+
+    def text(self) -> str:
+        parts = [c.get("text", "") for c in self.content if c.get("type") == "text"]
+        return "\n".join(parts)
+
+    def to_dict(self) -> Dict[str, Any]:
+        """转换为可安全 JSON 序列化的 Dict（供 ToolRegistry 的 result 使用）。"""
+        return {
+            "is_error": self.is_error,
+            "text": self.text(),
+            "images": [
+                {"mimeType": c.get("mimeType"), "data_len": len(c.get("data", ""))}
+                for c in self.content if c.get("type") == "image"
+            ],
+            "structured": self.structured,
+        }
+
+
+# ============================================================================
+# stdio MCP 客户端适配器（官方 mcp SDK）
+# ============================================================================
+
+
+class MCPToolAdapter:
+    """stdio 传输的 MCP Server 客户端：初始化握手 → tools/list → 动态注册 → tools/call 透传。
+
+    用法::
+
+        adapter = MCPToolAdapter(command=["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"])
+        async with adapter:
+            names = adapter.register_to_synapse(registry)   # 自动注册全部 MCP 工具
+            result = await registry.acall("read_file", path="/tmp/x.txt")
+    """
+
+    def __init__(
+        self,
+        command: Union[str, List[str]],
+        *,
+        name: str = "mcp-stdio",
+        timeout: float = 20.0,
+        env: Optional[Dict[str, str]] = None,
+        cwd: Optional[str] = None,
+    ) -> None:
+        if isinstance(command, str):
+            command = command.split()
+        if not command:
+            raise ValueError("command 不能为空")
+        self._cmd = self._resolve_npx(list(command))
+        self.name = name
+        self.timeout = timeout
+        self._env = env
+        self._cwd = cwd
+        self._session: Optional[ClientSession] = None
+        self._client_ctx: Any = None   # stdio_client 上下文管理器
+        self._session_ctx: Any = None  # ClientSession 上下文管理器
+        self._tools: Dict[str, Dict[str, Any]] = {}
+        self._server_info: Dict[str, Any] = {}
+        self._initialized = False
+
+    # ---------- 生命周期 ----------
+
+    @staticmethod
+    def _resolve_npx(cmd: List[str]) -> List[str]:
+        """Windows 兼容：``npx`` 是 .cmd 脚本，无法被 CreateProcess 直接执行，
+        解析为 ``node <npm>/bin/npx-cli.js`` 完整路径。"""
+        if os.name != "nt" or not cmd or cmd[0] != "npx":
+            return cmd
+        node = shutil.which("node")
+        if not node:
+            return cmd
+        npx_js = Path(node).resolve().parent / "node_modules" / "npm" / "bin" / "npx-cli.js"
+        if npx_js.exists():
+            return [node, str(npx_js), *cmd[1:]]
+        return cmd
+
+    async def __aenter__(self) -> "MCPToolAdapter":
+        return await self.initialize()
+
+    async def __aexit__(self, *exc_info: Any) -> None:
+        await self.close()
+
+    async def initialize(self) -> "MCPToolAdapter":
+        """启动子进程 → 官方 SDK 握手（initialize + initialized + tools/list）。"""
+        if self._initialized:
+            return self
+        env = dict(os.environ)
+        if self._env:
+            env.update(self._env)
+        params = StdioServerParameters(
+            command=self._cmd[0],
+            args=self._cmd[1:],
+            env=env,
+            cwd=self._cwd,
+        )
+        try:
+            self._client_ctx = stdio_client(params)
+            read, write = await self._client_ctx.__aenter__()
+            self._session_ctx = ClientSession(read, write, read_timeout_seconds=timedelta(seconds=max(self.timeout, 30.0)))
+            self._session = await self._session_ctx.__aenter__()
+            init = await self._session.initialize()
+            self._server_info = {
+                "name": getattr(init.serverInfo, "name", ""),
+                "version": getattr(init.serverInfo, "version", ""),
+            }
+            listed = await self._session.list_tools()
+            self._tools = {
+                t.name: {
+                    "name": t.name,
+                    "description": t.description or "",
+                    "inputSchema": t.inputSchema or {},
+                }
+                for t in listed.tools
+            }
+            self._initialized = True
+            return self
+        except asyncio.TimeoutError as exc:
+            await self.close()
+            raise MCPRPCError(f"MCP request 'initialize' 超时（>{self.timeout}s）") from exc
+        except BaseException as exc:  # noqa: BLE001 - 统一包装为可读错误
+            await self.close()
+            if isinstance(exc, MCPRPCError):
+                raise
+            detail = f"{type(exc).__name__}: {exc}"
+            if isinstance(exc, (asyncio.TimeoutError, TimeoutError)) or "closed" in detail.lower():
+                detail = "连接超时/关闭（server 无响应或已退出）"
+            raise MCPRPCError(f"MCP initialize 失败: {detail}") from exc
+
+    async def close(self) -> None:
+        """关闭官方 SDK 会话与子进程（幂等）。CancelledError 也要吞——stdio_client
+        关闭时 task group 取消异常属正常流程。"""
+        for cm_name in ("_session_ctx", "_client_ctx"):
+            cm = getattr(self, cm_name)
+            if cm is not None:
+                try:
+                    await cm.__aexit__(None, None, None)
+                except BaseException:  # noqa: BLE001 - 含 CancelledError（task group 取消）
+                    pass
+            setattr(self, cm_name, None)
+        self._session = None
+        self._initialized = False
+
+    # ---------- 工具查询 / 调用 ----------
+
+    async def list_tools(self) -> List[Dict[str, Any]]:
+        """返回服务端工具清单（含 name / description / inputSchema）。"""
+        return [dict(t) for t in self._tools.values()]
+
+    async def call_tool(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> MCPToolResult:
+        """透传调用 MCP 工具，返回标准包装结果（不抛工具执行错误，is_error 标记）。"""
+        if name not in self._tools:
+            raise MCPRPCError(f"未知 MCP 工具 '{name}'（可用: {sorted(self._tools)}）")
+        if self._session is None:
+            raise MCPRPCError("MCP 连接未初始化")
+        try:
+            result = await self._session.call_tool(name, arguments or {})
+        except MCPRPCError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise MCPRPCError(f"MCP tool '{name}' 调用失败: {type(exc).__name__}: {exc}") from exc
+        content: List[Dict[str, Any]] = []
+        for c in result.content:
+            if hasattr(c, "model_dump"):
+                content.append(c.model_dump())
+            elif isinstance(c, dict):
+                content.append(c)
+        return MCPToolResult(
+            content=content,
+            is_error=bool(getattr(result, "isError", False)),
+            structured=getattr(result, "structuredContent", None),
+        )
+
+    # ---------- 动态注册到 SynapseAgent ----------
+
+    def register_to_synapse(self, registry: ToolRegistry) -> List[str]:
+        """把拉取到的全部 MCP 工具注册进 ToolRegistry，返回注册的工具名列表。"""
+        adapter = self
+        names: List[str] = []
+        for tname, spec in self._tools.items():
+            input_schema = spec.get("inputSchema", {}) or {}
+
+            async def _invoke(_name: str = tname, **kwargs: Any) -> Dict[str, Any]:
+                result = await adapter.call_tool(_name, kwargs)
+                if result.is_error:
+                    raise MCPToolError(result.text() or f"MCP 工具 '{_name}' 返回错误")
+                return result.to_dict()
+
+            registry.register(
+                _invoke,
+                name=tname,
+                description=spec.get("description", "") or f"MCP 工具 {tname}",
+                schema=input_schema,
+                source=self.name,
+            )
+            names.append(tname)
+        return names
+
+
+# ============================================================================
+# Mock MCP Server（官方 FastMCP 实现，stdio）—— 供 Demo 与测试使用
+# ============================================================================
+
+
+def mock_stdio_server() -> None:
+    """mock stdio MCP Server（官方 FastMCP）：echo / add / cat_image 三个工具。
+
+    用法::
+
+        python mcp_adapter.py --mcp-server
+    """
+    mcp = FastMCP("mock-stdio-server")
+
+    @mcp.tool()
+    def echo(message: str) -> str:
+        """回显输入文本。"""
+        return f"[echo] {message}"
+
+    @mcp.tool()
+    def add(a: float, b: float) -> str:
+        """两数相加并返回结果。"""
+        return f"{a + b:g}"
+
+    _PNG_BYTES = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )
+
+    @mcp.tool()
+    def cat_image() -> Image:
+        """返回一张 1x1 像素的 PNG 图片（演示 image content 解析）。"""
+        return Image(data=_PNG_BYTES, format="png")
+
+    mcp.run(transport="stdio")
+
+
+# ============================================================================
+# Demo：启动 mock MCP Server → MCPToolAdapter 自动注册 → SynapseAgent tool_executor 调用
+# ============================================================================
+if __name__ == "__main__":
+
+    async def main() -> None:
+        registry = ToolRegistry()
+        # 子进程启动 mock MCP Server（本文件 --mcp-server 模式）
+        adapter = MCPToolAdapter(
+            command=[sys.executable, os.path.abspath(__file__), "--mcp-server"],
+            name="mock-stdio",
+        )
+
+        print("=" * 64)
+        print("MCPToolAdapter Demo（官方 mcp SDK）：stdio MCP Server 工具接入 SynapseAgent")
+        print("=" * 64)
+
+        async with adapter:
+            server_info = adapter._server_info
+            tools = await adapter.list_tools()
+            print(f"\n[1] MCP Server 握手成功: {server_info.get('name')} v{server_info.get('version')}")
+            print(f"    自动拉取工具清单: {[t['name'] for t in tools]}")
+
+            print("\n[2] 动态注册到 ToolRegistry（JSON Schema 自动映射为参数校验）")
+            registered = adapter.register_to_synapse(registry)
+            for spec in registry.list_tools():
+                print(f"    - {spec.name}: {spec.description}")
+
+            # ---- SynapseAgent 图：tool_executor 节点调用 MCP 工具 ----
+            from synapse_agent import SynapseGraph, SynapseState
+
+            app = SynapseGraph(state_schema=SynapseState)
+
+            @app.node("tool_executor")
+            async def tool_executor(state: SynapseState) -> SynapseState:
+                call = state.scratchpad.get("tool_call")
+                result = await registry.acall(call["action"], **call["args"])
+                if result.ok:
+                    state.scratchpad["tool_result"] = result.result
+                    state.final_output = result.result
+                else:
+                    state.error = result.error
+                return state
+
+            app.set_entry_point("tool_executor")
+
+            print("\n[3] SynapseGraph tool_executor 节点异步调用 MCP 工具")
+            for action, args in [
+                ("echo", {"message": "hello from SynapseAgent"}),
+                ("add", {"a": 2, "b": 3}),
+                ("cat_image", {}),
+            ]:
+                state = SynapseState(
+                    thread_id="mcp-demo",
+                    messages=[{"role": "user", "content": "调用工具"}],
+                    scratchpad={"tool_call": {"action": action, "args": args}},
+                )
+                final = await app.run(state)
+                if final.error:
+                    print(f"    ✗ {action}({args}) -> ERROR: {final.error}")
+                else:
+                    out = final.final_output
+                    if action == "cat_image":
+                        print(f"    ✓ {action}() -> images={out['images']} (text={out['text']!r})")
+                    else:
+                        print(f"    ✓ {action}({args}) -> {out['text']}")
+
+        print("\n[4] 生命周期：async with 退出，MCP 子进程已干净关闭")
+
+    if "--mcp-server" in sys.argv:
+        mock_stdio_server()  # 子进程模式
+    else:
+        asyncio.run(main())

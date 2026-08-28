@@ -1,0 +1,974 @@
+"""SynapseAgent · LLM 调用抽象：BaseLLMAdapter / DeepSeekAdapter（litellm 内核）/ LLMRouter 多模型路由。
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import json
+import logging
+import re
+import time
+import urllib.error
+import urllib.request
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from enum import Enum
+from functools import wraps
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Type,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
+
+from pydantic import BaseModel, Field, ValidationError, create_model
+
+from .core import LLMError, NonRetryableError
+
+# 推理模型思考+工具模式的发送边界兜底：工具调用轮 assistant 缺失 reasoning_content
+# 时补此占位，避免 DeepSeek / Kimi / GLM 等返回 400（真实 reasoning 优先，此仅为罕见兜底）。
+_REASONING_FALLBACK = "（思考过程已由引擎归档，此处为兼容回传占位）"
+
+
+def _ensure_tool_call_ids(tool_calls: List[Dict[str, Any]]) -> None:
+    """就地保证每条 tool_call 都有非空且合法唯一的 id。
+
+    空/缺 id 来自模型流式未回 id（GMICloud 等严格 provider 会拒
+    "tool call id is invalid"）。用 uuid 短串保证全局唯一且字母数字+下划线
+    （所有 OpenAI 兼容 provider 接受），同时避免与模型真实 id 冲突。
+    """
+    import uuid as _uuid
+
+    for tc in tool_calls:
+        if not isinstance(tc, dict):
+            continue
+        if not tc.get("id"):
+            tc["id"] = f"call_{_uuid.uuid4().hex[:24]}"
+def _dump_400(payload: Dict[str, Any], body: str) -> None:
+    """临时诊断：400 时把精简后的请求体落到 .sa_400_debug.json（仅覆盖，便于复现定位）。"""
+    try:
+        msgs = []
+        for m in payload.get("messages", []):
+            e: Dict[str, Any] = {"role": m.get("role")}
+            if m.get("role") == "assistant" and m.get("tool_calls"):
+                e["tool_calls"] = [
+                    {
+                        "id": tc.get("id"),
+                        "name": (tc.get("function") or {}).get("name"),
+                        "args": (tc.get("function") or {}).get("arguments") or "",
+                    }
+                    for tc in m["tool_calls"]
+                ]
+            if m.get("role") == "tool":
+                e["tool_call_id"] = m.get("tool_call_id")
+            if "reasoning_content" in m:
+                e["reasoning"] = True
+            msgs.append(e)
+        summary = {
+            "model": payload.get("model"),
+            "temperature": payload.get("temperature"),
+            "max_tokens": payload.get("max_tokens"),
+            "n_tools": len(payload.get("tools", []) or []),
+            "messages": msgs,
+            "raw_error": body[:1200],
+        }
+        with open(".sa_400_debug.json", "w", encoding="utf-8") as f:
+            json.dump(summary, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# 传输内核：litellm（业界标准归一化层，provider 怪癖由其兼容矩阵兜底）。
+# 2026-08-28 起为唯一内核，自研 urllib 传输通道已移除（ClaudeAdapter 的
+# Anthropic Messages API 通道不受影响）。
+
+
+def _objget(obj: Any, key: str, default: Any = None) -> Any:
+    """dict / 对象两读：litellm 流式 chunk 的 delta/tool_call 可能是 pydantic 对象。"""
+    if obj is None:
+        return default
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def _resp_to_dict(resp: Any) -> Dict[str, Any]:
+    """litellm ModelResponse → 纯 dict（parse_output 契约）。"""
+    try:
+        return resp.model_dump()  # pydantic v2
+    except Exception:
+        pass
+    try:
+        return json.loads(resp.json())
+    except Exception:
+        return dict(resp)
+
+
+_LITELLM_READY = False
+
+
+def _litellm_mod():
+    """惰性加载 litellm（较重，仅 litellm 后端需要）；全局配置一次。"""
+    global _LITELLM_READY
+    import litellm  # 延迟导入
+
+    if not _LITELLM_READY:
+        litellm.drop_params = True  # provider 不支持的参数自动丢弃（而非整请求 400）
+        _LITELLM_READY = True
+    return litellm
+
+
+class LLMResult(BaseModel):
+    """LLM 适配器的标准化输出（解耦具体模型 SDK 的响应结构）。
+
+    ``tool_calls``：原生 function calling 的结构化调用列表（OpenAI 格式：
+    ``[{"id", "type", "function": {"name", "arguments"}}]``），为空表示纯文本回复。
+    """
+
+    content: str
+    model: str
+    usage: Optional[Dict[str, Any]] = None
+    raw: Optional[Any] = None
+    tool_calls: List[Dict[str, Any]] = Field(default_factory=list)
+    reasoning: Optional[str] = None  # 推理模型的 reasoning_content（独立思考通道）
+
+
+def _normalize_usage(u: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """归一化各厂商 usage 为统一字段，便于命中率遥测统一处理。
+
+    厂商原始字段差异：
+    - OpenAI    : prompt_tokens/completion_tokens/total_tokens
+                  + prompt_tokens_details.cached_tokens
+    - DeepSeek  : prompt_tokens/... + prompt_cache_hit_tokens / prompt_cache_miss_tokens
+    - Anthropic : input_tokens/output_tokens
+                  + cache_read_input_tokens / cache_creation_input_tokens
+
+    归一化后统一提供（保留厂商原始字段不删除，OTLP export 仍可用）：
+    - prompt_tokens / completion_tokens / total_tokens（Anthropic 的 input/output 映射过来）
+    - prompt_cache_hit_tokens（命中缓存的输入 token；前端 cachedOf / tracer._accrue_tokens 读取）
+    - cache_read_input_tokens / cache_creation_input_tokens（Anthropic 原生，别名对齐）
+    - cache_read_tokens / cache_creation_tokens（统一别名）+ cache_hit_rate
+    """
+    if not isinstance(u, dict):
+        return u
+    out: Dict[str, Any] = dict(u)
+    prompt = int(out.get("prompt_tokens") or out.get("input_tokens") or 0)
+    completion = int(out.get("completion_tokens") or out.get("output_tokens") or 0)
+    total = int(out.get("total_tokens") or (prompt + completion) or 0)
+    cache_read = (
+        (out.get("prompt_tokens_details") or {}).get("cached_tokens")
+        or out.get("prompt_cache_hit_tokens")
+        or out.get("cache_read_input_tokens")
+        or 0
+    )
+    cache_creation = out.get("cache_creation_input_tokens") or 0
+    hit_rate = (int(cache_read or 0) / prompt) if prompt else 0.0
+    out["prompt_tokens"] = prompt
+    out["completion_tokens"] = completion
+    out["total_tokens"] = total
+    out["prompt_cache_hit_tokens"] = int(cache_read or 0)
+    out["cache_read_input_tokens"] = int(cache_read or 0)
+    out["cache_creation_input_tokens"] = int(cache_creation or 0)
+    out["cache_read_tokens"] = int(cache_read or 0)
+    out["cache_creation_tokens"] = int(cache_creation or 0)
+    out["cache_hit_rate"] = round(hit_rate, 4)
+    return out
+
+
+class BaseLLMAdapter(ABC):
+    """LLM 调用抽象基类。
+
+    子类只需实现 ``chat``（内部自由使用任意 SDK）；框架统一通过
+    ``normalize_input`` / ``parse_output`` 规约消息与输出格式。
+    """
+
+    model: str = "unknown"
+
+    @abstractmethod
+    async def chat(self, messages: List[Dict[str, Any]], **kwargs: Any) -> LLMResult:
+        """调用模型。messages 为 [{role, content}, ...] 规范格式，返回 LLMResult。"""
+
+    async def stream_chat(
+        self,
+        messages: List[Dict[str, Any]],
+        on_token: Optional[Callable[[str], None]] = None,
+        **kwargs: Any,
+    ) -> LLMResult:
+        """流式调用模型。增量 token 经 ``on_token`` 同步回调上抛（在子线程中执行，
+        回调必须轻量、线程安全）；默认降级为一次性回调完整内容，子类可覆盖为真流式。"""
+        result = await self.chat(messages, **kwargs)
+        if on_token and result.content:
+            on_token(result.content)
+        return result
+
+    def normalize_input(
+        self, messages: List[Dict[str, Any]], model: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """规范化输入：过滤非法字段，确保 role/content 合法，并清洗 function-calling 配对。
+
+        发送边界的最终防线（在 ``session_io.sanitize_messages`` 之后再次把关），
+        处理 GMICloud / MiniMax 等严格 provider 对 tool-calling 协议的校验：
+        - ``role=tool`` 消息必须带合法 ``tool_call_id`` 且能匹配某条 assistant tool_calls；
+        - assistant ``tool_calls`` 必须 id 非空、``function.name`` 非空，arguments 空串补 ``"{}"``；
+        - 畸形/孤儿消息直接丢弃，避免触发 400 invalid_request_error。
+
+        推理模型（DeepSeek / Kimi / GLM 等）工具调用轮必须回传 ``reasoning_content``，
+        否则 API 400；非推理模型（MiniMax 等）不强制，仅原样回传已有值。
+        """
+        if model is None:
+            model = self.model
+        base: List[Dict[str, Any]] = []
+        prev_role = ""
+        for msg in messages:
+            role = msg.get("role", "user")
+            content = msg.get("content", "")
+            if isinstance(content, (dict, list)):
+                content = json.dumps(content, ensure_ascii=False)
+            elif content is None:
+                content = ""
+            entry: Dict[str, Any] = {"role": str(role), "content": str(content)}
+            if role == "tool" and msg.get("tool_call_id"):
+                entry["tool_call_id"] = str(msg["tool_call_id"])
+            if role == "assistant":
+                tcs = msg.get("tool_calls")
+                _rm = self._is_reasoning_model(model)
+                if tcs:
+                    entry["tool_calls"] = tcs
+                    if _rm:
+                        entry["reasoning_content"] = (
+                            msg.get("reasoning_content") or _REASONING_FALLBACK
+                        )
+                    elif msg.get("reasoning_content"):
+                        entry["reasoning_content"] = msg["reasoning_content"]
+                elif msg.get("reasoning_content"):
+                    # 模型当轮产出的真实 reasoning 原样回传（OpenRouter 亦要求
+                    # 保留 reasoning_details 以延续思考上下文）
+                    entry["reasoning_content"] = msg["reasoning_content"]
+                elif _rm and prev_role == "tool":
+                    # 工具轮之后的 assistant 回答：thinking 模式同样要求回传
+                    # reasoning_content（实测 DeepSeek 缺省也 400），补占位兜底。
+                    entry["reasoning_content"] = _REASONING_FALLBACK
+            base.append(entry)
+            prev_role = role
+
+        # —— 配对清洗：剔除孤儿 tool 消息 / 畸形 tool_calls（严格 provider 会 400）——
+        valid_ids: set = set()
+        for m in base:
+            for tc in (m.get("tool_calls") or []):
+                fn = tc.get("function") or {}
+                if tc.get("id") and fn.get("name"):
+                    valid_ids.add(tc["id"])
+        cleaned: List[Dict[str, Any]] = []
+        for m in base:
+            if m.get("role") == "tool":
+                if m.get("tool_call_id") in valid_ids:
+                    cleaned.append(m)
+                continue
+            if m.get("role") == "assistant" and m.get("tool_calls"):
+                good = []
+                for tc in m["tool_calls"]:
+                    fn = tc.get("function") or {}
+                    if tc.get("id") and fn.get("name"):
+                        if not fn.get("arguments"):
+                            fn["arguments"] = "{}"
+                        good.append(tc)
+                if good:
+                    nm = dict(m)
+                    nm["tool_calls"] = good
+                    cleaned.append(nm)
+                else:
+                    nm = dict(m)
+                    nm.pop("tool_calls", None)
+                    if not nm.get("content"):
+                        nm["content"] = ""
+                    cleaned.append(nm)
+            else:
+                cleaned.append(m)
+        return cleaned
+
+    @staticmethod
+    def _is_reasoning_model(model: Optional[str]) -> bool:
+        """判断是否为需要 reasoning_content 回传的推理模型。"""
+        m = (model or "").lower()
+        return any(
+            k in m
+            for k in ("deepseek", "kimi", "glm", "qwq", "reasoning", "think", "o1", "o3", "r1")
+        )
+
+    def parse_output(self, raw: Any) -> LLMResult:
+        """解析供应商原始响应为 LLMResult（子类可覆写）。"""
+        if isinstance(raw, str):
+            return LLMResult(content=raw, model=self.model)
+        raise LLMError(f"Unexpected LLM raw output: {type(raw).__name__}")
+
+
+class OpenAICompatibleAdapter(BaseLLMAdapter):
+    """OpenAI /chat/completions 兼容协议通用适配器。
+
+    传输内核为 litellm：请求变换/响应归一/provider 怪癖（tool_call id、reasoning
+    字段、usage 缓存 token 等）由其兼容矩阵兜底。
+
+    引擎侧协议卫生（normalize_input 配对清洗 / reasoning 回传规则）独立于内核
+    生效——两层防御。子类仅需覆写默认 ``base_url`` / ``model``。
+    """
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        model: str = "deepseek-v4-flash",
+        base_url: str = "https://api.deepseek.com/v1",
+        timeout: float = 60.0,
+        temperature: float = 0.7,
+        max_tokens: int = int(os.environ.get("SA_MAX_TOKENS", "8192")),
+    ) -> None:
+        self.api_key = api_key
+        self.model = model
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self.temperature = temperature
+        self.max_tokens = max_tokens
+
+    _PROVIDER_PREFIXES = (
+        "openrouter/", "openai/", "anthropic/", "gemini/", "deepseek/", "groq/",
+        "mistral/", "xai/", "fireworks_ai/", "together_ai/", "zhipuai/", "dashscope/",
+        "moonshot/", "perplexity/", "vertex_ai/", "bedrock/",
+    )
+
+    def _litellm_model(self, model: Optional[str] = None) -> str:
+        """把 (base_url, model) 映射为 litellm 模型串。
+
+        已带 provider 前缀的直接透传；否则按 base_url 归类到 litellm 原生
+        handler（deepseek/openrouter/openai），其余 OpenAI 兼容端点走通用
+        ``openai/`` 前缀 + api_base 透传（litellm 内置 OpenAI 兼容通道）。
+        """
+        m = str(model or self.model)
+        if m.startswith(self._PROVIDER_PREFIXES):
+            return m
+        base = (self.base_url or "").lower()
+        if "openrouter" in base:
+            return f"openrouter/{m}"
+        if "deepseek" in base:
+            return f"deepseek/{m}"
+        if "openai.com" in base:
+            return f"openai/{m}"
+        return f"openai/{m}"
+
+    def _post(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """litellm 内核：请求变换/响应归一/重试与怪癖兼容全部交其兼容矩阵。"""
+        litellm = _litellm_mod()
+        params: Dict[str, Any] = dict(
+            model=self._litellm_model(payload.get("model")),
+            messages=payload["messages"],
+            temperature=payload.get("temperature"),
+            max_tokens=payload.get("max_tokens"),
+            api_base=self.base_url,
+            api_key=self.api_key,
+            timeout=self.timeout,
+            num_retries=0,  # 重试语义归引擎，litellm 不叠加
+        )
+        if payload.get("tools"):
+            params["tools"] = payload["tools"]
+        try:
+            resp = litellm.completion(**params)
+            return _resp_to_dict(resp)
+        except Exception as exc:  # noqa: BLE001 - litellm 异常族统一转 LLMError
+            status = getattr(exc, "status_code", None)
+            body = str(exc)
+            if status == 400:
+                try:
+                    _dump_400(payload, body)
+                except Exception:
+                    pass
+            raise LLMError(f"LLM HTTP {status or '?'}: {body}") from exc
+
+    async def chat(self, messages: List[Dict[str, Any]], **kwargs: Any) -> LLMResult:
+        payload = {
+            "model": kwargs.get("model", self.model),
+            "messages": self.normalize_input(messages, kwargs.get("model", self.model)),
+            "temperature": kwargs.get("temperature", self.temperature),
+            "max_tokens": kwargs.get("max_tokens", self.max_tokens),
+            "stream": False,
+        }
+        tools = kwargs.get("tools")
+        if tools:
+            payload["tools"] = tools
+        raw = await asyncio.to_thread(self._post, payload)
+        return self.parse_output(raw)
+
+    def _stream_post(
+        self,
+        payload: Dict[str, Any],
+        on_token: Optional[Callable[[str], None]],
+    ) -> Dict[str, Any]:
+        """litellm 流式内核：SSE 解析/归一交 litellm，这里只做增量聚合。
+
+        ``on_token`` 在子线程中被调用（调用方保证线程安全）；content delta 回调、
+        reasoning_content 与 tool_calls 增量只聚合不回调（工具调用不流式上抛）。
+        """
+        litellm = _litellm_mod()
+        params: Dict[str, Any] = dict(
+            model=self._litellm_model(payload.get("model")),
+            messages=payload["messages"],
+            temperature=payload.get("temperature"),
+            max_tokens=payload.get("max_tokens"),
+            api_base=self.base_url,
+            api_key=self.api_key,
+            timeout=self.timeout,
+            num_retries=0,
+            stream=True,
+            stream_options={"include_usage": True},
+        )
+        if payload.get("tools"):
+            params["tools"] = payload["tools"]
+        content_parts: List[str] = []
+        reasoning_parts: List[str] = []
+        tool_calls: List[Dict[str, Any]] = []
+        usage: Optional[Dict[str, Any]] = None
+        try:
+            for chunk in litellm.completion(**params):
+                u = _objget(chunk, "usage")
+                if u:
+                    usage = u if isinstance(u, dict) else _resp_to_dict(u)
+                choices = _objget(chunk, "choices") or []
+                if not choices:
+                    continue
+                delta = _objget(choices[0], "delta") or {}
+                c = _objget(delta, "content")
+                if c:
+                    content_parts.append(c)
+                    if on_token:
+                        on_token(c)
+                r = _objget(delta, "reasoning_content")
+                if r:
+                    reasoning_parts.append(r)
+                for tc in _objget(delta, "tool_calls") or []:
+                    idx = _objget(tc, "index", 0) or 0
+                    while len(tool_calls) <= idx:
+                        tool_calls.append({"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                    tc_id = _objget(tc, "id")
+                    if tc_id:
+                        tool_calls[idx]["id"] = tc_id
+                    fn = _objget(tc, "function") or {}
+                    fn_name = _objget(fn, "name")
+                    if fn_name:
+                        tool_calls[idx]["function"]["name"] = fn_name
+                    fn_args = _objget(fn, "arguments")
+                    if fn_args:
+                        tool_calls[idx]["function"]["arguments"] += fn_args
+            return {
+                "content": "".join(content_parts),
+                "reasoning": "".join(reasoning_parts),
+                "tool_calls": tool_calls,
+                "usage": usage,
+            }
+        except Exception as exc:  # noqa: BLE001 - litellm 异常族统一转 LLMError
+            status = getattr(exc, "status_code", None)
+            body = str(exc)
+            if status == 400:
+                try:
+                    _dump_400(payload, body)
+                except Exception:
+                    pass
+            raise LLMError(f"LLM HTTP {status or '?'}: {body}") from exc
+
+    async def stream_chat(
+        self,
+        messages: List[Dict[str, Any]],
+        on_token: Optional[Callable[[str], None]] = None,
+        **kwargs: Any,
+    ) -> LLMResult:
+        payload = {
+            "model": kwargs.get("model", self.model),
+            "messages": self.normalize_input(messages, kwargs.get("model", self.model)),
+            "temperature": kwargs.get("temperature", self.temperature),
+            "max_tokens": kwargs.get("max_tokens", self.max_tokens),
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        tools = kwargs.get("tools")
+        if tools:
+            payload["tools"] = tools
+        agg = await asyncio.to_thread(self._stream_post, payload, on_token)
+        message: Dict[str, Any] = {"content": agg["content"]}
+        if agg["tool_calls"]:
+            message["tool_calls"] = agg["tool_calls"]
+        if agg["reasoning"]:
+            message["reasoning_content"] = agg["reasoning"]
+        raw = {"choices": [{"message": message}], "model": payload["model"], "usage": agg["usage"]}
+        return self.parse_output(raw)
+
+    def parse_output(self, raw: Any) -> LLMResult:
+        try:
+            message = raw["choices"][0]["message"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise LLMError(f"Unexpected LLM response: {raw!r:.300}") from exc
+        tool_calls = list(message.get("tool_calls") or [])
+        # 工具调用 id 兜底：部分模型/provider（如经 OpenRouter 路由的 GMICloud）在流式
+        # tool_call delta 中不回 id，致 tool_calls[].id 为空串。空 id 经发送边界
+        # repair_tool_pairs 会被误判配对并发往 provider，触发 400 "tool call id is invalid"。
+        # 此处补确定性唯一 id，保证 assistant 与 tool 消息的 id 一致且合法。
+        _ensure_tool_call_ids(tool_calls)
+        reasoning = message.get("reasoning_content")
+        if not reasoning:
+            # litellm 部分 handler 把 reasoning 归档在 provider_specific_fields
+            reasoning = (message.get("provider_specific_fields") or {}).get("reasoning_content")
+        return LLMResult(
+            content=message.get("content") or "",
+            model=raw.get("model", self.model),
+            usage=_normalize_usage(raw.get("usage")),
+            raw=raw,
+            tool_calls=tool_calls,
+            reasoning=reasoning,
+        )
+
+
+class DeepSeekAdapter(OpenAICompatibleAdapter):
+    """DeepSeek（OpenAI 兼容 /chat/completions）适配器 —— 零第三方依赖。"""
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        model: str = "deepseek-v4-flash",
+        base_url: str = "https://api.deepseek.com/v1",
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(api_key, model=model, base_url=base_url, **kwargs)
+
+
+class OpenAIAdapter(OpenAICompatibleAdapter):
+    """OpenAI（GPT 系列）适配器 —— OpenAI 兼容协议。"""
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        model: str = "gpt-4o-mini",
+        base_url: str = "https://api.openai.com/v1",
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(api_key, model=model, base_url=base_url, **kwargs)
+
+
+class GLMAdapter(OpenAICompatibleAdapter):
+    """智谱 GLM 适配器 —— OpenAI 兼容端点（bigmodel paas v4）。"""
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        model: str = "glm-4-flash",
+        base_url: str = "https://open.bigmodel.cn/api/paas/v4",
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(api_key, model=model, base_url=base_url, **kwargs)
+
+
+class QwenAdapter(OpenAICompatibleAdapter):
+    """阿里通义千问 Qwen 适配器 —— OpenAI 兼容端点（DashScope compatible-mode）。"""
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        model: str = "qwen-plus",
+        base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(api_key, model=model, base_url=base_url, **kwargs)
+
+
+class ClaudeAdapter(BaseLLMAdapter):
+    """Anthropic Claude（Messages API）适配器 —— 标准库 urllib 实现，零第三方依赖。
+
+    将 Anthropic 协议与框架内部 OpenAI 格式规范互转：
+    - 请求：``role=system`` 消息抽为顶层 ``system``；``tool_calls`` 转 ``tool_use`` 内容块；
+      ``role=tool`` 转 ``tool_result`` 内容块。
+    - 响应：``content`` 块中的 ``text`` / ``tool_use`` 聚合成 LLMResult（tool_calls 统一为
+      OpenAI 格式 ``{"id","type":"function","function":{"name","arguments"}}``）。
+    """
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        model: str = "claude-sonnet-4-20250514",
+        base_url: str = "https://api.anthropic.com",
+        timeout: float = 60.0,
+        temperature: float = 0.7,
+        max_tokens: int = int(os.environ.get("SA_MAX_TOKENS", "8192")),
+        anthropic_version: str = "2023-06-01",
+    ) -> None:
+        self.api_key = api_key
+        self.model = model
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self.temperature = temperature
+        self.max_tokens = max_tokens
+        self.anthropic_version = anthropic_version
+
+    # ---------- 协议互转 ----------
+    def _to_anthropic(self, messages: List[Dict[str, Any]]):
+        """返回 (system_text, anthropic_messages)。"""
+        system_parts: List[str] = []
+        conv: List[Dict[str, Any]] = []
+        for m in self.normalize_input(messages):
+            role = m["role"]
+            content = m["content"]
+            if role == "system":
+                system_parts.append(content)
+                continue
+            if role == "assistant":
+                blocks: List[Dict[str, Any]] = []
+                if content:
+                    blocks.append({"type": "text", "text": content})
+                for tc in m.get("tool_calls") or []:
+                    fn = tc.get("function", {}) or {}
+                    try:
+                        args = json.loads(fn.get("arguments") or "{}")
+                    except (json.JSONDecodeError, TypeError):
+                        args = {}
+                    blocks.append({
+                        "type": "tool_use",
+                        "id": tc.get("id") or "",
+                        "name": fn.get("name") or "",
+                        "input": args,
+                    })
+                conv.append({"role": "assistant", "content": blocks})
+            elif role == "tool":
+                conv.append({
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": m.get("tool_call_id") or "",
+                        "content": content,
+                    }],
+                })
+            else:  # user
+                conv.append({"role": "user", "content": content})
+        # Anthropic 不允许相邻同 role 消息：合并相邻的 user 文本块
+        merged: List[Dict[str, Any]] = []
+        for mm in conv:
+            if merged and merged[-1]["role"] == mm["role"] == "user":
+                prev = merged[-1]["content"]
+                cur = mm["content"]
+                if isinstance(prev, str):
+                    prev = [{"type": "text", "text": prev}]
+                    merged[-1]["content"] = prev
+                if isinstance(cur, str):
+                    cur = [{"type": "text", "text": cur}]
+                merged[-1]["content"].extend(cur)
+            else:
+                merged.append(mm)
+        system = "\n\n".join(system_parts) if system_parts else None
+        return system, merged
+
+    @staticmethod
+    def _convert_tools(tools: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for t in tools or []:
+            fn = t.get("function", t) if isinstance(t, dict) else {}
+            out.append({
+                "name": fn.get("name", ""),
+                "description": fn.get("description", ""),
+                "input_schema": fn.get("parameters", {}) or {},
+            })
+        return out
+
+    def _headers(self) -> Dict[str, str]:
+        return {
+            "Content-Type": "application/json",
+            "x-api-key": self.api_key,
+            "anthropic-version": self.anthropic_version,
+        }
+
+    def _post(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        url = f"{self.base_url}/v1/messages"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers=self._headers(),
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", "replace")
+            retry = exc.headers.get("Retry-After") if exc.headers else None
+            suffix = f" (Retry-After: {retry})" if retry else ""
+            raise LLMError(f"Claude HTTP {exc.code}{suffix}: {body}") from exc
+        except urllib.error.URLError as exc:
+            raise LLMError(f"Claude network error: {exc.reason}") from exc
+
+    async def chat(self, messages: List[Dict[str, Any]], **kwargs: Any) -> LLMResult:
+        system, conv = self._to_anthropic(messages)
+        payload: Dict[str, Any] = {
+            "model": kwargs.get("model", self.model),
+            "max_tokens": kwargs.get("max_tokens", self.max_tokens),
+            "messages": conv,
+            "stream": False,
+        }
+        if system:
+            payload["system"] = system
+        tools = kwargs.get("tools")
+        if tools:
+            payload["tools"] = self._convert_tools(tools)
+        raw = await asyncio.to_thread(self._post, payload)
+        return self.parse_output(raw)
+
+    def parse_output(self, raw: Any) -> LLMResult:
+        try:
+            blocks = raw["content"]
+            model = raw.get("model", self.model)
+            usage = raw.get("usage")
+        except (KeyError, TypeError) as exc:
+            raise LLMError(f"Unexpected Claude response: {raw!r:.300}") from exc
+        content_parts: List[str] = []
+        reasoning_parts: List[str] = []
+        tool_calls: List[Dict[str, Any]] = []
+        for blk in blocks:
+            btype = blk.get("type")
+            if btype == "text":
+                content_parts.append(blk.get("text", ""))
+            elif btype == "thinking":
+                reasoning_parts.append(blk.get("thinking", ""))
+            elif btype == "tool_use":
+                tool_calls.append({
+                    "id": blk.get("id", ""),
+                    "type": "function",
+                    "function": {
+                        "name": blk.get("name", ""),
+                        "arguments": json.dumps(blk.get("input", {}), ensure_ascii=False),
+                    },
+                })
+        return LLMResult(
+            content="".join(content_parts),
+            model=model,
+            usage=_normalize_usage(usage),
+            raw=raw,
+            tool_calls=tool_calls,
+            reasoning="".join(reasoning_parts) or None,
+        )
+
+    def _stream_post(self, payload: Dict[str, Any], on_token: Optional[Callable[[str], None]]) -> Dict[str, Any]:
+        """同步流式 POST：逐行解析 Anthropic SSE 事件（data: JSON），聚合完整响应。"""
+        url = f"{self.base_url}/v1/messages"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers=self._headers(),
+        )
+        content_parts: List[str] = []
+        reasoning_parts: List[str] = []
+        tool_calls: List[Dict[str, Any]] = []
+        usage: Optional[Dict[str, Any]] = None
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    try:
+                        evt = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+                    etype = evt.get("type")
+                    if etype == "message_start":
+                        usage = (evt.get("message") or {}).get("usage")
+                    elif etype == "content_block_delta":
+                        delta = evt.get("delta") or {}
+                        dt = delta.get("type")
+                        if dt == "text_delta":
+                            t = delta.get("text", "")
+                            content_parts.append(t)
+                            if on_token:
+                                on_token(t)
+                        elif dt == "thinking_delta":
+                            reasoning_parts.append(delta.get("thinking", ""))
+                        elif dt == "input_json_delta":
+                            partial = delta.get("partial_json", "")
+                            if tool_calls:
+                                tool_calls[-1]["function"]["arguments"] += partial
+                    elif etype == "content_block_start":
+                        blk = evt.get("content_block") or {}
+                        if blk.get("type") == "tool_use":
+                            tool_calls.append({
+                                "id": blk.get("id", ""),
+                                "type": "function",
+                                "function": {"name": blk.get("name", ""), "arguments": ""},
+                            })
+                    elif etype == "message_delta":
+                        u = evt.get("usage") or {}
+                        if u:
+                            usage = {**(usage or {}), **u}
+                    elif etype == "message_stop":
+                        break
+            return {
+                "content": "".join(content_parts),
+                "reasoning": "".join(reasoning_parts),
+                "tool_calls": tool_calls,
+                "usage": usage,
+            }
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", "replace")
+            retry = exc.headers.get("Retry-After") if exc.headers else None
+            suffix = f" (Retry-After: {retry})" if retry else ""
+            raise LLMError(f"Claude HTTP {exc.code}{suffix}: {body}") from exc
+        except urllib.error.URLError as exc:
+            raise LLMError(f"Claude network error: {exc.reason}") from exc
+
+    async def stream_chat(
+        self,
+        messages: List[Dict[str, Any]],
+        on_token: Optional[Callable[[str], None]] = None,
+        **kwargs: Any,
+    ) -> LLMResult:
+        system, conv = self._to_anthropic(messages)
+        payload: Dict[str, Any] = {
+            "model": kwargs.get("model", self.model),
+            "max_tokens": kwargs.get("max_tokens", self.max_tokens),
+            "messages": conv,
+            "stream": True,
+        }
+        if system:
+            payload["system"] = system
+        tools = kwargs.get("tools")
+        if tools:
+            payload["tools"] = self._convert_tools(tools)
+        agg = await asyncio.to_thread(self._stream_post, payload, on_token)
+        raw = {
+            "content": [{"type": "text", "text": agg["content"]}],
+            "model": payload["model"],
+            "usage": agg["usage"],
+        }
+        return self.parse_output(raw)
+
+
+# ============================================================================
+# LLM 调用可靠性：指数退避重试（429 尊重 Retry-After / 5xx / 网络错误）
+# ============================================================================
+_RETRYABLE_HTTP = (429, 500, 502, 503, 504)
+_MAX_LLM_RETRIES = 3
+_BASE_RETRY_DELAY = 0.5
+_MAX_RETRY_DELAY = 8.0
+
+
+def _parse_retry_after(msg: str) -> Optional[float]:
+    m = re.search(r"Retry-After:\s*(\d+(?:\.\d+)?)", msg)
+    return float(m.group(1)) if m else None
+
+
+def _is_retryable_llm_error(exc: LLMError) -> bool:
+    """429（限流）/5xx/网络错误 → 可重试；其余 4xx（参数/鉴权）不重试。"""
+    msg = str(exc)
+    if "network error" in msg or "连接" in msg or "timeout" in msg.lower() or "timed out" in msg.lower():
+        return True
+    return any(f"HTTP {code}" in msg for code in _RETRYABLE_HTTP)
+
+
+async def _chat_with_retry(coro_factory, retries: int) -> Any:
+    """指数退避重试包装：429 尊重 Retry-After，其余按 0.5s*2^n 退避。
+
+    非重试错误（4xx 参数/鉴权、明确不可重试）直接以 ``NonRetryableError`` 抛出，
+    图节点层（``_execute_node``）不会再重试——避免必败请求反复重试。
+    """
+    delay = _BASE_RETRY_DELAY
+    last_exc: Optional[LLMError] = None
+    for attempt in range(retries + 1):
+        try:
+            return await coro_factory()
+        except LLMError as exc:
+            if not _is_retryable_llm_error(exc):
+                # 4xx 等明确不可重试：升级为非重试错误，节点层直接落错误路径
+                raise NonRetryableError(f"{type(exc).__name__}: {exc}") from exc
+            if attempt >= retries:
+                raise
+            last_exc = exc
+            wait = _parse_retry_after(str(exc)) or delay
+            await asyncio.sleep(min(wait, _MAX_RETRY_DELAY))
+            delay = min(delay * 2, _MAX_RETRY_DELAY)
+    raise last_exc  # 理论不可达（attempt 到 retries 时已 raise）
+
+
+class LLMRouter:
+    """统一多模型路由：按模型名将请求分发到已注册的 BaseLLMAdapter。
+
+    用法::
+
+        router = LLMRouter()
+        router.register("deepseek-v4-flash", DeepSeekAdapter(api_key=...))
+        router.register("local-scripted", ScriptedLLM(...))
+        result = await router.chat(messages, model="deepseek-v4-flash")
+    """
+
+    def __init__(self, default_model: Optional[str] = None) -> None:
+        self._adapters: Dict[str, BaseLLMAdapter] = {}
+        self._default_model = default_model
+
+    def register(self, model: str, adapter: BaseLLMAdapter, *, make_default: bool = False) -> None:
+        if not isinstance(adapter, BaseLLMAdapter):
+            raise TypeError(f"adapter must be a BaseLLMAdapter, got {type(adapter).__name__}")
+        self._adapters[model] = adapter
+        if make_default or (self._default_model is None and len(self._adapters) == 1):
+            self._default_model = model
+
+    def unregister(self, model: str) -> None:
+        self._adapters.pop(model, None)
+        if self._default_model == model:
+            self._default_model = next(iter(self._adapters), None)
+
+    def available_models(self) -> List[str]:
+        return list(self._adapters)
+
+    def adapter_for(self, model: Optional[str] = None) -> BaseLLMAdapter:
+        name = model or self._default_model
+        if name is None or name not in self._adapters:
+            raise LLMError(f"No adapter registered for model '{name}'")
+        return self._adapters[name]
+
+    async def chat(self, messages: List[Dict[str, Any]], model: Optional[str] = None,
+                   retries: int = _MAX_LLM_RETRIES, **kwargs: Any) -> LLMResult:
+        """统一调用：429/5xx/网络错误 → 指数退避重试（最多 retries 次）。"""
+        adapter = self.adapter_for(model)
+
+        async def _call():
+            return await adapter.chat(messages, **kwargs)
+
+        return await _chat_with_retry(_call, retries)
+
+    async def stream_chat(
+        self,
+        messages: List[Dict[str, Any]],
+        model: Optional[str] = None,
+        on_token: Optional[Callable[[str], None]] = None,
+        retries: int = _MAX_LLM_RETRIES,
+        **kwargs: Any,
+    ) -> LLMResult:
+        """流式调用（透传 on_token 增量回调）+ 同样退避重试。"""
+        adapter = self.adapter_for(model)
+
+        async def _call():
+            return await adapter.stream_chat(messages, on_token=on_token, **kwargs)
+
+        return await _chat_with_retry(_call, retries)
+
+
+# ============================================================================
+# 第 3 层：功能节点层（可插拔 Functional Nodes）
+# ============================================================================
+
+

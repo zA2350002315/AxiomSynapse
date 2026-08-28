@@ -1,0 +1,40 @@
+"""内建本机命令执行工具（shell）测试：执行 / 退出码 / 超时杀树 / 输出截断 / 注册 + 敏感名单。
+
+离线；实际调用系统 shell（Windows PowerShell）。
+"""
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.agent_engine import DEFAULT_SENSITIVE, powershell  # noqa: E402
+
+
+class TestShellTool:
+    def test_echo(self):
+        out = powershell("Write-Output hello-from-shell")
+        assert "hello-from-shell" in out
+        assert "exit=" not in out  # 成功无 exit 前缀
+
+    def test_nonzero_exit_code(self):
+        out = powershell("exit 7")
+        assert "[exit=7]" in out
+
+    def test_timeout_kills_tree(self):
+        out = powershell("Start-Sleep -Seconds 5", timeout=1)
+        assert "[超时]" in out
+        assert "已被终止" in out
+
+    def test_empty_output(self):
+        out = powershell("$null")
+        assert "(无输出)" in out
+
+    def test_registered_and_sensitive(self):
+        assert "powershell" in DEFAULT_SENSITIVE
+        # 主 Agent 注册（构造实例需要 adapter 等参数，这里只校验注册表静态存在）
+        import inspect
+        from app.agent_engine import ToolAgent
+        src = inspect.getsource(ToolAgent.__init__)
+        assert "powershell" in src

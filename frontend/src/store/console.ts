@@ -1,0 +1,472 @@
+/* ================= 控制台主状态（会话 / 消息 / 发送流程） =================
+   localStorage 键沿用旧版 synapse_console_v2 且保持完全相同的 JSON 形状，
+   老用户刷新后历史会话可直接继承。 */
+
+import { create } from "zustand";
+import { persist, type PersistStorage } from "zustand/middleware";
+import {
+  clearThreadOnServer,
+  fetchModelsConfig,
+  stopGeneration,
+  toWireMessages,
+  uploadFile,
+} from "../lib/api";
+import { runTurn } from "../lib/sse";
+import type { ChatMessage, ContentPart, PendingUpload, PersistedState, Session, UploadedFile } from "../types";
+import { toast } from "./ui";
+import { useTrace } from "./trace";
+
+const STORE_KEY = "synapse_console_v2";
+const DEFAULT_MODEL = "deepseek-v4-flash";
+/** token 落地节流：60ms 刷一次，避免每个 token 都触发消息树重排 */
+const STREAM_FLUSH_MS = 60;
+
+/* 上传中占位：key 自增 + AbortController 映射（模块级，不进 store，避免 persist 序列化） */
+let _uploadKey = 0;
+const _uploadCtrls = new Map<number, AbortController>();
+
+interface ConsoleState extends PersistedState {
+  busy: boolean;
+  attachments: UploadedFile[];
+  /** 上传中占位（选中即显示，上传完成转 attachments，可取消） */
+  pendingUploads: PendingUpload[];
+  abortController: AbortController | null;
+
+  /* 会话 */
+  newSession: () => void;
+  switchSession: (id: string) => void;
+  delSession: (id: string) => void;
+  renameSession: (id: string, title: string) => void;
+  togglePin: (id: string) => void;
+  batchDel: (ids: string[]) => void;
+  clearThread: () => void;
+  setModel: (m: string) => void;
+  /** 把聊天实际发出的 model 同步为配置里的 default_model */
+  syncDefaultModel: () => Promise<void>;
+  /** 从服务端拉取历史（服务端为权威源；首次把 localStorage 上传做迁移） */
+  hydrate: () => Promise<void>;
+  /** 回写单个会话到服务端 */
+  syncThread: (id: string) => void;
+
+  /* 附件 */
+  addFiles: (files: FileList | File[]) => Promise<void>;
+  removeAttachment: (i: number) => void;
+  /** 取消上传中文件（abort 请求 + 移除占位） */
+  cancelUpload: (key: number) => void;
+
+  /* 发送 / 审批 / 停止 */
+  send: (text: string) => Promise<void>;
+  resume: (decision: "approve" | "reject", note?: string) => Promise<void>;
+  stop: () => Promise<void>;
+}
+
+/** 自定义存储：只写 {sessions, active, settings} 裸对象，与旧版格式二进制兼容 */
+const legacyStorage: PersistStorage<PersistedState> = {
+  getItem: (name) => {
+    try {
+      const raw = localStorage.getItem(name);
+      if (!raw) return null;
+      return { state: JSON.parse(raw) as PersistedState };
+    } catch {
+      return null;
+    }
+  },
+  setItem: (name, value) => {
+    try {
+      localStorage.setItem(name, JSON.stringify(value.state));
+    } catch {
+      /* 隐私模式 / 配额满：忽略，内存态仍可用 */
+    }
+  },
+  removeItem: (name) => localStorage.removeItem(name),
+};
+
+export const useConsole = create<ConsoleState>()(
+  persist(
+    (set, get) => {
+      /* ---------- 内部工具 ---------- */
+
+      const updateSession = (id: string, fn: (s: Session) => Session) =>
+        set((st) => {
+          const sess = st.sessions[id];
+          if (!sess) return st;
+          return { sessions: { ...st.sessions, [id]: fn(sess) } };
+        });
+
+      const pushMsg = (id: string, msg: ChatMessage) =>
+        updateSession(id, (s) => ({ ...s, messages: [...s.messages, msg] }));
+
+      const patchLast = (id: string, patch: Partial<ChatMessage>) =>
+        updateSession(id, (s) => {
+          if (!s.messages.length) return s;
+          const msgs = s.messages.slice();
+          msgs[msgs.length - 1] = { ...msgs[msgs.length - 1], ...patch };
+          return { ...s, messages: msgs };
+        });
+
+      const replaceLast = (id: string, msg: ChatMessage) =>
+        updateSession(id, (s) => {
+          const msgs = s.messages.slice();
+          if (msgs.length) msgs[msgs.length - 1] = msg;
+          else msgs.push(msg);
+          return { ...s, messages: msgs };
+        });
+
+      /** 跑一轮：resumeOpt 为空走 /api/chat，否则走 /api/resume（审批回执，非流式） */
+      const doTurn = async (
+        threadId: string,
+        resumeOpt: { decision: string; note?: string } | null,
+      ) => {
+        const trace = useTrace.getState();
+        const controller = new AbortController();
+        set({ busy: true, abortController: controller });
+        trace.markSendStart();
+        trace.startPoll(threadId);
+
+        const wire = toWireMessages(get().sessions[threadId]?.messages ?? []);
+        const body: Record<string, unknown> = {
+          messages: wire,
+          thread_id: threadId,
+          model: get().settings.model,
+        };
+        if (resumeOpt) Object.assign(body, resumeOpt);
+        const url = resumeOpt ? "/api/resume" : "/api/chat";
+
+        // 流式占位气泡：token 到达后原地增长，不重排整个列表
+        pushMsg(threadId, { role: "assistant", content: "", streaming: true, tools: [], step_count: 0 });
+
+        let flushTimer: number | null = null;
+        let flushText = "";
+        const cancelFlush = () => {
+          if (flushTimer !== null) {
+            clearTimeout(flushTimer);
+            flushTimer = null;
+          }
+        };
+
+        try {
+          const result = await runTurn(url, body, {
+            onToken: (_chunk, full) => {
+              flushText = full;
+              if (flushTimer !== null) return;
+              flushTimer = window.setTimeout(() => {
+                flushTimer = null;
+                patchLast(threadId, { content: flushText });
+              }, STREAM_FLUSH_MS);
+            },
+          }, controller.signal);
+          cancelFlush();
+
+          if (result.kind === "pending") {
+            replaceLast(threadId, {
+              role: "assistant",
+              pending: true,
+              tool_call: result.tool_call,
+            });
+          } else {
+            const tools = useTrace.getState().toolBuffer.map((ev) => ({
+              name: ev.tool.name,
+              args: ev.tool.args,
+              ok: !!ev.tool.ok,
+              dur: ev.dur,
+            }));
+            replaceLast(threadId, {
+              role: "assistant",
+              content: result.stopped ? "⏹ 已停止生成" : (result.reply ?? flushText),
+              streaming: false,
+              tools,
+              step_count: result.step_count,
+              degraded: result.degraded,
+              memories_used: result.memories_used,
+              images: result.images,
+              stopped: result.stopped,
+              thinking: result.thinking,
+              skills_used: result.skills_used,
+              rules_count: result.rules_count,
+              engine_warns: result.engine_warns,
+              credit_note: result.credit_note,
+              a2a_delegations: result.a2a_delegations,
+            });
+          }
+        } catch (err) {
+          cancelFlush();
+          if (err instanceof DOMException && err.name === "AbortError") {
+            // 用户主动点击停止
+            replaceLast(threadId, { role: "assistant", content: "⏹ 已停止生成", stopped: true });
+          } else {
+            const msg = err instanceof Error ? err.message : String(err);
+            replaceLast(threadId, { role: "assistant", content: "呜…出错了喵：" + msg });
+          }
+        }
+
+        updateSession(threadId, (s) => ({ ...s, ts: Date.now() }));
+        get().syncThread(threadId);
+        await useTrace.getState().stopPoll(threadId);
+        set({ busy: false, abortController: null });
+      };
+
+      /* ---------- 对外 actions ---------- */
+
+      return {
+        sessions: {},
+        active: null,
+        settings: { model: DEFAULT_MODEL, groups: [] },
+        busy: false,
+        attachments: [],
+        pendingUploads: [],
+        abortController: null,
+
+        newSession: () => {
+          const id = "t" + Date.now().toString(36);
+          set((st) => ({
+            sessions: { ...st.sessions, [id]: { title: "新会话", messages: [], ts: Date.now() } },
+            active: id,
+          }));
+          void useTrace.getState().loadForThread(id);
+          toast("已新建会话 ✨");
+        },
+
+        switchSession: (id) => {
+          // 不拦截 busy：doTurn 内所有消息写入都按 threadId 显式落库，
+          // 与 active 无关，切走后后台那轮仍安全写完自己的线程。
+          // 否则生成中(或卡死)点旧会话会被永久拦下，只剩“处理中”提示、无法查看。
+          set({ active: id });
+          void useTrace.getState().loadForThread(id);
+        },
+
+        delSession: (id) => {
+          set((st) => {
+            const sessions = { ...st.sessions };
+            delete sessions[id];
+            let active = st.active;
+            if (active === id) {
+              const rest = Object.entries(sessions).sort((a, b) => b[1].ts - a[1].ts);
+              active = rest.length ? rest[0][0] : null;
+            }
+            return { sessions, active };
+          });
+          fetch(`/api/sessions/${id}`, { method: "DELETE" }).catch(() => {});
+        },
+
+        renameSession: (id, title) => {
+          const t = title.trim();
+          if (!t) return;
+          updateSession(id, (s) => ({ ...s, title: t.slice(0, 40) }));
+          get().syncThread(id);
+        },
+
+        togglePin: (id) => {
+          updateSession(id, (s) => ({ ...s, pinned: !s.pinned }));
+        },
+
+        batchDel: (ids) => {
+          if (!ids.length) return;
+          const drop = new Set(ids);
+          set((st) => {
+            const sessions = { ...st.sessions };
+            for (const id of drop) delete sessions[id];
+            let active = st.active;
+            if (active && drop.has(active)) {
+              const rest = Object.entries(sessions).sort((a, b) => b[1].ts - a[1].ts);
+              active = rest.length ? rest[0][0] : null;
+            }
+            return { sessions, active };
+          });
+          for (const id of drop) {
+            fetch(`/api/sessions/${id}`, { method: "DELETE" }).catch(() => {});
+          }
+        },
+
+        clearThread: () => {
+          const t = get().active;
+          if (!t) return;
+          updateSession(t, (s) => ({ ...s, messages: [] }));
+          clearThreadOnServer(t);
+          get().syncThread(t);
+          void useTrace.getState().loadForThread(t);
+          toast("已清空，开始新对话");
+        },
+
+        setModel: (m) => set((st) => ({ settings: { ...st.settings, model: m } })),
+
+        // 启动时把聊天实际发出的 model 同步为配置里的 default_model，
+        // 否则设置面板切了默认模型、聊天仍走硬编码的 deepseek-v4-flash。
+        syncDefaultModel: async () => {
+          try {
+            const cfg = await fetchModelsConfig();
+            if (cfg?.default_model) {
+              set((st) => ({ settings: { ...st.settings, model: cfg.default_model! } }));
+            }
+          } catch {
+            /* 后端不可达时静默降级，沿用已持久化/硬编码默认值 */
+          }
+        },
+
+        addFiles: async (files) => {
+          const list = Array.from(files);
+          if (!list.length) return;
+          const threadId = get().active || "default";
+          // 先占位（立即显示上传中 chip），再逐个上传；上传中可 cancelUpload 中止
+          const jobs: { key: number; file: File }[] = [];
+          set((st) => {
+            const pend = [...st.pendingUploads];
+            for (const file of list) {
+              const key = ++_uploadKey;
+              pend.push({ key, name: file.name, size: file.size });
+              jobs.push({ key, file });
+            }
+            return { pendingUploads: pend };
+          });
+          for (const { key, file } of jobs) {
+            const ctrl = new AbortController();
+            _uploadCtrls.set(key, ctrl);
+            try {
+              const uploaded = await uploadFile(file, threadId, ctrl.signal);
+              _uploadCtrls.delete(key);
+              set((st) => ({
+                pendingUploads: st.pendingUploads.filter((p) => p.key !== key),
+                attachments: [...st.attachments, ...uploaded],
+              }));
+              toast(`已上传 ${uploaded.length} 个文件`);
+            } catch (e) {
+              _uploadCtrls.delete(key);
+              set((st) => ({ pendingUploads: st.pendingUploads.filter((p) => p.key !== key) }));
+              // 用户主动取消：静默，不弹"上传失败"
+              if (!(e instanceof DOMException && e.name === "AbortError")) {
+                toast(`上传失败（${file.name}）：${e instanceof Error ? e.message : e}`);
+              }
+            }
+          }
+        },
+
+        removeAttachment: (i) =>
+          set((st) => ({ attachments: st.attachments.filter((_, idx) => idx !== i) })),
+
+        cancelUpload: (key) => {
+          _uploadCtrls.get(key)?.abort();
+          _uploadCtrls.delete(key);
+          set((st) => ({ pendingUploads: st.pendingUploads.filter((p) => p.key !== key) }));
+        },
+
+        send: async (raw) => {
+          const text = raw.trim();
+          const atts = get().attachments;
+          if (get().pendingUploads.length) {
+            toast("有文件上传中，请稍候…");
+            return;
+          }
+          if ((!text && !atts.length) || get().busy) {
+            if (get().busy) toast("正在处理中，请稍等…");
+            return;
+          }
+          const t = get().active;
+          if (!t) {
+            toast("先新建一个会话");
+            return;
+          }
+          // 纯文本沿用 string（兼容旧记录）；带附件时用 [text, attachment...] 数组
+          let content: ChatMessage["content"] = text;
+          if (atts.length) {
+            const parts: ContentPart[] = [{ type: "text", text: text || "请处理我上传的文件" }];
+            atts.forEach((f) => parts.push({ type: "attachment", file: f }));
+            content = parts;
+          }
+          updateSession(t, (s) => ({
+            ...s,
+            messages: [...s.messages, { role: "user", content }],
+            title: s.title === "新会话" ? (text || "文件分析").slice(0, 16) : s.title,
+            ts: Date.now(),
+          }));
+          set({ attachments: [] });
+          await doTurn(t, null);
+        },
+
+        resume: async (decision, note) => {
+          if (get().busy) return;
+          const t = get().active;
+          if (!t) return;
+          // 移除审批占位气泡，结果由本轮回执接管（/api/resume 返回一次性 JSON）
+          updateSession(t, (s) => ({ ...s, messages: s.messages.filter((m) => !m.pending) }));
+          const trimmed = note?.trim();
+          await doTurn(t, { decision, note: trimmed || undefined });
+        },
+
+        stop: async () => {
+          const ctrl = get().abortController;
+          if (ctrl) {
+            ctrl.abort();
+          }
+          try {
+            await stopGeneration(get().active);
+            toast("正在停止…");
+          } catch (e) {
+            toast("停止失败：" + (e instanceof Error ? e.message : e));
+          }
+        },
+
+        syncThread: (id) => {
+          const s = get().sessions[id];
+          if (!s) return;
+          fetch("/api/sessions", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id, title: s.title, ts: s.ts, messages: s.messages }),
+          }).catch(() => {});
+        },
+
+        hydrate: async () => {
+          try {
+            const res = await fetch("/api/sessions");
+            if (!res.ok) return;
+            const data = (await res.json()) as { threads?: Record<string, Session> };
+            const threads = data.threads ?? {};
+            const ids = Object.keys(threads);
+            if (ids.length === 0) {
+              // 服务端无数据：把本地 localStorage 上传做一次性迁移
+              const local = get().sessions;
+              for (const tid of Object.keys(local)) {
+                const s = local[tid];
+                await fetch("/api/sessions", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ id: tid, title: s.title, ts: s.ts, messages: s.messages }),
+                }).catch(() => {});
+              }
+              return;
+            }
+            set((st) => {
+              const merged: Record<string, Session> = { ...threads };
+              // 保留本地已置顶标记
+              for (const tid of Object.keys(merged)) {
+                if (st.sessions[tid]?.pinned) merged[tid] = { ...merged[tid], pinned: true };
+              }
+              const active =
+                st.active && merged[st.active]
+                  ? st.active
+                  : (ids.sort((a, b) => merged[b].ts - merged[a].ts)[0] ?? null);
+              return { sessions: merged, active };
+            });
+          } catch {
+            /* 后端不可达：静默降级为 localStorage */
+          }
+        },
+      };
+    },
+    {
+      name: STORE_KEY,
+      storage: legacyStorage,
+      partialize: (s) =>
+        ({ sessions: s.sessions, active: s.active, settings: s.settings }) as PersistedState,
+    },
+  ),
+);
+
+/* 启动水合：从服务端拉取历史（服务端为权威源；首次把 localStorage 上传做迁移）。
+   后端不可达时静默降级为 localStorage。 */
+if (typeof window !== "undefined") {
+  void useConsole.getState().hydrate();
+}
+
+/** 会话列表：按最近活跃倒序 */
+export const sessionsSorted = (s: ConsoleState): [string, Session][] =>
+  Object.entries(s.sessions).sort((a, b) => b[1].ts - a[1].ts);

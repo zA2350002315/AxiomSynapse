@@ -1,0 +1,15 @@
+<!doctype html><html lang='zh'><head><meta charset='utf-8'><title>真实 LLM A/B · Learnable Synapse Graph</title><style>body{font-family:system-ui,'Microsoft YaHei',sans-serif;background:#0f1115;color:#e6e6e6;max-width:960px;margin:24px auto;padding:0 16px}h1{font-size:20px}.note{color:#9aa0a6;font-size:13px}table{border-collapse:collapse;width:100%;margin:12px 0;font-size:13px}th,td{border:1px solid #2a2f37;padding:6px 10px;text-align:center}th{background:#1a1f27}.pos{color:#5fd38a}.neg{color:#f0883e}img{max-width:100%;margin:12px 0;border:1px solid #2a2f37}pre{white-space:pre-wrap;background:#15191f;padding:12px;border-radius:6px}</style></head><body><h1>真实 LLM A/B 收敛验证 · Learnable Synapse Graph（中途快照）</h1><p class='note'>模型 deepseek-v4-flash · 对照组路由=0 / 实验组路由=1 · ⚠️ 计划 200 次的一半（~100 条）主动停止，中途快照</p><h3>全量均值</h3><table><tr><th>指标</th><th>对照组(静态)</th><th>实验组(学习)</th><th>变化</th></tr><tr><td>平均步数</td><td>19.51</td><td>18.98</td><td class='pos'>实验少2.7%</td></tr><tr><td>平均 token</td><td>158622</td><td>178762</td><td class='neg'>实验多12.7%</td></tr><tr><td>成功率</td><td>94.2%</td><td>92.0%</td><td class='neg'>实验-2.2pp</td></tr><tr><td>平均反思轮次</td><td>1.65</td><td>2.08</td><td class='neg'>实验多26.3%</td></tr></table><h3>稳态（各组最后 30%）</h3><table><tr><th>指标</th><th>对照组(静态)</th><th>实验组(学习)</th><th>变化</th></tr><tr><td>平均步数</td><td>15.29</td><td>14.93</td><td class='pos'>实验少2.3%</td></tr><tr><td>平均 token</td><td>108749</td><td>143912</td><td class='neg'>实验多32.3%</td></tr><tr><td>成功率</td><td>93.3%</td><td>100.0%</td><td class='pos'>实验+6.7pp</td></tr><tr><td>平均反思轮次</td><td>1.57</td><td>2.67</td><td class='neg'>实验多69.7%</td></tr></table><h3>分任务明细</h3><table><tr><th>任务</th><th>组</th><th>n</th><th>成功率</th><th>步数</th><th>token</th><th>反思</th></tr>
+<tr><td>T1</td><td>对照</td><td>20</td><td>90%</td><td>20.4</td><td>177108</td><td>1.50</td></tr>
+<tr><td>T1</td><td>实验</td><td>20</td><td>85%</td><td>26.1</td><td>215108</td><td>1.40</td></tr>
+<tr><td>T2</td><td>对照</td><td>20</td><td>100%</td><td>24.4</td><td>199718</td><td>2.15</td></tr>
+<tr><td>T2</td><td>实验</td><td>20</td><td>95%</td><td>17.1</td><td>184994</td><td>2.70</td></tr>
+<tr><td>T3</td><td>对照</td><td>10</td><td>90%</td><td>8.9</td><td>49251</td><td>1.00</td></tr>
+<tr><td>T3</td><td>实验</td><td>8</td><td>100%</td><td>8.2</td><td>86572</td><td>2.25</td></tr>
+<tr><td>T4</td><td>对照</td><td>1</td><td>100%</td><td>8.0</td><td>44584</td><td>1.00</td></tr>
+<tr><td>T4</td><td>实验</td><td>1</td><td>100%</td><td>6.0</td><td>75738</td><td>2.00</td></tr>
+<tr><td>T5</td><td>对照</td><td>1</td><td>100%</td><td>10.0</td><td>65340</td><td>1.00</td></tr>
+<tr><td>T5</td><td>实验</td><td>1</td><td>100%</td><td>12.0</td><td>167753</td><td>2.00</td></tr>
+</table><img src='real_llm_ab_convergence.svg' alt='convergence'><h3>结论</h3><pre>学习机制确在生效：T2 实验组步数 −39%、token −18%；T1 后段实验组步数 −34%，对照组持平。
+收益被冷启动+离群循环（个别 88/100 步 run）与任务特性（代码类首试已优）吃掉。
+成功率尚未拉升（T1 实验 85% vs 对照 90%）；学习目前主降本。
+token 成本极高：单 run 15万–22万，本批 ~100 次合计约 1800万–2000万 token。</pre><p class='note'>对照组=静态路由；实验组=学习路由。运行隔离在临时目录，未污染生产实例 A。</p></body></html>

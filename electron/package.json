@@ -1,0 +1,34 @@
+{
+  "name": "synapse-agent-desktop",
+  "version": "0.1.0",
+  "description": "SynapseAgent 桌面端（Electron 壳 + 本地 Python 后端）",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win"
+  },
+  "devDependencies": {
+    "electron": "^31.0.0",
+    "electron-builder": "^24.13.3"
+  },
+  "build": {
+    "appId": "com.synapseagent.desktop",
+    "productName": "SynapseAgent",
+    "copyright": "Copyright © 2026",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "package.json"
+    ],
+    "win": {
+      "target": ["portable"]
+    },
+    "extraResources": [
+      { "from": "backend-dist", "to": "backend" }
+    ]
+  }
+}

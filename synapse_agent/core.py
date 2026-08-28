@@ -1,0 +1,402 @@
+"""SynapseAgent · 内核引擎层：状态模型、节点注册、条件路由、异步主循环、步数熔断、Hooks、节点重试（零业务逻辑）。
+"""
+from __future__ import annotations
+
+import asyncio
+import inspect
+import logging
+import time
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from enum import Enum
+from functools import wraps
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Type,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
+
+from pydantic import BaseModel, Field, ValidationError, create_model
+
+logger = logging.getLogger("synapse_agent")
+
+END = "__END__"
+
+
+# ============================================================================
+# 第 1 层：内核引擎层（零业务逻辑）
+# ============================================================================
+
+
+class SynapseError(Exception):
+    """SynapseAgent 基础异常。"""
+
+
+class MaxStepsExceededError(SynapseError):
+    """step_count 达到 max_steps，防死循环保护触发。"""
+
+    def __init__(self, *, step_count: int, max_steps: int) -> None:
+        super().__init__(f"Max steps exceeded: reached {step_count} steps (limit {max_steps})")
+        self.step_count = step_count
+        self.max_steps = max_steps
+
+
+class NodeNotFoundError(SynapseError):
+    """引用了未注册的节点（入口、边、路由目标）。"""
+
+
+class EdgeConflictError(SynapseError):
+    """同一源节点重复注册静态边。"""
+
+
+class LLMError(SynapseError):
+    """LLM 适配层错误（网络、HTTP 状态码、响应格式异常）。"""
+
+
+class NonRetryableError(SynapseError):
+    """明确不可重试的错误（如 4xx 鉴权/参数错误、已知无效请求）。
+
+    ``SynapseGraph._execute_node`` 对 ``NonRetryableError`` 实例直接走错误路径、
+    不重试——避免把必败的永久性错误反复重试、徒增延迟。重试客户端（如 LLM 适配层）
+    对 4xx 这类错误应抛出本类或其子类。
+    """
+
+
+class InterruptSignal(SynapseError):
+    """HITL 挂起信号：节点/路由内抛出，图主循环捕获后保存状态并挂起，
+    等待人类审批（Approve / 修正意见）后经 ``SynapseGraph.resume`` 继续流转。
+
+    不会触发节点重试（在 ``_execute_node`` 中直接放行穿透）。
+    """
+
+    def __init__(self, *, task: str, payload: Dict[str, Any], thread_id: str) -> None:
+        super().__init__(f"Interrupt requested: {task}")
+        self.task = task
+        self.payload = payload
+        self.thread_id = thread_id
+
+
+class SynapseState(BaseModel):
+    """在图中流转的全局状态。
+
+    - ``messages``：对话历史（role ∈ system/user/assistant/tool）。
+    - ``scratchpad``：中间变量与思考流（如 ``thinking_logs``、``current_tool_call``）。
+    - 节点通过返回 state（原地修改或新实例）与路由/钩子通信。
+    """
+
+    # 基础元数据
+    thread_id: str = Field(description="会话/任务唯一ID")
+    step_count: int = Field(default=0, description="当前图执行的总步数")
+    max_steps: int = Field(default=20, description="防死循环的最大步数限制")
+
+    # 消息与上下文
+    messages: List[Dict[str, Any]] = Field(default_factory=list, description="对话历史消息列表")
+    scratchpad: Dict[str, Any] = Field(
+        default_factory=dict, description="中间节点算子传递的临时数据缓冲区（CoT 思考流/工具调用等）"
+    )
+
+    # 状态控制
+    next_node: Optional[str] = Field(default=None, description="动态路由决定的下一节点名称")
+    error: Optional[str] = Field(default=None, description="异常信息")
+    final_output: Optional[Any] = Field(default=None, description="最终输出结果")
+
+
+NodeFunc = Callable[[SynapseState], Union[Awaitable[Optional[SynapseState]], Optional[SynapseState]]]
+RouterFunc = Callable[[SynapseState], Union[Awaitable[Optional[str]], Optional[str]]]
+HookFunc = Callable[[str, SynapseState], Any]
+
+
+class _NodeSpec:
+    __slots__ = ("func", "max_retries", "compress")
+
+    def __init__(self, func: NodeFunc, max_retries: int, compress: bool) -> None:
+        self.func = func
+        self.max_retries = max_retries
+        self.compress = compress
+
+
+class SynapseGraph:
+    """图调度引擎：注册节点/路由/静态边，以主循环驱动 State 流转。
+
+    内核层不感知任何 LLM / 工具概念；扩展能力全部由外层通过节点与依赖注入提供。
+    运行时只读注册表、无 per-run 可变状态，多实例可经 ``asyncio.gather`` 并发运行。
+    """
+
+    def __init__(
+        self,
+        state_schema: Type[BaseModel] = SynapseState,
+        *,
+        compressor: Optional["ContextCompressor"] = None,
+        checkpoint_saver: Optional["BaseCheckpointSaver"] = None,
+        retry_base_delay: float = 0.1,
+        retry_max_delay: float = 3.0,
+    ) -> None:
+        self.state_schema = state_schema
+        self._compressor = compressor
+        self._checkpoint_saver = checkpoint_saver  # 传入后每节点结束自动落盘
+        self._retry_base_delay = retry_base_delay
+        self._retry_max_delay = retry_max_delay
+        self._nodes: Dict[str, _NodeSpec] = {}
+        self._edges: Dict[str, str] = {}
+        self._routers: Dict[str, RouterFunc] = {}
+        self._start_hooks: list[HookFunc] = []
+        self._end_hooks: list[HookFunc] = []
+        self._entry_point: Optional[str] = None
+
+    # ---------- 注册 API ----------
+
+    def add_node(self, name: str, func: NodeFunc, *, max_retries: int = 0, compress: bool = False) -> NodeFunc:
+        """注册节点。max_retries>0 时启用失败退避重试；compress=True 时进入前先裁剪上下文。"""
+        if not callable(func):
+            raise TypeError(f"Node '{name}' must be callable, got {type(func).__name__}")
+        if max_retries < 0:
+            raise ValueError(f"Node '{name}' max_retries must be >= 0")
+        if name in self._nodes:
+            raise SynapseError(f"Node '{name}' is already registered")
+        self._nodes[name] = _NodeSpec(func, max_retries, compress)
+        return func
+
+    def node(self, name: str, *, max_retries: int = 0, compress: bool = False):
+        """装饰器形式的 add_node：``@app.node("llm_reason")``。"""
+
+        def decorator(func: NodeFunc) -> NodeFunc:
+            return self.add_node(name, func, max_retries=max_retries, compress=compress)
+
+        return decorator
+
+    def add_router(self, source: str, func: RouterFunc) -> RouterFunc:
+        """为 source 节点挂载条件路由（突触）：router(state) -> 下一节点名 | None | __END__。"""
+        self._require_node(source)
+        if source in self._routers:
+            raise SynapseError(f"Router for node '{source}' is already registered")
+        self._routers[source] = func
+        return func
+
+    def router(self, source: str):
+        """装饰器形式的 add_router：``@app.router("llm_reason")``。"""
+
+        def decorator(func: RouterFunc) -> RouterFunc:
+            return self.add_router(source, func)
+
+        return decorator
+
+    def add_edge(self, source: str, target: str) -> "SynapseGraph":
+        """添加静态边 source -> target。"""
+        self._require_node(source)
+        self._require_node(target)
+        if source in self._edges:
+            raise EdgeConflictError(
+                f"Node '{source}' already has a static edge to '{self._edges[source]}'"
+            )
+        self._edges[source] = target
+        return self
+
+    def set_entry_point(self, name: str) -> "SynapseGraph":
+        """指定初始入口节点。"""
+        self._require_node(name)
+        self._entry_point = name
+        return self
+
+    def add_hook(self, kind: str, func: HookFunc) -> HookFunc:
+        """注册钩子，kind ∈ {on_node_start, on_node_end}，用于日志或 Checkpointing。"""
+        if kind == "on_node_start":
+            self._start_hooks.append(func)
+        elif kind == "on_node_end":
+            self._end_hooks.append(func)
+        else:
+            raise ValueError(f"Unknown hook kind: {kind!r}")
+        return func
+
+    def on_node_start(self, func: HookFunc) -> HookFunc:
+        """节点执行前钩子（装饰器）。"""
+        return self.add_hook("on_node_start", func)
+
+    def on_node_end(self, func: HookFunc) -> HookFunc:
+        """节点执行后钩子（装饰器）。"""
+        return self.add_hook("on_node_end", func)
+
+    # ---------- 主执行循环 ----------
+
+    async def run(
+        self,
+        state: Union[SynapseState, Dict[str, Any]],
+        *,
+        resume_from: Optional[str] = None,
+    ) -> SynapseState:
+        """从入口（或 ``resume_from`` 指定节点）执行，直至 __END__ / 无跳转边，
+        或触发 MaxStepsExceededError / 挂起（InterruptSignal 捕获后返回挂起态）。
+
+        挂起语义：状态（含 scratchpad['_interrupt'] 标记与恢复点 next_node）
+        经 checkpoint_saver 落盘，调用方展示审批后 ``await app.resume(...)`` 继续。
+        """
+        if self._entry_point is None:
+            raise SynapseError("Entry point not set — call set_entry_point(name) before run()")
+        state = self._coerce_state(state)
+        current = resume_from or self._entry_point
+        while True:
+            # 防死循环：每轮开始前检查
+            if state.step_count >= state.max_steps:
+                raise MaxStepsExceededError(step_count=state.step_count, max_steps=state.max_steps)
+            state.next_node = current
+            for hook in self._start_hooks:
+                await self._maybe_await(hook(current, state))
+            try:
+                state = await self._execute_node(current, state)
+            except InterruptSignal as sig:
+                # HITL 挂起：当前节点未完成，恢复点 = 当前节点（resume 后重跑）
+                state.scratchpad["_interrupt"] = {
+                    "task": sig.task,
+                    "payload": sig.payload,
+                    "node": current,
+                    "requested_at": _now_iso(),
+                }
+                state.next_node = current
+                if self._checkpoint_saver is not None:
+                    await self._checkpoint_saver.save(state.thread_id, state)
+                return state
+            state.step_count += 1
+            for hook in self._end_hooks:
+                await self._maybe_await(hook(current, state))
+            # 内置 Checkpoint：构造时传入 checkpoint_saver 则每节点结束自动落盘
+            if self._checkpoint_saver is not None:
+                await self._checkpoint_saver.save(state.thread_id, state)
+            nxt = await self._route(current, state)
+            if nxt is None or nxt == END:
+                state.next_node = None
+                return state
+            current = nxt
+
+    async def interrupt(
+        self,
+        state: SynapseState,
+        *,
+        task: str,
+        payload: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """在节点/路由内调用以挂起当前节点：抛出 InterruptSignal，主循环捕获后落盘。
+
+        ::
+
+            @app.node("approval")
+            async def approval(state):
+                await app.interrupt(state, task="tool_approval", payload={"tool_call": ...})
+        """
+        raise InterruptSignal(task=task, payload=payload or {}, thread_id=state.thread_id)
+
+    async def resume(
+        self,
+        state: Union[SynapseState, str],
+        *,
+        decision: str = "approve",
+        note: Optional[str] = None,
+    ) -> SynapseState:
+        """从挂起点恢复图流转（HITL 审批回执）。
+
+        - ``state``：挂起的 SynapseState，或 thread_id（从 checkpoint_saver 读取）；
+        - ``decision``：``"approve"`` 放行 / ``"reject"`` 拒绝（节点可据此处理）/ 其他值视为带修正意见的放行；
+        - ``note``：人类输入的修正意见，写入 ``scratchpad['human_decision']``。
+
+        恢复后从挂起节点重跑，该节点读到 human_decision 后消费决策并继续。
+        """
+        if isinstance(state, str):
+            if self._checkpoint_saver is None:
+                raise SynapseError("按 thread_id 恢复需要构造时传入 checkpoint_saver")
+            loaded = await self._checkpoint_saver.load(state)
+            if loaded is None:
+                raise SynapseError(f"thread '{state}' 无挂起 checkpoint")
+            state = loaded
+        interrupt = state.scratchpad.get("_interrupt")
+        if interrupt is None:
+            raise SynapseError("该状态未挂起（scratchpad 无 _interrupt 标记）")
+        resume_from = state.next_node or interrupt.get("node")
+        state.scratchpad["human_decision"] = {
+            "action": decision,
+            "note": note,
+            "task": interrupt.get("task"),
+            "decided_at": _now_iso(),
+        }
+        state.scratchpad.pop("_interrupt", None)
+        state.next_node = None
+        return await self.run(state, resume_from=resume_from)
+
+    # ---------- 内部实现 ----------
+
+    async def _execute_node(self, name: str, state: SynapseState) -> SynapseState:
+        spec = self._nodes[name]
+        current = state
+        if spec.compress and self._compressor is not None:
+            current = await self._compressor(current)
+        for attempt in range(spec.max_retries + 1):
+            try:
+                result = spec.func(current)
+                if inspect.isawaitable(result):
+                    result = await result
+                return result if result is not None else current
+            except InterruptSignal:
+                raise  # HITL 挂起信号穿透：不重试、不吞掉
+            except NonRetryableError as exc:
+                # 不可重试：直接落错误路径，不浪费重试次数
+                current.error = f"[{name}] {type(exc).__name__}: {exc}"
+                logger.error("Node '%s' failed (non-retryable): %s", name, exc)
+                return current
+            except Exception as exc:
+                if attempt >= spec.max_retries:
+                    # 重试耗尽：错误写入 state.error，交由路由 / 安全节点处理
+                    current.error = f"[{name}] {type(exc).__name__}: {exc}"
+                    logger.error("Node '%s' failed after %d retries: %s", name, spec.max_retries, exc)
+                    return current
+                delay = min(self._retry_base_delay * (2**attempt), self._retry_max_delay)
+                logger.warning(
+                    "Node '%s' attempt %d/%d failed (%s: %s); retrying in %.3fs",
+                    name, attempt + 1, spec.max_retries, type(exc).__name__, exc, delay,
+                )
+                await asyncio.sleep(delay)
+
+    async def _route(self, name: str, state: SynapseState) -> Optional[str]:
+        router = self._routers.get(name)
+        if router is not None:
+            nxt = router(state)
+            if inspect.isawaitable(nxt):
+                nxt = await nxt
+        else:
+            nxt = self._edges.get(name)
+        if nxt is not None and nxt != END and nxt not in self._nodes:
+            raise NodeNotFoundError(f"Node '{name}' routed to unknown node '{nxt}'")
+        return nxt
+
+    def _require_node(self, name: str) -> None:
+        if name not in self._nodes:
+            raise NodeNotFoundError(f"Node '{name}' is not registered")
+
+    def _coerce_state(self, state: Union[SynapseState, Dict[str, Any]]) -> SynapseState:
+        if isinstance(state, self.state_schema):
+            return state
+        if isinstance(state, dict):
+            return self.state_schema.model_validate(state)
+        raise TypeError(
+            f"state must be a {self.state_schema.__name__} instance or dict, got {type(state).__name__}"
+        )
+
+    @staticmethod
+    async def _maybe_await(result: Any) -> None:
+        if inspect.isawaitable(result):
+            await result
+
+
+# ============================================================================
+# 第 2 层：工具与接口抽象层（Abstractions & Registry）
+# ============================================================================
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).astimezone().isoformat(timespec="milliseconds")

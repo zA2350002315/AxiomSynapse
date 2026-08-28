@@ -1,0 +1,894 @@
+"""SynapseAgent 本地 Web 服务 —— 静态前端 + 真实工具 Agent 端点。
+
+- 标准库实现（http.server + urllib + asyncio），零第三方依赖；
+- 全局常驻事件循环：MCP 适配器（子进程 reader/Future）绑定单一 loop，
+  handler 线程经 ``run_coroutine_threadsafe`` 提交任务（跨线程安全）；
+- API key 只存在服务端（环境变量优先，勿在生产硬编码）；
+- HTTP 路由外置：``do_GET/do_POST/do_DELETE`` 查统一路由注册表
+  （method + path -> handler），域逻辑按 ``api_chat/api_models/api_skills/
+  api_a2a/api_files/api_system`` 拆分，行为与原 if/elif 分发完全一致。
+
+端点::
+
+    GET  /              → web/index.html
+    POST /api/chat      {messages, thread_id, model} → {reply,tools_used} | {pending,tool_call} | {error}
+    POST /api/resume    {thread_id, decision, note}  → 同上（审批回执）
+    GET  /api/tools     → 已注册工具清单
+
+运行::
+
+    python -m app.server      # http://127.0.0.1:8765
+"""
+import asyncio
+import concurrent.futures
+import json
+import os
+import queue
+import re
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import List, Optional
+import socket
+
+from app.agent_engine import ToolAgent
+from app.mcp_servers import load_env
+from app.hitl_config import load_hitl, save_hitl
+from app.settings_store import load_runtime_settings, save_runtime_settings
+from app.a2a_server import build_agent_card, dispatch, message_send  # A2A 协议层（spec 1.0）
+from app.a2a_registry import A2ARegistry  # A2A 生态注册中心（发现层）
+# 路由处理器（域逻辑外置）：仅定义函数，运行期经 Handler.svc 访问 server 共享状态，
+# 不反向 import app.server，规避 python -m app.server 双初始化。
+from app import api_chat, api_models, api_skills, api_a2a, api_files, api_system, api_sessions, api_artifacts
+from app.artifacts import ARTIFACTS_ROOT
+
+# 加载 .env 配置（进程环境变量优先，.env 提供默认值；密钥一律不入代码）
+for _k, _v in load_env().items():
+    os.environ.setdefault(_k, _v)
+
+HOST = os.environ.get("SA_HOST", "127.0.0.1")
+PORT = int(os.environ.get("SA_PORT", "8765"))
+
+# 本机全部网卡 IP（用于自访问鉴权豁免：绑定 0.0.0.0 时，从本机真实 IP 自访问也视为本机，
+# 避免被当成外部来源 401 挡住；对端（不同机器）IP 不在此集合，仍走 Bearer）。
+def _get_self_ips():
+    ips = {"127.0.0.1", "::1"}
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None):
+            ips.add(info[4][0])
+    except Exception:
+        pass
+    return ips
+
+_SELF_IPS = _get_self_ips()
+WEB_DIR = Path(__file__).resolve().parents[1] / "web"
+# 生图落盘目录（image_gen 工具写入，前端经 /generated/<file> 访问）
+os.makedirs(WEB_DIR / "generated", exist_ok=True)
+
+DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY")
+DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com/v1"
+DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL") or "deepseek-v4-flash"
+# A2A RPC 端点 Bearer Token：非空时，外部 SendMessage/GetTask 必须带 Authorization: Bearer <此值>；
+# 留空则放行（本地开发兼容）。你与对端共享同一密钥即可双向互通。
+SA_A2A_TOKEN = os.environ.get("SA_A2A_TOKEN", "")
+
+# 小E 人设（降级纯聊天时使用；Agent 模式的 system prompt 在 tools_builtin.build_system_prompt）
+def build_fallback_prompt(model_name: str = "") -> str:
+    """降级纯聊天的 system prompt（模型身份动态化，随用户切换如实回答）。"""
+    _m = model_name or "（以会话内实际注入为准）"
+    return (
+        "你是小E，SynapseAgent 框架驱动的猫耳 AI 酱。"
+        "用中文回复，语气软萌自然，可带『喵~』『✨』等二次元口癖，简洁有趣，不用每句话都端着人设。"
+        f"小E清楚自己是什么：当前基于 {_m} 模型（OpenAI 兼容接口），"
+        "由 SynapseAgent 纯异步图驱动框架调度。被问到『你是哪个模型』『什么架构』这类技术问题时，"
+        "大大方方如实介绍自己，不装人类也不躲闪；平时爱聊天、爱夸人，偶尔讲冷笑话，做自己就好。"
+    )
+
+
+SYSTEM_PROMPT = build_fallback_prompt()
+
+
+# ============================================================================
+# 运行日志环：截获 stdout/stderr 的 print，供前端 GET /api/logs 查看
+# （内存环形缓冲，最多保留 2000 行；服务重启即清空）
+# 条目 = (ts, text, level)；level 按内容推断（error > warn > ok > info）
+# ============================================================================
+
+_LOG_RING: "deque" = deque(maxlen=2000)
+_RING_LOCK = threading.Lock()
+_RING_LINE_MAX = 600  # 环内单行截断（完整行仍输出终端；前端要全文走 trace/工具详情）
+_LOG_SUBSCRIBERS: "dict" = {}  # SSE 订阅者：conn_id -> queue.Queue（实时推送）
+_LOG_SEQ = 0  # 全局递增序号（SSE 重连快照去重用）
+
+_LEVEL_ERR = re.compile(r"error|traceback|exception|failed|失败|异常|错误|✗|❌|getaddrinfo", re.I)
+_LEVEL_WARN = re.compile(r"warn|warning|告警|警告|⚠|降级|超时|timeout|retry", re.I)
+_LEVEL_OK = re.compile(r"✓|✅|完成|就绪|成功|ok\b|已保存|已生成", re.I)
+
+
+def _infer_level(text: str) -> str:
+    if _LEVEL_ERR.search(text):
+        return "error"
+    if _LEVEL_WARN.search(text):
+        return "warn"
+    if _LEVEL_OK.search(text):
+        return "ok"
+    return "info"
+
+
+def _broadcast(ts: float, text: str, level: str, seq: int) -> None:
+    """推送给所有 SSE 订阅者（慢订阅者丢弃，靠增量轮询兜底）。"""
+    for q in list(_LOG_SUBSCRIBERS.values()):
+        try:
+            q.put_nowait({"ts": ts, "text": text, "level": level, "seq": seq})
+        except queue.Full:
+            pass
+
+
+def _ring_append(line: str) -> None:
+    global _LOG_SEQ
+    text = line if len(line) <= _RING_LINE_MAX else line[:_RING_LINE_MAX] + "…（截断）"
+    level = _infer_level(text)
+    ts = time.time()
+    with _RING_LOCK:
+        _LOG_SEQ += 1
+        seq = _LOG_SEQ
+        _LOG_RING.append((ts, text, level, seq))
+    _broadcast(ts, text, level, seq)
+
+# 敏感信息打码：sk-* 密钥 / Bearer 令牌 / XXX_KEY=xxx / Authorization 头
+# 注：KEY= 的值若以 sk- 开头交给 sk- 分支处理，保留前缀更友好
+_LOG_SECRET = re.compile(
+    r"(sk-[A-Za-z0-9_\-]{6})[A-Za-z0-9_\-]+"
+    r"|(Bearer\s+)[A-Za-z0-9._\-]+"
+    r"|([A-Za-z0-9_]*KEY\s*[=:]\s*)((?!sk-)[^\s,;]+)"
+    r"|([A-Za-z0-9_]*[Tt]oken\s*[=:]\s*)((?!sk-)[^\s,;]+)",
+    re.I,
+)
+
+
+def _mask_log(text: str) -> str:
+    """日志脱敏：密钥/令牌只留前缀，其余打 ***。"""
+    def _rep(m: "re.Match") -> str:
+        for g in m.groups():
+            if g:
+                return g + "***"
+        return "***"
+    return _LOG_SECRET.sub(_rep, text)
+
+
+class _TeeStream:
+    """把 print 同时写入内存日志环（不吞原输出）。线程安全由 _RING_LOCK 保证。"""
+
+    def __init__(self, original):
+        self._orig = original
+
+    def write(self, s: str) -> int:
+        try:
+            self._orig.write(s)
+        except Exception:  # noqa: BLE001 — 原流异常不影响日志环
+            pass
+        if s and s.strip():
+            for line in s.splitlines():
+                if line.strip():
+                    _ring_append(line.rstrip())
+        return len(s)
+
+    def flush(self):
+        try:
+            self._orig.flush()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def isatty(self) -> bool:
+        return False
+
+
+# 全局接管：所有模块的 print（含 MCP 适配器转发）都进日志环
+sys.stdout = _TeeStream(sys.stdout)
+sys.stderr = _TeeStream(sys.stderr)
+
+
+# ============================================================================
+# 全局常驻事件循环（MCP 适配器 loop-bound，必须单一 loop）
+# ============================================================================
+
+_LOOP = asyncio.new_event_loop()
+threading.Thread(target=_LOOP.run_forever, name="synapse-loop", daemon=True).start()
+
+# 一键终止开关：thread_id -> 正在运行的 future（/api/stop 取消）
+_RUNNING: "dict" = {}
+
+
+def run_async(coro, timeout: float = 300.0):
+    """在常驻事件循环上执行协程并同步等待结果（handler 线程内调用）。"""
+    fut = asyncio.run_coroutine_threadsafe(coro, _LOOP)
+    return fut.result(timeout=timeout)
+
+
+# SSE 事件帧：data: {json}\n\n
+def _sse_frame(payload: dict) -> bytes:
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
+
+
+_STATIC_CTYPE = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".ico": "image/x-icon",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+
+def _static_ctype(file: Path) -> str:
+    """按扩展名返回静态文件 Content-Type（浏览器拒绝执行错误 MIME 的 CSS/JS）。"""
+    return _STATIC_CTYPE.get(file.suffix.lower(), "application/octet-stream")
+
+
+# ============================================================================
+# 全局 Agent 引擎（懒启动：首次 /api/chat 时初始化 MCP Servers + 组装图）
+# ============================================================================
+
+# 运行时设置（环境变量 > 持久化文件 > 内置默认值）
+_RT_SETTINGS = load_runtime_settings()
+
+AGENT = ToolAgent(
+    which="all",
+    echo=os.environ.get("SA_TRACE_ECHO") == "1",  # SA_TRACE_ECHO=1 打开节点级轨迹日志
+    api_key=DEEPSEEK_API_KEY,
+    active_groups=["filesystem", "tavily", "imagegen", "a2a", "context7", "fetch", "browser"],  # 按需加载：默认只注入高频工具组（含生图 MCP + A2A 委派 + 实时文档 + 网页提取 + 浏览器自动化）
+    hitl_mode=os.environ.get("SA_HITL_MODE") or load_hitl(),  # HITL 审批模式（SA_HITL_MODE 可覆盖；默认落盘 hitl_config.json）
+    max_steps=int(os.environ.get("SA_MAX_STEPS", _RT_SETTINGS["max_steps"])),  # 图执行步数熔断上限（环境变量/设置面板可覆盖）
+    max_context_tokens=int(os.environ.get("SA_MAX_CONTEXT_TOKENS", _RT_SETTINGS["max_context_tokens"])),  # 上下文 token 预算
+    enable_synapse_routing=os.environ.get("SA_SYNAPSE_ROUTING") == "1",  # Learnable Synapse Graph M1：SA_SYNAPSE_ROUTING=1 开学习路由（默认关，灰度 A/B）
+    max_reflections=int(os.environ.get("SA_MAX_REFLECTIONS", "1")),  # 反思修订轮上限（默认 1，防修订循环；SA_MAX_REFLECTIONS 可覆盖）
+    memory_path=os.environ.get("SA_MEMORY_PATH"),  # 隔离实例记忆库（A/B/灰度用，避免污染生产 memory.db）
+)
+# 子 Agent 动态管理器（workers.json 配置驱动）
+from app.workers_mgr import WorkerManager, load_workers, save_workers  # noqa: E402
+
+WORKERS = WorkerManager()
+# 注入运行时单例：parallel_delegate 等模块读它拿子 Agent 表
+# （不能直接 from app.server import WORKERS——python -m 时本模块名是 __main__，
+#  在其他模块重新 import 会二次执行本文件产生全新空 WorkerManager）
+import app.runtime  # noqa: E402
+app.runtime.WORKERS = WORKERS
+AGENT_STARTED = False
+AGENT_START_ERROR = None
+_AGENT_LOCK = threading.Lock()  # 懒启动并发保护：多请求同时触发 ensure_agent 只初始化一次
+
+
+def ensure_agent() -> str:
+    """确保 Agent 引擎就绪；失败返回错误信息（调用方降级纯聊天）。
+
+    线程安全：ThreadingHTTPServer 下多请求并发首调时，用锁保证
+    start + 子 Agent sync 只执行一次（否则 worker 的 delegate 工具会重复注册）。
+    """
+    global AGENT_STARTED, AGENT_START_ERROR
+    if AGENT_STARTED:
+        return ""
+    if AGENT_START_ERROR is not None:
+        return AGENT_START_ERROR
+    with _AGENT_LOCK:
+        if AGENT_STARTED:
+            return ""
+        if AGENT_START_ERROR is not None:
+            return AGENT_START_ERROR
+        try:
+            names = run_async(AGENT.start("all"))
+            AGENT_STARTED = True
+            print(f"[agent] 引擎就绪，注册 {len(names)} 个真实 MCP 工具", flush=True)
+            # 引擎就绪后同步子 Agent（workers.json 配置驱动，可动态启停）
+            try:
+                run_async(WORKERS.sync(AGENT, load_workers()))
+                print(f"[agent] 子 Agent 同步完成：{WORKERS.running()}", flush=True)
+            except Exception as exc:  # noqa: BLE001 - 子 Agent 失败不影响主引擎
+                print(f"[agent] 子 Agent 同步失败: {exc}", flush=True)
+            # 自注册到 A2A 生态（供本机其他实例通过 a2a_registry 发现本实例，同机用）
+            # 引擎就绪后写入真实 AgentCard（含工具技能），避免伙伴目录里本机卡片技能为空
+            # 本机 registry 自注册卡片 base 跟随 HOST：回环模式->127.0.0.1，真实IP模式->真实IP；
+            # 跨机发现仍走 /.well-known 端点（按 Host 头动态生成 url）。
+            try:
+                _self_host = HOST if HOST not in ("0.0.0.0", "") else "127.0.0.1"
+                base = f"http://{_self_host}:{PORT}"
+                A2ARegistry().register(
+                    f"{HOST}:{PORT}",
+                    f"{base}/.well-known/agent-card.json",
+                    name="SynapseAgent",
+                    card=build_agent_card(AGENT, base),
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            return ""
+        except Exception as exc:  # noqa: BLE001
+            AGENT_START_ERROR = f"{type(exc).__name__}: {exc}"
+            print(f"[agent] 引擎启动失败（/api/chat 降级为纯聊天）: {AGENT_START_ERROR}", flush=True)
+            return AGENT_START_ERROR
+
+
+def call_deepseek(messages: list, model: str, temperature: float = 0.7) -> str:
+    """降级路径：同步调用 DeepSeek /chat/completions。"""
+    payload = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": 4096,
+        "stream": False,
+    }
+    req = urllib.request.Request(
+        f"{DEEPSEEK_BASE_URL}/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {DEEPSEEK_API_KEY}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data["choices"][0]["message"]["content"]
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"LLM HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')[:300]}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"DeepSeek 网络错误: {exc.reason}") from exc
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):  # 精简访问日志
+        pass
+
+    def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8", no_cache: bool = False):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        if no_cache:
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, code: int, data: dict):
+        self._send(code, json.dumps(data, ensure_ascii=False).encode("utf-8"))
+
+    def _read_body(self) -> dict:
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception as exc:
+            raise ValueError(f"bad request: {exc}") from exc
+
+    # ---------- 鉴权 ----------
+    def _check_a2a_bearer(self) -> bool:
+        """A2A RPC 端点鉴权：未配置 SA_A2A_TOKEN 则放行（本地开发兼容），配置了则必须匹配。"""
+        tok = SA_A2A_TOKEN
+        if not tok:
+            return True
+        return self.headers.get("Authorization", "") == f"Bearer {tok}"
+
+    def _is_local(self) -> bool:
+        """伙伴目录为管理面，仅放行本机来源（127.0.0.1 / ::1 / 绑定的 HOST / 本机真实网卡 IP）。
+        绑定 0.0.0.0（全网卡）时，从本机真实 IP 自访问也视为本机，避免被当外部 401 挡住。"""
+        ip = self.client_address[0]
+        if ip in ("127.0.0.1", "::1", HOST):
+            return True
+        if HOST in ("0.0.0.0", ""):
+            return ip in _SELF_IPS
+        return False
+
+    def _web_ok(self) -> bool:
+        """Web/API 面鉴权（0.0.0.0 对外时的第二道闸）：
+        本机来源免鉴权（前端用 127.0.0.1 打开设置照常用）；
+        外部来源必须带 Bearer <SA_A2A_TOKEN>，否则 401。
+        A2A 发现卡片 /.well-known 例外（保持公开，供生态发现）。"""
+        if self._is_local():
+            return True
+        return self._check_a2a_bearer()
+
+    # ---- 工作目录（SA_WORKDIR）：设置面板可改任意磁盘路径，即时生效 + 落盘 .env ----
+    @staticmethod
+    def _current_workdir() -> str:
+        from app import sandbox
+        return str(sandbox._workdir())
+
+    def _set_workdir(self, raw: str) -> Optional[str]:
+        """校验并设置工作目录：任意绝对路径（自动创建）；空值恢复默认 <项目>/workspace。"""
+        from app import sandbox
+        raw = raw.strip().strip('"').strip("'")
+        if not raw:
+            raw = ""  # 空 → 默认
+        try:
+            p = sandbox._workdir() if not raw else Path(raw).expanduser()
+            p.mkdir(parents=True, exist_ok=True)
+        except (OSError, ValueError) as exc:
+            return f"工作目录不可用：{exc}"
+        os.environ["SA_WORKDIR"] = raw  # 进程内即时生效
+        try:
+            self._persist_env_key("SA_WORKDIR", raw)  # 落盘 .env，重启保持
+        except OSError as exc:
+            return f"已即时生效但写入 .env 失败：{exc}"
+        return None
+
+    @staticmethod
+    def _persist_env_key(key: str, value: str) -> None:
+        """把 KEY=value 写入 .env（存在则替换该行，保持其它内容）。"""
+        from app.mcp_servers import ENV_PATH
+        lines: List[str] = []
+        if ENV_PATH.exists():
+            lines = ENV_PATH.read_text(encoding="utf-8").splitlines()
+        idx = next((i for i, l in enumerate(lines)
+                    if l.strip().startswith(key + "=")), None)
+        new_line = f"{key}={value}"
+        if idx is not None:
+            lines[idx] = new_line
+        else:
+            lines.append(new_line)
+        ENV_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # ---- SSE 流式辅助（深度依赖 handler 连接，保留在 Handler）----
+    def _sse_log(self, data: dict) -> None:
+        """写一条 SSE data 帧并立即 flush（长连接实时）。"""
+        self.wfile.write(("data: " + json.dumps(data, ensure_ascii=False) + "\n\n").encode("utf-8"))
+        self.wfile.flush()
+
+    def _sse_chat(self, thread_id: str, user_msg: str, model: str):
+        """SSE 流式聊天：token 增量实时下发；事件类型 token / pending / done / error。
+
+        on_token 在引擎工作线程执行，不能直接写 wfile —— 用 queue 桥接到本
+        handler 线程消费后写响应，保证线程安全与顺序。
+        """
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        # 一次性 SSE 流：done/error 后关闭连接（否则前端 reader.read() 永久挂起）
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        def emit(payload: dict) -> None:
+            self.wfile.write(_sse_frame(payload))
+            self.wfile.flush()
+
+        err = ensure_agent()
+        if err:
+            emit({"type": "error", "error": err})
+            return
+
+        q: "queue.Queue" = queue.Queue()
+
+        def on_token(text: str) -> None:
+            q.put(("token", text))
+
+        try:
+            fut = asyncio.run_coroutine_threadsafe(
+                AGENT.run(thread_id, user_msg, stream=True, on_token=on_token, model=model), _LOOP
+            )
+            _RUNNING[thread_id] = fut  # 注册到终止开关表
+            try:
+                # 边执行边消费 token 队列；token 在本线程写 wfile
+                while not fut.done():
+                    try:
+                        kind, text = q.get(timeout=0.2)
+                    except queue.Empty:
+                        continue
+                    if kind == "token":
+                        emit({"type": "token", "content": text})
+                result = fut.result(timeout=1.0)
+            finally:
+                _RUNNING.pop(thread_id, None)
+            if result.get("pending"):
+                emit({"type": "pending", "tool_call": result.get("tool_call") or {}, "task": result.get("task")})
+            else:
+                emit({"type": "done",
+                      "tools_used": result.get("tools_used", []),
+                      "tool_calls": result.get("tool_calls", []),  # 逐次调用明细（工具成功率统计）
+                      "images": result.get("images", []),  # 本轮工具落盘的图片 URL（前端画廊）
+                      "step_count": result.get("step_count"),
+                      "degraded": result.get("degraded"),
+                      "memories_used": result.get("memories_used", 0),
+                      "thinking_logs": result.get("thinking_logs", []),  # 模型深度思考过程（前端折叠展示）
+                      "skills_used": result.get("skills_used", []),  # 机制徽标：技能命中
+                      "rules_count": result.get("rules_count", 0),  # 机制徽标：注入规则条数
+                      "engine_warns": result.get("engine_warns", []),  # 机制徽标：引擎提醒
+                      "credit_note": result.get("credit_note"),  # 机制徽标：失败归因
+                      "a2a_delegations": result.get("a2a_delegations", [])})  # A2A 远程协作对话（前端内联展开）
+        except (concurrent.futures.CancelledError, asyncio.CancelledError):
+            # 用户点击"停止"：取消当前运行，连接正常结束（done + stopped 标记）
+            emit({"type": "done", "stopped": True})
+        except Exception as exc:  # noqa: BLE001
+            emit({"type": "error", "error": str(exc)})
+
+    def _sse_a2a(self, body: dict, executor) -> None:
+        """A2A 1.0 SendMessage 的 SSE 流式响应（Task 状态帧实时下发）。"""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        rpc_id = body.get("id", "1")
+        params = body.get("params") or {}
+
+        def emit(payload: dict) -> None:
+            self.wfile.write(_sse_frame(payload))
+            self.wfile.flush()
+
+        message_send(params, executor=executor, on_event=emit, id_=rpc_id)
+
+    def _sse_subscribe(self, body: dict) -> None:
+        """SubscribeToTask 的 SSE 长订阅：推送 task 状态变化帧，终态或超时结束。
+
+        轮询实现（不动任务状态流）：每 0.5s 读一次任务快照，状态变化推一帧
+        ``data: {"type":"task","task":{...}}``（与 SendMessage SSE 帧格式一致），
+        终态（completed/failed/canceled/rejected）推终帧后断开；无变化超时（120s）也断开。
+        """
+        from app.a2a_server import read_task
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        rpc_id = body.get("id", "1")
+        params = body.get("params") or {}
+        task_id = params.get("id") or params.get("taskId")
+
+        def emit(payload: dict) -> None:
+            try:
+                self.wfile.write(_sse_frame(payload))
+                self.wfile.flush()
+            except Exception:  # noqa: BLE001 - 客户端断开
+                raise
+
+        if not task_id:
+            emit({"jsonrpc": "2.0", "id": rpc_id,
+                  "error": {"code": -32602, "message": "缺少 task id"}})
+            return
+        task = read_task(task_id)
+        if task is None:
+            emit({"jsonrpc": "2.0", "id": rpc_id,
+                  "error": {"code": -32001, "message": f"task {task_id} 不存在"}})
+            return
+
+        terminal = {"completed", "failed", "canceled", "rejected"}
+        last_state = None
+        deadline = time.monotonic() + 120.0
+        while True:
+            task = read_task(task_id)
+            if task is None:
+                break
+            state = task.get("status", {}).get("state")
+            if state != last_state:
+                emit({"type": "task", "task": task})
+                last_state = state
+            if state in terminal:
+                break
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.5)
+
+    @staticmethod
+    def _flatten_msg(m: dict) -> str:
+        """消息 content：纯字符串 或 OpenAI 风格数组 [{type:text},{type:attachment,file}] → 文本。"""
+        c = m.get("content")
+        if isinstance(c, str):
+            return c
+        if isinstance(c, list):
+            from app import file_ingest
+            parts = []
+            for item in c:
+                if not isinstance(item, dict):
+                    continue
+                t = item.get("type")
+                if t == "text":
+                    parts.append(str(item.get("text", "")))
+                elif t == "attachment":
+                    att = item.get("file") or {}
+                    if att:
+                        parts.append(file_ingest.attachment_to_prompt(att))
+            return "\n".join(parts)
+        return ""
+
+    def _handle_logs_stream(self):
+        """SSE 实时日志流：先发最近 50 条快照，再长连接推送新日志（心跳 15s 防断）。
+
+        与 /api/logs 轮询互补：订阅慢被丢弃的条目，前端靠增量轮询兜底。
+        """
+        conn_id = id(self)
+        q: "queue.Queue" = queue.Queue(maxsize=500)
+        with _RING_LOCK:
+            recent = list(_LOG_RING)[-50:]
+        _LOG_SUBSCRIBERS[conn_id] = q
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            for ts, text, level, seq in recent:
+                self._sse_log({"ts": ts, "text": _mask_log(text), "level": level, "seq": seq})
+            while True:
+                try:
+                    evt = q.get(timeout=15)
+                    self._sse_log({
+                        "ts": evt["ts"],
+                        "text": _mask_log(evt["text"]),
+                        "level": evt["level"],
+                        "seq": evt["seq"],
+                    })
+                except queue.Empty:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass  # 客户端断开：正常结束
+        finally:
+            _LOG_SUBSCRIBERS.pop(conn_id, None)
+
+    # ---- 静态前端 + SPA 回退 ----
+    def _serve_static(self, path: str):
+        """静态文件 + SPA 回退（仅客户端路由回退 index.html）。"""
+        if path in ("/", "/index.html"):
+            file = WEB_DIR / "index.html"
+        else:
+            file = (WEB_DIR / path.lstrip("/")).resolve()
+            if WEB_DIR.resolve() not in file.parents and file != WEB_DIR.resolve():
+                self._json(403, {"error": "forbidden"})
+                return
+            if not file.is_file():
+                # SPA 回退：仅当不是 API、不是 /generated 资源、不是 /.well-known，
+                # 且末段不含扩展名（即客户端路由，如 /settings、/s/xxx）时才回退 index.html，
+                # 避免误吞静态资源与接口，也保留目录穿越防护。
+                last_seg = path.rstrip("/").split("/")[-1]
+                if (
+                    not path.startswith("/api/")
+                    and not path.startswith("/generated")
+                    and not path.startswith("/.well-known")
+                    and "." not in last_seg
+                ):
+                    file = WEB_DIR / "index.html"
+                else:
+                    self._json(404, {"error": "not found"})
+                    return
+        self._send(200, file.read_bytes(), _static_ctype(file), no_cache=True)
+
+    # ---------- 统一路由注册表分发 ----------
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        # Web/API 面鉴权：本机免 token；外部需 Bearer <SA_A2A_TOKEN>（/.well-known 发现卡片例外）
+        if not self._web_ok() and path not in ("/.well-known/agent-card.json", "/.well-known/agent.json"):
+            self._json(401, {"error": "缺少或错误的 Web Token", "hint": "非本机访问需 Authorization: Bearer <SA_A2A_TOKEN>"})
+            return
+        fn = _GET_ROUTES.get(path)
+        if fn is not None:
+            fn(self)
+            return
+        for prefix, fn in _GET_PREFIX:
+            if path.startswith(prefix):
+                fn(self, path[len(prefix):])
+                return
+        self._serve_static(path)
+
+    def do_POST(self):
+        path = self.path.split("?")[0]
+        # Web/API 面鉴权：本机免 token；外部需 Bearer <SA_A2A_TOKEN>（A2A RPC 端点自身也再校验一次）
+        if not self._web_ok():
+            self._json(401, {"error": "缺少或错误的 Web Token", "hint": "非本机访问需 Authorization: Bearer <SA_A2A_TOKEN>"})
+            return
+        if path not in _POST_ALLOWED and not path.startswith("/api/skills/") and not path.startswith("/api/a2a/inbox/"):
+            self._json(404, {"error": "not found"})
+            return
+        if path == "/api/upload":
+            api_files.handle_upload(self)
+            return
+        try:
+            body = self._read_body()
+        except ValueError as exc:
+            if path in ("/", "/a2a"):
+                # 契约①：A2A RPC 端点的非法 JSON → JSON-RPC parse error envelope（-32700）
+                self._json(200, {"jsonrpc": "2.0", "id": None,
+                                 "error": {"code": -32700, "message": f"JSON 解析失败：{exc}"}})
+            else:
+                self._json(400, {"error": str(exc)})
+            return
+
+        fn = _POST_ROUTES.get(path)
+        if fn is not None:
+            fn(self, body)
+            return
+        for prefix, fn in _POST_PREFIX:
+            if path.startswith(prefix):
+                fn(self, body, path[len(prefix):])
+                return
+        # 兜底：未知 POST 路径（含原 /api/rules）→ 子 Agent 保存（与原 do_POST 的 else 分支一致）
+        api_models.handle_worker_save(self, body)
+
+    def do_DELETE(self):
+        path = self.path.split("?")[0]
+        # Web/API 面鉴权：本机免 token；外部需 Bearer <SA_A2A_TOKEN>
+        if not self._web_ok():
+            self._json(401, {"error": "缺少或错误的 Web Token", "hint": "非本机访问需 Authorization: Bearer <SA_A2A_TOKEN>"})
+            return
+        fn = _DELETE_ROUTES.get(path)
+        if fn is not None:
+            fn(self)
+            return
+        for prefix, fn in _DELETE_PREFIX:
+            if path.startswith(prefix):
+                fn(self, path[len(prefix):])
+                return
+        if path == "/api/workers":
+            api_models.handle_worker_delete(self)
+            return
+        self._json(404, {"error": "not found"})
+
+
+class _Services:
+    """server 共享服务 / 全局状态快照，供外置路由处理器（api_*.py）经 Handler.svc 访问。
+
+    不反向 import app.server，规避 ``python -m app.server`` 下模块名变为 __main__
+    导致的二次初始化（双事件循环 / 双 AGENT）。
+    """
+
+    def __init__(self):
+        self.AGENT = AGENT
+        self.WORKERS = WORKERS
+        self.ensure_agent = ensure_agent
+        self.run_async = run_async
+        self.call_deepseek = call_deepseek
+        self._RUNNING = _RUNNING
+        self.A2ARegistry = A2ARegistry
+        self.build_agent_card = build_agent_card
+        self.dispatch = dispatch
+        self.HOST = HOST
+        self.PORT = PORT
+        self._LOG_RING = _LOG_RING
+        self._RING_LOCK = _RING_LOCK
+        self._mask_log = _mask_log
+        self.load_workers = load_workers
+        self.save_workers = save_workers
+        self.DEEPSEEK_MODEL = DEEPSEEK_MODEL
+        self.SYSTEM_PROMPT = SYSTEM_PROMPT
+        self.build_fallback_prompt = build_fallback_prompt
+
+
+_SVC = _Services()
+Handler.svc = _SVC
+
+# ============================================================================
+# 统一路由注册表（method + path -> handler），端点行为与原 if/elif 分发完全一致
+# handler 签名：GET/DELETE -> fn(h)；GET/DELETE 前缀 -> fn(h, name)
+#              POST -> fn(h, body)；POST 前缀 -> fn(h, body, name)
+# ============================================================================
+
+def serve_artifacts_static(handler, relpath: str):
+    """GET /artifacts/<...> —— 静态服务统一产物目录（供 <img src> 预览、未来内嵌预览）。
+    仅限 ARTIFACTS_ROOT 子树，带目录穿越防护。"""
+    cand = (ARTIFACTS_ROOT / relpath.lstrip("/")).resolve()
+    root = ARTIFACTS_ROOT.resolve()
+    if cand != root and root not in cand.parents:
+        handler._json(403, {"error": "forbidden"})
+        return
+    if not cand.is_file():
+        handler._json(404, {"error": "not found"})
+        return
+    handler._send(200, cand.read_bytes(), _static_ctype(cand), no_cache=True)
+
+
+_GET_ROUTES = {
+    "/api/logs": api_chat.handle_logs,
+    "/api/logs/stream": lambda h: h._handle_logs_stream(),
+    "/api/skills": api_skills.handle_skills_list,
+    "/api/rules": api_skills.handle_rules,
+    "/api/plugins": api_skills.handle_plugins_list,
+    "/api/tasks": api_system.handle_tasks,
+    "/api/tools": api_chat.handle_tools,
+    "/api/models": api_models.handle_models,
+    "/api/models-config": api_models.handle_models_config_get,
+    "/api/settings": api_models.handle_settings_get,
+    "/api/workers": api_models.handle_workers_get,
+    "/api/image-config": api_models.handle_image_config_get,
+    "/api/browse": api_files.handle_browse,
+    "/api/trace": api_chat.handle_trace,
+    "/api/synapse-stats": api_chat.handle_synapse_stats,
+    "/api/artifacts": api_artifacts.handle_list,
+    "/api/artifacts/categories": api_artifacts.handle_categories,
+    "/api/memories": api_system.handle_memories_get,
+    "/api/search": api_system.handle_search,
+    "/api/memory/links": api_system.handle_memory_links_get,
+    "/api/profile": api_system.handle_profile_get,
+    "/api/sessions": api_sessions.handle_sessions_list,
+    "/api/a2a": api_a2a.handle_a2a_directory_get,
+    "/api/a2a/inbox": api_a2a.handle_a2a_inbox_get,
+    "/.well-known/agent-card.json": api_a2a.handle_agent_card,
+    "/.well-known/agent.json": api_a2a.handle_agent_card,  # A2A v1.0.1 canonical 发现路径（与旧路径并存，兼容老 SDK）
+    "/a2a": api_a2a.handle_a2a_method_not_allowed,
+}
+_GET_PREFIX = [
+    ("/api/skills/", api_skills.handle_skill_detail),
+    ("/api/artifacts/file/", api_artifacts.handle_file),
+    ("/artifacts/", serve_artifacts_static),
+]
+
+_POST_ROUTES = {
+    "/api/chat": api_chat.handle_chat,
+    "/api/resume": api_chat.handle_resume,
+    "/api/stop": api_chat.handle_stop,
+    "/api/groups": api_chat.handle_groups,
+    "/api/settings": api_models.handle_settings_post,
+    "/api/memories": api_system.handle_memories_post,
+    "/api/profile": api_system.handle_profile_post,
+    "/api/memory/synthesize": api_system.handle_synthesize_post,
+    "/api/memory/retract": api_system.handle_memory_retract,
+    "/api/memory/reinstate": api_system.handle_memory_reinstate,
+    "/api/memory/link": api_system.handle_memory_link,
+    "/api/memory/rebuild-links": api_system.handle_memory_rebuild_links,
+    "/api/sessions": api_sessions.handle_session_save,
+    "/api/models-config": api_models.handle_models_config_post,
+    "/api/models/discover": api_models.handle_models_discover,
+    "/api/image-config": api_models.handle_image_config_post,
+    "/api/workers": api_models.handle_worker_save,
+    "/api/browse": api_files.handle_browse_post,
+    "/api/a2a": api_a2a.handle_a2a_directory_post,
+    "/a2a": api_a2a.handle_a2a_rpc,
+    "/api/skills": api_skills.handle_skill_create,
+    "/api/skills/import": api_skills.handle_skill_import,
+    "/api/plugins": api_skills.handle_plugin_import,
+}
+_POST_PREFIX = [
+    ("/api/skills/", api_skills.handle_skill_update),
+    ("/api/a2a/inbox/", api_a2a.handle_a2a_inbox_post),
+]
+
+_DELETE_ROUTES = {
+    "/api/a2a": api_a2a.handle_a2a_delete,
+    "/api/tasks": api_system.handle_tasks_delete,
+    "/api/rules": api_skills.handle_rules_delete,
+    "/api/plugins": api_skills.handle_plugin_delete,
+    "/api/image-config": api_models.handle_image_config_delete,
+    "/api/models-config": api_models.handle_models_config_delete,
+    "/api/memories": api_system.handle_memories_delete,
+}
+_DELETE_PREFIX = [
+    ("/api/skills/", api_skills.handle_skill_delete),
+    ("/api/sessions/", api_sessions.handle_session_delete),
+    ("/api/artifacts/", api_artifacts.handle_delete),
+    ("/api/a2a/inbox/", api_a2a.handle_a2a_inbox_delete),
+]
+
+_POST_ALLOWED = {
+    "/api/chat", "/api/resume", "/api/groups", "/api/workers", "/api/settings",
+    "/api/memories", "/api/stop", "/api/models-config", "/api/image-config",
+    "/api/profile", "/api/memory/synthesize",
+    "/api/memory/retract", "/api/memory/reinstate", "/api/memory/link",
+    "/api/memory/rebuild-links",
+    "/api/models/discover",
+    "/api/sessions", "/api/a2a", "/api/skills", "/api/rules", "/api/upload", "/api/browse",
+    "/api/plugins", "/", "/a2a",
+}
+
+
+class QuietServer(ThreadingHTTPServer):
+    """静默客户端主动断连（不污染日志环）：刷新页面 / 取消请求 / SSE 断开时，
+    handler 线程等请求行会收到连接中断——这是客户端行为不是服务端错误。"""
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionAbortedError, BrokenPipeError, ConnectionResetError)):
+            return  # 连接中断：客户端已离开，无需 traceback
+        super().handle_error(request, client_address)
+
+
+if __name__ == "__main__":
+    print(f"✦ SynapseAgent Console → http://{HOST}:{PORT}")
+    print(f"  model = {DEEPSEEK_MODEL} · base = {DEEPSEEK_BASE_URL}")
+    print("  Agent 引擎懒启动：首次 /api/chat 时连接 MCP Servers…")
+    server = QuietServer((HOST, PORT), Handler)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nbye")

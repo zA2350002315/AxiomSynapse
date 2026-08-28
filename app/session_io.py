@@ -1,0 +1,383 @@
+"""session_io.py — 会话与历史 IO（从 agent_engine.py 解耦）。
+
+包含消息清理 / 滑窗 / 摘要压缩（纯函数或接受 agent 引用）、会话恢复 / 淘汰 / 落盘。
+原 ToolAgent 方法改造为模块级函数：纯函数去掉 self；依赖 agent 状态的改为首参 agent。
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from typing import Any, Dict, List, Optional
+
+from synapse_agent import SynapseState
+from synapse_agent.llm import _REASONING_FALLBACK  # 推理模型工具轮 reasoning 回传占位（与 llm.normalize_input 同源）
+from app.tools_builtin import estimate_tokens, SUMMARY_PROMPT
+
+logger = logging.getLogger("synapse_agent.session_io")
+
+
+def repair_tool_pairs(msgs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """返回新的消息列表，强制 function-calling 配对不变量（发给 LLM 前的最后护栏）。
+
+    规则（对齐 OpenAI / DeepSeek tool_calls 协议）：
+
+    - 每个 ``assistant(tool_calls)`` 必须紧跟其**全部** ``tool_call_id`` 对应的
+      ``tool`` 消息；若缺失/部分缺失，则**剥离该 assistant 的 tool_calls**
+      （降级为普通 assistant 轮，保留内容），避免触发
+      ``400 invalid_request_error: assistant message with 'tool_calls' must be
+      followed by tool messages``。剥离后该历史轮不再要求工具响应，任务靠
+      ``scratchpad`` 里保留的待执行调用继续推进。
+    - 每个 ``tool`` 消息必须紧跟在其 ``assistant(tool_calls)`` 之后；孤立的
+      ``tool`` 消息（其 assistant 已被剥离/丢弃）直接删除。
+
+    典型产生不配对历史的场景：并行工具调用 + 审批/中断恢复（半配对：
+    ``assistant(tool_calls=[A,B,C])`` 后只跟部分 ``tool`` 响应）、
+    ``maybe_compress_budget`` 的 keep/droppable 边界切分、用户点击停止的残留。
+    ``sanitize_messages`` 与本函数共用同一修复逻辑。
+    """
+    out: List[Dict[str, Any]] = []
+    n = len(msgs)
+    i = 0
+    while i < n:
+        m = msgs[i]
+        if m.get("role") == "assistant" and m.get("tool_calls"):
+            ids = [t.get("id") for t in m["tool_calls"]
+                   if isinstance(t, dict) and t.get("id")]
+            seen: set = set()
+            matched: List[Dict[str, Any]] = []
+            j = i + 1
+            # 收集紧接着的、tool_call_id 命中且未重复匹配的 tool 消息
+            while j < n and msgs[j].get("role") == "tool" and len(matched) < len(ids):
+                cid = msgs[j].get("tool_call_id")
+                if ids and cid in set(ids) and cid not in seen:
+                    seen.add(cid)
+                    matched.append(msgs[j])
+                j += 1
+            if ids and len(matched) == len(ids):
+                out.append(m)
+                out.extend(matched)
+            else:
+                # 配对不完整：剥离 tool_calls，保留为普通 assistant 轮（避免 400）；
+                # 不完整的 tool 消息（孤立）不再追加。
+                # ⚠️ reasoning 回传义务必须保留：该消息在 thinking 模式历史上是工具轮，
+                # DeepSeek 等要求后续请求仍带 reasoning_content（否则 400
+                # "reasoning_content in the thinking mode must be passed back"）。
+                # 剥离 tool_calls 后 normalize_input 无法再识别它为工具轮补占位，
+                # 故此处显式补上（原值优先，缺失用占位）。
+                m2 = dict(m)
+                m2.pop("tool_calls", None)
+                m2.setdefault("reasoning_content", _REASONING_FALLBACK)
+                if not m2.get("content"):
+                    m2["content"] = ""
+                out.append(m2)
+            i = j
+        elif m.get("role") == "tool":
+            # 孤立 tool 消息（前一条不是已配对的 assistant）→ 丢弃
+            i += 1
+        else:
+            out.append(m)
+            i += 1
+    return out
+
+
+def sanitize_messages(state: SynapseState) -> None:
+    """清理消息历史中孤立的 assistant(tool_calls) / tool 消息（委托 repair_tool_pairs）。
+
+    用户点击"停止"可能在 tool_node 执行前切断，导致 assistant(tool_calls)
+    后无对应 tool 响应；并行调用 + 审批/中断恢复也可能留下半配对历史——
+    直接喂给 LLM 会触发 400 invalid_request_error。全量扫描并修复所有不配对块。
+    """
+    state.messages[:] = repair_tool_pairs(state.messages)
+
+
+# 内存会话上限（LRU 语义）：超出删除最旧会话。会话已由 SQLite 持久化，
+# 清理内存副本不影响重启恢复，仅防止长期运行 sessions dict 无限增长。
+_MAX_SESSIONS = 200
+
+
+def sanitize_messages(state: SynapseState) -> None:
+    """清理消息历史中孤立的 assistant(tool_calls) / tool 消息。
+
+    用户点击"停止"可能在 tool_node 执行前切断，导致 assistant(tool_calls)
+    后无对应 tool 响应；直接喂给 LLM 会触发 400 invalid_request_error。
+    function calling 协议要求严格配对（含并行调用：assistant 声明 N 个
+    tool_calls，其后必须连续 N 条按序匹配的 tool 消息），因此全量扫描并
+    删除所有未配对消息。
+    """
+    msgs = state.messages
+    keep = set()
+    i = 0
+    while i < len(msgs):
+        m = msgs[i]
+        if m.get("role") == "assistant" and m.get("tool_calls"):
+            tcs = m["tool_calls"]
+            n = len(tcs)
+            j = i + 1
+            matched = 0
+            while j < len(msgs) and msgs[j].get("role") == "tool" and matched < n:
+                # 空 id 不可配对（否则 ""=="" 误判匹配并经发送边界发往 provider 触发 400）
+                _aid = tcs[matched].get("id")
+                if _aid and msgs[j].get("tool_call_id") == _aid:
+                    matched += 1
+                j += 1
+            if matched == n:
+                # 完整配对块（assistant + 全部 tool 响应）整体保留
+                keep.update(range(i, j))
+                i = j
+            else:
+                i += 1  # 孤立/部分配对的 assistant(tool_calls) → 丢弃
+        else:
+            i += 1
+    # 重建：保留配对块 + 所有非配对型消息（user/system/普通文本 assistant）；
+    # 只有 tool 消息与 assistant(tool_calls) 必须命中配对块（否则孤立删除）
+    msgs[:] = [m for idx, m in enumerate(msgs)
+               if idx in keep
+               or (m.get("role") != "tool"
+                   and not (m.get("role") == "assistant" and m.get("tool_calls")))]
+
+
+def trim_history(state: SynapseState, anchor_turns: int = 12,
+                 recent_turns: int = 8) -> List[Dict[str, Any]]:
+    """稳定锚裁剪：冻结最老 ``anchor_turns`` 轮作为缓存锚（byte 级永不动），
+    只压缩中间段（锚与最近窗口之间），丢掉的 middle 返回供摘要压缩。
+
+    这样 ``system + 目录 + 锚头`` 形成连续稳定前缀，prompt-cache 命中率大幅提升
+    （头部不再因滑窗丢最老而前移、把前缀从最老处分叉）。锚与最近窗口之外的
+    配对清理保证不出现孤立 ``assistant(tool_calls)`` / ``tool`` 消息（否则 DeepSeek 报 400）。
+
+    返回被裁掉的中间消息（不含边界配对清理部分），供 compress_history 摘要。
+    """
+    msgs = state.messages
+    anchor_n = anchor_turns * 2
+    recent_n = recent_turns * 2
+    if len(msgs) <= anchor_n + recent_n:
+        return []  # 未超阈值：全量历史保留（头部稳定）→ 高命中，不裁剪
+    middle = list(msgs[anchor_n: len(msgs) - recent_n])
+    anchor = list(msgs[:anchor_n])
+    recent = list(msgs[-recent_n:])
+    # 锚尾孤立 assistant(tool_calls)：其 tool 落进 middle 被丢弃 → 剥离
+    while anchor and anchor[-1].get("role") == "assistant" and anchor[-1].get("tool_calls"):
+        anchor.pop()
+    # 最近窗口头若为孤立 tool（其 assistant 在 middle 被丢）→ 剥离
+    while recent and recent[0].get("role") == "tool":
+        recent.pop(0)
+    # 最近窗口头若为孤立 assistant(tool_calls)（其 tool 不在 recent 内）→ 剥离
+    while (recent and recent[0].get("role") == "assistant"
+           and recent[0].get("tool_calls")):
+        _tcid = recent[0]["tool_calls"][0].get("id")
+        if _tcid and any(m.get("role") == "tool" and m.get("tool_call_id") == _tcid
+                         for m in recent[1:]):
+            break  # tool 在本窗口内，配对有效，保留
+        recent.pop(0)
+    state.messages = anchor + recent
+    return middle
+
+
+async def compress_history(agent, state: SynapseState, dropped: List[Dict[str, Any]]) -> str:
+    """把被裁掉的对话片段与旧摘要合并，压缩成一份新摘要（≤600 字）存 scratchpad。
+
+    失败时保留旧摘要（不影响主流程）。每次裁剪触发一次 LLM 调用（~1-3k token），
+    换取后续每轮省下的数万 token 与信息连续性。
+    """
+    old = state.scratchpad.get("history_summary", "")
+    frag = "\n".join(
+        f"[{m.get('role')}] {str(m.get('content') or '')[:200]}"
+        for m in dropped[-40:]
+    )[:4000]
+    if not frag.strip():
+        return old
+    if old:
+        prompt = (
+            f"【旧摘要】\n{old}\n\n【新增对话片段】\n{frag}\n\n"
+            "请把旧摘要与新增片段合并成一份更新后的中文摘要（≤300 字），"
+            "保留：用户核心目标、关键事实（路径/数字/接口/表名）、已确认结论、未完成事项。"
+            "只输出摘要正文。"
+        )
+    else:
+        prompt = (
+            f"【对话片段】\n{frag}\n\n"
+            "请压缩成中文摘要（≤300 字），保留：用户核心目标、关键事实"
+            "（路径/数字/接口/表名）、已确认结论、未完成事项。只输出摘要正文。"
+        )
+    try:
+        r = await agent.router.chat(
+            [{"role": "system", "content": SUMMARY_PROMPT},
+             {"role": "user", "content": prompt}],
+            model=agent._active_model(),
+        )
+        summary = (r.content or "").strip()[:600]
+        if summary:
+            state.scratchpad["history_summary"] = summary
+    except Exception:  # noqa: BLE001 - 压缩失败保留旧摘要
+        summary = old
+    # 超级进化记忆 · FR-3.2：裁剪兜底——只在 ContextCompressor 真的裁掉内容时，
+    # 用被裁片段检索**历史原文**（跨会话 transcripts 存档）把最相关的 1-2 条拼入摘要，
+    # 替代纯摘要、防关键信息在压缩中丢失。**严格控制条数（≤2）与长度，避免 token 爆量**
+    # （绝不全量注入检索结果——检索结果默认不进上下文，仅此兜底裁剪点启用）。
+    summary = _append_transcript_fallback(agent, dropped, summary)
+    return summary or old
+
+
+def _append_transcript_fallback(agent, dropped: List[Dict[str, Any]], summary: str) -> str:
+    """裁剪兜底：检索历史 transcripts，把最相关 1-2 条 user/assistant 原文拼入摘要。
+
+    仅当真的裁掉 ≥2 条消息时启用；只取可信角色（user/assistant）原文；每条 ≤200 字。
+    失败（无存档 / 检索异常）静默跳过，不影响压缩主流程。
+    """
+    try:
+        store = getattr(agent, "_transcripts", None)
+        if store is None or len(dropped) < 2:
+            return summary
+        # 用被裁片段构造检索词（取前几条文本，截短以聚焦核心意图）
+        q = " ".join(str(m.get("content") or "")[:120] for m in dropped[:8]).strip()
+        if not q:
+            return summary
+        hits = store.search_transcripts(q, k=2, roles=("user", "assistant"))
+        if not hits:
+            return summary
+        extra = "\n".join(f"· {h['content'][:200]}" for h in hits)
+        base = (summary or "").strip()
+        return f"{base}\n【相关历史原文兜底】\n{extra}" if base else f"【相关历史原文兜底】\n{extra}"
+    except Exception:  # noqa: BLE001
+        return summary
+
+
+async def maybe_compress_budget(agent, state: SynapseState,
+                                 msgs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """token 预算监控 + 渐进压缩（LLM 调用前，第二道上下文防线）。
+
+    估算本轮消息总 token，超预算 → 把旧历史（保留最近 KEEP_RECENT 条消息，
+    含最新用户输入）压缩成摘要 system 消息插入头部。只影响本轮 msgs
+    （持久裁剪仍由滑窗 trim_history 负责），摘要为尽力而为——失败原样返回，
+    不阻塞主流程。压缩本身走 router.chat（不经过 llm_node，无递归风险）。
+    """
+    budget = agent.max_context_tokens
+    total = estimate_tokens(json.dumps(msgs, ensure_ascii=False))
+    if total <= budget:
+        return msgs
+    keep_recent = 10
+    if len(msgs) < keep_recent + 4:
+        return msgs  # 消息太少，压缩无意义
+    # 冻结前 3 条（system + 技能目录 + 工具目录）作为稳定前缀。
+    # 历史最老 ANCHOR_TURNS*2 条同样冻结（与 trim_history.anchor_turns 对齐）：
+    # 摘要绝不插在它们之前，保证 system→catalog→锚头 形成连续稳定前缀，命中缓存。
+    ANCHOR_TURNS = 12
+    ANCHOR_MSGS = ANCHOR_TURNS * 2
+    head_n = min(3, len(msgs))
+    head = msgs[:head_n]
+    body = msgs[head_n:]
+    # 可压缩区 = 锚之后的历史；不足则放弃压缩，避免破坏稳定前缀
+    if len(body) <= ANCHOR_MSGS + keep_recent + 4:
+        return msgs
+    anchor_body = body[:ANCHOR_MSGS]
+    rest = body[ANCHOR_MSGS:]
+    keep = rest[-keep_recent:]
+    droppable = rest[:-keep_recent]
+    # 不可压缩锚点：执行计划（Plan-and-Execute）必须保留，避免压缩丢规划（架构评审 P1）。
+    # 前缀为「执行计划（参考」的 system 消息从 droppable 移出、前置到 keep。
+    anchored = [m for m in droppable
+                if m.get("role") == "system"
+                and str(m.get("content", "")).startswith("执行计划（参考")]
+    if anchored:
+        droppable = [m for m in droppable if m not in anchored]
+        keep = anchored + keep
+    # function calling 配对协议：清理孤立 assistant(tool_calls)/tool 消息
+    cleaned: List[Dict[str, Any]] = []
+    i = 0
+    while i < len(droppable):
+        m = droppable[i]
+        if m.get("role") == "assistant" and m.get("tool_calls"):
+            nxt = droppable[i + 1] if i + 1 < len(droppable) else None
+            if nxt and nxt.get("role") == "tool" and nxt.get("tool_call_id") == m["tool_calls"][0]["id"]:
+                cleaned.append(m)
+                cleaned.append(nxt)
+                i += 2
+            else:
+                i += 1  # 孤立 assistant(tool_calls) → 丢弃
+        elif m.get("role") == "tool":
+            i += 1      # 孤立 tool → 丢弃
+        else:
+            cleaned.append(m)
+            i += 1
+    frag = "\n".join(
+        f"[{m.get('role')}] {str(m.get('content') or '')[:200]}"
+        for m in cleaned[-40:]
+    )[:4000]
+    if not frag.strip():
+        return msgs
+    try:
+        r = await agent.router.chat(
+            [{"role": "system", "content": SUMMARY_PROMPT},
+             {"role": "user", "content":
+              f"【对话片段】\n{frag}\n\n请压缩成中文摘要（≤300 字），保留：用户核心目标、"
+              "关键事实（路径/数字/接口/表名）、已确认结论、未完成事项。只输出摘要正文。"}],
+            model=agent._active_model(),
+        )
+        summary = (r.content or "").strip()[:600]
+    except Exception:  # noqa: BLE001 - 压缩失败不阻塞
+        return msgs
+    if not summary:
+        return msgs
+    summary_msg = {"role": "system",
+                   "content": f"以下为早期对话摘要（已压缩以节省上下文）：\n{summary}"}
+    # 摘要插在冻结锚之后、保留区之前——前缀（system+catalog+锚）字节级稳定，命中缓存。
+    new_body = anchor_body + [summary_msg] + keep
+    repaired = repair_tool_pairs(new_body)
+    # 写回 state.messages（仅历史体，不含 3 条 system）以停止每轮重复压缩造成的缓存前缀抖动。
+    if state is not None:
+        state.messages = repaired
+        state.scratchpad.pop("history_summary", None)  # 摘要已入历史，避免与 llm_node 注入重复
+        state.scratchpad["_last_compress"] = {
+            "dropped": len(cleaned), "summary_len": len(summary),
+        }
+    return repair_tool_pairs(head + new_body)
+
+
+async def restore_session(agent, thread_id: str) -> SynapseState:
+    """从 SQLite saver 恢复会话（跨重启）；无记录则新建。"""
+    try:
+        snap = await agent.saver.load(thread_id)
+        if snap is not None:
+            snap.max_steps = agent.max_steps
+            agent.sessions[thread_id] = snap
+            prune_sessions(agent, thread_id)
+            return snap
+    except Exception:  # noqa: BLE001 - 恢复失败回退新会话
+        logger.warning("会话恢复失败，回退到新会话: thread_id=%s", thread_id, exc_info=True)
+    state = SynapseState(thread_id=thread_id, messages=[], max_steps=agent.max_steps)
+    agent.sessions[thread_id] = state
+    prune_sessions(agent, thread_id)
+    return state
+
+
+def prune_sessions(agent, keep: str) -> None:
+    """内存会话 LRU 上限：超出 _MAX_SESSIONS 时按插入序淘汰最旧会话（保留当前 keep）。
+
+    SQLite 已落盘全部会话，此处仅清理内存副本——被淘汰会话下次访问会经
+    restore_session 从磁盘恢复，功能无损。
+
+    线程安全：只删除确定不需要的旧会话，不创建临时列表推导。
+    """
+    if len(agent.sessions) <= _MAX_SESSIONS:
+        return
+    overflow = len(agent.sessions) - _MAX_SESSIONS
+    # 直接遍历并删除，避免创建临时列表（O(n) 但更高效）
+    removed = 0
+    for tid in list(agent.sessions.keys()):
+        if removed >= overflow:
+            break
+        if tid != keep:
+            agent.sessions.pop(tid, None)
+            removed += 1
+
+
+def persist_session(agent, thread_id: str, state: SynapseState) -> None:
+    """异步落盘会话（不阻塞响应；失败静默——内存副本仍在）。"""
+    try:
+        loop = asyncio.get_running_loop()
+        task = loop.create_task(agent.saver.save(thread_id, state))
+        agent._bg_tasks.add(task)
+        task.add_done_callback(agent._bg_tasks.discard)
+    except Exception:  # noqa: BLE001
+        pass

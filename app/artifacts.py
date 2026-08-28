@@ -1,0 +1,246 @@
+"""产物登记册（Artifact Registry）—— 对话交付物的结构化索引。
+
+捕获图片 / 落盘文件 / 代码类产物，供前端「产物」tab 分类浏览与检索。
+持久化：SQLite（synapse_artifacts.db），单文件、零第三方依赖、线程安全
+（每次操作独立连接，避免跨线程共享连接）。
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import sqlite3
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+DB_PATH = Path(__file__).resolve().parents[1] / "synapse_artifacts.db"
+# 统一产物存放目录：所有交付物副本都归集到这里（原件保留，删除只删副本）。
+# 结构：artifacts/<kind>/<YYYY-MM-DD>/<thread_id>__<name>
+ARTIFACTS_ROOT = DB_PATH.parent / "artifacts"
+_LOCK = threading.Lock()
+
+# 类型大类（稳定 code -> 中文展示标签）
+_TYPE_LABELS = {"image": "图片", "file": "文档", "code": "代码", "text": "其他"}
+_VALID_TYPES = set(_TYPE_LABELS)
+
+
+def _connect() -> sqlite3.Connection:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    c = sqlite3.connect(str(DB_PATH))
+    c.execute(
+        """CREATE TABLE IF NOT EXISTS artifacts (
+            id TEXT PRIMARY KEY,
+            thread_id TEXT,
+            type TEXT,
+            name TEXT,
+            uri TEXT,
+            created_at REAL,
+            source TEXT,
+            agent TEXT,
+            meta TEXT
+        )"""
+    )
+    c.commit()
+    return c
+
+
+def add(thread_id, type, name, uri="", *, source="", agent="", meta=None) -> str:
+    """登记一条产物，返回 id。type 非法时归为 text。"""
+    if type not in _VALID_TYPES:
+        type = "text"
+    aid = "art-" + uuid.uuid4().hex[:12]
+    with _LOCK:
+        c = _connect()
+        try:
+            c.execute(
+                "INSERT INTO artifacts VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    aid,
+                    thread_id,
+                    type,
+                    name,
+                    uri,
+                    time.time(),
+                    source,
+                    agent,
+                    json.dumps(meta or {}, ensure_ascii=False),
+                ),
+            )
+            c.commit()
+        finally:
+            c.close()
+    return aid
+
+
+def list_artifacts(type=None, thread_id=None, q=None, limit=500):
+    sql = "SELECT id,thread_id,type,name,uri,created_at,source,agent,meta FROM artifacts WHERE 1=1"
+    args: list = []
+    if type:
+        sql += " AND type=?"; args.append(type)
+    if thread_id:
+        sql += " AND thread_id=?"; args.append(thread_id)
+    if q:
+        like = f"%{q}%"
+        sql += " AND (name LIKE ? OR uri LIKE ? OR source LIKE ?)"
+        args += [like, like, like]
+    sql += " ORDER BY created_at DESC LIMIT ?"
+    args.append(limit)
+    with _LOCK:
+        c = _connect()
+        try:
+            rows = c.execute(sql, args).fetchall()
+        finally:
+            c.close()
+    out = []
+    for r in rows:
+        out.append(_row(r))
+    # 与磁盘对账：本地文件已删除的产物不再展示（远端 URL / 内联代码除外）
+    out = [a for a in out if _artifact_present(a)]
+    return out
+
+
+def categories(type=None, thread_id=None, q=None):
+    """按类型聚合计数。参数与 list_artifacts 一致（type/thread_id/q），
+    以便列表接口的分类计数随同一筛选生效（如仅当前会话时只数当前会话）。
+
+    直接复用 list_artifacts 的结果做聚合，确保与列表口径一致
+    （同样剔除磁盘已删除的产物）。"""
+    items = list_artifacts(type=type, thread_id=thread_id, q=q)
+    counts: dict = {}
+    for it in items:
+        counts[it["type"]] = counts.get(it["type"], 0) + 1
+    return [{"type": t, "label": _TYPE_LABELS.get(t, "其他"), "count": n} for t, n in counts.items()]
+
+
+def get(aid):
+    with _LOCK:
+        c = _connect()
+        try:
+            r = c.execute(
+                "SELECT id,thread_id,type,name,uri,created_at,source,agent,meta FROM artifacts WHERE id=?",
+                (aid,),
+            ).fetchone()
+        finally:
+            c.close()
+    return _row(r) if r else None
+
+
+def delete(aid):
+    with _LOCK:
+        c = _connect()
+        try:
+            c.execute("DELETE FROM artifacts WHERE id=?", (aid,))
+            c.commit()
+        finally:
+            c.close()
+
+
+def stage_deliverable(src, thread_id, name=None, kind="file", day=None) -> "str | None":
+    """把交付物 src 复制一份到统一产物目录，返回可供前端 / 下载使用的
+    relative web 路径 /artifacts/<kind>/<date>/<thread_id>__<name>；原件保留。
+
+    - src 不存在或非文件 -> 返回 None（调用方回退用原 uri）。
+    - 副本落盘到 ARTIFACTS_ROOT/<kind>/<date>/，前缀 thread_id 防跨会话/同名碰撞；
+      同日同会话同名则追加文件 size 区分。
+    - day 可覆盖（迁移存量时用原创建日期），默认当前 UTC 日期。
+    """
+    srcp = Path(src)
+    if not srcp.exists() or not srcp.is_file():
+        return None
+    if day is None:
+        day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    dest_dir = ARTIFACTS_ROOT / kind / day
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    fname = name or srcp.name
+    safe = fname.replace("\\", "_").replace("/", "_")
+    dest = dest_dir / f"{thread_id}__{safe}"
+    if dest.exists():
+        dest = dest_dir / f"{thread_id}__{srcp.stat().st_size}__{safe}"
+    shutil.copy2(srcp, dest)
+    return "/artifacts/" + kind + "/" + day + "/" + dest.name
+
+
+def resolve_staged_path(uri: str) -> "Path | None":
+    """把登记在 artifacts 表的 uri 解析为 ARTIFACTS_ROOT 下的本地绝对路径。
+    支持三种 uri 形式：
+      - /artifacts/<kind>/<date>/<file>  （新统一 relative web 路径）
+      - 指向 ARTIFACTS_ROOT 内的绝对路径（兼容）
+      - 其它（远程 URL / 项目内旧路径）-> 返回 None，交由调用方按原逻辑处理
+    """
+    if not uri:
+        return None
+    from urllib.parse import urlparse
+    p = urlparse(uri)
+    if p.scheme in ("http", "https"):
+        return None
+    rel = uri[len("/artifacts/"):] if uri.startswith("/artifacts/") else None
+    if rel is not None:
+        cand = (ARTIFACTS_ROOT / rel).resolve()
+    else:
+        cand = Path(uri).resolve() if Path(uri).is_absolute() else (ARTIFACTS_ROOT / uri).resolve()
+    root = ARTIFACTS_ROOT.resolve()
+    if cand == root or root in cand.parents:
+        return cand
+    return None
+
+
+def _row(r):
+    return {
+        "id": r[0],
+        "thread_id": r[1],
+        "type": r[2],
+        "name": r[3],
+        "uri": r[4],
+        "created_at": r[5],
+        "source": r[6],
+        "agent": r[7],
+        "meta": json.loads(r[8] or "{}"),
+        "type_label": _TYPE_LABELS.get(r[2], "其他"),
+    }
+
+
+def _artifact_present(art: dict) -> bool:
+    """判断产物在磁盘上是否仍可见，供列表/分类对账时剔除已删除项。
+
+    - code（内联代码片段，无磁盘文件） -> 始终视为存在；
+    - 远端 URL（http/https）-> 无法本地校验，保留；
+    - 落在统一产物目录 artifacts/ 内 -> 按副本文件是否存在判定；
+    - 其它本地路径 -> 直接校验文件是否存在。
+    """
+    if art.get("type") == "code":
+        return True
+    uri = art.get("uri") or ""
+    if not uri:
+        return False
+    from urllib.parse import urlparse
+    if urlparse(uri).scheme in ("http", "https"):
+        return True
+    ap = resolve_staged_path(uri)
+    if ap is not None:
+        return ap.is_file()
+    # 越出 artifacts/ 的本地绝对/相对路径（应极少）：直接校验
+    p = Path(uri)
+    if not p.is_absolute():
+        p = DB_PATH.parent / uri
+    return p.exists()
+
+
+def prune_missing() -> int:
+    """删除磁盘上已不存在的产物登记项（清理孤儿记录）。返回删除条数。
+
+    仅删登记记录；对 `/artifacts/` 内的副本不做二次删除（删除由 handle_delete 负责）。
+    """
+    with _LOCK:
+        c = _connect()
+        try:
+            rows = c.execute("SELECT id, type, uri FROM artifacts").fetchall()
+        finally:
+            c.close()
+    removed = 0
+    for aid, atype, uri in rows:
+        if not _artifact_present({"type": atype, "uri": uri}):
+            delete(aid)
+            removed += 1
+    return removed

@@ -1,0 +1,75 @@
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+
+# ===== 密钥与环境（绝不入库） =====
+.env
+.env.local
+*.pem
+*.key
+# models.json 直存 API Key（单操作员本地部署设计，见 models_config.py 文档）——
+# 密钥永不进版本历史；模板见 models.json.example（入库）
+models.json
+models.json.bak*
+
+# ===== 运行时产物 =====
+*.db
+synapse_trace.jsonl
+synapses.json
+nohup.out
+*.log
+
+# ===== 备份与临时 =====
+_backup/
+_*.py
+_*.js
+_*.txt
+*.png
+tmp/
+
+# ===== 编辑器 / 系统 =====
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# ===== 运行残留 =====
+.approval_demo.py
+.playwright-mcp/
+approve_test.txt
+.pytest_cache/
+synapse_agent.egg-info/
+
+# ===== 前端构建产物 / 依赖（绝不入库） =====
+node_modules/
+frontend/node_modules/
+frontend/dist/
+web/
+
+# ===== 运行时状态 / 缓存 / 本地配置 =====
+a2a_registry.json
+a2a_tasks.json
+a2a_inbox.jsonl
+a2a_delegations.jsonl
+chat_history.json
+rules.json
+skills_usage.json
+runtime_settings.json
+hitl_config.json
+plugins_mcp.json
+image_config.json
+artifacts/
+workspace/
+# 本地安装的第三方技能包与助手工作区（非项目源码）
+.skills/
+.workbuddy/
+verify_*.txt
+verify_*.py.tmp
+pytest_out.txt
+smoke.txt
+linecount.txt

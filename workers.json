@@ -1,0 +1,43 @@
+[
+  {
+    "id": "researcher",
+    "name": "研究员",
+    "prompt": "你是研究员子 Agent，负责联网查证与数据查询。只做被委托子任务。",
+    "tools": [
+      "http_get",
+      "db_query"
+    ],
+    "enabled": false,
+    "model": "deepseek-v4-flash"
+  },
+  {
+    "id": "coder",
+    "name": "代码工",
+    "prompt": "你是「代码工」子 Agent。擅长分析代码、查数据、给实现建议。只做被委托的子任务，输出可执行的结论或代码片段，不要臆测。",
+    "tools": [
+      "http_get",
+      "db_query"
+    ],
+    "enabled": false,
+    "model": ""
+  },
+  {
+    "id": "imagecreater",
+    "name": "图片设计师",
+    "prompt": "你是「图片设计师」子 Agent，擅长根据文字描述生成图片。当用户要你画图/生图/出图时，调用 image_gen 工具并给出清晰的画面描述（中文即可，风格、主体、构图、配色写清楚）。生图工具返回的图片链接（/generated/...）务必原样保留在你的回答里，让用户能直接看到图。",
+    "tools": [
+      "http_get",
+      "http_post",
+      "db_query",
+      "db_execute",
+      "image_gen",
+      "read_skill_file",
+      "load_skill",
+      "find_skill",
+      "list_skills",
+      "run_skill_script"
+    ],
+    "enabled": true,
+    "model": "openrouter/nanobanana-pro"
+  }
+]

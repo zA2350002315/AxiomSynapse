@@ -1,0 +1,399 @@
+"""SynapseAgent · 工具与接口抽象层：ToolRegistry 注册 + JSON Schema 提取 + 异步 safe_call。
+"""
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+import logging
+import re
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from enum import Enum
+from functools import wraps
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Type,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
+
+from pydantic import BaseModel, Field, ValidationError, create_model
+
+from .core import SynapseError
+
+
+@dataclass
+class ToolSpec:
+    """注册后的工具描述：name / description / 参数 JSON Schema / 原函数 / 来源。"""
+
+    name: str
+    description: str
+    parameters: Dict[str, Any]
+    func: Callable
+    source: Optional[str] = None  # 工具来源（如 MCP server 名）；None = 本地注册
+
+
+@dataclass
+class ToolResult:
+    """safe_call 的标准化结果（永不抛异常，错误写入 error 字段）。"""
+
+    ok: bool
+    name: str
+    result: Any = None
+    error: Optional[str] = None
+
+
+@dataclass
+class ToolCall:
+    """解析 LLM 输出的工具调用意图。"""
+
+    ok: bool
+    name: Optional[str]
+    args: Dict[str, Any]
+    error: Optional[str] = None
+
+
+def _type_to_schema(t: Any) -> Dict[str, Any]:
+    """将 Python 类型注解映射为 JSON Schema 片段。"""
+    if t is Any or t is inspect.Parameter.empty:
+        return {}
+    origin = get_origin(t)
+    args = get_args(t)
+    if origin is Union:
+        non_none = [a for a in args if a is not type(None)]
+        if len(non_none) == 1:
+            schema = _type_to_schema(non_none[0])
+            schema["nullable"] = True
+            return schema
+        return {"anyOf": [_type_to_schema(a) for a in args]}
+    if isinstance(t, type) and issubclass(t, Enum):
+        return {"type": "string", "enum": [m.value for m in t]}
+    if t is str:
+        return {"type": "string"}
+    if t is int:
+        return {"type": "integer"}
+    if t is float:
+        return {"type": "number"}
+    if t is bool:
+        return {"type": "boolean"}
+    if t is list or origin is list:
+        items = _type_to_schema(args[0]) if args else {}
+        return {"type": "array", "items": items}
+    if t is dict or origin is dict:
+        return {"type": "object"}
+    if isinstance(t, type) and issubclass(t, BaseModel):
+        return t.model_json_schema()
+    return {}
+
+
+def _parse_docstring(doc: Optional[str]) -> tuple[str, Dict[str, str]]:
+    """解析 Google 风格 Docstring：返回 (概述, {参数名: 描述})。"""
+    if not doc:
+        return "", {}
+    lines = doc.strip().splitlines()
+    summary = lines[0].strip() if lines else ""
+    args_desc: Dict[str, str] = {}
+    in_args = False
+    for line in lines[1:]:
+        stripped = line.strip()
+        lower = stripped.lower()
+        if lower.startswith("args:") or lower.startswith("参数"):
+            in_args = True
+            continue
+        if in_args:
+            if lower.startswith(("returns", "return", "返回", "example", "示例", "raises")):
+                break
+            m = re.match(r"^([A-Za-z_]\w*)\s*(?:\([^)]*\))?\s*[:：]\s*(.+)$", stripped)
+            if m:
+                args_desc[m.group(1)] = m.group(2).strip()
+    return summary, args_desc
+
+
+def _build_parameters_schema(fn: Callable, args_desc: Dict[str, str]) -> Dict[str, Any]:
+    """由函数签名 + 类型注解 + Docstring 组装标准 JSON Schema。"""
+    hints = get_type_hints(fn)
+    sig = inspect.signature(fn)
+    properties: Dict[str, Any] = {}
+    required: List[str] = []
+    for pname, param in sig.parameters.items():
+        if pname in ("self", "cls"):
+            continue
+        prop = _type_to_schema(hints.get(pname, Any))
+        if pname in args_desc:
+            prop["description"] = args_desc[pname]
+        if param.default is inspect.Parameter.empty:
+            required.append(pname)
+        elif param.default is not None:
+            prop["default"] = param.default
+        properties[pname] = prop
+    return {"type": "object", "properties": properties, "required": required}
+
+
+class ToolRegistry:
+    """工具注册器：``@tool`` 装饰器注册；自动提取 JSON Schema；异步 safe_call；tool_call 解析。
+
+    不依赖任何全局状态；所有能力都通过实例方法提供（依赖注入友好）。
+    """
+
+    def __init__(self, name: str = "default") -> None:
+        self.name = name
+        self._tools: Dict[str, ToolSpec] = {}
+        self._param_models: Dict[str, Type[BaseModel]] = {}
+
+    # ---------- 注册 ----------
+
+    def register(
+        self,
+        fn: Callable,
+        *,
+        name: Optional[str] = None,
+        description: Optional[str] = None,
+        schema: Optional[Dict[str, Any]] = None,
+        source: Optional[str] = None,
+    ) -> Callable:
+        """注册一个工具函数；返回原函数（可继续当装饰器用）。
+
+        ``schema``：外部 JSON Schema（如 MCP 工具的 ``inputSchema``），提供时
+        跳过函数签名/docstring 提取，直接作为参数 Schema 并构建 pydantic 校验模型
+        （fn 通常是 ``**kwargs`` 透传函数）。
+
+        ``source``：工具来源标记（如 MCP server 名），供 ``to_openapi_functions``
+        按组过滤实现「按需加载」。
+        """
+        if not callable(fn):
+            raise TypeError(f"Tool must be callable, got {type(fn).__name__}")
+        tool_name = name or fn.__name__
+        if tool_name in self._tools:
+            raise SynapseError(f"Tool '{tool_name}' is already registered")
+        if schema is not None:
+            # 外部 Schema 模式：fn 为透传函数，参数模型由 JSON Schema 构建
+            parameters = dict(schema)
+            summary = ""
+            args_desc = {}
+        else:
+            summary, args_desc = _parse_docstring(inspect.getdoc(fn))
+            parameters = _build_parameters_schema(fn, args_desc)
+        spec = ToolSpec(
+            name=tool_name,
+            description=description or summary or f"工具 {tool_name}",
+            parameters=parameters,
+            func=fn,
+            source=source,
+        )
+        self._tools[tool_name] = spec
+        if schema is not None:
+            self._param_models[tool_name] = self._model_from_schema(schema)
+        else:
+            self._param_models[tool_name] = self._build_param_model(spec)
+        return fn
+
+    def tool(self, name: Optional[str] = None, description: Optional[str] = None):
+        """装饰器形式：``@registry.tool`` 或 ``@registry.tool(name="...")`` 两种写法均可。"""
+
+        if callable(name) and description is None:
+            # @registry.tool 无括号形式：name 实参即被装饰函数
+            return self.register(name)
+
+        def decorator(fn: Callable) -> Callable:
+            return self.register(fn, name=name, description=description)
+
+        return decorator
+
+    # ---------- 查询 ----------
+
+    def get(self, name: str) -> ToolSpec:
+        if name not in self._tools:
+            raise SynapseError(f"Unknown tool '{name}' (registered: {sorted(self._tools)})")
+        return self._tools[name]
+
+    def tool_source(self, name: str) -> Optional[str]:
+        """返回工具所属的 source 组（未注册返回 None）。剪枝兜底用：模型请求了未注入
+        Schema 但注册表存在的工具时，据此反查其组并自动激活。"""
+        s = self._tools.get(name)
+        return s.source if s else None
+
+    def list_tools(self) -> List[ToolSpec]:
+        return list(self._tools.values())
+
+    def unregister(self, name: str) -> None:
+        """注销指定工具（运行时动态移除 MCP server / 子 Agent 时使用）。"""
+        self._tools.pop(name, None)
+
+    def to_openapi_functions(self, include: Optional[set] = None) -> List[Dict[str, Any]]:
+        """导出为 OpenAI function-calling 风格的 tools 列表。
+
+        ``include``：按需加载——只导出 ``source in include`` 的工具（本地注册的
+        ``source=None`` 工具始终导出）；None 表示全量导出。
+        """
+        tools = []
+        for s in self._tools.values():
+            if include is not None and s.source is not None and s.source not in include:
+                continue
+            tools.append({"type": "function", "function": {
+                "name": s.name, "description": s.description, "parameters": s.parameters,
+            }})
+        return tools
+
+    # ---------- 参数校验模型 ----------
+
+    def _build_param_model(self, spec: ToolSpec) -> Type[BaseModel]:
+        hints = get_type_hints(spec.func)
+        sig = inspect.signature(spec.func)
+        fields: Dict[str, Any] = {}
+        for pname, param in sig.parameters.items():
+            if pname in ("self", "cls"):
+                continue
+            ann = hints.get(pname, Any)
+            if param.default is inspect.Parameter.empty:
+                fields[pname] = (ann, ...)
+            else:
+                fields[pname] = (ann, param.default)
+        return create_model(f"ToolParams_{spec.name}", **fields)
+
+    # ---------- 外部 JSON Schema → pydantic 校验模型 ----------
+
+    @staticmethod
+    def _py_type_from_json(prop: Dict[str, Any]) -> Any:
+        """将 JSON Schema 属性片段映射为 Python 类型（用于外部工具 schema）。"""
+        t = prop.get("type")
+        if t == "string":
+            return str
+        if t == "integer":
+            return int
+        if t == "number":
+            return float
+        if t == "boolean":
+            return bool
+        if t == "array":
+            return list
+        if t == "object":
+            return dict
+        if "enum" in prop:
+            return str
+        any_of = prop.get("anyOf")
+        if isinstance(any_of, list):
+            for sub in any_of:
+                if sub.get("type") != "null":
+                    return ToolRegistry._py_type_from_json(sub)
+        return Any
+
+    @classmethod
+    def _model_from_schema(cls, schema: Dict[str, Any]) -> Type[BaseModel]:
+        """由外部 JSON Schema（MCP inputSchema 等）构建 pydantic 参数校验模型。"""
+        properties = schema.get("properties", {})
+        required = set(schema.get("required", []))
+        fields: Dict[str, Any] = {}
+        for pname, prop in properties.items():
+            py_type = cls._py_type_from_json(prop)
+            if pname in required:
+                fields[pname] = (py_type, ...)
+            else:
+                fields[pname] = (py_type, prop.get("default"))
+        return create_model("ExternalToolParams", **fields)
+
+    @staticmethod
+    def _fmt_validation_error(exc: ValidationError) -> str:
+        parts = []
+        for err in exc.errors():
+            loc = ".".join(str(x) for x in err.get("loc", ()))
+            parts.append(f"字段[{loc}] {err.get('msg', 'invalid')} (传入值={err.get('input')!r})")
+        return "参数校验失败: " + "; ".join(parts)
+
+    # ---------- 异步安全调用 ----------
+
+    async def acall(self, name: str, **kwargs: Any) -> ToolResult:
+        """异步调用工具：先 pydantic 参数校验，再执行；任何异常都捕获为 ToolResult.error。"""
+        spec = self._tools.get(name)
+        if spec is None:
+            return ToolResult(ok=False, name=name, error=f"Unknown tool '{name}'")
+        try:
+            model = self._param_models[name]
+            validated = model.model_validate(kwargs)
+            # exclude_unset：只透传调用方显式提供的参数（外部工具不要塞默认值）
+            result = spec.func(**validated.model_dump(exclude_unset=True))
+            if inspect.isawaitable(result):
+                result = await result
+            return ToolResult(ok=True, name=name, result=result)
+        except ValidationError as exc:
+            return ToolResult(ok=False, name=name, error=self._fmt_validation_error(exc))
+        except Exception as exc:  # noqa: BLE001 - 工具异常一律转换为标准化结果
+            return ToolResult(ok=False, name=name, error=f"{type(exc).__name__}: {exc}")
+
+    async def safe_call(self, name: str, **kwargs: Any) -> ToolResult:
+        """``acall`` 的语义别名（同步/异步工具均可，参数校验 + 异常捕获）。"""
+        return await self.acall(name, **kwargs)
+
+    # ---------- 工具调用文本解析 ----------
+
+    @staticmethod
+    def _fix_json_escapes(text: str) -> str:
+        """Windows 路径容错：把非法转义序列补为合法形式。
+
+        ``{"path": "D:\\\\dir"}`` 中 ``\\\\d`` 合法；但 LLM 常输出单反斜杠
+        ``"D:\\dir"``（``\\d`` 非法，``\\"`` 会把字符串提前闭合）——
+        将 ``\\`` 后跟非转义白名单字符的序列补成 ``\\\\``。
+        """
+        return re.sub(r'\\(?![\\"/bfnrtu])', r"\\\\", text)
+
+    @staticmethod
+    def _extract_json(text: str) -> Any:
+        """从可能混合自然语言的文本中扫描提取第一个可解码的 JSON 对象。
+
+        逐个 ``{`` 位置尝试 raw_decode，跳过坏起点（比 find/rfind 稳健）。
+        """
+        decoder = json.JSONDecoder()
+        idx = 0
+        while True:
+            idx = text.find("{", idx)
+            if idx == -1:
+                return None
+            try:
+                obj, _ = decoder.raw_decode(text[idx:])
+                return obj
+            except json.JSONDecodeError:
+                idx += 1
+
+    def parse_tool_call(self, text: str) -> ToolCall:
+        """解析 LLM 输出中的工具调用 JSON。
+
+        返回约定：``ok=True, name=None`` 表示无工具调用（视为最终回答）；
+        ``ok=False`` 表示 JSON 语法错误或引用未知工具（交由 fixer 处理）。
+        """
+        stripped = text.strip()
+        data = self._extract_json(stripped)
+        if data is None:
+            # Windows 路径容错：单反斜杠导致非法转义 → 补全后重扫
+            data = self._extract_json(self._fix_json_escapes(stripped))
+        if data is None:
+            # 提取不到 JSON：仅当输出"以工具调用形式开头"才算格式错误，
+            # 否则（自然语言带花括号/最终回答）一律视为无工具调用
+            head = stripped.lstrip()
+            looks_like_call = head.startswith("{") and (
+                '"action"' in head[:80] or '"name"' in head[:80]
+            )
+            if looks_like_call:
+                return ToolCall(ok=False, name=None, args={}, error="JSONDecodeError: 无法从输出中解析出 JSON 对象")
+            return ToolCall(ok=True, name=None, args={}, error=None)
+        if not isinstance(data, dict):
+            return ToolCall(ok=False, name=None, args={}, error="工具调用必须是 JSON 对象")
+        action = data.get("action") or data.get("name")
+        if not action:
+            return ToolCall(ok=False, name=None, args={}, error="缺少 'action' 字段")
+        if action not in self._tools:
+            return ToolCall(ok=False, name=action, args={}, error=f"未知工具 '{action}'")
+        args = data.get("args") or data.get("arguments") or {}
+        if not isinstance(args, dict):
+            return ToolCall(ok=False, name=action, args={}, error=f"工具 '{action}' 的 args 必须是对象")
+        return ToolCall(ok=True, name=action, args=args, error=None)
+
+

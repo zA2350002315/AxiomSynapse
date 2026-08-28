@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "description": "状态-突触图拓扑（U5 可配置化）。nodes/edges/routers 由此定义，handler 由代码/技能注册（闭包无法纯 JSON 序列化）。",
+  "entry_default": "planner_node",
+  "entry_no_plan": "llm_node",
+  "nodes": [
+    {"id": "planner_node", "handler": "planner_node", "router": "route_planner"},
+    {"id": "llm_node", "handler": "llm_node", "router": "route_llm", "max_retries": 1},
+    {"id": "approval_node", "handler": "approval_node", "router": "route_approval"},
+    {"id": "tool_node", "handler": "tool_node", "router": "route_tool"},
+    {"id": "verify_node", "handler": "verify_node", "router": "route_verify", "condition": "verification"},
+    {"id": "reflect_node", "handler": "reflect_node", "router": "route_reflect"},
+    {"id": "fan_node", "handler": "fan_node", "router": "route_fan"},
+    {"id": "final_node", "handler": "final_node"}
+  ],
+  "edges": [],
+  "extensions": []
+}

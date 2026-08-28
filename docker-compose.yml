@@ -1,0 +1,22 @@
+services:
+  synapse-agent:
+    build: .
+    image: synapse-agent:latest
+    container_name: synapse-agent
+    ports:
+      - "8765:8765"
+    # 真实密钥放 .env（已被 .dockerignore 排除，勿提交）；compose 仅注入绑地址
+    env_file:
+      - .env
+    environment:
+      SA_HOST: "0.0.0.0"
+      SA_PORT: "8765"
+    # 进程守护：容器异常退出自动拉起
+    restart: unless-stopped
+    # 存活探针：后端 /api/models 正常即视为健康
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8765/api/models"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

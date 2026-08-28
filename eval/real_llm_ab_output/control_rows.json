@@ -1,0 +1,952 @@
+[
+  {
+    "task": "T1",
+    "idx": 0,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 18,
+    "total_tokens": 116646,
+    "reflection_count": 1,
+    "tools_used": [
+      "code_exec",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "code_exec",
+      "write_file"
+    ]
+  },
+  {
+    "task": "T2",
+    "idx": 0,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 12,
+    "total_tokens": 75905,
+    "reflection_count": 1,
+    "tools_used": [
+      "read_text_file",
+      "code_exec",
+      "code_exec",
+      "edit_file"
+    ]
+  },
+  {
+    "task": "T3",
+    "idx": 0,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 8,
+    "total_tokens": 42448,
+    "reflection_count": 1,
+    "tools_used": [
+      "fetch",
+      "write_file"
+    ]
+  },
+  {
+    "task": "T4",
+    "idx": 0,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 8,
+    "total_tokens": 44584,
+    "reflection_count": 1,
+    "tools_used": [
+      "list_directory",
+      "write_file"
+    ]
+  },
+  {
+    "task": "T5",
+    "idx": 0,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 10,
+    "total_tokens": 65340,
+    "reflection_count": 1,
+    "tools_used": [
+      "tavily_search",
+      "read_tool_output",
+      "write_file"
+    ]
+  },
+  {
+    "task": "T1",
+    "idx": 1,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 36,
+    "total_tokens": 264753,
+    "reflection_count": 3,
+    "tools_used": [
+      "code_exec",
+      "powershell",
+      "powershell",
+      "powershell",
+      "powershell",
+      "powershell"
+    ]
+  },
+  {
+    "task": "T1",
+    "idx": 2,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 14,
+    "total_tokens": 226039,
+    "reflection_count": 3,
+    "tools_used": [
+      "read_text_file",
+      "code_exec",
+      "write_file",
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T1",
+    "idx": 3,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 6,
+    "total_tokens": 135731,
+    "reflection_count": 2,
+    "tools_used": [
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T1",
+    "idx": 4,
+    "success": false,
+    "pending": false,
+    "error": null,
+    "step_count": 36,
+    "total_tokens": 392737,
+    "reflection_count": 3,
+    "tools_used": [
+      "create_directory",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories"
+    ]
+  },
+  {
+    "task": "T1",
+    "idx": 5,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 7,
+    "total_tokens": 30710,
+    "reflection_count": 1,
+    "tools_used": [
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T1",
+    "idx": 6,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 4,
+    "total_tokens": 172223,
+    "reflection_count": 1,
+    "tools_used": []
+  },
+  {
+    "task": "T1",
+    "idx": 7,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 12,
+    "total_tokens": 76434,
+    "reflection_count": 1,
+    "tools_used": [
+      "code_exec",
+      "code_exec",
+      "write_file",
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T1",
+    "idx": 8,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 22,
+    "total_tokens": 160031,
+    "reflection_count": 1,
+    "tools_used": [
+      "list_allowed_directories",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "read_text_file",
+      "code_exec",
+      "code_exec",
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T1",
+    "idx": 9,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 24,
+    "total_tokens": 172266,
+    "reflection_count": 1,
+    "tools_used": [
+      "list_allowed_directories",
+      "code_exec",
+      "code_exec",
+      "list_allowed_directories",
+      "code_exec",
+      "write_file",
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T1",
+    "idx": 10,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 18,
+    "total_tokens": 133299,
+    "reflection_count": 1,
+    "tools_used": [
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "list_allowed_directories",
+      "code_exec",
+      "write_file",
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T1",
+    "idx": 11,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 16,
+    "total_tokens": 108899,
+    "reflection_count": 1,
+    "tools_used": [
+      "code_exec",
+      "list_allowed_directories",
+      "code_exec",
+      "list_allowed_directories",
+      "write_file",
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T1",
+    "idx": 12,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 14,
+    "total_tokens": 92302,
+    "reflection_count": 1,
+    "tools_used": [
+      "code_exec",
+      "code_exec",
+      "write_file",
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T1",
+    "idx": 13,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 16,
+    "total_tokens": 108622,
+    "reflection_count": 1,
+    "tools_used": [
+      "list_allowed_directories",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "write_file",
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T1",
+    "idx": 14,
+    "success": false,
+    "pending": false,
+    "error": null,
+    "step_count": 44,
+    "total_tokens": 357789,
+    "reflection_count": 1,
+    "tools_used": [
+      "list_allowed_directories",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "create_directory",
+      "create_directory",
+      "create_directory",
+      "create_directory",
+      "create_directory",
+      "create_directory",
+      "create_directory",
+      "create_directory",
+      "create_directory",
+      "create_directory",
+      "create_directory",
+      "create_directory",
+      "create_directory"
+    ]
+  },
+  {
+    "task": "T1",
+    "idx": 15,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 16,
+    "total_tokens": 183194,
+    "reflection_count": 2,
+    "tools_used": [
+      "list_allowed_directories",
+      "code_exec",
+      "write_file"
+    ]
+  },
+  {
+    "task": "T1",
+    "idx": 16,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 20,
+    "total_tokens": 143167,
+    "reflection_count": 1,
+    "tools_used": [
+      "list_allowed_directories",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "write_file",
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T1",
+    "idx": 17,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 50,
+    "total_tokens": 405979,
+    "reflection_count": 2,
+    "tools_used": [
+      "code_exec",
+      "list_allowed_directories",
+      "powershell",
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T1",
+    "idx": 18,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 16,
+    "total_tokens": 111062,
+    "reflection_count": 2,
+    "tools_used": [
+      "list_allowed_directories",
+      "code_exec",
+      "code_exec",
+      "write_file",
+      "read_text_file",
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T1",
+    "idx": 19,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 20,
+    "total_tokens": 150278,
+    "reflection_count": 1,
+    "tools_used": [
+      "list_allowed_directories",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "read_text_file",
+      "create_directory",
+      "write_file",
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T2",
+    "idx": 1,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 14,
+    "total_tokens": 91967,
+    "reflection_count": 1,
+    "tools_used": [
+      "read_text_file",
+      "code_exec",
+      "code_exec",
+      "write_file",
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T2",
+    "idx": 2,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 14,
+    "total_tokens": 92871,
+    "reflection_count": 1,
+    "tools_used": [
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "list_allowed_directories",
+      "edit_file"
+    ]
+  },
+  {
+    "task": "T2",
+    "idx": 3,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 24,
+    "total_tokens": 188891,
+    "reflection_count": 1,
+    "tools_used": [
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "list_allowed_directories",
+      "read_text_file",
+      "code_exec",
+      "edit_file"
+    ]
+  },
+  {
+    "task": "T2",
+    "idx": 4,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 20,
+    "total_tokens": 192132,
+    "reflection_count": 1,
+    "tools_used": [
+      "read_text_file",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "list_allowed_directories",
+      "code_exec",
+      "edit_file",
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T2",
+    "idx": 5,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 16,
+    "total_tokens": 99279,
+    "reflection_count": 3,
+    "tools_used": [
+      "read_text_file",
+      "code_exec",
+      "code_exec",
+      "edit_file"
+    ]
+  },
+  {
+    "task": "T2",
+    "idx": 6,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 14,
+    "total_tokens": 102018,
+    "reflection_count": 3,
+    "tools_used": [
+      "read_text_file",
+      "code_exec",
+      "edit_file"
+    ]
+  },
+  {
+    "task": "T2",
+    "idx": 7,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 120,
+    "total_tokens": 967191,
+    "reflection_count": 0,
+    "tools_used": [
+      "read_text_file",
+      "code_exec",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories",
+      "list_allowed_directories"
+    ]
+  },
+  {
+    "task": "T2",
+    "idx": 8,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 12,
+    "total_tokens": 227893,
+    "reflection_count": 3,
+    "tools_used": [
+      "code_exec",
+      "list_directory",
+      "code_exec",
+      "code_exec"
+    ]
+  },
+  {
+    "task": "T2",
+    "idx": 9,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 18,
+    "total_tokens": 183676,
+    "reflection_count": 3,
+    "tools_used": [
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "code_exec"
+    ]
+  },
+  {
+    "task": "T2",
+    "idx": 10,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 12,
+    "total_tokens": 66485,
+    "reflection_count": 3,
+    "tools_used": [
+      "read_multiple_files",
+      "edit_file"
+    ]
+  },
+  {
+    "task": "T2",
+    "idx": 11,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 24,
+    "total_tokens": 169749,
+    "reflection_count": 3,
+    "tools_used": [
+      "read_text_file",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "code_exec"
+    ]
+  },
+  {
+    "task": "T2",
+    "idx": 12,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 34,
+    "total_tokens": 264001,
+    "reflection_count": 3,
+    "tools_used": [
+      "read_text_file",
+      "read_text_file",
+      "code_exec",
+      "code_exec",
+      "read_tool_output",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "read_text_file",
+      "code_exec",
+      "read_text_file",
+      "edit_file",
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T2",
+    "idx": 13,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 12,
+    "total_tokens": 150631,
+    "reflection_count": 3,
+    "tools_used": [
+      "powershell",
+      "powershell"
+    ]
+  },
+  {
+    "task": "T2",
+    "idx": 14,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 18,
+    "total_tokens": 126724,
+    "reflection_count": 2,
+    "tools_used": [
+      "list_allowed_directories",
+      "read_text_file",
+      "code_exec",
+      "code_exec",
+      "powershell",
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T2",
+    "idx": 15,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 38,
+    "total_tokens": 362662,
+    "reflection_count": 3,
+    "tools_used": [
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "powershell",
+      "code_exec",
+      "powershell",
+      "powershell",
+      "code_exec"
+    ]
+  },
+  {
+    "task": "T2",
+    "idx": 16,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 20,
+    "total_tokens": 113572,
+    "reflection_count": 3,
+    "tools_used": [
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "read_text_file",
+      "powershell",
+      "code_exec"
+    ]
+  },
+  {
+    "task": "T2",
+    "idx": 17,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 18,
+    "total_tokens": 146151,
+    "reflection_count": 1,
+    "tools_used": [
+      "read_text_file",
+      "code_exec",
+      "code_exec",
+      "edit_file",
+      "read_text_file",
+      "edit_file",
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T2",
+    "idx": 18,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 18,
+    "total_tokens": 139738,
+    "reflection_count": 2,
+    "tools_used": [
+      "read_text_file",
+      "code_exec",
+      "read_text_file",
+      "code_exec",
+      "code_exec",
+      "code_exec"
+    ]
+  },
+  {
+    "task": "T2",
+    "idx": 19,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 30,
+    "total_tokens": 232832,
+    "reflection_count": 3,
+    "tools_used": [
+      "read_text_file",
+      "code_exec",
+      "code_exec",
+      "code_exec",
+      "read_tool_output",
+      "code_exec",
+      "code_exec",
+      "list_allowed_directories",
+      "get_file_info",
+      "read_text_file",
+      "edit_file"
+    ]
+  },
+  {
+    "task": "T3",
+    "idx": 1,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 8,
+    "total_tokens": 42953,
+    "reflection_count": 1,
+    "tools_used": [
+      "fetch",
+      "write_file"
+    ]
+  },
+  {
+    "task": "T3",
+    "idx": 2,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 8,
+    "total_tokens": 42699,
+    "reflection_count": 1,
+    "tools_used": [
+      "fetch",
+      "write_file"
+    ]
+  },
+  {
+    "task": "T3",
+    "idx": 3,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 10,
+    "total_tokens": 57429,
+    "reflection_count": 1,
+    "tools_used": [
+      "fetch",
+      "write_file",
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T3",
+    "idx": 4,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 8,
+    "total_tokens": 42628,
+    "reflection_count": 1,
+    "tools_used": [
+      "fetch",
+      "write_file"
+    ]
+  },
+  {
+    "task": "T3",
+    "idx": 5,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 8,
+    "total_tokens": 42872,
+    "reflection_count": 1,
+    "tools_used": [
+      "fetch",
+      "write_file"
+    ]
+  },
+  {
+    "task": "T3",
+    "idx": 6,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 10,
+    "total_tokens": 57465,
+    "reflection_count": 1,
+    "tools_used": [
+      "fetch",
+      "write_file",
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T3",
+    "idx": 7,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 10,
+    "total_tokens": 57298,
+    "reflection_count": 1,
+    "tools_used": [
+      "fetch",
+      "write_file",
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T3",
+    "idx": 8,
+    "success": true,
+    "pending": false,
+    "error": null,
+    "step_count": 10,
+    "total_tokens": 57465,
+    "reflection_count": 1,
+    "tools_used": [
+      "fetch",
+      "write_file",
+      "read_text_file"
+    ]
+  },
+  {
+    "task": "T3",
+    "idx": 9,
+    "success": false,
+    "error": "ConnectionResetError: [WinError 10054] 远程主机强迫关闭了一个现有的连接。",
+    "step_count": null,
+    "total_tokens": null,
+    "reflection_count": null,
+    "tools_used": []
+  }
+]

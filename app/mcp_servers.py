@@ -1,0 +1,295 @@
+"""真实 MCP Servers 装配：从 ``.env`` 读取凭据，用 MCPToolAdapter 接入外部开源工具。
+
+支持的 stdio MCP Server（npx 按需下载，首次启动需联网；已安装则直连入口秒起）::
+
+    filesystem  @modelcontextprotocol/server-filesystem    文件系统（白名单目录）
+    tavily      tavily-mcp                                 实时网络搜索（TAVILY_API_KEY）
+    github      @modelcontextprotocol/server-github        仓库/Issue/PR（GITHUB_PERSONAL_ACCESS_TOKEN）
+    weather     @tristau/openweathermap-mcp --apikey       天气查询（OPENWEATHERMAP_API_KEY）
+    browser     @playwright/mcp --headless                 浏览器自动化（网页打开/填表/点按/截图）
+
+内建本地工具（agent_engine.ToolAgent，source=None 常驻，零子进程）::
+
+    http_get / http_post     任意 REST API 万能接口（标准库 urllib）
+    db_query / db_execute    SQLite 业务记忆库（标准库 sqlite3，写操作进 HITL 审批）
+
+用法::
+
+    python mcp_servers.py                       # 全部可用 server：连接 + 注册 + 列出工具
+    python mcp_servers.py filesystem            # 只接文件系统
+    python mcp_servers.py all --call tavily-search --args '{"query": "深圳今天天气"}'
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from app.mcp_adapter import MCPToolAdapter
+from synapse_agent import ToolRegistry
+
+ENV_PATH = Path(__file__).resolve().parents[1] / ".env"
+
+
+# ============================================================================
+# MCP 启动命令解析：优先离线直连 npx 缓存入口，绕开 npx 进程转发问题
+# （实测 npx 在 Windows 沙箱下启动子进程后 stdio 握手无响应，直接 node 跑包入口即秒连）
+# ============================================================================
+
+
+def _npx_cache_entry(pkg: str) -> Optional[Path]:
+    """在 npx 缓存 ``_npx/<hash>/node_modules/<pkg>`` 中查找包入口 js。"""
+    cache_root = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "npm-cache" / "_npx"
+    if not cache_root.is_dir():
+        return None
+    for entry in sorted(cache_root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        pkg_dir = entry / "node_modules" / pkg
+        target = _pkg_entry(pkg_dir)
+        if target:
+            return target
+    return None
+
+
+def _pkg_entry(pkg_dir: Path) -> Optional[Path]:
+    """从已安装包目录解析入口 js（package.json bin 字段，回退 dist/index.js）。"""
+    pkg_json = pkg_dir / "package.json"
+    if not pkg_json.is_file():
+        return None
+    try:
+        meta = json.loads(pkg_json.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    target: Optional[Path] = None
+    bin_spec = meta.get("bin")
+    if isinstance(bin_spec, str):
+        target = pkg_dir / bin_spec
+    elif isinstance(bin_spec, dict):
+        short = pkg_dir.name  # 包目录名即短名（如 server-filesystem / mcp）
+        key = next((k for k in bin_spec if k.split("/")[-1] == short), None) or next(iter(bin_spec))
+        target = pkg_dir / bin_spec[key]
+    if target and target.is_file():
+        return target
+    alt = pkg_dir / "dist" / "index.js"  # 找不到 bin 时回退默认入口
+    return alt if alt.is_file() else None
+
+
+def _mcp_cmd(pkg: str, args: List[str]) -> List[str]:
+    """MCP server 启动命令：npx 缓存或全局安装命中 → node 直连入口（离线秒起）；未命中 → npx 联网兜底。"""
+    node = shutil.which("node")
+    entry = _npx_cache_entry(pkg)
+    if not entry and node:
+        global_dir = Path(shutil.which("node")).resolve().parent / "node_modules"
+        entry = _pkg_entry(global_dir / pkg)
+    if node and entry:
+        print(f"[mcp] {pkg} → 直连已安装入口 {entry}")
+        return [node, str(entry), *args]
+    return ["npx", "-y", pkg, *args]
+
+
+# ============================================================================
+# .env 读取（简易解析，不引入 python-dotenv）
+# ============================================================================
+
+
+def load_env(path: Path = ENV_PATH) -> Dict[str, str]:
+    env: Dict[str, str] = {}
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            value = value.strip().strip('"').strip("'")
+            # 支持行内注释：`KEY=value   # comment`
+            if " #" in value:
+                value = value.split(" #")[0].strip()
+            env[key.strip()] = value
+    return env
+
+
+# ============================================================================
+# Adapter 装配（配置驱动：缺凭据的 server 自动跳过）
+# ============================================================================
+
+
+def build_adapters(env: Dict[str, str], which: str = "all") -> List[MCPToolAdapter]:
+    adapters: List[MCPToolAdapter] = []
+
+    if which in ("all", "filesystem"):
+        # 白名单目录优先；ALLOW_LIST 为空且 ROOT=unrestricted 时放开全盘
+        dirs = [d.strip() for d in env.get("MCP_FILESYSTEM_ALLOW_LIST", "").split(";") if d.strip()]
+        if not dirs and env.get("MCP_FILESYSTEM_ROOT", "").strip().lower() == "unrestricted":
+            roots = [f"{d}:\\" for d in "CDEFGH" if Path(f"{d}:\\").exists()] if os.name == "nt" else ["/"]
+            dirs = roots
+        existing = [d for d in dirs if Path(d).is_dir()]
+        if dirs and not existing:
+            print(f"[filesystem] 目录均不存在（{dirs}），跳过该 server；请在 .env 配置本机存在的目录")
+        elif existing:
+            adapters.append(MCPToolAdapter(
+                _mcp_cmd("@modelcontextprotocol/server-filesystem", existing),
+                name="filesystem",
+            ))
+
+    if which in ("all", "tavily") and env.get("TAVILY_API_KEY"):
+        adapters.append(MCPToolAdapter(
+            _mcp_cmd("tavily-mcp", []),
+            name="tavily",
+            env={**os.environ, "TAVILY_API_KEY": env["TAVILY_API_KEY"]},
+        ))
+
+    if which in ("all", "github") and env.get("GITHUB_PERSONAL_ACCESS_TOKEN"):
+        adapters.append(MCPToolAdapter(
+            _mcp_cmd("@modelcontextprotocol/server-github", []),
+            name="github",
+            env={**os.environ, "GITHUB_PERSONAL_ACCESS_TOKEN": env["GITHUB_PERSONAL_ACCESS_TOKEN"]},
+        ))
+
+    if which in ("all", "weather") and env.get("OPENWEATHERMAP_API_KEY"):
+        adapters.append(MCPToolAdapter(
+            _mcp_cmd("@tristau/openweathermap-mcp", ["--apikey", env["OPENWEATHERMAP_API_KEY"]]),
+            name="weather",
+        ))
+
+    if which in ("all", "browser"):
+        # 浏览器自动化（Playwright 官方 MCP）：打开网页/填表/点按/截图
+        # 显式 --browser chromium 用 Playwright 自带的 chromium（默认找系统 Chrome）
+        adapters.append(MCPToolAdapter(
+            _mcp_cmd("@playwright/mcp", ["--headless", "--browser", "chromium"]),
+            name="browser",
+            timeout=120.0,  # 页面加载/JS 执行慢（大页面/懒加载），加大 SDK 读超时防误判
+        ))
+
+    if which in ("all", "context7"):
+        # 实时库文档（Context7，@upstash/context7-mcp）：按库名拉最新官方文档注入上下文，
+        # 解决模型知识过期（免 key；可选 CONTEXT7_API_KEY 提高免费限额）
+        adapters.append(MCPToolAdapter(
+            _mcp_cmd("@upstash/context7-mcp", []),
+            name="context7",
+        ))
+
+    if which in ("all", "fetch"):
+        # 网页正文提取（Fetch，官方 Python 版）：HTML → 干净 Markdown，走 uvx mcp-server-fetch
+        # （官方已从 npm 的 @modelcontextprotocol/server-fetch 迁移到 Python 包，npm 包 404）
+        uvx = shutil.which("uvx")
+        if uvx:
+            adapters.append(MCPToolAdapter([uvx, "mcp-server-fetch"], name="fetch"))
+        else:
+            adapters.append(MCPToolAdapter([sys.executable, "-m", "mcp_server_fetch"], name="fetch"))
+
+    if which in ("all", "imagegen"):
+        # 生图 MCP server（独立进程，配置在 image_config.json）：主/子代理都连它共用生图能力
+        # timeout 调大：OpenRouter /images 出图常需 30-60s，避免被默认 30s read 超时打断
+        image_server = Path(__file__).resolve().parent / "mcp_image_server.py"
+        adapters.append(MCPToolAdapter(
+            [sys.executable, str(image_server)],
+            name="imagegen",
+            timeout=200.0,
+        ))
+
+    if which in ("all", "a2a"):
+        # A2A 委派工具（生态内 agent 互操作）：主代理经此 MCP 调远程/同机其他 agent
+        a2a_server = Path(__file__).resolve().parent / "mcp_a2a_server.py"
+        adapters.append(MCPToolAdapter(
+            [sys.executable, str(a2a_server)],
+            name="a2a",
+            timeout=200.0,
+        ))
+
+    # Agent Plugins 1.0 导入的 stdio MCP servers（plugins_mcp.json，导入即生效）
+    for sname, cfg in _plugin_stdio_servers().items():
+        try:
+            adapters.append(MCPToolAdapter(
+                [cfg["command"], *cfg.get("args", [])],
+                name=f"plugin-{sname}",
+                env={**env, **cfg.get("env", {})},
+                timeout=120.0,
+            ))
+        except Exception:  # noqa: BLE001 - 单个插件 MCP 失败不阻断其余
+            pass
+
+    return adapters
+
+
+# Agent Plugins 1.0 导入的 stdio MCP 声明文件（可配置，测试隔离用）
+_PLUGINS_MCP_FILE = Path(__file__).resolve().parents[1] / "plugins_mcp.json"
+
+
+def _plugin_stdio_servers() -> Dict[str, Dict[str, Any]]:
+    """读取插件 stdio MCP 声明（无则空 dict；不 import plugin_lib 避免环）。"""
+    try:
+        data = json.loads(_PLUGINS_MCP_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+@asynccontextmanager
+async def open_adapters(adapters: List[MCPToolAdapter]):
+    """批量生命周期管理：全部 initialize，退出时逆序 close。"""
+    for adapter in adapters:
+        await adapter.initialize()
+    try:
+        yield
+    finally:
+        for adapter in reversed(adapters):
+            await adapter.close()
+
+
+# ============================================================================
+# 主流程：连接 → 注册 → 列出/调用
+# ============================================================================
+
+
+async def main() -> None:
+    args = sys.argv[1:]
+    which = "all"
+    call_tool: Optional[str] = None
+    call_args: Dict[str, object] = {}
+    if args and args[0] in ("all", "filesystem", "tavily", "github", "weather"):
+        which = args.pop(0)
+    if "--call" in args:
+        idx = args.index("--call")
+        call_tool = args[idx + 1]
+        if "--args" in args:
+            call_args = json.loads(args[args.index("--args") + 1])
+
+    env = load_env()
+    adapters = build_adapters(env, which)
+    if not adapters:
+        print("⚠️  没有可用 server：请检查 .env 中的凭据配置")
+        return
+
+    registry = ToolRegistry()
+    print(f"=== 连接 {len(adapters)} 个 MCP Server（stdio · npx 首次启动需下载）===")
+
+    async with open_adapters(adapters):
+        for adapter in adapters:
+            try:
+                names = adapter.register_to_synapse(registry)
+                info = adapter._server_info
+                print(f"\n[{adapter.name}] {info.get('name', '?')} v{info.get('version', '?')}")
+                print(f"    注册 {len(names)} 个工具: {names}")
+            except Exception as exc:  # noqa: BLE001 - 单个 server 失败不影响整体
+                print(f"\n[{adapter.name}] 连接/注册失败: {type(exc).__name__}: {exc}")
+
+        # 调用演示
+        if call_tool:
+            print(f"\n=== 调用 {call_tool} {call_args} ===")
+            result = await registry.acall(call_tool, **call_args)
+            if result.ok:
+                print("OK:", json.dumps(result.result, ensure_ascii=False, indent=2)[:2000])
+            else:
+                print("ERROR:", result.error)
+        else:
+            print("\n=== 全部已注册工具 ===")
+            for spec in registry.list_tools():
+                print(f"  · {spec.name} — {spec.description[:60]}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
