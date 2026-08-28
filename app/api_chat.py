@@ -7,6 +7,8 @@ import app.server 引发 ``python -m app.server`` 双初始化（双事件循环
 """
 from urllib.parse import urlparse, parse_qs
 
+from app.models_config import configured_default_model
+
 
 def handle_logs(h):
     """GET /api/logs —— 运行日志（内存环）增量拉取。"""
@@ -38,7 +40,15 @@ def handle_chat(h, body):
     """POST /api/chat —— 主对话端点（含 SSE 流式与引擎异常降级纯聊天）。"""
     messages = body.get("messages", [])
     thread_id = str(body.get("thread_id") or "default")
-    model = body.get("model") or h.svc.DEEPSEEK_MODEL
+    # 模型来源只有两处：请求显式指定 > models.json 配置的 default_model。
+    # 不设硬编码兜底——两者皆无则显式报错，不在后端偷偷替用户选模型。
+    model = body.get("model") or configured_default_model()
+    if not model:
+        h._json(400, {
+            "error": "未指定模型，且 models.json 未配置 default_model",
+            "hint": "请在前端「模型配置」里设置默认模型，或在请求体中显式传 model",
+        })
+        return
     user_msg = next((h._flatten_msg(m) for m in reversed(messages)
                      if m.get("role") == "user"), "")
 

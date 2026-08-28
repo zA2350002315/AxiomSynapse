@@ -13,6 +13,7 @@ import time
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
+from collections import deque
 from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
@@ -210,7 +211,9 @@ class GraphTracer:
         self.usage_key = usage_key
         self.tool_key = tool_key
         self._exporter = exporter
-        self._events: List[Dict[str, Any]] = []
+        # 事件环形缓冲（上限防长跑内存无界增长）：synapses 侧按 _SEEN 去重，
+        # 旧事件被挤出后重复喂入也无害——消费方（ingest_events）天然幂等。
+        self._events: "deque[Dict[str, Any]]" = deque(maxlen=2000)
         self._started: Dict[tuple, tuple] = {}      # (thread_id, node) -> (monotonic, span_id)
         self._tokens: Dict[str, Dict[str, int]] = {}  # thread_id -> 累计 token
         self._run_ctx: Dict[str, Dict[str, Any]] = {}  # thread_id -> {trace_id, start_ns}
@@ -230,10 +233,13 @@ class GraphTracer:
         @wraps(original_run)
         async def traced_run(state, *args, **kwargs):
             tid = self._thread_id_of(state)
-            self._run_ctx[tid] = {
-                "trace_id": secrets.token_hex(16),
-                "start_ns": time.time_ns(),
-            }
+            # _run_ctx 仅在配置了导出器时有消费方（span 组装）——否则不写，
+            # 防 per-thread 字典随长跑无界增长（span 数据只在 export 时读取）
+            if self._exporter is not None:
+                self._run_ctx[tid] = {
+                    "trace_id": secrets.token_hex(16),
+                    "start_ns": time.time_ns(),
+                }
             self._emit("run_start", thread_id=tid, entry=getattr(app, "_entry_point", None))
             t0 = time.monotonic()
             try:
@@ -273,6 +279,10 @@ class GraphTracer:
         return dict(self._tokens.get(thread_id, {}))
 
     def _accrue_tokens(self, thread_id: str, usage: Dict[str, Any]) -> None:
+        # per-thread 累计表上限（长跑防无界增长；超限淘汰最早一半，纯展示数据）
+        if len(self._tokens) > 1024:
+            for _k in list(self._tokens)[:512]:
+                self._tokens.pop(_k, None)
         acc = self._tokens.setdefault(thread_id, {
             "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
             "cache_hit_tokens": 0, "cache_miss_tokens": 0,
@@ -418,7 +428,7 @@ class GraphTracer:
         return list(self._events)
 
     def to_json(self, indent: int = 2) -> str:
-        return json.dumps(self._events, ensure_ascii=False, indent=indent)
+        return json.dumps(list(self._events), ensure_ascii=False, indent=indent)
 
     def write_trace(self, path: Union[str, Path]) -> "GraphTracer":
         """将内存事件导出为 JSONL 文件。"""

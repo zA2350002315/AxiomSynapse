@@ -149,6 +149,9 @@ class ToolRegistry:
         self.name = name
         self._tools: Dict[str, ToolSpec] = {}
         self._param_models: Dict[str, Type[BaseModel]] = {}
+        # 禁用名单：注册时直接跳过（体验副本/受限实例用，SA_DISABLE_TOOLS 注入）。
+        # 放在注册卡点而非调用点——禁用工具完全不进 schema，模型根本看不见。
+        self.disabled: set = set()
 
     # ---------- 注册 ----------
 
@@ -173,6 +176,8 @@ class ToolRegistry:
         if not callable(fn):
             raise TypeError(f"Tool must be callable, got {type(fn).__name__}")
         tool_name = name or fn.__name__
+        if tool_name in self.disabled:
+            return fn  # 禁用名单：静默跳过（不进 schema，模型不可见）
         if tool_name in self._tools:
             raise SynapseError(f"Tool '{tool_name}' is already registered")
         if schema is not None:

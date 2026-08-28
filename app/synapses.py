@@ -123,6 +123,10 @@ def ingest_events(events: List[dict]) -> int:
             rc += 1
             last_run_start = rc
         runs.setdefault((tid, last_run_start), []).append(e)
+    # 去重指纹集上限（长跑防无界增长）：超限整体清空——_SEEN 只防跨轮重复喂入，
+    # 清空后最坏情况是少量边被重复记账（统计弱化但不致方向错误），可接受
+    if len(_SEEN) > 100_000:
+        _SEEN.clear()
     for (tid, run), seq in runs.items():
         for i in range(len(seq) - 1):
             a, b = seq[i], seq[i + 1]

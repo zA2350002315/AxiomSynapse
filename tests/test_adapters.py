@@ -34,7 +34,9 @@ def test_inheritance_and_defaults():
     assert GLMAdapter(api_key="k").base_url == "https://open.bigmodel.cn/api/paas/v4"
     assert QwenAdapter(api_key="k").base_url == "https://dashscope.aliyuncs.com/compatible-mode/v1"
     assert ClaudeAdapter(api_key="k").base_url == "https://api.anthropic.com"
-    assert DeepSeekAdapter(api_key="k").model == "deepseek-v4-flash"
+    # 默认模型不硬编码：未指定时 model 为 None，模型必须由调用方从 models.json 配置传入
+    assert DeepSeekAdapter(api_key="k").model is None
+    assert DeepSeekAdapter(api_key="k", model="m1").model == "m1"
 
 
 # ---------------------------------------------------------------------------

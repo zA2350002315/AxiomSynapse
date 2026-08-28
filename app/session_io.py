@@ -369,6 +369,14 @@ def prune_sessions(agent, keep: str) -> None:
             break
         if tid != keep:
             agent.sessions.pop(tid, None)
+            # 同步清理步级快照（图内核每节点都深拷贝整个 state 存这里）——
+            # 只清 sessions 不清 saver，被淘汰 thread 的整份 state 深拷贝会永久滞留（内存泄漏）
+            saver = getattr(agent, "_step_saver", None)
+            if saver is not None:
+                try:
+                    saver._store.pop(tid, None)
+                except Exception:  # noqa: BLE001
+                    pass
             removed += 1
 
 

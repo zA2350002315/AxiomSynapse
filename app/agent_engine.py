@@ -28,6 +28,7 @@ logger = logging.getLogger("synapse_agent.agent_engine")
 _DEFAULT_CHECKPOINT_DB = str(Path(__file__).resolve().parents[1] / "synapse_checkpoints.db")
 
 from synapse_agent import (
+    BaseLLMAdapter,  # 仅类型注解用（__init__ 的 llm_adapter 参数；get_type_hints 需要）
     CoTProcessor,
     DeepSeekAdapter,
     GraphTracer,
@@ -56,20 +57,31 @@ _CODE_BLOCK_RE = re.compile(r"```(\w*)\n(.*?)```", re.S)
 
 
 def _reg_code_artifacts(thread_id: str, text: str) -> None:
+    """从最终回复提取代码围栏登记为产物。
+
+    B（收紧）：仅收**带语言标签**且 **≥5 行**的围栏——无标签的示意图/伪代码
+    （如 '第 1 轮: [Sys] → 算 KV' 这类讲解用 ASCII 图）不再当产物。
+    A（落盘）：snippet 同步写入 artifacts/code/ 实体文件，可下载（不再 DB-only）。
+    """
     seen = set()
+    seq = 0
     for m in _CODE_BLOCK_RE.finditer(text or ""):
-        lang = m.group(1) or "text"
+        lang = (m.group(1) or "").strip().lower()
         code = m.group(2).strip()
-        if len(code) < 24:
-            continue
+        if not lang or lang in ("text", "plain", "txt"):
+            continue  # 无语言标签 = 示意图/伪代码，不收
+        if code.count("\n") + 1 < 5:
+            continue  # 少于 5 行不收
         key = (lang, code[:120])
         if key in seen:
             continue
         seen.add(key)
+        seq += 1
         first = code.splitlines()[0].strip()[:48] if code.splitlines() else lang
+        rel = artifacts.stage_code_text(code, thread_id, lang, first, seq)
         artifacts.add(
             thread_id=thread_id, type="code",
-            name=first or lang, uri="", source="reply",
+            name=first or lang, uri=rel or "", source="reply",
             meta={"lang": lang, "snippet": code[:3000]},
         )
 
@@ -88,7 +100,7 @@ from app.write_ops import (  # 写/查询判定单一真源（引擎与 credit �
 
 # 默认敏感（写类）工具：触发人类审批
 DEFAULT_SENSITIVE = {
-    "write_file", "create_directory", "delete_file", "rename_file", "move_file", "copy_file",
+    "write_file", "edit_file", "create_directory", "delete_file", "rename_file", "move_file", "copy_file",
     "create_repository", "create_issue", "create_or_update_file", "push_files",
     "tavily_crawl", "db_execute", "code_exec", "a2a_delegate", "parallel_delegate",
     "powershell",  # 任意本机命令执行（比 code_exec 更强大，default 模式须人工审批）
@@ -138,6 +150,11 @@ from app.tools_builtin import (
     http_post,
     _offload_tool_output,
     read_tool_output,
+    grep_code,
+    read_file_lines,
+    edit_file,
+    glob_files,
+    web_fetch,
     db_query,
     db_execute,
     delete_file,
@@ -156,7 +173,9 @@ class ToolAgent:
         env: Optional[Dict[str, str]] = None,
         *,
         which: str = "all",
-        model: str = "deepseek-v4-flash",
+        # 默认模型不再硬编码：None = 未指定，由调用方（server 侧）从 models.json 的
+        # default_model 解析后传入，或由会话请求显式指定。避免"配置改了却仍走内置模型"。
+        model: Optional[str] = None,
         base_url: str = "https://api.deepseek.com/v1",
         api_key: Optional[str] = None,
         sensitive_tools: Optional[set] = None,
@@ -188,6 +207,10 @@ class ToolAgent:
         # U1/U3: 路由自适应阈值——llm→tool 连续失败达此数 → 改走 planner 重规划（而非永远回 llm）
         self.router_fail_threshold = 3
         self.max_replans = 2  # 单轮强制重规划上限（防重规划死循环）
+        # 探索收编阈值：本轮读/检索类成功调用达到这些节点时，提示把剩余探索
+        # 打包成 parallel_delegate 子代理任务（SA_EXPLORE_NUDGE 覆盖首个阈值，0=关闭）
+        _en = int(os.environ.get("SA_EXPLORE_NUDGE", "6"))
+        self._explore_nudge_at = (_en, _en * 2) if _en > 0 else ()
         self.enable_planning = enable_planning  # 规划节点（Plan-and-Execute）；脚本化测试可关
         self.scene_hint = scene_hint  # 场景提示（系统1/2）：dialogue 跳过规划 / task 强制规划 / None 自适应
         self.enable_verification = enable_verification  # U2: tool 产出客观验证门（verify-then-commit）
@@ -208,6 +231,10 @@ class ToolAgent:
         self.max_tool_result_chars = max_tool_result_chars
         self.max_context_tokens = max_context_tokens  # LLM 调用前 token 预算（超限触发渐进压缩）
         self._tool_stop_locks: Dict[str, str] = {}  # 失败止损硬锁：per-thread 隔离（thread_id → 锁定的工具名）
+        # 工具结果短 TTL 缓存：同工具+同参数的只读调用在 TTL 内直接回缓存（砍重复回读空转轮）。
+        # TTL 默认 30s（SA_TOOL_CACHE_TTL 覆盖，0=关闭）；缓存逻辑在 graph_runtime.tool_node。
+        self._tool_cache: Dict[str, Any] = {}  # {key: (expire_ts, ToolResult)}
+        self._tool_cache_ttl = float(os.environ.get("SA_TOOL_CACHE_TTL", "30"))
         # 长期记忆（记忆即决策）：Agent 主动 remember() 写入，检索注入，反馈分驱动遗忘
         self._memory = memory if memory is not None else MemoryStore(memory_path or "memory.db")
         # M3 记忆即图拓扑：enable_synapse_routing 时把记忆库注入 synapses，
@@ -220,15 +247,24 @@ class ToolAgent:
             except Exception as exc:  # noqa: BLE001
                 logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
         # 超级进化记忆 · 第 1 层：原文存档（transcripts.db，FTS5 全文检索，独立 DB 可单独清理）
+        # SA_TRANSCRIPTS_DB（体验副本/隔离实例用）优先——否则副本会共用主实例的原文存档
         self._transcripts = TranscriptStore(
-            os.path.join(os.path.dirname(memory_path) or ".", "transcripts.db")
-            if memory_path else "transcripts.db"
+            os.environ.get("SA_TRANSCRIPTS_DB")
+            or (os.path.join(os.path.dirname(memory_path) or ".", "transcripts.db")
+                if memory_path else "transcripts.db")
         )
 
         self.registry = ToolRegistry(name="agent")
+        # SA_DISABLE_TOOLS=逗号分隔工具名：注册期直接过滤（体验副本/受限实例用，
+        # 禁用工具不进 schema 模型不可见——比调用点拦截更彻底）
+        _disabled = {t.strip() for t in os.environ.get("SA_DISABLE_TOOLS", "").split(",") if t.strip()}
+        if _disabled:
+            self.registry.disabled = _disabled
+            print(f"[agent] 已禁用工具: {sorted(_disabled)}", flush=True)
         # 内建本地工具（source=None 常驻）：HTTP 万能接口 + SQLite 记忆库 + 沙箱执行 + 生图
         for _fn in (http_get, http_post, db_query, db_execute, code_exec, delete_file,
-                    parallel_delegate, powershell, read_tool_output):
+                    parallel_delegate, powershell, read_tool_output, grep_code,
+                    read_file_lines, edit_file, glob_files, web_fetch):
             self.registry.register(_fn)
 
         def remember(kind: str, content: str, importance: int = 3, source: str = "agent",
@@ -294,10 +330,15 @@ class ToolAgent:
         self.registry.register(with_context(session_info, self._tool_ctx))
 
         self.router = LLMRouter(default_model=model)
+        # 未显式指定模型时，注入的适配器挂到合成键上：
+        # ① LLMRouter.adapter_for 明确拒绝 None 键（llm.py），注册到 None 永远取不到；
+        # ② 合成键不会与 models.json 里的真实模型同名，因此不会被 build_router_from_env
+        #    的配置注册覆盖（否则测试注入的 mock 会被真适配器顶掉、发出真实 API 调用）。
+        _key = model or "__injected__"
         # 可注入 mock adapter（测试/离线）；默认 DeepSeek 真实接入
         if llm_adapter is not None:
-            self.router.register(model, llm_adapter, make_default=True)
-        else:
+            self.router.register(_key, llm_adapter, make_default=True)
+        elif model:
             self.router.register(
                 model,
                 DeepSeekAdapter(
@@ -570,8 +611,9 @@ class ToolAgent:
         self._stream_cb_ctx.set(on_token if stream else None)
         self._run_model_ctx.set(model or self.model)
         self._thread_id_ctx.set(thread_id)
-        # 会话级依赖注入：工具上下文（session_info 等 ctx 工具经 ContextVar 读本线程状态）
-        self._tool_ctx.model = self._run_model_ctx.get() or self.model
+        # 会话级依赖注入：session_info 等 ctx 工具经 ContextVar 读本线程状态
+        # （ctx.model 曾在此被赋值共享 ToolContext——并发会话交叉覆盖 + 无消费方
+        # （session_info 已直接读 _run_model_ctx），已删除，竞态根除）
         # 步数熔断按「单轮任务」计：清零历史累计，避免 thread 用久后 step_count
         # 跨轮/跨重启累积到 max_steps 导致该会话永久熔断（multi-day 持久化引入的回归）。
         # 挂起续跑（resume）不改 step_count，同一任务的续跑仍受总步数约束防死循环。
@@ -585,11 +627,26 @@ class ToolAgent:
         state.scratchpad.pop("verify_warnings", None)
         # 清理上轮产物字段，避免跨轮/跨窗口污染（如 generated_images 被持久化后，
         # 新窗口继续同一 thread 时把旧图再次当成本轮产物返回）。
+        # 注意：_decisions_taken/_tool_seq 必须逐轮清理——前者不清理会把上轮决策
+        # 样本重复记进本轮成败归因（信用表失真），后者不清理会让异常序列检测
+        # 把历史轮调用算进"最近4次/累计8次"造成跨轮误报误锁。
+        # 同批跨轮泄漏（第二批）：reflection_count 累积会让 reflect_node 的
+        # count > max_reflections 在第二轮起永久跳过反思（质量门失效）；
+        # _write_commit_attempts/_write_tools_called 累积让写承诺门第二轮起失效；
+        # _refusal_checked/_hallucination_checked 是 first-turn-only 纠正开关；
+        # total_tokens/input_tokens/cache_* 是"本轮"指标，跨轮累积即口径错误；
+        # used_memories 残留会让上轮记忆在本轮重复收 feedback。
         for _turn_key in (
             "generated_images", "tools_used", "tool_calls_log", "thinking_logs",
             "skills_used", "_rules_count", "_engine_warns", "_credit_note",
-            "_truncated", "anomaly_warning", "_credit_note",
+            "_truncated", "anomaly_warning",
             "_a2a_delegations", "_tool_tokens", "_citation_nudged", "_plan_nudges",
+            "_decisions_taken", "_tool_seq",
+            "reflection_count", "total_tokens", "input_tokens",
+            "cache_read_tokens", "cache_creation_tokens", "used_memories",
+            "_write_commit_attempts", "_write_tools_called",
+            "_refusal_checked", "_hallucination_checked", "plan_incomplete",
+            "_tool_cache_hits", "_untrusted_echo_nudged", "_explore_reads",
         ):
             state.scratchpad.pop(_turn_key, None)
         try:
@@ -703,7 +760,8 @@ class ToolAgent:
             # path_record 达阈值自动固化捷径 → M3 写入记忆库跨会话存活。
             # 此前成功分支直接 return，导致学习层从不从成功中学习（M1/M2/M3 在生产中是 no-op）。
             try:
-                credit.analyze_trajectory(state.messages, 1.0)
+                credit.analyze_trajectory(state.messages, 1.0,
+                                          decisions_taken=state.scratchpad.get("_decisions_taken"))
                 print(f"[credit:{state.thread_id[-8:]}] 成功强化已记录（路径/决策 ok）", flush=True)
             except Exception as exc:  # noqa: BLE001
                 logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
@@ -711,7 +769,11 @@ class ToolAgent:
         r = credit.analyze_trajectory(state.messages, 0.0)
         print(f"[credit:{state.thread_id[-8:]}] failed={failed} error_type={r.get('error_type')} tools={len(state.messages)}", flush=True)
         if r.get("penalize_edges"):
-            credit.penalize_edges(r["penalize_edges"], note="finalize")
+            # error_type 曾被漏传：惩罚力度退化为默认 5，且 unfinished 的决策点
+            # 归因分支（D1.end/D3.give_up）从不触发——M1 决策信用层因此全程失联
+            credit.penalize_edges(r["penalize_edges"], note="finalize",
+                                  error_type=r.get("error_type"),
+                                  decisions_taken=state.scratchpad.get("_decisions_taken"))
         # 规则生命周期：失败且归因出明确模式 → 该 error_type 规则若存在则失效删除
         # （规则注入后仍犯同类错 = 规则无效）；unfinished 兜底中性不操作
         try:
@@ -764,7 +826,11 @@ class ToolAgent:
             final = await self.app.resume(state, decision=decision, note=note)
             return self._finalize(thread_id, final)
         finally:
+            # 三个 ContextVar 全部复位（此前只复位 model——thread/stream 残留会
+            # 泄漏到同一 task 的后续代码）
             self._run_model_ctx.set(None)
+            self._stream_cb_ctx.set(None)
+            self._thread_id_ctx.set("")
 
     def _objective_verify(self, tool_name: str, text: str) -> Optional[str]:
         """U2: 对工具产出做确定性客观校验，返回问题描述或 None（通过）。
@@ -1018,6 +1084,8 @@ class ToolAgent:
             ),
             # A2A 委派转录：远程 Agent 协作对话（已结构化），前端内联展开块渲染
             "a2a_delegations": state.scratchpad.get("_a2a_delegations", []),
+            # 工具 TTL 缓存命中数（本轮）：前端可见的成本优化徽标
+            "tool_cache_hits": state.scratchpad.get("_tool_cache_hits", 0),
         }
 
     async def _absorb_experience(self, state: SynapseState) -> None:

@@ -9,13 +9,16 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+import os
 import threading
 import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-DB_PATH = Path(__file__).resolve().parents[1] / "synapse_artifacts.db"
+# SA_ARTIFACTS_DB（体验副本/隔离实例用）：不设则默认项目根，与主实例共享会被
+# /api/artifacts 列表+下载端点暴露给访客
+DB_PATH = Path(os.environ.get("SA_ARTIFACTS_DB") or (Path(__file__).resolve().parents[1] / "synapse_artifacts.db"))
 # 统一产物存放目录：所有交付物副本都归集到这里（原件保留，删除只删副本）。
 # 结构：artifacts/<kind>/<YYYY-MM-DD>/<thread_id>__<name>
 ARTIFACTS_ROOT = DB_PATH.parent / "artifacts"
@@ -137,6 +140,31 @@ def delete(aid):
             c.close()
 
 
+_CODE_EXT = {"python": "py", "javascript": "js", "typescript": "ts", "bash": "sh",
+             "shell": "sh", "yaml": "yml", "golang": "go", "c++": "cpp", "csharp": "cs"}
+
+
+def stage_code_text(code: str, thread_id: str, lang: str, first_line: str, seq: int) -> "str | None":
+    """把代码片段产物落盘为实体文件（code 产物可下载，不再只存 DB snippet）。
+
+    写入 ARTIFACTS_ROOT/code/<日期>/<thread_id>__<seq>_<safe>.<ext>，
+    返回 /artifacts/... relative web 路径；写盘失败返回 None（调用方回退 uri=""）。
+    """
+    import re as _re
+
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    ext = _re.sub(r"[^a-z0-9]", "", _CODE_EXT.get(lang.lower(), lang.lower()))[:8] or "txt"
+    safe = _re.sub(r"[^\w\u4e00-\u9fff.-]+", "_", first_line)[:40].strip("._") or f"snippet{seq}"
+    dest_dir = ARTIFACTS_ROOT / "code" / day
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / f"{thread_id}__{seq:02d}_{safe}.{ext}"
+        dest.write_text(code, encoding="utf-8")
+    except OSError:
+        return None
+    return "/artifacts/code/" + day + "/" + dest.name
+
+
 def stage_deliverable(src, thread_id, name=None, kind="file", day=None) -> "str | None":
     """把交付物 src 复制一份到统一产物目录，返回可供前端 / 下载使用的
     relative web 路径 /artifacts/<kind>/<date>/<thread_id>__<name>；原件保留。
@@ -204,12 +232,13 @@ def _row(r):
 def _artifact_present(art: dict) -> bool:
     """判断产物在磁盘上是否仍可见，供列表/分类对账时剔除已删除项。
 
-    - code（内联代码片段，无磁盘文件） -> 始终视为存在；
+    - code 且无 uri（旧内联片段，无磁盘文件） -> 始终视为存在；
+    - code 且有 uri（落盘版） -> 与其他类型一致按磁盘文件判定；
     - 远端 URL（http/https）-> 无法本地校验，保留；
     - 落在统一产物目录 artifacts/ 内 -> 按副本文件是否存在判定；
     - 其它本地路径 -> 直接校验文件是否存在。
     """
-    if art.get("type") == "code":
+    if art.get("type") == "code" and not (art.get("uri") or ""):
         return True
     uri = art.get("uri") or ""
     if not uri:

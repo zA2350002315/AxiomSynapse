@@ -17,7 +17,9 @@ import { toast } from "./ui";
 import { useTrace } from "./trace";
 
 const STORE_KEY = "synapse_console_v2";
-const DEFAULT_MODEL = "deepseek-v4-flash";
+/** 前端不再硬编码默认模型：空 = 请求不带 model 字段，由后端按 models.json 的
+ *  default_model 解析（后端唯一真源）。启动时 syncDefaultModel 会再把配置值写进来。 */
+const DEFAULT_MODEL = "";
 /** token 落地节流：60ms 刷一次，避免每个 token 都触发消息树重排 */
 const STREAM_FLUSH_MS = 60;
 
@@ -127,8 +129,10 @@ export const useConsole = create<ConsoleState>()(
         const body: Record<string, unknown> = {
           messages: wire,
           thread_id: threadId,
-          model: get().settings.model,
         };
+        // 未选模型时不发字段：后端按 models.json 的 default_model 解析（配置唯一真源，
+        // 两者皆无则后端返回 400 + hint，前端原样呈现指引）
+        if (get().settings.model) body.model = get().settings.model;
         if (resumeOpt) Object.assign(body, resumeOpt);
         const url = resumeOpt ? "/api/resume" : "/api/chat";
 
@@ -290,7 +294,7 @@ export const useConsole = create<ConsoleState>()(
         setModel: (m) => set((st) => ({ settings: { ...st.settings, model: m } })),
 
         // 启动时把聊天实际发出的 model 同步为配置里的 default_model，
-        // 否则设置面板切了默认模型、聊天仍走硬编码的 deepseek-v4-flash。
+        // 覆盖 localStorage 里可能残留的已失效模型 id（如已移除的裸 deepseek-v4-flash）。
         syncDefaultModel: async () => {
           try {
             const cfg = await fetchModelsConfig();

@@ -54,7 +54,8 @@ export async function runTurn(
   /* ---------- 非 SSE 回退：一次性 JSON ---------- */
   if (!resp.ok || !ct.includes("text/event-stream") || !resp.body) {
     const data = (await resp.json()) as ChatJsonResponse;
-    if (data.error && !data.pending) throw new Error(data.error);
+    if (data.error && !data.pending)
+      throw new Error(data.hint ? `${data.error}（${data.hint}）` : data.error);
     if (data.pending) return { kind: "pending", tool_call: data.tool_call || {} };
     const reply = data.reply || "";
     handlers.onToken?.(reply, reply);

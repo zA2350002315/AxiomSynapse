@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 ROOT = Path(__file__).resolve().parents[1]
-HISTORY_FILE = ROOT / "chat_history.json"
+# SA_HISTORY_FILE（体验副本/隔离实例用）：不设则默认项目根，避免双实例互写串台
+HISTORY_FILE = Path(os.environ.get("SA_HISTORY_FILE") or (ROOT / "chat_history.json"))
 _LOCK = threading.Lock()
 
 

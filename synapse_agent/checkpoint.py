@@ -7,6 +7,7 @@ import json
 import logging
 import sqlite3
 from abc import ABC, abstractmethod
+from datetime import datetime, timezone
 from typing import (
     Any,
     Dict,
@@ -75,11 +76,13 @@ class SQLiteCheckpointSaver(BaseCheckpointSaver):
 
     async def save(self, thread_id: str, state: SynapseState) -> None:
         payload = state.model_dump_json()
+        # updated_at 语义修正：此前误存 state.step_count（int），列名与内容不符
+        updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         async with self._lock:
             await asyncio.to_thread(
                 self._conn.execute,
                 "INSERT OR REPLACE INTO checkpoints (thread_id, state_json, updated_at) VALUES (?, ?, ?)",
-                (thread_id, payload, state.step_count),
+                (thread_id, payload, updated_at),
             )
             await asyncio.to_thread(self._conn.commit)
 

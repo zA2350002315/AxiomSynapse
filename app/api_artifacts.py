@@ -44,8 +44,8 @@ def handle_file(h, aid):
     if not art:
         h._json(404, {"error": "not found"})
         return
-    if art["type"] != "file":
-        h._json(400, {"error": "not a file artifact"})
+    if art["type"] not in ("file", "code"):
+        h._json(400, {"error": "not a downloadable artifact"})
         return
     ap = artifacts.resolve_staged_path(art["uri"])
     if ap is None:

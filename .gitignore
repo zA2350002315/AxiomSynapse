@@ -77,3 +77,16 @@ linecount.txt
 
 # comfy-mcp 独立环境（依赖 mcp>=2，与项目 venv 隔离）
 .venv-comfy/
+
+# 分享体验副本：隔离数据与本机大件（方案 A）
+bin/
+guest_*.db
+guest_chat_history.json
+guest_synapses.json
+guest_transcripts.db
+workspace-guest/
+server.guest.log
+tunnel.log
+synapses.json.bak.*
+models.json.bak.*
+frontend/vite.config.ts.timestamp-*.mjs

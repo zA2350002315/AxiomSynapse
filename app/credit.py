@@ -104,8 +104,12 @@ def _is_failed_result(head: str) -> bool:
     return False
 
 
-def analyze_trajectory(messages: List[Dict[str, Any]], reward: float) -> Dict[str, Any]:
+def analyze_trajectory(messages: List[Dict[str, Any]], reward: float,
+                       decisions_taken: Optional[List[tuple]] = None) -> Dict[str, Any]:
     """归因一条轨迹：成功返回经验摘要；失败定位关键错误决策。
+
+    ``decisions_taken``：graph_runtime 记录的实际路由选择 ``[(dp, choice)]``，
+    成功时透传给 reinforce_success 记决策 ok（见其 docstring）。
 
     返回：
         {
@@ -129,7 +133,7 @@ def analyze_trajectory(messages: List[Dict[str, Any]], reward: float) -> Dict[st
         "suggestion": "", "penalize_edges": [],
     }
     if ok:
-        reinforce_success(messages, reward)  # 成功强化：路径/决策信用记为 ok
+        reinforce_success(messages, reward, decisions_taken)  # 成功强化：路径/决策信用记为 ok
         return report  # 成功：无失败归因（经验提炼留给 distill）
 
     # ---- 失败归因（启发式，基于 τ-bench 实测失败模式） ----
@@ -207,12 +211,20 @@ _PENALTY_BY_ERROR = {
 
 
 def penalize_edges(edge_keys: List[str], note: str = "credit_assign",
-                   error_type: Optional[str] = None) -> int:
+                   error_type: Optional[str] = None,
+                   decisions_taken: Optional[List[tuple]] = None) -> int:
     """按归因结果降权突触边（误差驱动：失败的关键边多次 fail，等效大幅降权）。
 
     ``error_type`` 决定惩罚力度（见 ``_PENALTY_BY_ERROR``，默认 5）。
-    ``unfinished`` 同时惩罚路由决策点 D1.end / D3.give_up（导致任务 unfinished 的
-    结束/放弃选择），让 M1 决策信用也学到"这次结束/放弃是错的"。
+    ``unfinished`` 惩罚路由决策点 D1.end / D3.give_up（导致任务 unfinished 的
+    结束/放弃选择），让 M1 决策信用也学到"这次结束/放弃是错的"——
+    **但仅当该选择确实被走过**（``decisions_taken`` 里含该决策点）：
+      - 硬编码归因曾把 fail 记给"根本没走的选择"（如 D1 学成 reflect 后任务
+        失败仍扣 end），信用表被污染；
+      - 且调用方漏传 ``error_type`` 时此分支从不触发（engine:721 曾只传
+        note="finalize"），决策信用层因此全程失联。
+    ``decisions_taken`` 为 None（学习路由未开启/未记录）时跳过全部决策记账——
+    生产静态路由不往学习表里写脏数据。
 
     返回处理的边数。幂等安全：重复调用只累计 fail。
     """
@@ -226,11 +238,15 @@ def penalize_edges(edge_keys: List[str], note: str = "credit_assign",
         for _ in range(penalty):
             synapses.record(from_node, to_node, ok=False, duration_ms=0)
         n += 1
-    if error_type == "unfinished":
-        # 任务 unfinished：本次"结束/放弃"的路由选择被证明是错的
-        synapses.decision_record("D1", "end", ok=False)
-        synapses.decision_record("D3", "give_up", ok=False)
-    if n or error_type == "unfinished":
+    if error_type == "unfinished" and decisions_taken:
+        taken = set(map(tuple, decisions_taken))
+        # 任务 unfinished：本次"结束/放弃"的路由选择被证明是错的——
+        # 只惩罚实际走过的选择（reflect/give_up 学成后同理只扣走过的）
+        if ("D1", "end") in taken:
+            synapses.decision_record("D1", "end", ok=False)
+        if ("D3", "give_up") in taken:
+            synapses.decision_record("D3", "give_up", ok=False)
+    if n or (error_type == "unfinished" and decisions_taken):
         synapses._persist()
     return n
 
@@ -239,8 +255,10 @@ def reinforce_success(messages: List[Dict[str, Any]], reward: float,
                       decisions_taken: Optional[List[tuple]] = None) -> int:
     """成功强化（Hebbian 补半边）：把本次成功任务的路径与所走决策点记为 ok=True。
 
-    - ``decisions_taken``：graph_runtime 路由时记录的 ``[(dp, choice)]``（S3 接线后
-      传入）；为 None 时仅做 M2 路径固化（决策信用由任务级成败在 credit 流转里补）。
+    - ``decisions_taken``：graph_runtime 路由时记录的 ``[(dp, choice)]``（含默认
+      选择——决策信用必须双向记账，否则非默认选项永远无 ok 样本、默认选项只挨
+      fail，best_choice 的滞回比较建立在失真的 ok_rate 上）。
+      为 None 时仅做 M2 路径固化。
     - 路径：``path_fingerprint`` 命中则 ``path_record(ok=True)``，达阈值自动固化捷径。
 
     返回处理的记录数（用于日志/测试断言）。

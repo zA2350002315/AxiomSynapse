@@ -3,6 +3,7 @@ import { useConsole } from "../store/console";
 import { useUi, askConfirm } from "../store/ui";
 import { hhmm } from "../lib/format";
 import { sessionCost } from "../lib/costStore";
+import { XiaoE, useXiaoEState } from "./XiaoE";
 import type { ChatMessage, ContentPart, Session } from "../types";
 
 /* ================= 左侧会话栏 =================
@@ -73,6 +74,7 @@ export default function Sidebar() {
   const sessions = useConsole((s) => s.sessions);
   const active = useConsole((s) => s.active);
   const model = useConsole((s) => s.settings.model);
+  const xeState = useXiaoEState();
   const newSession = useConsole((s) => s.newSession);
   const switchSession = useConsole((s) => s.switchSession);
   const delSession = useConsole((s) => s.delSession);
@@ -154,7 +156,9 @@ export default function Sidebar() {
   return (
     <aside id="sidebar" className="panel">
       <div className="sb-head">
-        <div className="logo">🌸</div>
+        <div className="logo xe-logo">
+          <XiaoE state={xeState} size={34} />
+        </div>
         <div className="sb-title">
           Synapse 控制台
           <small>状态-突触图驱动 · 异步 Agent</small>

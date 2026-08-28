@@ -24,6 +24,7 @@ WRITE_ACTION_HINTS = (
     "refund", "delete", "modify", "add", "remove", "submit", "send",
     "apply", "set", "change", "replace", "transfer", "pay", "book",
     "register", "assign", "reset", "order", "write", "insert", "post", "put",
+    "edit",  # edit_file（精确替换写工具）
 )
 
 # 查询类请求信号词（中英）——与写动词对称，有限通用，不膨胀。

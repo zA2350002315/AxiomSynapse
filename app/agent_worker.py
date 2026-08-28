@@ -44,6 +44,9 @@ from synapse_agent import (
 )
 from synapse_agent.llm import _REASONING_FALLBACK  # 工具轮 reasoning 回传占位（与 llm.normalize_input 同源）
 
+# 默认模型唯一来源（models.json）——与主引擎一致，不硬编码任何内置模型名
+from app.models_config import configured_default_model
+
 # 与主引擎共用同一套多模型路由注册（按 env 凭据 + model 名自动选适配器）
 from app.llm_registry import build_router_from_env
 # .env 是凭据的权威来源；os.environ 仅作补充（父进程 server 可能已注入）
@@ -92,14 +95,16 @@ class AgentWorker:
         tools: Optional[List[Callable]] = None,
         api_key: Optional[str] = None,
         base_url: str = "https://api.deepseek.com/v1",
-        model: str = "deepseek-v4-flash",
+        # 不硬编码默认模型：None = 未指定，回落到 models.json 的 default_model
+        model: Optional[str] = None,
         max_steps: int = 12,
     ) -> None:
         self.name = name
         # MCP 工具名须为 ASCII：工具名前缀用 tool_id（如 researcher/coder），name 仅作展示
         self.tool_id = tool_id or name
         self.system_prompt = system_prompt
-        self.model = model
+        # 未指定模型时取配置默认（workers.json 里 model 为空串的子 Agent 走这里）
+        self.model = model or configured_default_model() or None
         self.max_steps = max_steps
         # 独立工具注册表（子 Agent 只能用它自己的工具子集）
         self.registry = ToolRegistry(name=f"worker-{name}")
@@ -358,7 +363,7 @@ def main() -> None:
     ap.add_argument("--system-prompt", default="你是子 Agent，按要求完成任务，用简洁中文返回结论。")
     ap.add_argument("--tools", default="", help="工具名列表，逗号分隔（http_get,http_post,db_query,db_execute）")
     ap.add_argument("--api-key", default=None)
-    ap.add_argument("--model", default="deepseek-v4-flash")
+    ap.add_argument("--model", default=None, help="子 Agent 模型；缺省则用 models.json 的 default_model")
     ap.add_argument("--base-url", default="https://api.deepseek.com/v1")
     args = ap.parse_args()
 

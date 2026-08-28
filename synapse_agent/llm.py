@@ -120,6 +120,11 @@ _LITELLM_READY = False
 def _litellm_mod():
     """惰性加载 litellm（较重，仅 litellm 后端需要）；全局配置一次。"""
     global _LITELLM_READY
+    # 必须在 import litellm 之前生效：litellm 首次 import 就去拉远程模型价目表，
+    # 本机 CA 链验证 raw.githubusercontent.com 会失败（CERTIFICATE_VERIFY_FAILED），
+    # 每次启动刷一条 WARNING。价目表仅用于费用估算，随包自带的本地备份足够，
+    # 官方开关即 LITELLM_LOCAL_MODEL_COST_MAP=True（get_model_cost_map.py 头部注明）。
+    os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
     import litellm  # 延迟导入
 
     if not _LITELLM_READY:
@@ -326,7 +331,8 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         self,
         api_key: str,
         *,
-        model: str = "deepseek-v4-flash",
+        # 默认模型不在此硬编码：调用方必须显式给出模型（来源为 models.json 配置）。
+        model: Optional[str] = None,
         base_url: str = "https://api.deepseek.com/v1",
         timeout: float = 60.0,
         temperature: float = 0.7,
@@ -540,7 +546,8 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
         self,
         api_key: str,
         *,
-        model: str = "deepseek-v4-flash",
+        # 同上：不硬编码默认模型，由调用方从配置传入。
+        model: Optional[str] = None,
         base_url: str = "https://api.deepseek.com/v1",
         **kwargs: Any,
     ) -> None:
@@ -874,10 +881,13 @@ def _parse_retry_after(msg: str) -> Optional[float]:
 
 def _is_retryable_llm_error(exc: LLMError) -> bool:
     """429（限流）/5xx/网络错误 → 可重试；其余 4xx（参数/鉴权）不重试。"""
-    msg = str(exc)
-    if "network error" in msg or "连接" in msg or "timeout" in msg.lower() or "timed out" in msg.lower():
+    m = str(exc).lower()
+    # "connection error" 是 litellm/openai 网络断连的标准消息（曾漏判导致
+    # 瞬时网络抖动被判为 NonRetryableError 直接失败，不重试）
+    if ("network error" in m or "connection error" in m or "连接" in m
+            or "timeout" in m or "timed out" in m):
         return True
-    return any(f"HTTP {code}" in msg for code in _RETRYABLE_HTTP)
+    return any(f"HTTP {code}" in str(exc) for code in _RETRYABLE_HTTP)
 
 
 async def _chat_with_retry(coro_factory, retries: int) -> Any:
@@ -958,11 +968,28 @@ class LLMRouter:
         retries: int = _MAX_LLM_RETRIES,
         **kwargs: Any,
     ) -> LLMResult:
-        """流式调用（透传 on_token 增量回调）+ 同样退避重试。"""
+        """流式调用（透传 on_token 增量回调）+ 同样退避重试。
+
+        流式特殊约束：一旦有增量 token 已上抛，失败后**禁止重试**——重试会
+        从头重新流式输出，客户端收到整段重复文本。仅在尚未输出任何 token 时
+        （如首包前失败）才允许走退避重试。
+        """
         adapter = self.adapter_for(model)
+        emitted = {"v": False}
+
+        def _guarded(tok: str) -> None:
+            emitted["v"] = True
+            on_token(tok)
 
         async def _call():
-            return await adapter.stream_chat(messages, on_token=on_token, **kwargs)
+            try:
+                return await adapter.stream_chat(
+                    messages, on_token=_guarded if on_token else None, **kwargs)
+            except LLMError:
+                if on_token and emitted["v"]:
+                    raise NonRetryableError(
+                        "stream partially emitted; retry would duplicate output") from None
+                raise
 
         return await _chat_with_retry(_call, retries)
 

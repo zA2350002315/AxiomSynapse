@@ -99,6 +99,25 @@ function activeNodeFromEvents(events: TraceEvent[]): string | null {
   return active;
 }
 
+/** 本轮（自最近 run_start 起）实际走过的节点序列 → 各边首次出现的顺序号（用于 ①② 路径徽章） */
+function runPathOrder(events: TraceEvent[]): Map<string, number> {
+  let start = 0;
+  for (let i = 0; i < events.length; i++) if (events[i].event === "run_start") start = i;
+  const seq: string[] = [];
+  for (let i = start; i < events.length; i++) {
+    const ev = events[i];
+    if (ev.event === "node_start" && ev.node && seq[seq.length - 1] !== ev.node) seq.push(ev.node);
+  }
+  const m = new Map<string, number>();
+  let order = 0;
+  for (let i = 1; i < seq.length; i++) {
+    const k = `${seq[i - 1]}>${seq[i]}`;
+    if (!m.has(k)) m.set(k, ++order);
+  }
+  return m;
+}
+const CIRCLED = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩"];
+
 /* ================= 右侧：状态-突触图面板 =================
    设计态全图（graphTopology）+ 历史边权重（/api/synapse-stats，决定边颜色/粗细）
    + 实时活动节点（/api/trace 流，当前节点光环 + 脉冲其出发边）
@@ -159,33 +178,46 @@ export default function GraphPanel() {
     [active, nodeStats]
   );
 
+  const pathOrder = useMemo(() => runPathOrder(events), [events]);
+
   const edges: Edge[] = useMemo(
     () =>
       GRAPH_EDGES.map((e) => {
         const st = statMap.get(`${e.from}>${e.to}`);
         const ok = st ? st.ok_rate : null;
         const w = st ? Math.max(1.4, Math.min(5, Math.log2(st.count + 1) * 1.5)) : 1.2;
+        // 主题化信用配色：绿=高信用 琥珀=中 红=低信用；低信用/无数据虚线淡化
         const color =
-          ok == null ? "rgba(120,120,140,.4)" : ok >= 80 ? "#22c55e" : ok >= 60 ? "#f59e0b" : "#ef4444";
+          ok == null
+            ? "rgba(154,73,110,.30)"
+            : ok >= 80
+              ? "#6cb58f"
+              : ok >= 60
+                ? "#d9a95e"
+                : "#d96a70";
+        const dashed = ok == null || ok < 50;
         const live = active === e.from;
+        const ord = pathOrder.get(`${e.from}>${e.to}`);
+        const badge = ord ? (ord <= 10 ? CIRCLED[ord - 1] : `#${ord} `) + " " : "";
         const label = st
-          ? `${e.label ? e.label + " " : ""}${st.count}·${st.ok_rate}%`
-          : e.label;
+          ? `${badge}${e.label ? e.label + " " : ""}${st.count}·${st.ok_rate}%`
+          : `${badge}${e.label ?? ""}`;
         return {
           id: `${e.from}->${e.to}`,
           source: e.from,
           target: e.to,
           label,
           animated: live,
-          markerEnd: { type: MarkerType.ArrowClosed, color: live ? "#ff2d78" : color },
+          markerEnd: { type: MarkerType.ArrowClosed, color: live ? "#d4537e" : color },
           style: {
-            stroke: live ? "#ff2d78" : color,
+            stroke: live ? "#d4537e" : color,
             strokeWidth: live ? 3 : w,
-            strokeDasharray: ok == null ? "5 4" : undefined,
+            strokeDasharray: dashed ? "6 4" : undefined,
+            opacity: live ? 1 : ok == null ? 0.6 : 0.9,
           },
         };
       }),
-    [statMap, active]
+    [statMap, active, pathOrder]
   );
 
   return (
@@ -211,29 +243,34 @@ export default function GraphPanel() {
       </ReactFlow>
       <div id="graphLegend">
         <span>
-          <i style={{ background: "#22c55e" }} />
-          高成功率
+          <i style={{ background: "#6cb58f" }} />
+          高信用
         </span>
         <span>
-          <i style={{ background: "#f59e0b" }} />
+          <i style={{ background: "#d9a95e" }} />
           中等
         </span>
         <span>
-          <i style={{ background: "#ef4444" }} />
-          高失败率
+          <i style={{ background: "#d96a70" }} />
+          低信用
         </span>
         <span>
-          <i style={{ background: "rgba(120,120,140,.4)" }} />
+          <i style={{ background: "rgba(154,73,110,.3)" }} />
           未执行
         </span>
         <span>
-          <i style={{ background: "transparent", border: "2px dashed #f97316" }} />
+          <i style={{ background: "transparent", border: "2px dashed #d4537e" }} />
+          本轮路径
+        </span>
+        <span>
+          <i style={{ background: "transparent", border: "2px dashed #e0926a" }} />
           机制层
         </span>
         <span>
-          <i style={{ background: "#ff2d78", borderRadius: "50%" }} />
-          当前执行（光环）
+          <i style={{ background: "#d4537e", borderRadius: "50%" }} />
+          当前节点
         </span>
+        <span style={{ color: "var(--txt3)" }}>①② = 本轮实际经过顺序 · 虚线 = 低信用(&lt;50%)</span>
       </div>
     </div>
   );

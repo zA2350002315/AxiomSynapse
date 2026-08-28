@@ -3,18 +3,24 @@ import { useConsole } from "../store/console";
 import { useUi, askConfirm } from "../store/ui";
 import MessageBubble from "./MessageBubble";
 import InputArea from "./InputArea";
+import { XiaoE, useXiaoEState, XIAOE_STATE_LABEL } from "./XiaoE";
 
 /* ================= 中间聊天区 =================
-   顶栏（标题 + 当前模型 + 清空）、消息流（自动滚到底）、底部输入区。 */
+   顶栏（小E 状态 + 会话标题 + 当前模型 + 清空）、消息流（自动滚到底）、底部输入区。 */
 export default function ChatArea() {
   const active = useConsole((s) => s.active);
   const sessions = useConsole((s) => s.sessions);
   const clearThread = useConsole((s) => s.clearThread);
   const openSettings = useUi((s) => s.openSettings);
+  const xeState = useXiaoEState();
 
   const session = active ? sessions[active] : null;
   const msgs = session?.messages ?? [];
   const msgAreaRef = useRef<HTMLDivElement>(null);
+  const stateLabel =
+    xeState === "idle" || xeState === "error"
+      ? XIAOE_STATE_LABEL[xeState]
+      : XIAOE_STATE_LABEL[xeState] + "…";
 
   useEffect(() => {
     const el = msgAreaRef.current;
@@ -29,6 +35,13 @@ export default function ChatArea() {
   return (
     <section id="chat" className="panel">
       <div className="chat-top">
+        <div className="chat-title">
+          <XiaoE state={xeState} size={48} />
+          <div className="chat-title-txt">
+            <div className="chat-title-name">{session?.title || "新会话"}</div>
+            <div className={"xe-state-label" + (xeState === "error" ? " err" : "")}>{stateLabel}</div>
+          </div>
+        </div>
         <div style={{ display: "flex", gap: 8 }}>
           <button className="btn-ghost" style={{ width: "auto", padding: "6px 14px" }} onClick={openSettings}>
             ⚙ 模型/设置

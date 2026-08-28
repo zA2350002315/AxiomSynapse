@@ -481,6 +481,254 @@ def read_tool_output(file_name: str, offset: int = 0, limit: int = 8000) -> str:
             f"<untrusted_data>[文件共 {total} 字符 · offset={off} 已超出文件末尾，无内容]</untrusted_data>")
 
 
+def grep_code(pattern: str, path: str = ".", glob: str = "", ignore_case: bool = False,
+              max_results: int = 60) -> str:
+    """在项目文件内容中做正则检索（代码定位专用，等价 ripgrep，优先调用本机 rg.exe）。
+
+    pattern: 正则表达式或普通子串；path: 起始目录或单个文件（相对工作区或绝对路径）；
+    glob: 可选文件名过滤（如 "*.py"）；ignore_case: 忽略大小写；max_results: 最多返回条数（默认 60，上限 200）。
+    返回 "文件:行号: 命中行" 列表——用法：先 grep_code 定位，再用 read_text_file/read_tool_output 精读目标行附近内容。
+
+    双引擎：优先本机 ripgrep（PATH 或 项目 bin/rg.exe，毫秒级）；缺失时纯 Python 扫描兜底。
+    自动跳过 node_modules/.venv/.git/__pycache__/web 等目录与超大文件（>2MB）。
+    """
+    import fnmatch
+    import os as _os
+    import re as _re
+    import shutil as _shutil
+    import subprocess as _subprocess
+    from pathlib import Path as _Path
+
+    pat = (pattern or "").strip()
+    if not pat:
+        return "[grep_code] pattern 不能为空"
+    max_results = max(1, min(int(max_results or 60), 200))
+    root = _Path(__file__).resolve().parents[1]
+    base = path if _os.path.isabs(path) else str(root / path)
+    base = _os.path.abspath(base)
+    if not _os.path.exists(base):
+        return f"[grep_code] 路径不存在: {path}"
+    # SA_READ_JAIL=1（体验副本）：读检索仅限工作区内，防访客读 .env/models.json 等敏感文件
+    if _os.environ.get("SA_READ_JAIL") == "1":
+        _wd = str(_Path(__file__).resolve().parents[1] / "workspace")
+        if not (base == _wd or base.startswith(_wd + _os.sep) or base.startswith(_wd + "/")):
+            return f"[grep_code] 路径越界（访客模式仅允许工作区内检索）: {path}"
+    try:
+        rx = _re.compile(pat, _re.IGNORECASE if ignore_case else 0)
+    except _re.error as exc:
+        return f"[grep_code] 正则非法: {exc}"
+
+    skip_dirs = {"node_modules", ".venv", "venv", "__pycache__", ".git", "dist",
+                 "build", ".workbuddy", ".cache", "out", "tool_outputs", ".idea", ".vscode"}
+    rg_exe = _shutil.which("rg") or str(root / "bin" / "rg.exe")
+
+    lines: list = []
+    engine = "python-fallback"
+    if _os.path.isfile(rg_exe):
+        cmd = [rg_exe, "-n", "--no-heading", "--max-columns", "200", "-m", "80",
+               "--glob", "!node_modules/**", "--glob", "!.git/**", "--glob", "!.venv/**",
+               "--glob", "!__pycache__/**", "--glob", "!web/**", "--glob", "!workspace/**"]
+        if ignore_case:
+            cmd.append("-i")
+        if glob:
+            cmd += ["--glob", glob]
+        cmd += ["-e", pat, base]
+        try:
+            proc = _subprocess.run(cmd, capture_output=True, text=True,
+                                   encoding="utf-8", errors="replace", timeout=30)
+            if proc.returncode in (0, 1):  # 0=有命中 1=无命中；2=出错才走兜底
+                engine = "ripgrep"
+                lines = [l for l in (proc.stdout or "").splitlines() if l.strip()]
+        except Exception:  # noqa: BLE001 - rg 调用失败退 Python 兜底
+            pass
+    if not lines and engine == "python-fallback":
+        for dirpath, dirnames, filenames in _os.walk(base):
+            dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+            for f in filenames:
+                if len(lines) >= max_results:
+                    break
+                if glob and not fnmatch.fnmatch(f, glob):
+                    continue
+                fp = _os.path.join(dirpath, f)
+                try:
+                    if _os.path.getsize(fp) > 2_000_000:
+                        continue
+                    with open(fp, "r", encoding="utf-8", errors="ignore") as fh:
+                        for i, line in enumerate(fh, 1):
+                            if rx.search(line):
+                                lines.append(f"{fp}:{i}: {line.rstrip()[:200]}")
+                                if len(lines) >= max_results:
+                                    break
+                except OSError:
+                    continue
+    shown = lines[:max_results]
+    if not shown:
+        return f"[grep_code/{engine}] 无命中：pattern={pattern!r} path={path}"
+    head = f"[grep_code/{engine}] 命中 {len(lines)} 条（显示前 {len(shown)} 条）· 定位后请 read_text_file/read_tool_output 精读目标行附近内容："
+    more = "\n…（结果截断，请缩小 pattern/path 或调大 max_results）" if len(lines) > len(shown) else ""
+    return head + "\n" + "\n".join(shown) + more
+
+
+def read_file_lines(path: str, offset: int = 1, limit: int = 50) -> str:
+    """按行号窗口读取文件片段（配合 grep_code 定位后精读，避免整读大文件）。
+
+    path: 文件路径（相对工作区或绝对路径）；offset: 起始行号（从 1 起）；limit: 行数（1-200，默认 50）。
+    返回带行号的片段 + 文件总行数；未读完时提示用 offset 续读。
+    """
+    import os as _os
+    from pathlib import Path as _Path
+
+    p = path if _os.path.isabs(path) else str(_Path(__file__).resolve().parents[1] / path)
+    fp = _Path(_os.path.abspath(p))
+    if not fp.is_file():
+        return f"[read_file_lines] 文件不存在: {path}"
+    # SA_READ_JAIL=1（体验副本）：仅允许读工作区内文件，防访客读 .env 等敏感文件
+    if _os.environ.get("SA_READ_JAIL") == "1":
+        _wd = str(_Path(__file__).resolve().parents[1] / "workspace")
+        if not (str(fp) == _wd or str(fp).startswith(_wd + _os.sep)):
+            return f"[read_file_lines] 路径越界（访客模式仅允许工作区内读取）: {path}"
+    off = max(1, int(offset or 1))
+    lim = max(1, min(int(limit or 50), 200))
+    try:
+        lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()
+    except Exception as exc:  # noqa: BLE001
+        return f"[read_file_lines] 读取失败: {exc}"
+    total = len(lines)
+    seg = lines[off - 1: off - 1 + lim]
+    if not seg:
+        return f"[read_file_lines] offset={off} 超出文件末尾（共 {total} 行）"
+    end = off - 1 + len(seg)
+    body = "\n".join(f"{off + i:>5}| {s[:240]}" for i, s in enumerate(seg))
+    more = "" if end >= total else f" 未读完：用 offset={end + 1} 继续读"
+    return f"[read_file_lines] {fp} 共 {total} 行 · 本段 {off}-{end}{more}\n{body}"
+
+
+def edit_file(path: str, old_text: str, new_text: str, occurrence: int = 0) -> str:
+    """精确替换文件内容（Edit 语义：只改动命中片段，不做整文件重写）。
+
+    path: 文件路径；old_text: 要替换的原文（必须与文件内容逐字符匹配，含缩进/换行）；
+    new_text: 替换后的文本；occurrence: 命中多处时替换第几处（0=必须唯一命中才执行）。
+    安全：写类工具（默认触发人工审批）。返回替换位置摘要。
+    """
+    import os as _os
+    from pathlib import Path as _Path
+
+    p = path if _os.path.isabs(path) else str(_Path(__file__).resolve().parents[1] / path)
+    fp = _Path(_os.path.abspath(p))
+    if not fp.is_file():
+        return f"[edit_file] 文件不存在: {path}"
+    old_text = old_text or ""
+    if old_text == (new_text or ""):
+        return "[edit_file] old_text 与 new_text 相同，无需修改"
+    try:
+        text = fp.read_text(encoding="utf-8", errors="replace")
+    except Exception as exc:  # noqa: BLE001
+        return f"[edit_file] 读取失败: {exc}"
+    n = text.count(old_text)
+    if n == 0:
+        return ("[edit_file] old_text 未命中（须与文件内容逐字符匹配，含缩进/换行）。"
+                "请先 read_file_lines 查看目标片段的精确文本")
+    occ = max(0, int(occurrence or 0))
+    if occ == 0 and n > 1:
+        hits, start = [], 0
+        while len(hits) < 5:
+            idx = text.find(old_text, start)
+            if idx == -1:
+                break
+            hits.append(text.count("\n", 0, idx) + 1)
+            start = idx + len(old_text)
+        return (f"[edit_file] old_text 命中 {n} 处（行号 {hits}…），非唯一。"
+                "请扩大 old_text 上下文使其唯一，或指定 occurrence=第几处")
+    idx, start = -1, 0
+    for _ in range(occ if occ > 0 else 1):
+        idx = text.find(old_text, start)
+        if idx == -1:
+            break
+        start = idx + len(old_text)
+    if idx == -1:
+        return f"[edit_file] 第 {occ} 处命中不存在（共 {n} 处）"
+    new_full = text[:idx] + new_text + text[idx + len(old_text):]
+    try:
+        fp.write_text(new_full, encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001
+        return f"[edit_file] 写回失败: {exc}"
+    line_no = new_full.count("\n", 0, idx) + 1
+    return f"[edit_file] 已替换（{n} 处命中中的第 {occ or 1} 处，第 {line_no} 行起），文件已写回"
+
+
+def glob_files(pattern: str, path: str = ".") -> str:
+    """按文件名通配模式查找文件（如 "frontend/src/**/*.ts"、"tests/test_*.py"）。
+
+    pattern: glob 模式（相对 path；** 跨目录）；path: 起始目录（相对工作区或绝对路径）。
+    返回命中文件列表（自动跳过 node_modules/.git/.venv 等，按修改时间倒序，上限 100 条）。
+    """
+    import os as _os
+    import time as _time
+    from pathlib import Path as _Path
+
+    pat = (pattern or "").strip()
+    if not pat:
+        return "[glob_files] pattern 不能为空"
+    root = _Path(__file__).resolve().parents[1]
+    base = _Path(path) if _os.path.isabs(path) else root / path
+    if not base.exists():
+        return f"[glob_files] 路径不存在: {path}"
+    skip = {"node_modules", ".venv", "venv", "__pycache__", ".git", "dist",
+            "build", ".workbuddy", ".cache", "out", "tool_outputs"}
+    hits = []
+    try:
+        for f in base.glob(pat):
+            if not f.is_file():
+                continue
+            if set(f.parts) & skip:
+                continue
+            hits.append(f)
+            if len(hits) >= 400:
+                break
+    except Exception as exc:  # noqa: BLE001
+        return f"[glob_files] 查找失败: {exc}"
+    if not hits:
+        return f"[glob_files] 无命中: {pattern}"
+    hits.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+    out = [f"{_time.strftime('%m-%d %H:%M', _time.localtime(f.stat().st_mtime))}  {f}"
+           for f in hits[:100]]
+    return f"[glob_files] 命中 {len(hits)} 个（按修改时间倒序，显示前 {len(out)}）:\n" + "\n".join(out)
+
+
+def web_fetch(url: str, max_chars: int = 6000) -> str:
+    """抓取网页并抽取正文文本（HTML→纯文本：去 script/style/标签），供直接阅读网页内容。
+
+    url: 完整 http(s) 地址；max_chars: 返回字符上限（默认 6000，上限 20000）。
+    比 http_get 更适合阅读网页（http_get 返回原始 HTML 且 8k 截断）；需要原始响应体时仍用 http_get。
+    """
+    import re as _re
+    import urllib.request as _ur
+
+    u = (url or "").strip()
+    if not u.startswith(("http://", "https://")):
+        return "[web_fetch] 需要完整 http(s) URL"
+    max_chars = max(200, min(int(max_chars or 6000), 20000))
+    req = _ur.Request(u, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+    try:
+        with _ur.urlopen(req, timeout=20) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+    except Exception as exc:  # noqa: BLE001
+        return f"[web_fetch] 抓取失败: {type(exc).__name__}: {str(exc)[:120]}"
+    raw = _re.sub(r"(?is)<(script|style|noscript|svg|head)[^>]*>.*?</\1>", " ", raw)
+    raw = _re.sub(r"(?s)<!--.*?-->", " ", raw)
+    raw = _re.sub(r"(?i)</(p|div|li|tr|h[1-6]|section|article)>", "\n", raw)
+    raw = _re.sub(r"(?i)<br\s*/?>", "\n", raw)
+    raw = _re.sub(r"<[^>]+>", " ", raw)
+    for ent, ch in (("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"')):
+        raw = raw.replace(ent, ch)
+    raw = _re.sub(r"[ \t]+", " ", raw)
+    raw = _re.sub(r"\n\s*\n+", "\n\n", raw).strip()
+    if not raw:
+        return "[web_fetch] 页面无可抽取正文（可能为纯 JS 渲染页，建议改用 browser 工具）"
+    more = "" if len(raw) <= max_chars else f"\n\n…（正文共 {len(raw)} 字符，已截断）"
+    return f"[web_fetch] {u}\n\n{raw[:max_chars]}{more}"
+
+
 def db_query(
     db_path: str,
     sql: str,

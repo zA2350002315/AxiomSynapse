@@ -65,11 +65,27 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // 移动端键盘避让：visualViewport 高度写入 CSS 变量，#app 用它当高度，
+  // 键盘弹起时应用自动收缩、输入区保持可见（桌面端该值≈窗口高，无副作用）。
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const sync = () =>
+      document.documentElement.style.setProperty("--vvh", `${Math.round(vv.height)}px`);
+    vv.addEventListener("resize", sync);
+    sync();
+    return () => vv.removeEventListener("resize", sync);
+  }, []);
+
+  const sbOpen = useUi((s) => s.sbOpen);
+  const closeSb = useUi((s) => s.closeSb);
+
   return (
     <>
       <StarField />
       <div id="app">
         <Sidebar />
+        {sbOpen && <div className="sb-mask show" onClick={closeSb} />}
         <ChatArea />
         <TracePanel />
       </div>

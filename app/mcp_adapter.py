@@ -278,10 +278,20 @@ class MCPToolAdapter:
     # ---------- 动态注册到 SynapseAgent ----------
 
     def register_to_synapse(self, registry: ToolRegistry) -> List[str]:
-        """把拉取到的全部 MCP 工具注册进 ToolRegistry，返回注册的工具名列表。"""
+        """把拉取到的全部 MCP 工具注册进 ToolRegistry，返回注册的工具名列表。
+
+        同名跳过：本地内建工具（source=None）优先——MCP server 同名工具（如
+        filesystem 的 edit_file 撞内建 edit_file）跳过注册即可；曾因抛
+        SynapseError 导致整个 server 被容错跳过、平白丢失该 server 全部工具。
+        """
         adapter = self
         names: List[str] = []
+        skipped: List[str] = []
+        registered = {s.name for s in registry.list_tools()}
         for tname, spec in self._tools.items():
+            if tname in registered:
+                skipped.append(tname)
+                continue
             input_schema = spec.get("inputSchema", {}) or {}
 
             async def _invoke(_name: str = tname, **kwargs: Any) -> Dict[str, Any]:
@@ -298,6 +308,8 @@ class MCPToolAdapter:
                 source=self.name,
             )
             names.append(tname)
+        if skipped:
+            print(f"[mcp:{self.name}] 跳过与内建工具同名的 MCP 工具: {skipped}", flush=True)
         return names
 
 

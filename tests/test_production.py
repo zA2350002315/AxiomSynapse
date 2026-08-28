@@ -272,7 +272,8 @@ def test_deepseek_adapter_constructed_with_env_style_config():
 def test_normalize_input_filters_malformed():
     """2026-08-28 起清洗语义升级：孤儿 tool 消息丢弃、畸形 tool_calls 剔除、
     空 arguments 补 "{}"（GMICloud 等严格 provider 的 400 根治）。"""
-    adapter = DeepSeekAdapter(api_key="x")
+    # 显式指定模型（适配器已无硬编码默认）：本例走推理模型分支，验证 reasoning 占位补齐
+    adapter = DeepSeekAdapter(api_key="x", model="deepseek-v4-flash")
     msgs = adapter.normalize_input([
         {"role": "user", "content": None},                        # content None → ""
         {"role": "assistant", "content": "", "tool_calls": [

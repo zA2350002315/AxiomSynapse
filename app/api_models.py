@@ -6,12 +6,16 @@ handler 签名统一 ``def handle_xxx(h, body=None)``；``h`` 为 server.Handler
 from urllib.parse import urlparse, parse_qs
 from typing import Optional
 
+from app.models_config import configured_default_model
+
 
 def handle_models(h):
     """GET /api/models —— 可用模型列表（引擎启动后路由器已注册）。"""
     h._json(200, {
         "models": h.svc.AGENT.router.available_models() if h.svc.AGENT.router else [],
-        "default": h.svc.AGENT.model if h.svc.AGENT else h.svc.DEEPSEEK_MODEL,
+        # 默认模型来自配置（models.json），无硬编码兜底：引擎实例上的临时模型优先，
+        # 否则以配置的 default_model 为准——与 /api/chat 的解析口径保持一致。
+        "default": (h.svc.AGENT.model if h.svc.AGENT else None) or configured_default_model(),
     })
 
 

@@ -88,7 +88,7 @@ export default function WorkerModal({
           </div>
           <div className="set-row">
             <label>模型（可选，留空继承主模型）</label>
-            <input className="inp" value={model} onChange={(e) => setModel(e.target.value)} placeholder="deepseek-v4-flash" />
+            <input className="inp" value={model} onChange={(e) => setModel(e.target.value)} placeholder="留空 = 用 models.json 的 default_model；或填带前缀的完整 id，如 deepseek/deepseek-v4-flash" />
           </div>
           <div className="set-row">
             <label>可用工具（点击切换）</label>

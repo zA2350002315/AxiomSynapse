@@ -31,11 +31,14 @@ from synapse_agent import (
 from app.models_config import load_models, seed_defaults
 
 
-def _resolve_default_adapter(model: str, env: Dict[str, Any]):
+def _resolve_default_adapter(model: Optional[str], env: Dict[str, Any]):
     """按模型名解析一个默认适配器，用于手动指定、但未在 env 显式注册的模型。
 
-    返回 BaseLLMAdapter 或 None（凭据缺失）。
+    返回 BaseLLMAdapter 或 None（凭据缺失 / 未指定默认模型）。
     """
+    # 未配置默认模型时（models.json 无 default_model）不建适配器——绝不猜一个内置模型。
+    if not model:
+        return None
     if model.startswith("openrouter/"):
         or_key = env.get("OPENROUTER_API_KEY")
         if not or_key:
@@ -130,7 +133,9 @@ def register_custom_models(router: LLMRouter, data) -> List[str]:
     return registered
 
 
-def build_router_from_env(router: LLMRouter, env: Dict[str, Any], default_model: str) -> None:
+def build_router_from_env(
+    router: LLMRouter, env: Dict[str, Any], default_model: Optional[str]
+) -> None:
     """构建统一模型路由（主/子 Agent 共用，单一注册路径）。
 
     - 若 models.json 尚未配置，先 seed_defaults(env) 注入默认 providers+models

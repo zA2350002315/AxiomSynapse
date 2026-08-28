@@ -116,6 +116,8 @@ export type SseEvent =
 export interface ChatJsonResponse {
   reply?: string;
   error?: string;
+  /** 后端 400 附带的修复指引（如「未指定模型…」→ 去模型配置页设置） */
+  hint?: string;
   pending?: boolean;
   tool_call?: PendingToolCall;
   step_count?: number;

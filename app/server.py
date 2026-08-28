@@ -72,7 +72,9 @@ os.makedirs(WEB_DIR / "generated", exist_ok=True)
 
 DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY")
 DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com/v1"
-DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL") or "deepseek-v4-flash"
+# 默认模型不再由后端硬编码常量提供（原 DEEPSEEK_MODEL 已删除）——唯一来源是
+# models.json 的 default_model，经 app.models_config.configured_default_model() 读取。
+# 保留 DEEPSEEK_BASE_URL / DEEPSEEK_API_KEY 仅供 /api/chat 的降级直连通道使用。
 # A2A RPC 端点 Bearer Token：非空时，外部 SendMessage/GetTask 必须带 Authorization: Bearer <此值>；
 # 留空则放行（本地开发兼容）。你与对端共享同一密钥即可双向互通。
 SA_A2A_TOKEN = os.environ.get("SA_A2A_TOKEN", "")
@@ -251,6 +253,7 @@ AGENT = ToolAgent(
     enable_synapse_routing=os.environ.get("SA_SYNAPSE_ROUTING") == "1",  # Learnable Synapse Graph M1：SA_SYNAPSE_ROUTING=1 开学习路由（默认关，灰度 A/B）
     max_reflections=int(os.environ.get("SA_MAX_REFLECTIONS", "1")),  # 反思修订轮上限（默认 1，防修订循环；SA_MAX_REFLECTIONS 可覆盖）
     memory_path=os.environ.get("SA_MEMORY_PATH"),  # 隔离实例记忆库（A/B/灰度用，避免污染生产 memory.db）
+    checkpoint_path=os.environ.get("SA_CHECKPOINT_DB"),  # 会话持久化隔离（体验副本用，避免恢复到主实例线程）
 )
 # 子 Agent 动态管理器（workers.json 配置驱动）
 from app.workers_mgr import WorkerManager, load_workers, save_workers  # noqa: E402
@@ -753,7 +756,6 @@ class _Services:
         self._mask_log = _mask_log
         self.load_workers = load_workers
         self.save_workers = save_workers
-        self.DEEPSEEK_MODEL = DEEPSEEK_MODEL
         self.SYSTEM_PROMPT = SYSTEM_PROMPT
         self.build_fallback_prompt = build_fallback_prompt
 
@@ -887,7 +889,13 @@ class QuietServer(ThreadingHTTPServer):
 
 if __name__ == "__main__":
     print(f"✦ SynapseAgent Console → http://{HOST}:{PORT}")
-    print(f"  model = {DEEPSEEK_MODEL} · base = {DEEPSEEK_BASE_URL}")
+    from app.models_config import configured_default_base_url, configured_default_model
+
+    # 模型与其 base_url 都取自 models.json（DEEPSEEK_BASE_URL 现仅用于 /api/chat 降级直连，
+    # 与默认模型无关，不宜再显示在横幅上，否则会出现「openrouter 模型 + deepseek 地址」的误导）
+    model_line = configured_default_model() or "(未配置 default_model，需在模型配置页设置)"
+    base_line = configured_default_base_url() or "-"
+    print(f"  model = {model_line} · base = {base_line}")
     print("  Agent 引擎懒启动：首次 /api/chat 时连接 MCP Servers…")
     server = QuietServer((HOST, PORT), Handler)
     try:

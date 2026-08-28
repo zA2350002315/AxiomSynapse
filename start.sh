@@ -10,13 +10,12 @@ set -e
 PORT="${PORT:-8765}"
 cd "$(dirname "$0")"
 
-# --- 杀掉占用该端口的旧实例 ---
-OLD_PID=$(netstat -ano 2>/dev/null | grep ":$PORT " | grep LISTEN | awk '{print $5}' | head -1)
-if [ -n "$OLD_PID" ]; then
-  echo ">> 杀掉旧实例 PID $OLD_PID"
-  taskkill /F /PID "$OLD_PID" >/dev/null 2>&1 || true
-  sleep 1
-fi
+# --- 杀掉占用该端口的旧实例（Windows 允许多进程同绑端口，必须全杀） ---
+for PID in $(netstat -ano 2>/dev/null | grep ":$PORT " | grep LISTEN | awk '{print $5}' | sort -u); do
+  echo ">> 杀掉旧实例 PID $PID"
+  taskkill /F /PID "$PID" >/dev/null 2>&1 || true
+done
+sleep 1
 
 detect_ip() {
   MY_IP=$(ipconfig 2>/dev/null | grep -A1 "IPv4" \

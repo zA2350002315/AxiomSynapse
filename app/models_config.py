@@ -71,6 +71,31 @@ def load_models() -> Dict[str, Any]:
     return d
 
 
+def configured_default_model() -> str:
+    """配置里的默认模型（models.json 的 ``default_model``）——默认模型的唯一来源。
+
+    刻意**不设任何硬编码兜底**：未配置即返回 ""，由调用方决定是报错还是要求显式
+    指定模型。这样"改了配置却仍静默走内置模型"的双真源问题就不会再出现。
+    """
+    return load_models().get("default_model") or ""
+
+
+def configured_default_base_url() -> str:
+    """默认模型所属 provider 的 ``base_url``——同样来自 models.json，无硬编码。
+
+    用于启动横幅展示；默认模型未配置或找不到对应 provider 时返回 ""。
+    """
+    model = configured_default_model()
+    if not model:
+        return ""
+    data = load_models()
+    entry = next((m for m in data.get("models", []) if m.get("id") == model), None)
+    if entry is None:
+        return ""
+    provider = (data.get("providers") or {}).get(entry.get("provider")) or {}
+    return provider.get("base_url") or ""
+
+
 def save_models(data: Dict[str, Any]) -> None:
     data.setdefault("providers", {})
     data.setdefault("models", [])
@@ -432,7 +457,8 @@ def seed_defaults(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         models.append({"id": "qwen-max", "label": "Qwen Max",
                        "provider": "qwen", "model": "qwen-max", "purpose": "chat"})
 
-    data = {"providers": providers, "models": models,
-            "default_model": "deepseek-v4-flash"}
+    # 种子数据不预设默认模型：厂商/模型目录可按凭据自动发现，但"用哪个模型"必须由
+    # 用户在配置里明确选择，不替用户偷偷定一个内置模型。
+    data = {"providers": providers, "models": models, "default_model": None}
     save_models(data)
     return data

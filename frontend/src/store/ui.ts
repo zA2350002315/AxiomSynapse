@@ -56,6 +56,11 @@ interface UiState {
   /* 右栏视图：轨迹 / 运行日志 / 突触图 / 产物 */
   rightView: "trace" | "logs" | "graph" | "artifacts";
   setRightView: (v: "trace" | "logs" | "graph" | "artifacts") => void;
+
+  /* 移动端会话抽屉（≤760px 时侧栏变抽屉，桌面端 CSS 忽略该状态） */
+  sbOpen: boolean;
+  toggleSb: () => void;
+  closeSb: () => void;
 }
 
 export const useUi = create<UiState>((set, get) => ({
@@ -96,6 +101,10 @@ export const useUi = create<UiState>((set, get) => ({
 
   rightView: "trace",
   setRightView: (v) => set({ rightView: v }),
+
+  sbOpen: false,
+  toggleSb: () => set((s) => ({ sbOpen: !s.sbOpen })),
+  closeSb: () => set({ sbOpen: false }),
 }));
 
 /** 非组件环境（store / lib）里直接弹 toast */
