@@ -111,7 +111,7 @@ def handle_stop(h, body):
 
 
 def handle_groups(h, body):
-    """POST /api/groups —— 设置工具组白名单（即时生效）。"""
+    """POST /api/groups —— 设置工具组白名单（即时生效 + 落盘重启保持）。"""
     if h.svc.ensure_agent():
         h._json(503, {"error": "agent 未就绪"})
         return
@@ -119,8 +119,16 @@ def handle_groups(h, body):
     if groups is not None and not isinstance(groups, list):
         h._json(400, {"error": "groups 必须是数组"})
         return
+    if groups is not None and not all(isinstance(g, str) and g.strip() for g in groups):
+        h._json(400, {"error": "groups 元素必须是非空字符串"})
+        return
     active = h.svc.AGENT.set_active_groups(groups)
-    h._json(200, {"active_groups": active or "all"})
+    # 落盘（runtime_settings.json）：重启后保持用户选择，不再悄悄回退默认组。
+    # null = 用户显式选择全量注入（tool_groups_given 区分「未传」与「传 null」）。
+    from app.settings_store import save_runtime_settings
+    saved = save_runtime_settings(active_tool_groups=groups, tool_groups_given=True)
+    print(f"[groups] 白名单已更新并持久化: {active or 'all'}", flush=True)
+    h._json(200, {"active_groups": active or "all", "persisted": saved["active_tool_groups"]})
 
 
 def handle_trace(h):

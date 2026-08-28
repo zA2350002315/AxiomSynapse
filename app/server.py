@@ -39,7 +39,7 @@ import socket
 from app.agent_engine import ToolAgent
 from app.mcp_servers import load_env
 from app.hitl_config import load_hitl, save_hitl
-from app.settings_store import load_runtime_settings, save_runtime_settings
+from app.settings_store import load_runtime_settings, save_runtime_settings, DEFAULT_TOOL_GROUPS
 from app.a2a_server import build_agent_card, dispatch, message_send  # A2A 协议层（spec 1.0）
 from app.a2a_registry import A2ARegistry  # A2A 生态注册中心（发现层）
 # 路由处理器（域逻辑外置）：仅定义函数，运行期经 Handler.svc 访问 server 共享状态，
@@ -239,10 +239,12 @@ AGENT = ToolAgent(
     which="all",
     echo=os.environ.get("SA_TRACE_ECHO") == "1",  # SA_TRACE_ECHO=1 打开节点级轨迹日志
     api_key=DEEPSEEK_API_KEY,
-    # 工具组白名单（默认核心组）：schema 是 input 大头（占 60-75%），直接压缓存命中率——
-    # browser(~20 个长 schema 工具)/a2a(暂停)/fetch(http_get 可代) 默认不注入；
-    # 功能无损：模型经 enable_tool_group 元工具按需激活（llm_node 无损兜底），或 POST /api/groups 手动开。
-    active_groups=["filesystem", "tavily", "imagegen", "context7", "local"],
+    # 工具组白名单：持久化于 runtime_settings.json（设置面板/POST /api/groups 改动落盘，
+    # 重启保持）；未配置时用 DEFAULT_TOOL_GROUPS 核心组。schema 是 input 大头（占 60-75%），
+    # browser(~20 长schema 工具)/a2a(暂停)/fetch(http_get 可代) 默认不注入；功能无损：
+    # 模型经 enable_tool_group 元工具按需激活（llm_node 无损兜底）或设置面板手动开。
+    # null = 用户显式选择全量注入。
+    active_groups=_RT_SETTINGS.get("active_tool_groups") or list(DEFAULT_TOOL_GROUPS),
     hitl_mode=os.environ.get("SA_HITL_MODE") or load_hitl(),  # HITL 审批模式（SA_HITL_MODE 可覆盖；默认落盘 hitl_config.json）
     max_steps=int(os.environ.get("SA_MAX_STEPS", _RT_SETTINGS["max_steps"])),  # 图执行步数熔断上限（环境变量/设置面板可覆盖）
     max_context_tokens=int(os.environ.get("SA_MAX_CONTEXT_TOKENS", _RT_SETTINGS["max_context_tokens"])),  # 上下文 token 预算

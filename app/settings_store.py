@@ -18,10 +18,30 @@ _CONFIG_PATH = _ROOT / "runtime_settings.json"
 DEFAULT_MAX_STEPS = 120
 DEFAULT_MAX_CONTEXT_TOKENS = 24000
 
+# 工具组默认白名单（单一真源；server.py ToolAgent 构造与 e2e_run.js 与此对齐）。
+# schema 是 input 大头，browser(~20 长schema 工具)/a2a(暂停)/fetch(http_get 可代) 默认不注入。
+DEFAULT_TOOL_GROUPS = ["filesystem", "tavily", "imagegen", "context7", "local"]
+
 _DEFAULT: Dict[str, Any] = {
     "max_steps": DEFAULT_MAX_STEPS,
     "max_context_tokens": DEFAULT_MAX_CONTEXT_TOKENS,
 }
+
+
+def _sanitize_tool_groups(value: Any, *, missing: bool = False) -> list | None:
+    """归一化持久化的工具组配置。
+
+    - 字段缺失（配置文件是旧版本/首次生成）→ 默认核心组（missing=True）；
+    - 显式 null → None（用户选择全量注入，对齐 set_active_groups(None) 语义）；
+    - list[str] → 原样；非法形态（字符串/数字/元素非 str）→ 回退默认组（防手改配置搞挂引擎）。
+    """
+    if missing:
+        return list(DEFAULT_TOOL_GROUPS)
+    if value is None:
+        return None
+    if isinstance(value, list) and all(isinstance(g, str) and g.strip() for g in value):
+        return [g.strip() for g in value]
+    return list(DEFAULT_TOOL_GROUPS)
 
 
 def load_runtime_settings() -> Dict[str, int]:
@@ -57,19 +77,37 @@ def load_runtime_settings() -> Dict[str, int]:
         except Exception:  # noqa: BLE001 - 写失败不影响内存态
             pass
 
-    return {"max_steps": max(1, max_steps), "max_context_tokens": max(2000, max_context_tokens)}
+    return {
+        "max_steps": max(1, max_steps),
+        "max_context_tokens": max(2000, max_context_tokens),
+        # 缺失（旧配置文件）→ 默认核心组；显式 null → 全量语义，二者必须区分
+        "active_tool_groups": _sanitize_tool_groups(
+            data.get("active_tool_groups"),
+            missing="active_tool_groups" not in data,
+        ),
+    }
 
 
 def save_runtime_settings(
     max_steps: int | None = None,
     max_context_tokens: int | None = None,
-) -> Dict[str, int]:
-    """写入运行时设置并落盘；任一参数为 None 时保留原值。"""
+    active_tool_groups: list | None = None,
+    *,
+    tool_groups_given: bool = False,
+) -> Dict[str, Any]:
+    """写入运行时设置并落盘；任一参数为 None 时保留原值。
+
+    ``active_tool_groups`` 语义：None + tool_groups_given=False → 不改动；
+    None + tool_groups_given=True → 显式存 null（用户选择全量注入）；
+    list[str] → 存该白名单。
+    """
     current = load_runtime_settings()
     if max_steps is not None:
         current["max_steps"] = max(1, int(max_steps))
     if max_context_tokens is not None:
         current["max_context_tokens"] = max(2000, int(max_context_tokens))
+    if tool_groups_given:
+        current["active_tool_groups"] = _sanitize_tool_groups(active_tool_groups)
     try:
         _CONFIG_PATH.write_text(
             json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8"
