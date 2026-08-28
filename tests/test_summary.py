@@ -29,7 +29,11 @@ def make_agent(tmp_path, script, **kw):
 
 
 def _long_state(n=20):
-    """造 n 条 user 消息的历史（触发裁剪：窗口 8 轮 = 16 条 + system 余量）。"""
+    """造 n 条 user 消息的历史。
+
+    2026-08-28 升级：trim_history 默认 anchor=12 + recent=8 = 40 条为阈值，
+    低于阈值不裁剪（保护缓存锚头稳定）。需要 n>40 才能触发裁剪。
+    """
     return SynapseState(thread_id="t1", messages=[
         {"role": "user", "content": f"early-msg-{i}"} for i in range(n)
     ])
@@ -38,11 +42,12 @@ def _long_state(n=20):
 class TestTrimHistory:
     def test_returns_dropped_when_over_window(self, tmp_path):
         agent = make_agent(tmp_path, ["x"] * 30)
-        state = _long_state(20)
+        state = _long_state(60)
         dropped = agent._trim_history(state)
         assert dropped, "应返回被裁头部"
-        assert dropped[0]["content"] == "early-msg-0"
-        assert len(state.messages) <= 17, "窗口内保留最近 8 轮"
+        assert dropped[0]["content"] == "early-msg-24"  # anchor=12*2=24 后开始裁
+        # 2026-08-28 升级：稳定锚裁剪保留 anchor(12*2=24) + recent(8*2=16) = 40 条
+        assert len(state.messages) == 40, f"保留锚+最近窗口 40，实际 {len(state.messages)}"
 
     def test_no_drop_within_window(self, tmp_path):
         agent = make_agent(tmp_path, ["x"] * 5)
@@ -54,7 +59,7 @@ class TestTrimHistory:
 class TestCompressHistory:
     def test_generates_and_stores_summary(self, tmp_path):
         agent = make_agent(tmp_path, ["【摘要】用户要查文件，路径 D:/x/y.txt"])
-        state = _long_state(20)
+        state = _long_state(60)
         dropped = agent._trim_history(state)
         assert dropped
         summary = asyncio.run(agent._compress_history(state, dropped))

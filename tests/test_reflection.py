@@ -94,7 +94,7 @@ def test_reflection_capped_at_max(tmp_path):
     agent = make_agent(tmp_path, script)
     r = asyncio.run(agent.run("t4", "深圳天气"))
     assert r.get("reply")  # 有最终输出（被强制放行）
-    assert agent.sessions["t4"].scratchpad.get("reflection_count") == 3
+    assert agent.sessions["t4"].scratchpad.get("reflection_count") == 2  # 2026-08-28 cap 改 2
 
 
 def test_eval_failure_passes_through(tmp_path):

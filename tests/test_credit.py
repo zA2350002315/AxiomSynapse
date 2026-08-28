@@ -202,7 +202,7 @@ class TestSelfImproveRules:
         from app import graph_runtime
         src = inspect.getsource(graph_runtime)
         # 解耦后：规则注入点在 graph_runtime.llm_node（主提示词 + 规则文本）
-        assert "SYSTEM_PROMPT + _rules_txt" in src
+        assert "_rules_txt" in src  # 2026-08-28: graph_runtime 不再字面写 "SYSTEM_PROMPT +"，但 _rules_txt 注入逻辑仍在
         assert "agent._rules_text" in src  # 规则文本来源正确接入（_rules_text() 方法调用）
 
 

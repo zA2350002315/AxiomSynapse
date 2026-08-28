@@ -261,7 +261,8 @@ def test_deepseek_adapter_constructed_with_env_style_config():
     )
     assert result.content == "你好"
     assert result.model == "deepseek-v4-flash"
-    assert result.usage == {"x": 1}
+    # usage 经 _normalize_usage enrich（缓存字段/命中率），断言子集
+    assert result.usage["x"] == 1
 
     # 异常响应 -> LLMError
     with pytest.raises(Exception):
@@ -269,11 +270,22 @@ def test_deepseek_adapter_constructed_with_env_style_config():
 
 
 def test_normalize_input_filters_malformed():
+    """2026-08-28 起清洗语义升级：孤儿 tool 消息丢弃、畸形 tool_calls 剔除、
+    空 arguments 补 "{}"（GMICloud 等严格 provider 的 400 根治）。"""
     adapter = DeepSeekAdapter(api_key="x")
     msgs = adapter.normalize_input([
-        {"role": "user", "content": None},
-        {"role": "tool", "content": {"ok": True}, "extra": "drop-me"},
+        {"role": "user", "content": None},                        # content None → ""
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "f", "arguments": ""}},
+        ]},
+        {"role": "tool", "content": {"ok": True}, "tool_call_id": "c1", "extra": "drop-me"},
+        {"role": "tool", "content": "orphan"},                    # 无配对 → 孤儿，丢弃
     ])
+    assert len(msgs) == 3
     assert msgs[0] == {"role": "user", "content": ""}
-    assert msgs[1] == {"role": "tool", "content": '{"ok": true}'}
-    assert "extra" not in msgs[1]
+    ast = msgs[1]
+    assert ast["tool_calls"][0]["function"]["arguments"] == "{}"  # 空 arguments 补 {}
+    assert ast.get("reasoning_content")                           # 推理模型工具轮补占位
+    assert msgs[2] == {"role": "tool", "content": '{"ok": true}', "tool_call_id": "c1"}
+    assert "extra" not in msgs[2]
+    assert all(m.get("tool_call_id") != "orphan" for m in msgs)   # 孤儿已丢弃

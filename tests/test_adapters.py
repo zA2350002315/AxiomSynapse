@@ -55,7 +55,8 @@ def test_openai_compatible_parse_output():
     assert r.content == "hi"
     assert r.tool_calls[0]["function"]["name"] == "f"
     assert json.loads(r.tool_calls[0]["function"]["arguments"]) == {"a": 1}
-    assert r.usage == {"total_tokens": 9}
+    # usage 经 _normalize_usage enrich（补缓存字段/命中率），断言关键子集
+    assert r.usage["total_tokens"] == 9
 
 
 def test_openai_compatible_empty_raises():
@@ -82,7 +83,8 @@ def test_claude_parse_output_text_and_tooluse():
     assert rc.tool_calls[0]["id"] == "toolu_1"
     assert rc.tool_calls[0]["function"]["name"] == "get_weather"
     assert json.loads(rc.tool_calls[0]["function"]["arguments"]) == {"city": "深圳"}
-    assert rc.usage == {"input_tokens": 10, "output_tokens": 5}
+    # 同上：enrich 后断言子集
+    assert rc.usage["input_tokens"] == 10 and rc.usage["output_tokens"] == 5
 
 
 def test_claude_parse_output_thinking():
@@ -219,9 +221,11 @@ def test_build_router_from_env_openrouter_and_factories():
     rt = LLMRouter(default_model="deepseek-v4-flash")
     build_router_from_env(rt, env, "deepseek-v4-flash")
     models = rt.available_models()
-    assert "openrouter/nanobanana-pro" in models        # 生图通道
-    assert "openrouter/deepseek-chat" in models         # 聊天中继
-    assert "deepseek-v4-flash" in models                # 默认后端
+    # 生图通道不入聊天 router（register_custom_models 跳过 purpose:image，2026-08-25 设计）
+    assert "openrouter/nanobanana-pro" not in models
+    assert any(m.startswith("openrouter/") for m in models), f"无 openrouter 模型：{models}"
+    assert "deepseek-v4-flash" in models                # 默认后端（来自 seed_defaults）
+    # OPENROUTER_CHAT_MODEL 用于 openrouter provider 配置的 chat 模板（seed 注入 openai/gpt-5 等）
 
 
 def test_worker_assigns_specified_model():
@@ -248,8 +252,12 @@ def test_worker_assigns_specified_model():
                           model="deepseek-v4-flash")
         assert isinstance(res.router.adapter_for("deepseek-v4-flash"), DeepSeekAdapter)
     finally:
+        # 恢复 env 时过滤 Windows 拒收的超长变量（> 32767 字符），
+        # 否则 os.environ.update 在 ACC_PRODUCT_CONFIG_V3 等变量上 ValueError
         os.environ.clear()
-        os.environ.update(saved)
+        for k, v in saved.items():
+            if len(v) < 32767:
+                os.environ[k] = v
 
 
 def test_run_sets_active_model():

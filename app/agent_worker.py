@@ -266,7 +266,13 @@ class AgentWorker:
                 name="imagegen",
                 timeout=200.0,  # 出图常需 30-60s，调大避免默认 30s read 超时
                 # 继承父进程（主 server）已注入的 env，含 OPENROUTER_API_KEY 等
-                env={**os.environ},
+                # 白名单透传：Windows CreateProcess 拒收 > 32767 字符的全量 env。
+                # 仅带生图 MCP 真正需要的凭据（来自 .env 权威 + os.environ 补充），
+                # 避免父进程里超长 env 变量（如 ACC_PRODUCT_CONFIG_V3）致子进程启动 ValueError。
+                env={**load_env(), **{k: v for k, v in os.environ.items()
+                                       if k.endswith("_API_KEY") or k.endswith("_BASE_URL")
+                                       or k in ("PATH", "SYSTEMROOT", "TEMP", "TMP",
+                                                "PYTHONIOENCODING", "LANG", "LC_ALL")}},
             )
             try:
                 await adapter.initialize()

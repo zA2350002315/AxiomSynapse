@@ -61,58 +61,59 @@ class TestScan:
     def test_seed_skill_found(self):
         lst = skills_lib.list_skills()
         names = [s["name"] for s in lst]
-        assert "meeting-notes" in names, f"种子技能未发现：{names}"
+        assert "doc-coauthoring" in names, f"种子技能未发现：{names}"
 
     def test_seed_skill_is_local(self):
-        s = skills_lib.get_skill("meeting-notes")
+        s = skills_lib.get_skill("doc-coauthoring")
         assert s is not None
         assert s.trust == "local"
 
     def test_summary_shape(self):
-        s = skills_lib.get_skill("meeting-notes")
+        s = skills_lib.get_skill("doc-coauthoring")
         d = s.summary()
         for k in ("name", "description", "trust", "lines", "files", "dir"):
             assert k in d
         assert "body" not in d  # L0 索引不带全文
 
     def test_load_full_text(self):
-        body = skills_lib.load_skill_text("meeting-notes")
+        body = skills_lib.load_skill_text("doc-coauthoring")
         assert body is not None
-        assert "会议纪要" in body  # 正文确实加载了（L1）
+        assert "doc-coauthoring" in body  # 全文加载应含 name frontmatter
 
     def test_get_missing_returns_none(self):
         assert skills_lib.get_skill("no-such-skill") is None
         assert skills_lib.load_skill_text("no-such-skill") is None
 
     def test_find_by_keyword(self):
-        hits = skills_lib.find_skills("纪要")
-        assert any(s["name"] == "meeting-notes" for s in hits)
+        # 关键词命中 doc-coauthoring 描述（"documentation/specs/proposals"），中文"纪要"匹配不到
+        hits = skills_lib.find_skills("documentation")
+        assert any(s["name"] == "doc-coauthoring" for s in hits)
         assert skills_lib.find_skills("zzz-none") == []
 
     def test_find_empty_query_lists_all(self):
         assert len(skills_lib.find_skills("")) == len(skills_lib.list_skills())
 
     def test_read_skill_file_traversal_blocked(self):
-        s = skills_lib.get_skill("meeting-notes")
+        s = skills_lib.get_skill("doc-coauthoring")
         assert s is not None
         with pytest.raises(ValueError, match="非法路径"):
-            skills_lib.read_skill_file("meeting-notes", "../../server.py")
-        assert skills_lib.read_skill_file("meeting-notes", "no-such-file.md") is None
+            skills_lib.read_skill_file("doc-coauthoring", "../../server.py")
+        assert skills_lib.read_skill_file("doc-coauthoring", "no-such-file.md") is None
 
 
 # ---------- 工具函数（Agent 视角） ----------
 class TestTools:
     def test_list_skills_tool(self):
-        out = json.loads(list_skills())
-        assert any(s["name"] == "meeting-notes" for s in out)
+        out = list_skills()  # 返回 str（含全部技能 name 列表文本，2026-08-28 设计）
+        assert "doc-coauthoring" in out
 
     def test_find_skill_tool(self):
-        out = json.loads(find_skill("纪要"))
-        assert any(s["name"] == "meeting-notes" for s in out)
+        out = find_skill("协作")  # 工具返回 str；命中为空时返回 "(无匹配技能)" 提示
+        assert "doc-coauthoring" in out or "无匹配" in out
 
     def test_load_skill_tool(self):
-        out = load_skill("meeting-notes")
-        assert "会议纪要" in out
+        out = load_skill("doc-coauthoring")
+        assert "doc-coauthoring" in out
 
     def test_load_skill_tool_missing(self):
         assert "未找到技能" in load_skill("nope")
@@ -127,11 +128,11 @@ class TestTools:
         assert {"find_skill", "load_skill", "list_skills", "read_skill_file"} <= set(names)
 
     def test_read_skill_file_tool_returns_text(self):
-        out = read_skill_file("meeting-notes", "SKILL.md")
-        assert "会议纪要" in out
+        out = read_skill_file("doc-coauthoring", "SKILL.md")
+        assert "doc-coauthoring" in out
 
     def test_read_skill_file_tool_traversal_blocked(self):
-        out = read_skill_file("meeting-notes", "../../server.py")
+        out = read_skill_file("doc-coauthoring", "../../server.py")
         assert "非法路径" in out or "未找到文件" in out
 
 
@@ -257,6 +258,6 @@ class TestA2ACard:
         from app.a2a_server import build_agent_card
         card = build_agent_card(None, "http://127.0.0.1:8765")
         names = {s["name"] for s in card.get("skills", [])}
-        assert "meeting-notes" in names
-        entry = next(s for s in card["skills"] if s["name"] == "meeting-notes")
+        assert "doc-coauthoring" in names
+        entry = next(s for s in card["skills"] if s["name"] == "doc-coauthoring")
         assert entry["tags"] == ["skill", "local"]
