@@ -99,7 +99,15 @@ class MCPToolAdapter:
         timeout: float = 20.0,
         env: Optional[Dict[str, str]] = None,
         cwd: Optional[str] = None,
+        include_tools: Optional[List[str]] = None,
     ) -> None:
+        """``include_tools``：只注册白名单内的工具（None=全量）。
+
+        大工具面 MCP（如官方 comfy-mcp 39 个工具）全量注入会把 wire schema 从
+        ~28k 撑到 ~89k 字符，直接压垮 prompt 缓存命中率与弱模型选择质量；
+        连接仍拉全量清单，仅注册阶段过滤——用不到的工具不进上下文。
+        """
+        self._include: Optional[List[str]] = list(include_tools) if include_tools else None
         # 传输模式二选一：url（Streamable HTTP，常驻服务）或 command（stdio 子进程）
         if not url and not command:
             raise ValueError("command 与 url 必须二选一")
@@ -186,6 +194,7 @@ class MCPToolAdapter:
                 "version": getattr(init.serverInfo, "version", ""),
             }
             listed = await self._session.list_tools()
+            wanted = set(self._include) if self._include else None
             self._tools = {
                 t.name: {
                     "name": t.name,
@@ -193,7 +202,12 @@ class MCPToolAdapter:
                     "inputSchema": t.inputSchema or {},
                 }
                 for t in listed.tools
+                if wanted is None or t.name in wanted
             }
+            if wanted is not None:
+                missing = sorted(wanted - set(self._tools))
+                if missing:
+                    print(f"[mcp:{self.name}] 白名单中未找到工具: {missing}", flush=True)
             self._initialized = True
             return self
         except asyncio.TimeoutError as exc:

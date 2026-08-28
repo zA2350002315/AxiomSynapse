@@ -91,6 +91,19 @@ def _mcp_cmd(pkg: str, args: List[str]) -> List[str]:
     return ["npx", "-y", pkg, *args]
 
 
+def _resolve_console_script(name: str) -> Optional[str]:
+    """定位 Python console script 可执行文件（优先当前解释器环境 venv/Scripts）。
+
+    MCP 客户端（本项目）起子进程时 PATH 通常不含项目 venv，直接写命令名会找不到，
+    故优先在 ``sys.executable`` 同级目录找；回退系统 PATH。
+    """
+    scripts = Path(sys.executable).resolve().parent
+    for cand in (scripts / f"{name}.exe", scripts / f"{name}.cmd", scripts / name):
+        if cand.is_file():
+            return str(cand)
+    return shutil.which(name)
+
+
 # ============================================================================
 # .env 读取（简易解析，不引入 python-dotenv）
 # ============================================================================
@@ -190,6 +203,44 @@ def build_adapters(env: Dict[str, str], which: str = "all") -> List[MCPToolAdapt
             name="imagegen",
             timeout=200.0,
         ))
+
+    if which in ("all", "comfyui"):
+        # ComfyUI 官方第一方 MCP（comfy-mcp，stdio）：驱动**本机** ComfyUI 安装。
+        # 官方方案（https://docs.comfy.org/agent-tools/mcp）：本地连接无 URL，客户端起
+        # comfy-mcp 子进程走 stdio；节点内省/模型搜索读真实本地安装（含自定义节点与
+        # LoRA），生图跑本地 GPU。工具：server_info / run_workflow / wait_for_job /
+        # fetch_outputs / launch_comfyui / search_nodes / validate_workflow 等。
+        #
+        # 依赖隔离：comfy-mcp 依赖 mcp>=2（会破坏本项目 mcp 1.29 的 streamablehttp_client），
+        # 故装在**独立 venv** .venv-comfy，此处按绝对路径起它的 console script。
+        comfy_mcp = env.get("COMFY_MCP_BIN") or _resolve_console_script("comfy-mcp") \
+            or str(Path(__file__).resolve().parents[1] / ".venv-comfy" / "Scripts" / "comfy-mcp.exe")
+        comfy_bin = env.get("COMFY_BIN") or _resolve_console_script("comfy") \
+            or str(Path(__file__).resolve().parents[1] / ".venv-comfy" / "Scripts" / "comfy.exe")
+        if not Path(comfy_mcp).is_file():
+            print(f"[comfyui] 未找到 comfy-mcp 可执行文件（{comfy_mcp}），跳过该 server"
+                  f"；安装：.venv-comfy/Scripts/python.exe -m pip install comfy-mcp")
+        else:
+            # COMFY_BIN 必传：MCP 客户端起子进程时 PATH 不含 comfy 所在 venv，
+            # 不指绝对路径会导致工具调用找不到 comfy 命令（官方文档明确要求）。
+            #
+            # 白名单：comfy-mcp 共 39 个工具，全量注入会把 wire schema 从 ~28k 撑到
+            # ~89k 字符（实测），压垮缓存命中率与弱模型选择质量。此处只注册生图主链路
+            # 常用工具；管理类（launch/stop/update/install_node/switch_version/get_logs）
+            # 与云端付费通道（partner_*）不注入——需要时改本清单即可（连接仍是全量）。
+            comfy_include = [
+                g.strip() for g in env.get(
+                    "COMFY_MCP_TOOLS",
+                    "server_info,generate_image,run_workflow,job,fetch_outputs,system_stats",
+                ).split(",") if g.strip()
+            ]
+            adapters.append(MCPToolAdapter(
+                [str(comfy_mcp)],
+                name="comfyui",
+                env={**os.environ, "COMFY_BIN": str(comfy_bin)},
+                timeout=300.0,  # 本地出图/等待任务较慢（含排队），放宽读超时
+                include_tools=comfy_include,
+            ))
 
     if which in ("all", "a2a"):
         # A2A 委派工具（生态内 agent 互操作）：主代理经此 MCP 调远程/同机其他 agent

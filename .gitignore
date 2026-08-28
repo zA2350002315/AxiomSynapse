@@ -74,3 +74,6 @@ verify_*.py.tmp
 pytest_out.txt
 smoke.txt
 linecount.txt
+
+# comfy-mcp 独立环境（依赖 mcp>=2，与项目 venv 隔离）
+.venv-comfy/

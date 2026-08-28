@@ -118,13 +118,19 @@ def _default_comfyui_workflow(prompt: str, size: str, checkpoint: str) -> dict:
     wf["3"] = {"class_type": "CLIPTextEncode",
                "inputs": {"text": "low quality, worst quality, bad anatomy, extra limbs", "clip": ["1", 1]}}
     wf["5"] = {"class_type": "EmptyLatentImage", "inputs": {"width": w, "height": h, "batch_size": 1}}
+    # 2026-08-28 修正（ComfyUI 0.30.x 校验收紧后原工作流 400）：
+    # ① KSampler 的潜变量输入键是 **latent_image**（旧代码写 "latent"，连线失效）
+    # ② SaveImage 的 filename_prefix 在新版是**必填**项，缺失直接拒绝整个 prompt
+    # 键名以 /object_info 实时查询为准，勿凭记忆写节点连线。
     wf["4"] = {"class_type": "KSampler", "inputs": {
         "seed": int(time.time() * 1000) % 1000000, "steps": 25, "cfg": 7.0,
         "sampler_name": "euler", "scheduler": "normal", "denoise": 1.0,
-        "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0], "latent": ["5", 0],
+        "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0],
+        "latent_image": ["5", 0],
     }}
     wf["6"] = {"class_type": "VAEDecode", "inputs": {"samples": ["4", 0], "vae": ["1", 2]}}
-    wf["7"] = {"class_type": "SaveImage", "inputs": {"images": ["6", 0]}}
+    wf["7"] = {"class_type": "SaveImage",
+               "inputs": {"images": ["6", 0], "filename_prefix": "synapse"}}
     return {"prompt": wf, "client_id": "synapse"}
 
 
