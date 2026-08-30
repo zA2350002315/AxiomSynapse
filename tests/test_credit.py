@@ -195,15 +195,16 @@ class TestSelfImproveRules:
         rules.clear(); syn.clear()
 
     def test_system_prompt_includes_rules(self, tmp_path):
-        """SYSTEM_PROMPT 构造点接入 _rules_text（llm_node system 注入）。"""
+        """规则注入经统一管道接入（llm_node → apply_injections → rules 块）。"""
         from app.agent_engine import ToolAgent
         assert hasattr(ToolAgent, "_rules_text"), "ToolAgent 应提供 _rules_text() 规则注入入口"
         import inspect
-        from app import graph_runtime
+        from app import graph_runtime, injection
         src = inspect.getsource(graph_runtime)
-        # 解耦后：规则注入点在 graph_runtime.llm_node（主提示词 + 规则文本）
-        assert "_rules_txt" in src  # 2026-08-28: graph_runtime 不再字面写 "SYSTEM_PROMPT +"，但 _rules_txt 注入逻辑仍在
-        assert "agent._rules_text" in src  # 规则文本来源正确接入（_rules_text() 方法调用）
+        # 2026-08-29: 规则注入收编进统一注入管道（llm_node 散落 if 全部移除）
+        assert "apply_injections" in src  # llm_node 调用注入管线
+        assert any(name == "rules" for name, _ in injection.BLOCKS)  # rules 是注册块
+        assert "agent._rules_text" in inspect.getsource(injection)  # 规则文本来源正确接入
 
 
 class TestUnknownTool:

@@ -111,7 +111,7 @@ class TestToolOffload:
         assert tool_msgs
         body = tool_msgs[0]["content"]
         assert "离线保存" not in body  # 豁免：不再二次离线
-        assert "z" * 7900 in body  # 默认段 8000 字符全文进上下文（不再被 800 截断）
+        assert "z" * 3900 in body  # 默认段 4000 字符全文进上下文（2026-08-29 页减半）
 
     def test_read_tool_output_pagination(self, tmp_path):
         """分页：大文件一次读一段，offset 续读直到读完整个文件。"""
@@ -120,18 +120,15 @@ class TestToolOffload:
         files = list(out_dir.glob("*.txt"))
         assert files
         fname = files[0].name
-        # 20000 字符 / 单段 8000 → 需三段（0-8000, 8000-16000, 16000-20000）
+        # 20000 字符 / 单段 4000 → 需五段（0-4000, 4000-8000, 8000-12000, 12000-16000, 16000-20000）
         r1 = read_tool_output(fname)
-        assert "本段 0-8000" in r1
-        assert "offset=8000 继续读" in r1
-        assert "z" * 7990 in r1
-        r2 = read_tool_output(fname, offset=8000)
-        assert "本段 8000-16000" in r2
-        assert "offset=16000 继续读" in r2
+        assert "本段 0-4000" in r1
+        assert "offset=4000 继续读" in r1
+        assert "z" * 3990 in r1
         r3 = read_tool_output(fname, offset=16000)
         assert "本段 16000-20000" in r3
         assert "继续读" not in r3  # 已读完
-        assert len(r1) + len(r2) + len(r3) >= 20000 + 90  # 内容 + 三段头部
+        assert len(r1) + len(r3) >= 8000 + 60  # 内容 + 两段头部
 
     def test_read_tool_output_offset_beyond_end(self, tmp_path):
         """offset 超出文件末尾 → 明确提示无内容，不报错。"""

@@ -121,10 +121,14 @@ def test_inject_top_memory_in_system(tmp_path):
 
 
 def test_feedback_after_run(tmp_path):
-    """正常完成 → 本次使用的记忆被强化（+0.5）。"""
+    """正常完成 → 本次使用的记忆被强化（+0.5）。
+
+    2026-08-29 注入管道化后：记忆需与请求相关（relevance>0）才注入、才参与
+    反馈——故查询须与记忆内容有词项重叠（"深圳"命中）。
+    """
     agent = make_agent(tmp_path, ["你好呀~"])
     mid = agent._memory.add("fact", "深圳在广东", 3)
-    r = asyncio.run(agent.run("t3", "你好"))
+    r = asyncio.run(agent.run("t3", "深圳有什么好玩的？"))
     assert r.get("reply")
     assert agent._memory.top(5, min_score=0.1)[0]["score"] > 3  # 被强化
 
@@ -133,7 +137,7 @@ def test_negative_feedback_on_failure(tmp_path):
     """run 异常（无产出）→ 使用的记忆被衰减。"""
     agent = make_agent(tmp_path, [""])  # 空回复 → 无 final_output
     mid = agent._memory.add("fact", "未经验证的信息", 3)
-    asyncio.run(agent.run("t4", "x"))
+    asyncio.run(agent.run("t4", "验证信息"))
     # 归因教训（lesson）也可能入库，按内容精确找目标记忆
     row = [m for m in agent._memory.top(10, min_score=0.1)
            if m["content"] == "未经验证的信息"]
