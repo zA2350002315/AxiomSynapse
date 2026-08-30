@@ -158,6 +158,8 @@ export const useConsole = create<ConsoleState>()(
                 patchLast(threadId, { content: flushText });
               }, STREAM_FLUSH_MS);
             },
+            // 轨迹真·实时：SSE 推送的事件直接进 trace store（轮询降为兜底）
+            onTrace: (evs) => useTrace.getState().ingestTrace(evs),
           }, controller.signal);
           cancelFlush();
 

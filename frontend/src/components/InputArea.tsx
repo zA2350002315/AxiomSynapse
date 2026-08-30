@@ -101,7 +101,7 @@ export default function InputArea() {
 
       <div className="input-wrap">
         <button id="dirBtn" onClick={openDirPicker} title="选择工作目录">
-          📂 工作目录
+          📂<span className="btn-label"> 工作目录</span>
         </button>
         <textarea
           id="msgInput"

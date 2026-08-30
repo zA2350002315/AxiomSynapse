@@ -2,8 +2,8 @@ import { useUi } from "../store/ui";
 import type { SettingsTab } from "../store/ui";
 import GroupsPane from "./settings/GroupsPane";
 import WorkersPane from "./settings/WorkersPane";
-import ImagePane from "./settings/ImagePane";
 import ModelPane from "./settings/ModelPane";
+import AutomationPane from "./settings/AutomationPane";
 import MemoriesPane from "./settings/MemoriesPane";
 import SkillsPane from "./settings/SkillsPane";
 import TasksPane from "./settings/TasksPane";
@@ -14,8 +14,8 @@ import RulesPane from "./settings/RulesPane";
 const TABS: { id: SettingsTab; icon: string; label: string }[] = [
   { id: "groups", icon: "🧩", label: "工具组" },
   { id: "workers", icon: "🤖", label: "子 Agent" },
-  { id: "image", icon: "🎨", label: "生图" },
   { id: "model", icon: "🧠", label: "模型" },
+  { id: "automations", icon: "⏰", label: "定时任务" },
   { id: "memories", icon: "📚", label: "记忆" },
   { id: "skills", icon: "📖", label: "技能" },
   { id: "rules", icon: "🧭", label: "自我改进" },
@@ -61,8 +61,8 @@ export default function SettingsModal() {
         <div className="modal-body">
           {tab === "groups" && <GroupsPane />}
           {tab === "workers" && <WorkersPane />}
-          {tab === "image" && <ImagePane />}
           {tab === "model" && <ModelPane />}
+          {tab === "automations" && <AutomationPane />}
           {tab === "memories" && <MemoriesPane />}
           {tab === "skills" && <SkillsPane />}
           {tab === "tasks" && <TasksPane />}

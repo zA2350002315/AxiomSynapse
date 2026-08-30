@@ -110,7 +110,9 @@ export type SseEvent =
       credit_note?: string;
       a2a_delegations?: A2aDelegation[];
     }
-  | { type: "error"; error: string };
+  | { type: "error"; error: string }
+  /** 轨迹事件增量下发（随对话流推送，轨迹面板真·实时；400ms 轮询降级为兜底） */
+  | { type: "trace"; events: TraceEvent[] };
 
 /** 非流式回退响应（旧端 / 降级） */
 export interface ChatJsonResponse {
@@ -346,6 +348,7 @@ export interface ModelsConfig {
   providers: Record<string, ProviderDef>;
   models: CustomModelDef[];
   default_model?: string;
+  default_image_model?: string; // 生图模型与 chat 统一管理：purpose:image 条目同列，默认生图模型同文件标注
 }
 
 /* ---------- 运行时设置 ---------- */
@@ -375,6 +378,26 @@ export interface ImageBackend {
 export interface ImageConfig {
   backends: Record<string, ImageBackend>;
   default: string | null;
+}
+
+/* ---------- 定时任务（automation） ---------- */
+
+export interface Automation {
+  id: number;
+  name: string;
+  prompt: string;
+  /** "every:<N>m|<N>h" 或 "daily:HH:MM" */
+  schedule: string;
+  enabled: number;
+  created_at?: number;
+  last_run?: number | null;
+  next_run?: number | null;
+  last_status?: string | null;
+  last_result?: string | null;
+}
+
+export interface AutomationList {
+  automations: Automation[];
 }
 
 /* ---------- 长程任务 ---------- */

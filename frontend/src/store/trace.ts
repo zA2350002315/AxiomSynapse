@@ -6,7 +6,7 @@ import { create } from "zustand";
 import { fetchTrace } from "../lib/api";
 import type { TraceEvent, TraceTool } from "../types";
 
-const POLL_MS = 400;
+const POLL_MS = 1000; // 主通道已改为 SSE 推送（onTrace），轮询仅兜底非流式/异常路径
 
 interface TraceState {
   events: TraceEvent[];
@@ -20,6 +20,8 @@ interface TraceState {
   loadForThread: (threadId: string | null) => Promise<void>;
   startPoll: (threadId: string) => void;
   stopPoll: (threadId: string) => Promise<void>;
+  /** SSE 增量推送入口：按指纹去重后追加（不整体覆盖） */
+  ingestTrace: (batch: TraceEvent[]) => void;
 }
 
 /** 已摄入事件指纹：避免轮询重复往 toolBuffer 里 push */
@@ -50,12 +52,30 @@ export const useTrace = create<TraceState>((set, get) => {
     ingest((d.events || []).filter((e) => e.thread_id === threadId));
   };
 
+  /** SSE 增量推送：按指纹去重后追加到现有事件流（顺序由推送方保证） */
+  const ingestTrace = (batch: TraceEvent[]) => {
+    if (!batch.length) return;
+    const buf = [...get().toolBuffer];
+    const fresh: TraceEvent[] = [];
+    for (const e of batch) {
+      const fp = fingerprint(e);
+      if (seen.has(fp)) continue;
+      seen.add(fp);
+      fresh.push(e);
+      if (e.event === "node_end" && e.tool) {
+        buf.push({ tool: e.tool, dur: Math.round(e.duration_ms || 0) });
+      }
+    }
+    if (fresh.length) set({ events: [...get().events, ...fresh], toolBuffer: buf });
+  };
+
   return {
     events: [],
     sendStart: 0,
     toolBuffer: [],
     collapsed: false,
 
+    ingestTrace,
     toggleCollapsed: () => set((s) => ({ collapsed: !s.collapsed })),
 
     markSendStart: () => set({ sendStart: Date.now(), toolBuffer: [] }),

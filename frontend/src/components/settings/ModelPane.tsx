@@ -3,16 +3,17 @@ import {
   deleteConnection,
   fetchModelsConfig,
   saveDefaultModel,
+  setImageDefault,
 } from "../../lib/api";
 import type { ModelsConfig, ProviderDef } from "../../types";
 import { toast, useUi } from "../../store/ui";
 import { useConsole } from "../../store/console";
 import ConnectionModal from "../ConnectionModal";
 
-/* ================= 模型连接（极简版：单层连接 + 模型下拉） =================
-   - 顶部：当前默认模型
-   - 每个连接：名称、URL、Key 状态、模型下拉（设默认）、编辑/删除
-   - 生图通道：保持独立 tab（ImagePane），本组件只管 chat */
+/* ================= 模型连接（统一版：chat + 生图同一列表） =================
+   - 顶部：当前默认 chat 模型 + 默认生图模型
+   - 每个连接：名称、URL、Key 状态、模型下拉（chat 点击设默认 / 🎨 生图模型点击设默认生图）
+   - 生图不再独立 tab（ImagePane 已合并移除）：purpose:image 条目与 chat 同列展示 */
 export default function ModelPane() {
   const [cfg, setCfg] = useState<ModelsConfig | null>(null);
   const [connOpen, setConnOpen] = useState(false);
@@ -30,24 +31,31 @@ export default function ModelPane() {
 
   const connections = Object.entries(cfg.providers)
     .map(([id, p]) => {
-      const chat = cfg.models.filter(
-        (m) => m.provider === id && (m.purpose || "chat") !== "image",
-      );
+      const models = cfg.models.filter((m) => m.provider === id);
       return {
         id,
         name: p.name || id,
         base_url: p.base_url || "",
         hasKey: !!(p.api_key || p.env_key),
         envKey: p.env_key || "",
-        chatModels: chat.map((m) => ({ id: m.id, label: m.label || m.model })),
+        chatModels: models.filter((m) => (m.purpose || "chat") !== "image")
+          .map((m) => ({ id: m.id, label: m.label || m.model, purpose: m.purpose || "chat" })),
+        imageModels: models.filter((m) => (m.purpose || "chat") === "image")
+          .map((m) => ({ id: m.id, label: m.label || m.model, purpose: "image" })),
       };
     })
-    .filter((c) => c.chatModels.length > 0 || c.id === "comfyui" || c.base_url); // 保留有 chat 模型的连接
+    .filter((c) => c.chatModels.length > 0 || c.imageModels.length > 0 || c.id === "comfyui" || c.base_url);
 
   const defaultLabel = (() => {
     if (!cfg.default_model) return "未设置";
     const m = cfg.models.find((x) => x.id === cfg.default_model);
     return m?.label || cfg.default_model;
+  })();
+
+  const imageDefaultLabel = (() => {
+    if (!cfg.default_image_model) return "未设置";
+    const m = cfg.models.find((x) => x.id === cfg.default_image_model);
+    return m?.label || cfg.default_image_model;
   })();
 
   const setDefault = async (mid: string) => {
@@ -58,9 +66,15 @@ export default function ModelPane() {
     load();
   };
 
+  const setImageDef = async (mid: string) => {
+    await setImageDefault(mid);
+    toast("默认生图模型已更新");
+    load();
+  };
+
   const delConn = (id: string, name: string, count: number) => {
     askConfirm(
-      `删除「${name}」？将移除 ${count} 个对话模型。`,
+      `删除「${name}」？将移除 ${count} 个模型。`,
       async () => {
         await deleteConnection(id);
         toast("已删除连接");
@@ -74,7 +88,7 @@ export default function ModelPane() {
       <div className="set-head">
         <span>
           模型连接{" "}
-          <span className="sub">默认：{defaultLabel}</span>
+          <span className="sub">对话默认：{defaultLabel} · 生图默认：{imageDefaultLabel}</span>
         </span>
         <button
           className="w-edit"
@@ -87,7 +101,7 @@ export default function ModelPane() {
         </button>
       </div>
       <div className="tp-hint">
-        选厂商预设 → 填 Key → 拉取模型列表；现有连接可改 Key、删模型、切换默认。
+        选厂商预设 → 填 Key → 拉取模型列表；chat 与生图模型同列管理，点击设默认，🎨 标记为生图模型。
       </div>
 
       {connections.length === 0 && (
@@ -98,7 +112,9 @@ export default function ModelPane() {
         </div>
       )}
 
-      {connections.map((c) => (
+      {connections.map((c) => {
+        const all = [...c.chatModels, ...c.imageModels];
+        return (
         <div className="grp-card plain" key={c.id}>
           <div className="g-head" style={{ cursor: "default" }}>
             <span className="g-ic">🔌</span>
@@ -129,32 +145,38 @@ export default function ModelPane() {
             </button>
             <button
               className="w-edit danger"
-              onClick={() => delConn(c.id, c.name, c.chatModels.length)}
-              disabled={c.chatModels.length === 0}
+              onClick={() => delConn(c.id, c.name, all.length)}
+              disabled={all.length === 0}
             >
               删除
             </button>
           </div>
-          {c.chatModels.length > 0 && (
+          {all.length > 0 && (
             <div className="conn-models">
-              {c.chatModels.map((m) => (
-                <div
-                  className={"model-item" + (cfg.default_model === m.id ? " sel" : "")}
-                  key={m.id}
-                  onClick={() => setDefault(m.id)}
-                  title="点击设为默认"
-                >
-                  <span className="m-radio" />
-                  <div className="m-name" style={{ flex: 1 }}>
-                    {m.label}
+              {all.map((m) => {
+                const isChat = m.purpose !== "image";
+                const isDef = isChat ? cfg.default_model === m.id : cfg.default_image_model === m.id;
+                return (
+                  <div
+                    className={"model-item" + (isDef ? " sel" : "")}
+                    key={m.id}
+                    onClick={() => (isChat ? setDefault(m.id) : setImageDef(m.id))}
+                    title={isChat ? "点击设为默认对话模型" : "点击设为默认生图模型"}
+                  >
+                    <span className="m-radio" />
+                    <div className="m-name" style={{ flex: 1 }}>
+                      {isChat ? null : <span style={{ marginRight: 6 }}>🎨</span>}
+                      {m.label}
+                    </div>
+                    {isDef && <span className="m-tag">{isChat ? "默认" : "生图默认"}</span>}
                   </div>
-                  {cfg.default_model === m.id && <span className="m-tag">默认</span>}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
-      ))}
+        );
+      })}
 
       {connOpen && (
         <ConnectionModal

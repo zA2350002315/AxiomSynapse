@@ -77,6 +77,13 @@ export default function App() {
     return () => vv.removeEventListener("resize", sync);
   }, []);
 
+  // 小屏默认收起右栏（fixed 浮层在手机上会盖满全屏），点 ▶ 以 bottom sheet 展开
+  useEffect(() => {
+    if (window.innerWidth <= 760 && !useTrace.getState().collapsed) {
+      useTrace.getState().toggleCollapsed();
+    }
+  }, []);
+
   const sbOpen = useUi((s) => s.sbOpen);
   const closeSb = useUi((s) => s.closeSb);
 

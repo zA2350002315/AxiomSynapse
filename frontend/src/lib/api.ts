@@ -8,6 +8,7 @@ import type {
   BrowseResponse,
   ChatMessage,
   ConnectionDef,
+  AutomationList,
   ImageBackend,
   ImageConfig,
   LongTask,
@@ -194,6 +195,24 @@ export const setImageDefault = (id: string) =>
 
 export const deleteImageBackend = (id: string) =>
   delJson<{ ok?: boolean }>(`/api/image-config?id=${encodeURIComponent(id)}`);
+
+/* ---------- 定时任务（automation） ---------- */
+
+export const fetchAutomations = () =>
+  safeGet<AutomationList>("/api/automations", { automations: [] });
+
+export const createAutomation = (name: string, prompt: string, schedule: string) =>
+  postJson<AutomationList>("/api/automations", { name, prompt, schedule });
+
+export const toggleAutomation = (name: string, enabled: boolean) =>
+  postJson<AutomationList>("/api/automations", { name, enabled });
+
+/** 立即执行：把 next_run 拨到现在，调度器下一轮扫描（≤20s）触发 */
+export const runAutomationNow = (name: string) =>
+  postJson<AutomationList>("/api/automations", { name, run: true });
+
+export const deleteAutomation = (name: string) =>
+  delJson<AutomationList>(`/api/automations?name=${encodeURIComponent(name)}`);
 
 /* ---------------- A2A 伙伴 ---------------- */
 

@@ -8,6 +8,7 @@ export type SettingsTab =
   | "workers"
   | "image"
   | "model"
+  | "automations"
   | "memories"
   | "skills"
   | "rules"

@@ -152,9 +152,16 @@ export default function Sidebar() {
   };
 
   const hasSessions = entries.length > 0;
+  const closeSb = useUi((s) => s.closeSb);
+  const sbOpen = useUi((s) => s.sbOpen);
+  // 抽屉交互收口：任何"进入某处"的动作都顺手关抽屉（桌面端该状态无副作用）
+  const tap = (fn: () => void) => () => {
+    fn();
+    closeSb();
+  };
 
   return (
-    <aside id="sidebar" className="panel">
+    <aside id="sidebar" className={"panel" + (sbOpen ? " open" : "")}>
       <div className="sb-head">
         <div className="logo xe-logo">
           <XiaoE state={xeState} size={34} />
@@ -177,7 +184,7 @@ export default function Sidebar() {
         )}
       </div>
 
-      <button className="btn-new" onClick={() => newSession()}>
+      <button className="btn-new" onClick={tap(() => newSession())}>
         ✦ 新会话
       </button>
 
@@ -222,7 +229,7 @@ export default function Sidebar() {
                   className={
                     "session" + (id === active ? " active" : "") + (selectMode && isSel ? " sel" : "")
                   }
-                  onClick={() => (selectMode ? toggleSelect(id) : switchSession(id))}
+                  onClick={() => (selectMode ? toggleSelect(id) : tap(() => switchSession(id))())}
                 >
                   {selectMode ? (
                     <span className={"s-check" + (isSel ? " on" : "")}>{isSel ? "✓" : ""}</span>
@@ -330,7 +337,7 @@ export default function Sidebar() {
       )}
 
       <div className="sb-foot">
-        <button className="btn-ghost" onClick={openSettings}>
+        <button className="btn-ghost" onClick={tap(openSettings)}>
           ⚙ 设置
         </button>
       </div>

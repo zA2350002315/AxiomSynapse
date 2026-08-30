@@ -535,7 +535,7 @@
   50% { box-shadow: 0 0 0 4px rgba(255,45,120,.9), 0 0 22px rgba(255,45,120,.6); }
 }
 .syn-node.warn {
-  border-color: #ef4444 !important;
+  border-color: var(--red) !important;
   animation: synWarnPulse 1.4s ease-in-out infinite;
 }
 @keyframes synWarnPulse {
@@ -568,7 +568,7 @@
 /* ============ A2A 委派转录：内联展开块（远程 Agent 协作对话） ============ */
 .a2a-dlgs{margin:8px 0 2px;display:flex;flex-direction:column;gap:8px}
 .a2a-dlg{border:1px solid rgba(56,189,248,.35);border-radius:12px;overflow:hidden;background:rgba(56,189,248,.05)}
-.a2a-dlg-toggle{width:100%;text-align:left;display:flex;align-items:center;gap:8px;background:rgba(56,189,248,.1);border:none;color:#1c7fb8;font-size:13px;font-weight:600;padding:7px 12px;cursor:pointer}
+.a2a-dlg-toggle{width:100%;text-align:left;display:flex;align-items:center;gap:8px;background:rgba(212,83,126,.08);border:none;color:var(--pink-text);font-size:13px;font-weight:600;padding:7px 12px;cursor:pointer}
 .a2a-dlg-toggle:hover{background:rgba(56,189,248,.18)}
 .a2a-dlg-caret{margin-left:auto;font-size:11px}
 .a2a-dlg-body{padding:10px 12px;display:flex;flex-direction:column;gap:7px}
@@ -582,7 +582,7 @@
 .dlg-tools{margin-top:5px;display:flex;flex-direction:column;gap:4px}
 .dlg-toolcall{font-size:12px;color:#2f4a36}
 .dlg-args{margin:3px 0 0;padding:5px 8px;background:rgba(0,0,0,.04);border-radius:6px;font-size:11px;white-space:pre-wrap;word-break:break-word;max-height:160px;overflow:auto}
-.dlg-more{margin-left:6px;background:none;border:none;color:#1c7fb8;font-size:11px;cursor:pointer;padding:0}
+.dlg-more{margin-left:6px;background:none;border:none;color:var(--pink-text);font-size:11px;cursor:pointer;padding:0}
 .dlg-more:hover{text-decoration:underline}
 
 
@@ -605,5 +605,69 @@
 .chat-title{display:flex;align-items:center;gap:12px;min-width:0}
 .chat-title-txt{min-width:0}
 .chat-title-name{font-weight:500;font-size:15px;color:var(--txt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.xe-state-label{font-size:12px;color:var(--pink);margin-top:2px}
+.xe-state-label{font-size:12px;color:var(--pink-text);margin-top:2px}
 .xe-state-label.err{color:var(--red)}
+
+/* ===== 移动端适配（完整档） ===== */
+/* 键盘避让：visualViewport 高度由 App.tsx 写入 --vvh，缺省回落 dvh/vh */
+#app{height:100vh;height:100dvh;height:var(--vvh,100dvh)}
+.sb-mask{display:none}
+.btn-menu{display:none}
+@media (max-width:760px){
+  /* 侧栏抽屉化：不再是 display:none 的黑洞 */
+  #sidebar{position:fixed;left:0;top:0;bottom:0;width:min(84vw,320px);z-index:70;
+    transform:translateX(-105%);transition:transform .24s ease;border-radius:0 16px 16px 0;
+    box-shadow:14px 0 44px rgba(67,34,47,.16)}
+  #sidebar.open{transform:translateX(0)}
+  .sb-mask.show{display:block;background:rgba(67,34,47,.30);backdrop-filter:blur(2px)}
+  .btn-menu{display:inline-flex}
+  /* 触控目标 ≥44px */
+  .btn-ghost,.btn-new,.modal-x{min-height:44px;min-width:44px}
+  .btn-ghost{font-size:15px}
+  .set-tab{padding:10px 13px;min-height:44px}
+  .session{padding:11px 12px}
+  .att-cancel{width:30px;height:30px}
+  .modal-head h2 .ic{width:34px;height:34px}
+  /* 设置弹窗小屏全屏 sheet */
+  .modal-lg{width:100vw;border-left:none;border-radius:0}
+  .set-tabs{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  /* 气泡窄屏排版 */
+  .bubble{max-width:92%;font-size:15.5px;padding:10px 13px}
+  .msg{gap:8px;margin-bottom:12px}
+  .msg .avatar{width:30px;height:30px;font-size:13px}
+  .chat-top{padding:10px 12px}
+  #msgInput{font-size:16px}
+  /* 突触图：触控缩放交给 ReactFlow 默认手势，控制钮加大可点 */
+  .react-flow__controls{bottom:12px;left:12px}
+  .react-flow__controls button{width:30px;height:30px}
+}
+
+/* 小屏右栏 = bottom sheet：默认收起（collapsed），▶ 展开成 72vh 底部抽屉 */
+@media (max-width:760px){
+  #tracePanel{position:fixed;left:0;right:0;top:auto;bottom:0;height:72dvh;width:100vw;
+    z-index:55;border-radius:16px 16px 0 0;transform:translateY(105%);transition:transform .25s ease}
+  #tracePanel.collapsed{transform:translateY(105%)}
+}
+
+/* 小屏顶栏按钮收成纯图标（44px 方块），文字藏进 title */
+@media (max-width:760px){
+  .chat-top .btn-sq{width:44px !important;min-width:44px;padding:0 !important;font-size:17px;justify-content:center}
+  .chat-top .btn-label{display:none}
+  .chat-title-name{font-size:14px}
+}
+
+/* 标题文字块吃掉剩余空间，防被 flex 压缩成竖排 */
+.chat-title{flex:1;min-width:0}
+.chat-title-txt{flex:1;min-width:0}
+
+/* 汉堡被 .btn-ghost 的 width:100% 拉满 → 锁死 44px；通用隐藏按钮文字；目录按钮图标化 */
+@media (max-width:760px){
+  .btn-menu{width:44px;flex:none;padding:0}
+  .btn-label{display:none}
+  #dirBtn{width:44px;min-height:44px;padding:0;font-size:17px;justify-content:center;overflow:hidden}
+  #dirModal .modal-lg{width:100vw;border-left:none;border-radius:0}
+  .msg .avatar{flex:none}
+}
+
+/* ===== 无障碍：键盘焦点可见（WCAG 2.2 · 焦点外观） ===== */
+:focus-visible{outline:2px solid var(--purple);outline-offset:2px;border-radius:4px}

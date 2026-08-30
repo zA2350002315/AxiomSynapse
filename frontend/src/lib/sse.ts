@@ -2,7 +2,7 @@
    /api/chat 与 /api/resume 在 Accept: text/event-stream 下按 `data: {...}\n\n`
    逐帧下发 token / pending / done / error；非 SSE 响应（旧端或降级）走 JSON 回退。 */
 
-import type { A2aDelegation, ChatJsonResponse, PendingToolCall, SseEvent } from "../types";
+import type { A2aDelegation, ChatJsonResponse, PendingToolCall, SseEvent, TraceEvent } from "../types";
 
 export interface TurnDone {
   kind: "done";
@@ -30,6 +30,8 @@ export type TurnResult = TurnDone | TurnPending;
 export interface TurnHandlers {
   /** 每收到一个 token 片段回调一次，full 为累计文本 */
   onToken?: (chunk: string, full: string) => void;
+  /** 轨迹事件增量推送（节点起止实时到达，喂给 useTrace 立即可见） */
+  onTrace?: (events: TraceEvent[]) => void;
 }
 
 /**
@@ -110,6 +112,8 @@ export async function runTurn(
           doneEvt = ev;
         } else if (ev.type === "error") {
           errText = ev.error;
+        } else if (ev.type === "trace") {
+          handlers.onTrace?.(ev.events || []);
         }
       }
     }

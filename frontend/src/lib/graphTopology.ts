@@ -71,15 +71,16 @@ export interface NodeMeta {
 }
 
 export const NODE_META: Record<NodeKind, NodeMeta> = {
-  planner: { color: "#a855f7", icon: "🧭", desc: "拆解用户目标为执行计划" },
-  llm: { color: "#ff5c9e", icon: "🧠", desc: "LLM 推理 / 决策下一步" },
-  approval: { color: "#f59e0b", icon: "✋", desc: "敏感工具人工审批" },
-  tool: { color: "#3b82f6", icon: "🔧", desc: "执行工具调用" },
-  verify: { color: "#6366f1", icon: "✅", desc: "客观校验工具产出（verify-then-commit）" },
-  reflect: { color: "#14b8a6", icon: "🪞", desc: "反思评估，必要时修订" },
-  final: { color: "#22c55e", icon: "🏁", desc: "生成最终回复" },
-  fan: { color: "#06b6d4", icon: "⇶", desc: "并发执行可并行子任务（fan-out / fan-in 汇聚）" },
-  mech: { color: "#f97316", icon: "⚙", desc: "9913886 架构优化新增机制层（非路由节点，标注于宿主节点旁）", mech: true },
+  // 节点色 = 梦幻粉紫主题同族低饱和九色（互异），与全局 token 对齐；不再使用 Tailwind 原色
+  planner: { color: "#8f86d8", icon: "🧭", desc: "拆解用户目标为执行计划" },
+  llm: { color: "#d4537e", icon: "🧠", desc: "LLM 推理 / 决策下一步" },
+  approval: { color: "#d9a95e", icon: "✋", desc: "敏感工具人工审批" },
+  tool: { color: "#7fa8c9", icon: "🔧", desc: "执行工具调用" },
+  verify: { color: "#6cb58f", icon: "✅", desc: "客观校验工具产出（verify-then-commit）" },
+  reflect: { color: "#b48ec9", icon: "🪞", desc: "反思评估，必要时修订" },
+  final: { color: "#55a583", icon: "🏁", desc: "生成最终回复" },
+  fan: { color: "#c98a6b", icon: "⇶", desc: "并发执行可并行子任务（fan-out / fan-in 汇聚）" },
+  mech: { color: "#9a8fb0", icon: "⚙", desc: "9913886 架构优化新增机制层（非路由节点，标注于宿主节点旁）", mech: true },
 };
 
 /** 单节点运行时聚合统计（由 trace 事件推导，供突触图内联成本/异常 + 详情抽屉）。 */
