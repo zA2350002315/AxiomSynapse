@@ -9,9 +9,12 @@ build/
 
 # ===== 密钥与环境（绝不入库） =====
 .env
-.env.local
+# 备份变体（.env.bak / .env.bak2 等）同样直存 API Key，一并排除
+.env*
 *.pem
 *.key
+# 本地技能/插件注册表（运行时生成，含本地路径）
+plugins.json
 # models.json 直存 API Key（单操作员本地部署设计，见 models_config.py 文档）——
 # 密钥永不进版本历史；模板见 models.json.example（入库）
 models.json
@@ -78,7 +81,7 @@ linecount.txt
 # comfy-mcp 独立环境（依赖 mcp>=2，与项目 venv 隔离）
 .venv-comfy/
 
-# 分享体验副本：隔离数据与本机大件（方案 A）
+# 体验副本：隔离数据与本机大件
 bin/
 guest_*.db
 guest_chat_history.json
@@ -86,7 +89,19 @@ guest_synapses.json
 guest_transcripts.db
 workspace-guest/
 server.guest.log
-tunnel.log
 synapses.json.bak.*
 models.json.bak.*
 frontend/vite.config.ts.timestamp-*.mjs
+
+# 运行日志与临时验证产物
+server*.log
+server.out.log
+server.err.log
+verify_*.py
+_t*.json
+
+# ===== 临时探测/验证产物 =====
+_*.json
+chat_history.tmp
+reset_out.txt
+reset_err.txt

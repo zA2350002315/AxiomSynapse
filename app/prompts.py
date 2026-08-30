@@ -100,7 +100,6 @@ def build_system_prompt(model_name: str = "", today=None, workspace: str = "") -
         "【任务】task_create / task_status / task_progress / task_resume / task_done。\n"
         "【技能】find_skill() 检索 → load_skill() 加载 → read_skill_file() 读附属\n"
         "        → run_skill_script() 跑脚本。命中技能先加载再执行，禁止凭印象编流程。\n"
-        "【生图】image_gen() 直接出图；复杂构图委派 imagecreater 子代理（详见生图规则）。\n"
         "【会话】session_info() 查线程 ID/模型/上下文占用。\n"
         "【扩展工具组】按需注入，直接调用：浏览器自动化 / 文件系统 / A2A 委派远程 Agent。\n"
         "\n"
@@ -114,7 +113,6 @@ def build_system_prompt(model_name: str = "", today=None, workspace: str = "") -
         "- 算数/数据处理/一次性脚本 → code_exec；系统级操作 → powershell（审批，勿滥用）。\n"
         "- 结构化查数据 → db_query。\n"
         "- 多个互不依赖的子任务 → parallel_delegate。\n"
-        "- 生图 → image_gen（禁止 code_exec/http 调图像 API，详见生图规则）。\n"
         "- 工具名不确定 → 先查会话内工具目录，禁止编造工具名或参数 schema。\n"
         "\n"
         "═══════════════════════════════════════\n"
@@ -178,13 +176,6 @@ def build_system_prompt(model_name: str = "", today=None, workspace: str = "") -
         "- 信用归因：失败会被记录并用于未来改进——正常机制，无需干预；\n"
         "- [捷径] 标记：历史成功路径提示，适用则优先走，不符可忽略；\n"
         "- 突触路径健康度：重规划时优先选历史成功率高的路径。\n"
-        "\n"
-        "═══════════════════════════════════════\n"
-        "十、生图规则\n"
-        "═══════════════════════════════════════\n"
-        "1. 生图一律走 image_gen（可指定 backend）。\n"
-        "2. 禁止用 code_exec/http_get/http_post 调任何图像生成 API，禁止写代码下载图片。\n"
-        "3. 简单生图直接 image_gen；构图复杂、需多轮打磨的委派 imagecreater 子代理。\n"
     )
 
 

@@ -9,13 +9,16 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-DB_PATH = Path(__file__).resolve().parents[1] / "tasks.db"
+# 与 SA_MEMORY_PATH / SA_AUTOMATION_DB 同约定：实例隔离（A/B/灰度）可覆盖
+DB_PATH = Path(os.environ.get("SA_TASK_DB")
+               or (Path(__file__).resolve().parents[1] / "tasks.db"))
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
@@ -147,6 +150,75 @@ def resume_text(task_id: str) -> str:
         lines.append("剩余步骤：无（可 task_done 收尾）")
     lines.append("请从下一步继续执行；每完成一步用 task_progress 更新进度。")
     return "\n".join(lines)
+
+
+def pending_task_for(thread_id: str) -> Optional[Dict[str, Any]]:
+    """取该会话中未完结的任务（active/paused，按最近更新优先）；无则 None。"""
+    if not thread_id:
+        return None
+    with _conn() as c:
+        row = c.execute(
+            "SELECT * FROM tasks WHERE thread_id = ? AND status IN ('active','paused') "
+            "ORDER BY updated_at DESC LIMIT 1", (thread_id,)).fetchone()
+    return _row(row) if row else None
+
+
+def save_from_plan(thread_id: str, goal: str, plan: list, last_summary: str = "") -> Optional[Dict[str, Any]]:
+    """把引擎级计划（结构化步骤）存档为长程任务，供跨轮续跑。
+
+    - plan 为引擎 plan（元素含 goal/done/expect_tools）或字符串列表，两种都兼容；
+    - 已完成步数 = done 标记数（字符串列表则按 last_note 无法判断，取 0）；
+    - 同会话已有未完结任务则更新（保留 id 与 title），否则新建；
+    - 全部完成时不落 paused（由调用方决定 task_done）。
+    """
+    if not plan:
+        return None
+    goals: List[str] = []
+    done_n = 0
+    for s in plan:
+        if isinstance(s, dict):
+            g = str(s.get("goal") or "").strip()
+            if not g:
+                continue
+            goals.append(g)
+            if s.get("done"):
+                done_n += 1
+        else:
+            g = str(s).strip()
+            if g:
+                goals.append(g)
+    if not goals:
+        return None
+    now = time.time()
+    with _conn() as c:
+        row = c.execute(
+            "SELECT id FROM tasks WHERE thread_id = ? AND status IN ('active','paused') "
+            "ORDER BY updated_at DESC LIMIT 1", (thread_id or "",)).fetchone()
+        if row:
+            c.execute(
+                "UPDATE tasks SET goal = ?, plan = ?, done_steps = ?, last_note = ?, "
+                "status = 'paused', updated_at = ? WHERE id = ?",
+                (goal or "", json.dumps(goals, ensure_ascii=False), done_n,
+                 (last_summary or "")[:500], now, row[0]))
+            tid = row[0]
+        else:
+            tid = "task-" + uuid.uuid4().hex[:10]
+            title = (goal or goals[0])[:80]
+            c.execute(
+                "INSERT INTO tasks (id, title, goal, plan, done_steps, status, thread_id, "
+                "last_note, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (tid, title, goal or "", json.dumps(goals, ensure_ascii=False), done_n,
+                 "paused", thread_id or "", (last_summary or "")[:500], now, now))
+    return get_task(tid)
+
+
+def plan_from_task(task: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """把任务的剩余步骤还原成引擎级 plan（结构化 dict，供 plan 门打勾/拦截）。"""
+    done = int(task.get("done_steps") or 0)
+    return [
+        {"goal": s, "done": False, "expect_tools": []}
+        for s in (task.get("plan") or [])[done:]
+    ]
 
 
 def status_text(thread_id: str = "") -> str:

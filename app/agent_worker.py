@@ -111,23 +111,17 @@ class AgentWorker:
         # 子 Agent 默认只给只读工具（http_get/db_query）：写/副作用操作留在主 Agent 层，
         # 走主引擎的 HITL 审批后再执行 —— 审批边界不因委派而绕过。
         # 自定义工具集：tools 可传函数或工具名字符串（见 _BUILTIN_TOOLS）。
+        # （"image_gen" 字符串不再受支持：生图统一为主代理内建工具，子代理不接生图）
         fns: List[Callable] = []
         for t in (tools or [http_get, db_query]):
             if isinstance(t, str):
-                if t == "image_gen":
-                    # 生图工具由独立的生图 MCP server 提供（主/子代理共用同一套生图能力）。
-                    # 连接是异步且需事件循环，放 run() 里懒加载（见 _ensure_image_mcp）。
-                    self._needs_image_mcp = True
-                elif t not in _BUILTIN_TOOLS:
+                if t not in _BUILTIN_TOOLS:
                     raise ValueError(f"未知子 Agent 工具 '{t}'（可选: {sorted(_BUILTIN_TOOLS)}）")
-                else:
-                    fns.append(_BUILTIN_TOOLS[t])
+                fns.append(_BUILTIN_TOOLS[t])
             else:
                 fns.append(t)
         for fn in fns:
             self.registry.register(fn)
-        self._image_adapter: Optional[MCPToolAdapter] = None
-        self._image_lock = asyncio.Lock()
         # 独立 LLM 路由 + 独立 checkpoint（进程内隔离）。
         # 复用主引擎同一套 build_router_from_env：按 env 凭据 + model 名自动选适配器，
         # 从而实现「不同子 Agent 用不同模型」——model 由 workers.json / --model 指定。
@@ -254,41 +248,9 @@ class AgentWorker:
         app.set_entry_point("llm_node")
         return app
 
-    async def _ensure_image_mcp(self) -> None:
-        """懒加载生图 MCP server（进程内只连一次，带锁防并发重复注册）。
-
-        把生图 MCP 的 image_gen 等工具注册进本子 Agent 的 registry，
-        使子 Agent 与主代理共用同一套生图能力（配置在 image_config.json）。
-        """
-        if not getattr(self, "_needs_image_mcp", False) or self._image_adapter is not None:
-            return
-        async with self._image_lock:
-            if self._image_adapter is not None:
-                return
-            image_server = Path(__file__).resolve().parent / "mcp_image_server.py"
-            adapter = MCPToolAdapter(
-                [sys.executable, str(image_server)],
-                name="imagegen",
-                timeout=200.0,  # 出图常需 30-60s，调大避免默认 30s read 超时
-                # 继承父进程（主 server）已注入的 env，含 OPENROUTER_API_KEY 等
-                # 白名单透传：Windows CreateProcess 拒收 > 32767 字符的全量 env。
-                # 仅带生图 MCP 真正需要的凭据（来自 .env 权威 + os.environ 补充），
-                # 避免父进程里超长 env 变量（如 ACC_PRODUCT_CONFIG_V3）致子进程启动 ValueError。
-                env={**load_env(), **{k: v for k, v in os.environ.items()
-                                       if k.endswith("_API_KEY") or k.endswith("_BASE_URL")
-                                       or k in ("PATH", "SYSTEMROOT", "TEMP", "TMP",
-                                                "PYTHONIOENCODING", "LANG", "LC_ALL")}},
-            )
-            try:
-                await adapter.initialize()
-                adapter.register_to_synapse(self.registry)
-                self._image_adapter = adapter
-            except Exception as exc:  # noqa: BLE001 - 生图 MCP 不可用不应阻断子 Agent 其它能力
-                print(f"[worker {self.name}] 生图 MCP 连接失败，跳过 image_gen: {exc}", flush=True)
-
     async def run(self, task: str) -> Dict[str, Any]:
-        """执行子任务，返回结构化 handoff（summary/evidence/confidence/...）。"""
-        await self._ensure_image_mcp()  # 首次运行按需接入生图 MCP
+        """执行子任务，返回结构化 handoff（summary/evidence/confidence/...）。
+        （生图 MCP 懒加载已移除：生图统一为主代理内建 image_gen，子代理不再接生图）"""
         t0 = time.monotonic()
         thread_id = f"{self.name}-{uuid.uuid4().hex[:8]}"
         state = SynapseState(thread_id=thread_id, messages=[])

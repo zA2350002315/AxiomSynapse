@@ -19,6 +19,66 @@ def handle_models(h):
     })
 
 
+def handle_automations(h):
+    """GET /api/automations —— 定时任务列表（对齐 automation 能力）。"""
+    from app import automation_store
+    h._json(200, {"automations": automation_store.list_all()})
+
+
+def handle_automations_post(h, body=None):
+    """POST /api/automations —— 创建 / 启停 / 立即执行。
+
+    body: {name, prompt, schedule} → 创建；{name, enabled} → 启停；{name, run: true} →
+    立即执行（把 next_run 拨到现在，调度器下一轮扫描即触发，不阻塞请求）。
+    """
+    from app import automation_store
+
+    body = body or {}
+    name = str(body.get("name") or "").strip()
+    if not name:
+        h._json(400, {"error": "缺少 name"})
+        return
+    try:
+        if body.get("run"):
+            import time as _t
+            a = automation_store.get_by_name(name)
+            if not a:
+                h._json(404, {"error": f"任务「{name}」不存在"})
+                return
+            conn = automation_store._conn()
+            try:
+                conn.execute("UPDATE automations SET next_run=? WHERE name=?", (_t.time(), name))
+                conn.commit()
+            finally:
+                conn.close()
+        elif "enabled" in body and body.get("enabled") is not None \
+                and not body.get("prompt") and not body.get("schedule"):
+            if automation_store.set_enabled(name, bool(body.get("enabled"))) is None:
+                h._json(404, {"error": f"任务「{name}」不存在"})
+                return
+        else:
+            automation_store.create(name, str(body.get("prompt") or ""),
+                                    str(body.get("schedule") or ""))
+    except ValueError as exc:
+        h._json(400, {"error": str(exc)})
+        return
+    h._json(200, {"automations": automation_store.list_all()})
+
+
+def handle_automations_delete(h):
+    """DELETE /api/automations?name=<id> —— 删除定时任务。"""
+    from app import automation_store
+
+    qs = parse_qs(urlparse(h.path).query)
+    name = (qs.get("name") or [""])[0].strip()
+    if not name:
+        h._json(400, {"error": "缺少 name 参数"})
+        return
+    ok = automation_store.delete(name)
+    h._json(200 if ok else 404,
+            {"automations": automation_store.list_all()} if ok else {"error": "任务不存在"})
+
+
 def handle_models_config_get(h):
     """GET /api/models-config —— 自定义模型配置（Codex 风格：providers + models）。"""
     err = h.svc.ensure_agent()
@@ -32,6 +92,9 @@ def handle_models_config_get(h):
             "providers": _sanitize_providers(d.get("providers", {})),
             "models": d.get("models", []),
             "default_model": d.get("default_model"),
+            # 生图模型与 chat 模型统一管理（2026-08-29）：purpose:image 条目进同一列表，
+            # 默认生图模型同文件标注（default_image_model），前端统一面板展示
+            "default_image_model": d.get("default_image_model"),
             "wire_apis": WIRE_APIS,
         })
     except Exception as exc:  # noqa: BLE001

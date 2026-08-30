@@ -35,12 +35,21 @@ def _entry_to_backend(m: Dict[str, Any], providers: Dict[str, Any]) -> Optional[
             "checkpoint": m.get("model") or "dreamshaper_8.safetensors",
         }
     # 默认：openrouter 类 /images 端点（provider 提供 base_url + api_key/env_key）
+    # key 解析对齐 chat 通道（llm_registry._adapter_for_entry）：直存 api_key →
+    # env[env_key] → <PID>_API_KEY 约定名（如 OPENROUTER_API_KEY，来自 .env）。
+    api_key = (prov.get("api_key") or "").strip()
+    if not api_key:
+        env_key = (prov.get("env_key") or "").strip()
+        if env_key:
+            api_key = os.environ.get(env_key, "")
+    if not api_key:
+        api_key = os.environ.get(f"{pid.upper()}_API_KEY", "")
     return {
         "name": m.get("label") or bid,
         "backend": "openrouter",
         "base_url": prov.get("base_url") or "https://openrouter.ai/api/v1",
         "model": m.get("model") or "",
-        "api_key": prov.get("api_key") or "",
+        "api_key": api_key,
         "env_key": prov.get("env_key") or "",
     }
 

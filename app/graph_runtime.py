@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 from typing import Any, Dict, List, Optional
@@ -62,6 +63,25 @@ def _is_reasoning_task(text: str) -> bool:
     if not text:
         return False
     return any(p.search(text) for p in _REASONING_RE)
+
+
+def _m2_shortcut_content(agent, q: str) -> Optional[str]:
+    """M2 捷径块内容（注入管道调用，见 app/injection.py）。
+
+    学习系统资产（固化门槛 5 次/80%）→ 豁免文本相关性门控，仅保留
+    推理/代码类任务门控（P1：固化路径对代码类有误导，A/B 实测负收益）。
+    返回 None = 本轮不注入。
+    """
+    if not agent.enable_synapse_routing:
+        return None
+    _sc = synapses.shortcut_prompt()
+    if not _sc:
+        return None
+    if _is_reasoning_task(q):
+        print("[synapse:M2] 跳过捷径注入（推理/代码类任务，避免误导）", flush=True)
+        return None
+    print(f"[synapse:M2] 注入 {len(synapses.active_shortcuts())} 条固化捷径提示", flush=True)
+    return _sc
 
 
 def _is_untrusted_echo(candidate: str, untrusted_blocks: List[str]) -> bool:
@@ -261,17 +281,86 @@ def build_graph(agent) -> None:
         return out
 
     def _mark_plan_step(state: SynapseState, tool_name: str) -> None:
-        """工具执行成功 → 给首个「未完成且 expect_tools 含该工具」的步骤打勾。"""
+        """工具执行成功 → 步骤打勾。
+
+        精确匹配优先（expect_tools 含该工具）；无匹配时**进度式兜位**：给最早的
+        待办步骤打勾——planner 的工具预测不可靠（弱模型常态，实测预测 http_get
+        实际走 web_fetch，导致已完成步骤被永久判待办、连环误拦截）。放行方向
+        的误差（提前打勾）代价远小于拦截方向（误拦 + 强制重做）。
+        """
         plan = state.scratchpad.get("plan")
         if not isinstance(plan, list):
             return
-        for s in plan:
-            if not isinstance(s, dict) or s.get("done"):
-                continue
+        pending = [s for s in plan
+                   if isinstance(s, dict) and not s.get("done") and s.get("expect_tools")]
+        if not pending:
+            return
+        for s in pending:
             if tool_name in (s.get("expect_tools") or []):
                 s["done"] = True
                 print(f"[plan:{state.thread_id[-8:]}] ✓ {tool_name} → 完成步骤「{s.get('goal','')[:28]}」", flush=True)
                 return
+        s = pending[0]
+        s["done"] = True
+        print(f"[plan:{state.thread_id[-8:]}] ✓ {tool_name}（非预测工具，进度式）→ 完成步骤「{s.get('goal','')[:28]}」", flush=True)
+
+    def _reconcile_plan(state: SynapseState) -> None:
+        """收尾前用「实际调用过的工具」给计划对账（幂等，覆盖所有执行路径）。
+
+        为什么需要：并行批次在 deepcopy 的副本上执行，只有 _LIST_KEYS 会累加回主
+        state，**plan 的打勾会随副本被丢弃**（实测：5 个工具全跑完，收尾门仍报
+        "4 步未完成"）。与其修并发合并，不如在判定前按事实对账一次——工具都是
+        真的调过了，计划就该认账。顺序：① 精确对账（步骤 expect_tools ∩ 已用工具）
+        ② 剩余用"已调用工具数"进度式放行（与 _mark_plan_step 同一取舍：宁放行不误拦）。
+        """
+        plan = state.scratchpad.get("plan")
+        if not isinstance(plan, list) or not plan:
+            return
+        used = list(state.scratchpad.get("tools_used") or [])
+        if not used:
+            return
+        pending = [s for s in plan
+                   if isinstance(s, dict) and not s.get("done") and s.get("expect_tools")]
+        if not pending:
+            return
+        used_set = set(used)
+        for s in list(pending):
+            if set(s.get("expect_tools") or []) & used_set:
+                s["done"] = True
+                pending.remove(s)
+                print(f"[plan:{state.thread_id[-8:]}] ⇩ 对账完成步骤「{s.get('goal','')[:24]}」", flush=True)
+        # 剩余待办：工具调用次数已覆盖 → 进度式放行（planner 的工具预测不可靠是常态）
+        _extra = len(used) - (len(plan) - len(pending))
+        while pending and _extra > 0:
+            s = pending.pop(0)
+            s["done"] = True
+            _extra -= 1
+            print(f"[plan:{state.thread_id[-8:]}] ⇩ 对账放行步骤「{s.get('goal','')[:24]}」（进度式）", flush=True)
+
+    def _mark_plan_by_text(state: SynapseState, text: str) -> None:
+        """按任务/结果文本给计划步骤打勾（子图执行路径专用）。
+
+        fan-out 子任务的工具有**跑在子图里**，主图 tool_node 看不到 → 主计划永远
+        勾不上 → 收尾门误报"N 步未完成"（实测：5 个工具全跑完了却报 4 步未完成）。
+        这里用相关性把子任务文本对回主计划的步骤（goal 命中最高且 >0 者优先，
+        全都无关时退回最早待办——与 _mark_plan_step 同一放行优先的取舍）。
+        """
+        plan = state.scratchpad.get("plan")
+        if not isinstance(plan, list) or not text:
+            return
+        pending = [s for s in plan
+                   if isinstance(s, dict) and not s.get("done") and s.get("expect_tools")]
+        if not pending:
+            return
+        best, best_rel = None, 0.0
+        for s in pending:
+            rel = retrieval.relevance(s.get("goal", ""), str(text))
+            if rel > best_rel:
+                best, best_rel = s, rel
+        target = best or pending[0]
+        target["done"] = True
+        print(f"[plan:{state.thread_id[-8:]}] ✓ 子图产出 → 完成步骤"
+              f"「{target.get('goal','')[:28]}」(rel={best_rel:.2f})", flush=True)
 
     async def planner_node(state: SynapseState) -> SynapseState:
         """规划（Plan-and-Execute）：首轮把用户目标拆解为执行计划。
@@ -355,6 +444,23 @@ def build_graph(agent) -> None:
                         })
             if steps:
                 state.scratchpad["plan"] = steps
+                # ③ 预算自适应：计划 N 步 → 步数预算 = max(默认, N × 系数)。
+                # 固定预算（如 40）跑一个 20 步的计划必然截断，截断就只能靠续跑救；
+                # 与其事后续跑，不如一开始给够（每步通常还需 1 次 llm + 1 次 tool）。
+                try:
+                    _factor = float(os.environ.get("SA_STEP_BUDGET_FACTOR", "3") or 3)
+                    _need = int(len(steps) * _factor)
+                    if _need > state.max_steps:
+                        print(f"[budget:{state.thread_id[-8:]}] 步数预算自适应 "
+                              f"{state.max_steps} → {_need}（计划 {len(steps)} 步 × {_factor:g}）", flush=True)
+                        state.max_steps = _need
+                except Exception:  # noqa: BLE001 - 预算计算失败保持默认
+                    pass
+                # 生命周期锚：计划绑定发起请求（见 app/injection.py _block_plan——
+                # 无关新请求到达时旧计划自动归档，防旧任务绑架新请求）
+                state.scratchpad["plan_origin"] = next(
+                    (m.get("content", "") for m in reversed(state.messages)
+                     if m.get("role") == "user"), "")
             print(f"[planner:{state.thread_id[-8:]}] needed={bool(steps)} 步骤={len(steps)}", flush=True)
             # U4: 解析可并行子任务组（fan-out）；空/格式非法则忽略，退化串行
             pgs = getattr(data, "parallel_groups", None)
@@ -427,7 +533,6 @@ def build_graph(agent) -> None:
 
         msgs.append({"role": "system", "content": build_system_prompt(
             agent._active_model(), _date.today())})
-        _rules_txt = agent._rules_text()
         # 技能目录（机制层技能意识）：技能集稳定 → 每轮注入固定前缀最前段，
         # 最大化缓存命中（命中后按 1/30 价计费，重发成本极低）。
         # 关键：必须「每轮」注入（不可仅首轮），否则非首轮请求的前缀与首轮不一致，
@@ -446,112 +551,13 @@ def build_graph(agent) -> None:
         # —— 历史消息居中：稳定前缀的主体（同 thread 多轮时前缀不断累积），
         # 必须早于所有动态注入 ——
         msgs.extend(state.messages)
-        # 长期记忆注入（记忆即决策·检索）：preference 用强措辞（必须遵守），
-        # 其余作参考；紧跟主提示词提高注意力。
-        # 毒化防护：只注入可信来源（user/agent），tool 来源（外部数据提炼）默认不进上下文。
-        # 教训排除：lesson 是特定失败模式的参考，无差别注入会垄断 top-k 并随 feedback
-        # 无限强化（实测宠物咨询 lesson score 滚到 34、hit 200+，对其他对话是噪音）——
-        # 教训走专门通道（同类失败时规则/教训注入，或用户显式 recall）。
+        # —— 动态注入管道（统一调度）：memory/plan/hist_summary/experience/
+        # m2_shortcut/m3_recall/rules 七类块按注册顺序沉尾注入；相关性门控
+        # （参考类 rel>0 才注入）与生命周期（plan 绑定发起请求、无关即归档）
+        # 统一收口在 app/injection.py。新增注入源 = 注册一个块，不再改本文件。
         tail_sizes: dict[str, int] = {}  # T0 遥测：各动态尾巴段 char 数
-        memories = agent._memory.top(3, sources=TRUSTED_SOURCES,
-                                    kinds=("preference", "fact", "skill", "todo"),
-                                    include_related=2,
-                                    related_depth=2)  # M3: 带出关联记忆（2 跳图谱拓扑召回，无链时不影响）
-        if memories:
-            prefs = [m["content"] for m in memories if m["kind"] == "preference"]
-            refs = [f"- [{m['kind']}] {m['content']}" for m in memories if m["kind"] != "preference"]
-            parts = []
-            if prefs:
-                parts.append("用户偏好（必须严格遵守，回答前先检查是否违反）：\n" + "\n".join(f"- {p}" for p in prefs))
-            if refs:
-                parts.append("长期记忆（供参考，需结合当下任务判断）：\n" + "\n".join(refs))
-            if parts:
-                _mem_blk = "\n\n".join(parts)
-                msgs.append({"role": "system", "content": _mem_blk})
-                tail_sizes["memory"] = len(_mem_blk)
-            state.scratchpad["used_memories"] = [m["id"] for m in memories]
-            print(f"[memory:{state.thread_id[-8:]}] 注入 {len(memories)} 条（{', '.join(m['kind'] for m in memories)}）", flush=True)
-        # 执行计划注入（Plan-and-Execute）：首轮规划器拆解的目标，指引后续执行
-        plan = state.scratchpad.get("plan")
-        if plan:
-            plan_txt = []
-            for i, s in enumerate(plan):
-                if isinstance(s, dict):
-                    line = str(s.get("goal", ""))
-                    tool = str(s.get("tool", "") or "")
-                    if tool:
-                        line += f"（建议工具：{tool}）"
-                else:
-                    line = str(s)
-                plan_txt.append(f"{i+1}. {line}")
-            _plan_blk = "执行计划（参考，按实际进展调整；优先用建议工具完成任务）：\n" + "\n".join(plan_txt)
-            msgs.append({
-                "role": "system",
-                "content": _plan_blk,
-            })
-            tail_sizes["plan"] = len(_plan_blk)
-        # 历史摘要注入（裁剪历史的要点，供延续早期上下文；有摘要才注入）
-        # 去重检查：如果 msgs 中已包含 _maybe_compress_budget 注入的摘要，不再重复注入
-        hist_summary = state.scratchpad.get("history_summary")
-        already_has_summary = any(
-            "早期对话摘要" in str(m.get("content", ""))
-            for m in msgs
-            if m.get("role") == "system"
-        )
-        if hist_summary and not already_has_summary:
-            _hs_blk = "此前对话摘要（早期内容已被裁剪，以下是要点，供延续上下文）：\n" + hist_summary
-            msgs.append({"role": "system", "content": _hs_blk})
-            tail_sizes["hist_summary"] = len(_hs_blk)
-        # 轨迹即经验：技能/教训直接注入执行轮（不只规划器）——"别做 X"类教训
-        # 只有执行时每轮可见才有效（经验随任务沉淀而更新）
-        exps = [m for m in agent._memory.top(4, min_score=2.0) if m["kind"] in ("skill", "lesson")]
-        if exps:
-            exp_txt = "\n".join(f"- [{m['kind']}] {m['content']}" for m in exps)
-            _exp_blk = "过往经验（同类任务请遵守）：\n" + exp_txt
-            msgs.append({"role": "system", "content": _exp_blk})
-            tail_sizes["experience"] = len(_exp_blk)
-        # M2 捷径注入（路会缩短）：path_record 固化的高频成功路径作为软提示，
-        # 让模型直接走捷径、减少无效探索——图结构不变，只注入"数据层"经验。
-        # 仅 enable_synapse_routing 开启时生效（与 D1/D2/D3 同灰度开关，默认关）。
-        if agent.enable_synapse_routing:
-            _sc = synapses.shortcut_prompt()
-            if _sc:
-                # P1：推理/代码类任务关闭捷径注入（避免固化路径误导弱模型，消 T1 负收益）
-                _latest_user = next((m.get("content", "") for m in reversed(state.messages)
-                                     if m.get("role") == "user"), "")
-                if _is_reasoning_task(_latest_user):
-                    print("[synapse:M2] 跳过捷径注入（推理/代码类任务，避免误导）", flush=True)
-                else:
-                    msgs.append({"role": "system", "content": _sc})
-                    print(f"[synapse:M2] 注入 {len(synapses.active_shortcuts())} 条固化捷径提示", flush=True)
-            # M3 记忆即图拓扑 · Step B（跨会话路径召回）：新任务首轮检索相似历史路径并注入提示。
-            # 仅 enable_synapse_routing 且记忆库已注入（memory_enabled）时生效（同灰度开关）。
-            if synapses.memory_enabled() and not any(
-                    m.get("role") == "assistant" for m in state.messages):
-                _q = next((m.get("content", "") for m in state.messages
-                           if m.get("role") == "user"), "")
-                if _q:
-                    try:
-                        _hits = [h for h in agent._memory.search(_q, k=4, sources=("synapse",))
-                                 if h.get("kind") == "skill"]
-                        if _hits:
-                            _pp = _hits[0]
-                            msgs.append({"role": "system", "content":
-                                         "历史相似任务路径（可参考，不必照搬）：\n- " + _pp["content"]})
-                            print(f"[synapse:M3] 注入 1 条跨会话历史路径提示（mem_id={_pp.get('id')}）", flush=True)
-                    except Exception as exc:  # noqa: BLE001
-                        logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
-        # 规则注入（动态内容）：从 msgs[0] 拆出、挪到末尾，避免破坏稳定缓存前缀。
-        # 机制徽标：记录本轮注入的规则条数（前端回合 meta 展示）。
-        if _rules_txt:
-            try:
-                from app import rules
-                state.scratchpad["_rules_count"] = len(rules.all_rules())
-                print(f"[rules:{state.thread_id[-8:]}] 注入自我改进规则 {len(rules.all_rules())} 条", flush=True)
-            except Exception as exc:  # noqa: BLE001
-                logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
-            msgs.append({"role": "system", "content": _rules_txt})
-            tail_sizes["rules"] = len(_rules_txt)
+        from app.injection import apply_injections
+        tail_sizes.update(apply_injections(agent, state, msgs))
         # 异常序列检测注入：命中循环模式时提示换路（注入后清除，避免持续占用上下文）
         if state.scratchpad.get("anomaly_warning"):
             msgs.append({"role": "system", "content": "⚠ " + state.scratchpad.pop("anomaly_warning")})
@@ -565,6 +571,36 @@ def build_graph(agent) -> None:
             msgs.append({"role": "system", "content":
                          "⚠ 上一工具产出未通过客观校验：" + vw +
                          "。请修正参数/方法后重试，或换用其它工具。"})
+        # ① 重复调用改道：同工具 + 同参数连打 ≥3 次 = 死循环（弱模型最常见的步数黑洞）。
+        # 只在同一签名上触发一次，避免自己变成新的循环。
+        _sigs = state.scratchpad.get("_recent_tool_sigs") or []
+        if len(_sigs) >= 3 and _sigs[-1] == _sigs[-2] == _sigs[-3] \
+                and state.scratchpad.get("_dup_sig") != _sigs[-1]:
+            state.scratchpad["_dup_sig"] = _sigs[-1]
+            _dup_tool = _sigs[-1].split("|", 1)[0]
+            state.scratchpad.setdefault("_engine_warns", []).append(
+                f"引擎拦截：{_dup_tool} 已用相同参数连续调用 3 次，已要求换思路")
+            print(f"[dup:{state.thread_id[-8:]}] 重复调用检测命中 {_dup_tool}，注入改道提示", flush=True)
+            msgs.append({"role": "system", "content": (
+                f"⚠ 你已经用**完全相同的参数**连续调用 {_dup_tool} 三次——再调一次也不会有新结果。\n"
+                "立刻改道：① 换参数（更精确的关键词/路径/范围）；② 换工具；③ 如果已有足够信息，"
+                "直接给出阶段性结论，不要继续探索。")})
+        # ② 剩余步数提示：末段预算显式告知，让模型自己收敛（弱模型尤其吃这一套）。
+        # 只注入一次，避免每步重复占用上下文。
+        try:
+            # 阈值按"剩余步数"算（不是百分比）：小预算下 llm_node 实际只会跑到
+            # max_steps-1 步，百分比阈值永远够不着，提示形同虚设。
+            _left = state.max_steps - state.step_count
+            if _left > 0 and _left <= max(2, int(state.max_steps * 0.3)) \
+                    and not state.scratchpad.get("_step_budget_hinted"):
+                state.scratchpad["_step_budget_hinted"] = True
+                print(f"[budget:{state.thread_id[-8:]}] 剩余步数提示：还剩 {_left} 步", flush=True)
+                msgs.append({"role": "system", "content": (
+                    f"⚠ 本轮执行预算只剩 {_left} 步（上限 {state.max_steps}）。"
+                    "请立刻收敛：优先产出已有进展的阶段性结论，不要再开启新的探索分支；"
+                    "确实还没做完的部分，说明清楚还差什么（用户可回复「继续」从断点续跑）。")})
+        except Exception:  # noqa: BLE001 - 预算提示失败不影响主流程
+            pass
         if reflection:
             msgs.append({
                 "role": "system",
@@ -648,6 +684,15 @@ def build_graph(agent) -> None:
                       (_u.get("prompt_tokens", 0) + _u.get("completion_tokens", 0)) or 0)
                 # 整轮累计 token（真实 LLM A/B 用），非单次调用
                 state.scratchpad["total_tokens"] = state.scratchpad.get("total_tokens", 0) + (_t or 0)
+                # token 预算熔断（显式 circuit breaker，非静默降级）：超限即终止本轮
+                # 任务，final_node 如实告知用户。0/未设 = 不限制。
+                _budget = int(os.environ.get("SA_MAX_TASK_TOKENS", "0") or 0)
+                if (_budget > 0 and state.scratchpad["total_tokens"] > _budget
+                        and not state.scratchpad.get("_budget_hit")):
+                    state.scratchpad["_budget_hit"] = True
+                    state.scratchpad["done"] = True
+                    print(f"[budget:{state.thread_id[-8:]}] token 预算熔断："
+                          f"{state.scratchpad['total_tokens']} > {_budget}，本轮任务终止", flush=True)
                 # 缓存命中遥测：累计输入 token 与命中缓存的输入 token（跨轮），供命中率计算
                 _cr = (_u.get("cache_read_tokens") or _u.get("prompt_cache_hit_tokens")
                        or (_u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
@@ -775,6 +820,9 @@ def build_graph(agent) -> None:
             # 若计划仍有待办步骤 → **不设 done**，注入提示强制继续（引擎拦截，不是建议）。
             # 配额保护：拦截达上限则放行并把待办写入 plan_incomplete，由 final_node 如实告知用户，
             # 避免模型卡在某步时无限循环（旧行为是模型说完成就完成，无从拦截）。
+            # 收尾前对账：并发/子图执行路径下 plan 打勾会丢（副本被覆盖），
+            # 用实际调用过的工具给计划认账一次，避免"明明做完了却报未完成"。
+            _reconcile_plan(state)
             _pending = _plan_pending(state)
             if _pending and not state.scratchpad.get("_subgraph"):
                 _nudged = state.scratchpad.get("_plan_nudges", 0)
@@ -844,6 +892,12 @@ def build_graph(agent) -> None:
                     continue
             state.scratchpad["done"] = True
             break
+        # 迭代耗尽兜底：3 次全被门拦截（continue 耗尽 range）时，最后一次回答
+        # 已是各门"配额用尽放行"的可用产出——若不设 done，route_llm 走 __END__
+        # 绕过 final_node → reply=None 且答案丢失（实测 P2d：plan×2 + cite×1）。
+        # 工具调用路径经 break 走到此处时 tool_calls 已设置，不受影响。
+        if not state.scratchpad.get("tool_calls"):
+            state.scratchpad["done"] = True
         state.messages.append(assistant_msg)
         return state
 
@@ -935,9 +989,12 @@ def build_graph(agent) -> None:
                 if _rec == "reflect":
                     logger.info("[synapse:D1] route=reflect_node (learned: reflect preferred)")
                     return "reflect_node"
-                # _rec 为 None（无数据/优势不足/冷却中）或 "end"（学得 end 恰为默认）→ 默认 end：收尾不反思
-                logger.info(f"[synapse:D1] route=__END__ (default=end, rec={_rec})")
-                return "__END__"
+                # _rec 为 None（无数据/优势不足/冷却中）或 "end"（学得 end 恰为默认）→ 默认 end：收尾不反思。
+                # 注意必须经 final_node 收尾（它负责把 messages[-1] 组装成 final_output）——
+                # 直达 __END__ 会跳过 final_node，API reply 恒 None + plan_incomplete 告知失效
+                #（M1-M3 开启后才暴露的回归，测试波 m1wave-probe 实测复现）。
+                logger.info(f"[synapse:D1] route=final_node (default=end, rec={_rec})")
+                return "final_node"
             # 灰度关闭：保持原静态行为（done 后仍走反思，作为对照基线）
             return "reflect_node"
         return "__END__"
@@ -1157,6 +1214,17 @@ def build_graph(agent) -> None:
             state.scratchpad["_tool_fail_streak"] = state.scratchpad.get("_tool_fail_streak", 0) + 1
             state.scratchpad["_last_failed_tool"] = result.name
         if result.ok:
+            # ① 重复调用检测（步数浪费治理）：记录调用签名（工具名 + 规范化参数），
+            # llm_node 据此识别"同工具同参数连打"的死循环并强制改道。TTL 缓存已经
+            # 让重复调用不花 token，但**仍然烧步数**——步数是长任务最紧的资源。
+            try:
+                _args = {k: str(v) for k, v in (call.get("args") or {}).items()}
+                _sig = result.name + "|" + "|".join(f"{k}={_args[k]}" for k in sorted(_args))
+            except Exception:  # noqa: BLE001
+                _sig = result.name
+            _recent = state.scratchpad.setdefault("_recent_tool_sigs", [])
+            _recent.append(_sig)
+            del _recent[:-6]
             # 换路成功（非锁定工具调用成功）→ 解除失败止损锁
             if lock and call["action"] != lock:
                 state.scratchpad["_stop_lock"] = None
@@ -1323,6 +1391,12 @@ def build_graph(agent) -> None:
                 + "\n".join(f"- {g}" for g in _inc)
                 + "\n（引擎已多次要求继续，模型仍未执行；请确认是否需要补充完成。）"
             )
+        _budget_hit = state.scratchpad.get("_budget_hit")
+        if _budget_hit:
+            state.final_output += (
+                "\n\n---\n⚠️ 任务已达 token 预算上限（SA_MAX_TASK_TOKENS），引擎在此终止。"
+                "如需继续：调大该环境变量，或把任务拆小后重试。"
+            )
         return state
 
     # U4: fan-out 并行节点（图内 fan-in 汇聚）。消费 planner 标注的 parallel_groups，
@@ -1347,6 +1421,9 @@ def build_graph(agent) -> None:
                     results.append(f"## 子任务（{t}）\n[执行异常] {type(out).__name__}: {out}")
                 else:
                     results.append(f"## 子任务（{t}）\n{out}")
+                    # 子任务在子图里跑，主图 tool_node 看不到 → 主计划要在汇聚时按
+                    # 子任务文本打勾，否则收尾门会把已完成的步骤误报成未完成。
+                    _mark_plan_by_text(state, f"{t}\n{out}")
         state.scratchpad["_parallel_results"] = results
         state.scratchpad["_node_detail"] = {
             "type": "fan", "groups": len(groups), "tasks": len(results),

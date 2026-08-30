@@ -155,6 +155,13 @@ from app.tools_builtin import (
     edit_file,
     glob_files,
     web_fetch,
+    image_gen,
+    list_image_backends,
+    automation_create,
+    automation_list,
+    automation_delete,
+    automation_toggle,
+    memory_tidy,
     db_query,
     db_execute,
     delete_file,
@@ -262,9 +269,15 @@ class ToolAgent:
             self.registry.disabled = _disabled
             print(f"[agent] 已禁用工具: {sorted(_disabled)}", flush=True)
         # 内建本地工具（source=None 常驻）：HTTP 万能接口 + SQLite 记忆库 + 沙箱执行 + 生图
+        # （生图 2026-08-29 统一：image_gen 内建直调，不再经 MCP server / 子代理）
+        # automation_*：定时任务（对齐 WorkBuddy automation 能力，调度器在 server 启动）
+        # memory_tidy：记忆体检（确定性整理，零 LLM；定时任务每日跑）
         for _fn in (http_get, http_post, db_query, db_execute, code_exec, delete_file,
                     parallel_delegate, powershell, read_tool_output, grep_code,
-                    read_file_lines, edit_file, glob_files, web_fetch):
+                    read_file_lines, edit_file, glob_files, web_fetch,
+                    image_gen, list_image_backends,
+                    automation_create, automation_list, automation_delete, automation_toggle,
+                    memory_tidy):
             self.registry.register(_fn)
 
         def remember(kind: str, content: str, importance: int = 3, source: str = "agent",
@@ -502,7 +515,8 @@ class ToolAgent:
     # 直接压缓存命中率），可显著提升前缀缓存命中率并减轻弱模型（v4-flash）被 100+ 工具淹没导致的误选。
     # 模型总能经 _catalog_prompt 发现全部工具名、并经 llm_node「无损兜底」自动激活，
     # 故功能无损。显式 set_active_groups(None) 仍表示全量注入。
-    DEFAULT_ACTIVE_GROUPS = ("local", "filesystem", "tavily", "imagegen", "context7")
+    # （imagegen 组随生图 MCP server 一并移除：image_gen 已收编为内建常驻工具）
+    DEFAULT_ACTIVE_GROUPS = ("local", "filesystem", "tavily", "context7")
 
     # 传输层故障特征（子进程崩溃/管道断/超时）——区别于普通参数/业务错误
     TRANSPORT_MARKERS = (
@@ -647,6 +661,7 @@ class ToolAgent:
             "_write_commit_attempts", "_write_tools_called",
             "_refusal_checked", "_hallucination_checked", "plan_incomplete",
             "_tool_cache_hits", "_untrusted_echo_nudged", "_explore_reads",
+            "_budget_hit",
         ):
             state.scratchpad.pop(_turn_key, None)
         try:
@@ -676,11 +691,19 @@ class ToolAgent:
                 if m.get("role") == "assistant" and m.get("content"):
                     last = m["content"]
                     break
-            hint = (f"\n\n⚠ 已在最大执行步数（{self.max_steps}）内尽力完成，任务可能未完整结束。"
-                    "可：① 设置面板调大「最大步数」；② 把任务拆得更具体后重试。")
+            # ④ 长任务闭环：超限不再只是"重来一遍"——进度已存档（_autosave_long_task），
+            # 指引用户用"继续"续跑（步数预算全新一轮，剩余步骤由 resume 块还原）。
+            # 截断 = 本轮没跑完（即使计划已对账勾完，收尾汇总也多半没产出）→
+            # 一律提示可续跑，进度已由 _autosave_long_task 存档。
+            _pending = [s for s in (state.scratchpad.get("plan") or [])
+                        if isinstance(s, dict) and not s.get("done")]
+            hint = (f"\n\n⚠ 已达本轮最大执行步数（{self.max_steps}），任务未完整结束。"
+                    + (f"进度已存档：剩 {len(_pending)} 步未完成——回复「继续」即可带着"
+                       "全新步数预算从断点接着跑（无需重头开始）。" if _pending else
+                       "回复「继续」可从断点续跑（或设置面板调大「最大步数」后重跑）。"))
             state.final_output = (last + hint) if last else (
                 f"⚠ 已达最大执行步数（{self.max_steps}），任务未完成。"
-                "请在设置面板调大「最大步数」或将任务拆小后重试。")
+                "回复「继续」可从断点续跑。")
             state.scratchpad["_truncated"] = True  # 任务级失败信号：超限强制截断 = 任务未完成
             return self._finalize(thread_id, state)
         finally:
@@ -982,8 +1005,49 @@ class ToolAgent:
             logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
         return default_spec
 
+    def _autosave_long_task(self, thread_id: str, state: SynapseState) -> None:
+        """④ 长任务闭环的存档端：任务没跑完就自动落长程任务，供下一轮续跑。
+
+        触发：本轮有计划，且（超步数截断 `_truncated` 或 计划仍有未完成步骤
+        `plan_incomplete`）。已完成步数按 plan 的 done 标记统计，续跑时从剩余
+        步骤接着跑，进度不再丢失。
+        """
+        plan = state.scratchpad.get("plan")
+        if not (isinstance(plan, list) and plan):
+            return
+        if not (state.scratchpad.get("_truncated") or state.scratchpad.get("plan_incomplete")):
+            return
+        try:
+            from app import tasks as _tasks
+
+            # 步数截断时最后一步多半没产出（模型正要收尾就被掐断）；进度式打勾又可能
+            # 已把它提前勾掉 → 这里把最后一步还原为未完成，保证续跑链不断。
+            if state.scratchpad.get("_truncated"):
+                for _s in reversed(plan):
+                    if isinstance(_s, dict) and _s.get("done"):
+                        _s["done"] = False
+                        break
+            goal = str(state.scratchpad.get("plan_origin") or "")
+            if not goal:
+                for m in state.messages:
+                    if m.get("role") == "user" and m.get("content"):
+                        goal = str(m["content"])[:200]
+                        break
+            summary = ""
+            for m in reversed(state.messages):
+                if m.get("role") == "assistant" and m.get("content"):
+                    summary = str(m["content"])[:500]
+                    break
+            t = _tasks.save_from_plan(thread_id, goal, plan, summary)
+            if t:
+                print(f"[longtask:{thread_id[-8:]}] 未完结任务已存档 {t['id']} "
+                      f"({t['done_steps']}/{len(t['plan'])} 步，status={t['status']})", flush=True)
+        except Exception as exc:  # noqa: BLE001 - 存档失败不影响本轮回复
+            print(f"[longtask] 存档异常: {type(exc).__name__}: {str(exc)[:200]}", flush=True)
+
     def _finalize(self, thread_id: str, state: SynapseState) -> Dict[str, Any]:
         self.sessions[thread_id] = state  # 保留多轮上下文（含挂起态）
+        self._autosave_long_task(thread_id, state)  # 未完结任务 → 长程任务存档（可续跑）
         session_io.persist_session(self, thread_id, state)  # 落盘 SQLite（长程任务跨重启恢复）
         intr = state.scratchpad.get("_interrupt")
         # 突触记账：把本轮轨迹的边喂给权重表（图路由学习）

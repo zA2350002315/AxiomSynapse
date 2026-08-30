@@ -468,20 +468,45 @@ class Handler(BaseHTTPRequestHandler):
         def on_token(text: str) -> None:
             q.put(("token", text))
 
+        # 轨迹真·实时：随 SSE 流增量下发 tracer 事件（前端轮询降级为兜底通道）。
+        # 快照必须在 run 启动前打——否则 run_start 可能在调度与快照之间溜掉。
+        sent_keys: set = set()
+        for e in AGENT.tracer.events():
+            if e.get("thread_id") == thread_id:
+                sent_keys.add((e.get("event"), e.get("ts")))
+
+        def drain_trace() -> None:
+            fresh = [
+                e for e in AGENT.tracer.events()
+                if e.get("thread_id") == thread_id
+                and (e.get("event"), e.get("ts")) not in sent_keys
+            ]
+            if not fresh:
+                return
+            for e in fresh:
+                sent_keys.add((e.get("event"), e.get("ts")))
+            emit({"type": "trace", "events": fresh})
+
         try:
             fut = asyncio.run_coroutine_threadsafe(
                 AGENT.run(thread_id, user_msg, stream=True, on_token=on_token, model=model), _LOOP
             )
             _RUNNING[thread_id] = fut  # 注册到终止开关表
             try:
-                # 边执行边消费 token 队列；token 在本线程写 wfile
+                # 边执行边消费 token 队列；token 在本线程写 wfile。
+                # 每 ≤150ms 顺路增量下发一批轨迹事件（节点起止实时可达前端）
+                last_drain = time.monotonic()
                 while not fut.done():
+                    if time.monotonic() - last_drain > 0.15:
+                        drain_trace()
+                        last_drain = time.monotonic()
                     try:
                         kind, text = q.get(timeout=0.2)
                     except queue.Empty:
                         continue
                     if kind == "token":
                         emit({"type": "token", "content": text})
+                drain_trace()  # 收尾补发（含 run_end），再发 done/pending
                 result = fut.result(timeout=1.0)
             finally:
                 _RUNNING.pop(thread_id, None)
@@ -793,6 +818,7 @@ _GET_ROUTES = {
     "/api/tools": api_chat.handle_tools,
     "/api/models": api_models.handle_models,
     "/api/models-config": api_models.handle_models_config_get,
+    "/api/automations": api_models.handle_automations,
     "/api/settings": api_models.handle_settings_get,
     "/api/workers": api_models.handle_workers_get,
     "/api/image-config": api_models.handle_image_config_get,
@@ -835,6 +861,7 @@ _POST_ROUTES = {
     "/api/models-config": api_models.handle_models_config_post,
     "/api/models/discover": api_models.handle_models_discover,
     "/api/image-config": api_models.handle_image_config_post,
+    "/api/automations": api_models.handle_automations_post,
     "/api/workers": api_models.handle_worker_save,
     "/api/browse": api_files.handle_browse_post,
     "/api/a2a": api_a2a.handle_a2a_directory_post,
@@ -854,6 +881,7 @@ _DELETE_ROUTES = {
     "/api/rules": api_skills.handle_rules_delete,
     "/api/plugins": api_skills.handle_plugin_delete,
     "/api/image-config": api_models.handle_image_config_delete,
+    "/api/automations": api_models.handle_automations_delete,
     "/api/models-config": api_models.handle_models_config_delete,
     "/api/memories": api_system.handle_memories_delete,
 }
@@ -866,6 +894,7 @@ _DELETE_PREFIX = [
 
 _POST_ALLOWED = {
     "/api/chat", "/api/resume", "/api/groups", "/api/workers", "/api/settings",
+    "/api/automations",
     "/api/memories", "/api/stop", "/api/models-config", "/api/image-config",
     "/api/profile", "/api/memory/synthesize",
     "/api/memory/retract", "/api/memory/reinstate", "/api/memory/link",
@@ -890,6 +919,7 @@ class QuietServer(ThreadingHTTPServer):
 if __name__ == "__main__":
     print(f"✦ SynapseAgent Console → http://{HOST}:{PORT}")
     from app.models_config import configured_default_base_url, configured_default_model
+    from app.scheduler import AutomationScheduler
 
     # 模型与其 base_url 都取自 models.json（DEEPSEEK_BASE_URL 现仅用于 /api/chat 降级直连，
     # 与默认模型无关，不宜再显示在横幅上，否则会出现「openrouter 模型 + deepseek 地址」的误导）
@@ -897,6 +927,12 @@ if __name__ == "__main__":
     base_line = configured_default_base_url() or "-"
     print(f"  model = {model_line} · base = {base_line}")
     print("  Agent 引擎懒启动：首次 /api/chat 时连接 MCP Servers…")
+    # 定时任务调度器（对齐 WorkBuddy automation）：守护线程扫描到期任务，
+    # 经 run_async 桥接主事件循环执行 AGENT.run（引擎懒启动未完成前自动等待）
+    AutomationScheduler(
+        get_agent=lambda: AGENT if AGENT_STARTED else None,
+        run_async_fn=run_async,
+    ).start()
     server = QuietServer((HOST, PORT), Handler)
     try:
         server.serve_forever()

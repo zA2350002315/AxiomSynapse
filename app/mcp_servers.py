@@ -194,15 +194,9 @@ def build_adapters(env: Dict[str, str], which: str = "all") -> List[MCPToolAdapt
         else:
             adapters.append(MCPToolAdapter([sys.executable, "-m", "mcp_server_fetch"], name="fetch"))
 
-    if which in ("all", "imagegen"):
-        # 生图 MCP server（独立进程，配置在 image_config.json）：主/子代理都连它共用生图能力
-        # timeout 调大：OpenRouter /images 出图常需 30-60s，避免被默认 30s read 超时打断
-        image_server = Path(__file__).resolve().parent / "mcp_image_server.py"
-        adapters.append(MCPToolAdapter(
-            [sys.executable, str(image_server)],
-            name="imagegen",
-            timeout=200.0,
-        ))
+    # 生图不再走独立 MCP server（2026-08-29 统一）：image_gen 收编为主代理内建工具
+    #（tools_builtin.image_gen，async + to_thread 防阻塞事件循环），配置仍单一源自
+    # models.json 的 purpose:image 条目（image_config 适配层）。
 
     if which in ("all", "comfyui"):
         # ComfyUI 官方第一方 MCP（comfy-mcp，stdio）：驱动**本机** ComfyUI 安装。

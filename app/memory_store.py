@@ -242,36 +242,57 @@ class MemoryStore:
 
     def search(self, query: str, k: int = 5,
                sources: Optional[Sequence[str]] = None,
+               kinds: Optional[Sequence[str]] = None,
                include_retracted: bool = False) -> List[Dict]:
-        """轻量相关性检索：关键词命中优先（无向量库的零依赖方案），再按 score 排序。
+        """相关性检索：分词覆盖率计分（app/retrieval.relevance），rel<=0 不返回。
+
+        宁缺勿错：rel=0 的候选**不按 score 兜底**——把不相关高分记忆当"召回"
+        注入是伪召回根因（实测：算术任务被注入 grep 捷径、跨会话召回驴唇不对马嘴）。
+        相关性优先于 score：候选池按 score 预排 500 条只是取数手段，排序只看 rel
+        （先 score 后 rel 会让新写入的低分相关记忆进不了候选，实测"最喜欢的数字"
+        召回失败即此因）。语义检索未来接向量库时只替换计分实现，本接口签名不变。
 
         sources：来源白名单（None=全部，可含 tool 来源显式拉取）。
+        kinds：类型白名单（None=全部）。
         include_retracted：是否包含被撤回（retracted）的记忆（默认不含）。
         """
+        from app import retrieval as _rt
         q = (query or "").strip()
         clause, args = self._src_clause(sources)
+        if kinds:
+            clause += " AND kind IN (%s)" % ",".join("?" * len(kinds))
+            args = (*args, *kinds)
         clause += " AND (status IS NULL OR status='active'" + \
                   (" OR status='retracted'" if include_retracted else "") + ")"
         sel = "id,kind,content,importance,score,hit_count,last_used,source,created_at,status,superseded_by,mood"
+        out: List[Dict] = []
         with self._conn() as c:
-            if q:
-                like = f"%{q}%"
+            if not q:
                 rows = c.execute(
-                    f"""SELECT {sel}, (CASE WHEN content LIKE ? THEN 3 ELSE 0 END) AS rel
-                       FROM memories WHERE score >= 1.0{clause}
-                       ORDER BY rel DESC, score DESC, last_used DESC LIMIT ?""",
-                    (like, *args, k),
-                ).fetchall()
-            else:
-                rows = c.execute(
-                    f"""SELECT {sel}, 0 AS rel FROM memories WHERE score >= 1.0{clause}
+                    f"""SELECT {sel} FROM memories WHERE score >= 1.0{clause}
                        ORDER BY score DESC, last_used DESC LIMIT ?""",
                     (*args, k),
                 ).fetchall()
-        out = []
+                for r in rows:
+                    d = self._row(r)
+                    d["relevance"] = 0.0
+                    out.append(d)
+                return out
+            # 候选集取 score 达标的前 500 条（SQL 预排），Python 侧分词精排
+            rows = c.execute(
+                f"""SELECT {sel} FROM memories WHERE score >= 1.0{clause}
+                   ORDER BY score DESC, last_used DESC LIMIT 500""",
+                args,
+            ).fetchall()
+        scored = []
         for r in rows:
-            d = self._row(r[:-1])
-            d["relevance"] = r[-1]
+            d = self._row(r)
+            rel = _rt.relevance(q, d.get("content") or "")
+            if rel > 0.0:
+                scored.append((rel, d))
+        scored.sort(key=lambda t: (-t[0], -t[1]["score"], -t[1]["last_used"]))
+        for rel, d in scored[:k]:
+            d["relevance"] = rel
             out.append(d)
         return out
 
