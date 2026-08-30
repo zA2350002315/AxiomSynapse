@@ -34,6 +34,28 @@ def _isolate_skills(tmp_path, monkeypatch):
     skills_lib._CACHE.clear()
 
 
+@pytest.fixture(autouse=True)
+def _seed_skills(tmp_path, monkeypatch):
+    """CI 全新检出没有 .skills/（被 .gitignore 忽略、从未提交），扫描类测试必须自包含：
+    把技能目录隔离到临时路径，并植入 doc-coauthoring 种子技能，避免依赖本地/未提交数据。"""
+    proj = tmp_path / "proj-skills"
+    user = tmp_path / "user-skills"
+    monkeypatch.setattr(skills_lib, "_user_skills_dir", lambda: user)
+    monkeypatch.setattr(skills_lib, "_project_skills_dir", lambda: proj)
+    skills_lib._CACHE.clear()
+    seed = proj / "doc-coauthoring"
+    seed.mkdir(parents=True, exist_ok=True)
+    (seed / "SKILL.md").write_text(
+        "---\nname: doc-coauthoring\n"
+        "description: documentation/specs/proposals co-authoring helper\n"
+        "license: MIT\n---\n"
+        "doc-coauthoring 正文\n",
+        encoding="utf-8",
+    )
+    yield
+    skills_lib._CACHE.clear()
+
+
 # ---------- frontmatter 解析 ----------
 class TestFrontmatter:
     def test_simple_fields(self):

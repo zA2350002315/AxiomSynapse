@@ -8,9 +8,18 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # 仓库在 GitHub 上的目录名以连字符开头（-SynapseAgent），直接检出会让
+    # setuptools 的 editable 安装在 Linux 上把 synapse_agent/app 注册成命名空间包，
+    # 导致 pytest 收集期 `cannot import name ... (unknown location)`。
+    # 检出到无连字符的子目录 + 统一 working-directory 规避该问题。
+    defaults:
+      run:
+        working-directory: synapse-agent
     # 测试套件离线 / mock 驱动，无需任何 API key 即可全绿
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: synapse-agent
 
       - name: Set up Python
         uses: actions/setup-python@v5
