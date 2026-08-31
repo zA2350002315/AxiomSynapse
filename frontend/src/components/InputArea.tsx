@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { useConsole } from "../store/console";
 import { useUi } from "../store/ui";
 import { ATTACH_ICON } from "../lib/toolIcon";
@@ -26,6 +26,20 @@ export default function InputArea() {
     ta.style.height = "auto";
     ta.style.height = Math.min(ta.scrollHeight, 190) + "px";
   };
+
+  /* 快捷指令 chips（空状态欢迎屏）预填：监听全局 xe-prefill 事件 */
+  useEffect(() => {
+    const onPrefill = (e: Event) => {
+      const text = (e as CustomEvent<string>).detail;
+      const ta = taRef.current;
+      if (!text || !ta) return;
+      ta.value = text;
+      ta.focus();
+      autoSize();
+    };
+    window.addEventListener("xe-prefill", onPrefill);
+    return () => window.removeEventListener("xe-prefill", onPrefill);
+  }, []);
 
   const doSend = () => {
     const ta = taRef.current;

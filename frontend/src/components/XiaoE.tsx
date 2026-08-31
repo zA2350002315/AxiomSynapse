@@ -76,8 +76,8 @@ export function XiaoE({ state, size = 34 }: { state: XiaoEState; size?: number }
       )}
       {(state === "thinking" || state === "tool") && (
         <>
-          <circle cx="44" cy="60" r="4.2" fill="#43222f" />
-          <circle cx="76" cy="60" r="4.2" fill="#43222f" />
+          <circle className="xe-eye" cx="44" cy="60" r="4.2" fill="#43222f" />
+          <circle className="xe-eye" cx="76" cy="60" r="4.2" fill="#43222f" />
           <circle cx="45.5" cy="58.5" r="1.4" fill="#ffffff" />
           <circle cx="77.5" cy="58.5" r="1.4" fill="#ffffff" />
         </>

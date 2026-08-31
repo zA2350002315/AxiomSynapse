@@ -63,8 +63,27 @@ export default function ChatArea() {
 
       <div id="msgArea" ref={msgAreaRef}>
         {msgs.length === 0 && (
-          <div className="tp-empty" style={{ textAlign: "center", padding: "40px 10px", color: "var(--txt3)" }}>
-            还没有消息，发条消息开始对话吧 ✨
+          <div className="hello">
+            <div className="xe-hello-avatar">
+              <XiaoE state={xeState} size={104} />
+            </div>
+            <div className="hello-bubble">
+              <span className="wave">嗨～我是小E 喵～</span>
+              <br />
+              今天想让我帮你做点什么？✨
+            </div>
+            <div className="hello-sub">可以让我读写文件 · 联网查资料 · 画图 · 跑代码 · 管理记忆</div>
+            <div className="hello-chips">
+              {["看看当前目录里有什么", "用一句话介绍你自己", "帮我写一个 Python 小脚本", "画一张粉紫色的小猫"].map((t) => (
+                <button
+                  key={t}
+                  className="hello-chip"
+                  onClick={() => window.dispatchEvent(new CustomEvent("xe-prefill", { detail: t }))}
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
           </div>
         )}
         {msgs.map((m, i) => (
