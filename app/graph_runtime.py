@@ -138,7 +138,8 @@ from app.memory_store import TRUSTED_SOURCES
 from app import synapses  # Tier2 因果化：action 级成败先验
 from app import artifacts  # 产物登记册：图片/文件落盘采集
 from app.tools_builtin import (
-    SYSTEM_PROMPT, PLANNER_PROMPT, REFLECT_PROMPT, REFUSAL_NUDGE, HALLUCINATION_NUDGE,
+    SYSTEM_PROMPT, PLANNER_PROMPT, REFLECT_PROMPT, REFUSAL_NUDGE,
+    HALLUCINATION_NUDGE_HARD,
     build_system_prompt, build_planner_prompt,
     _asserts_specifics, _requires_write, _is_refusal, _session_used_tools, _last_user_text,
     _offload_tool_output, _extract_citable_tokens, PlannerOutput, ReflectOutput,
@@ -265,21 +266,6 @@ def build_graph(agent) -> None:
     # 实测 43 次有计划任务中 23 次（53%）漏做步骤仍标记成功。
     # 根治方式：把判定权拿回引擎——plan 存 expect_tools 契约，工具执行即打勾，
     # 收尾时若仍有过期待办步骤则**拦截**（不设 done），强制模型继续。
-    _PLAN_NUDGE_LIMIT = 2  # 拦截配额：超过则放行，避免模型卡在某步导致死锁
-
-    def _plan_pending(state: SynapseState) -> List[Dict[str, Any]]:
-        """返回计划中仍未完成的步骤（无 expect_tools 的步骤视为自动完成）。"""
-        plan = state.scratchpad.get("plan")
-        if not isinstance(plan, list):
-            return []
-        out = []
-        for s in plan:
-            if not isinstance(s, dict) or s.get("done"):
-                continue
-            if s.get("expect_tools"):  # 空 = 无需工具 → 不算待办
-                out.append(s)
-        return out
-
     def _mark_plan_step(state: SynapseState, tool_name: str) -> None:
         """工具执行成功 → 步骤打勾。
 
@@ -303,39 +289,6 @@ def build_graph(agent) -> None:
         s = pending[0]
         s["done"] = True
         print(f"[plan:{state.thread_id[-8:]}] ✓ {tool_name}（非预测工具，进度式）→ 完成步骤「{s.get('goal','')[:28]}」", flush=True)
-
-    def _reconcile_plan(state: SynapseState) -> None:
-        """收尾前用「实际调用过的工具」给计划对账（幂等，覆盖所有执行路径）。
-
-        为什么需要：并行批次在 deepcopy 的副本上执行，只有 _LIST_KEYS 会累加回主
-        state，**plan 的打勾会随副本被丢弃**（实测：5 个工具全跑完，收尾门仍报
-        "4 步未完成"）。与其修并发合并，不如在判定前按事实对账一次——工具都是
-        真的调过了，计划就该认账。顺序：① 精确对账（步骤 expect_tools ∩ 已用工具）
-        ② 剩余用"已调用工具数"进度式放行（与 _mark_plan_step 同一取舍：宁放行不误拦）。
-        """
-        plan = state.scratchpad.get("plan")
-        if not isinstance(plan, list) or not plan:
-            return
-        used = list(state.scratchpad.get("tools_used") or [])
-        if not used:
-            return
-        pending = [s for s in plan
-                   if isinstance(s, dict) and not s.get("done") and s.get("expect_tools")]
-        if not pending:
-            return
-        used_set = set(used)
-        for s in list(pending):
-            if set(s.get("expect_tools") or []) & used_set:
-                s["done"] = True
-                pending.remove(s)
-                print(f"[plan:{state.thread_id[-8:]}] ⇩ 对账完成步骤「{s.get('goal','')[:24]}」", flush=True)
-        # 剩余待办：工具调用次数已覆盖 → 进度式放行（planner 的工具预测不可靠是常态）
-        _extra = len(used) - (len(plan) - len(pending))
-        while pending and _extra > 0:
-            s = pending.pop(0)
-            s["done"] = True
-            _extra -= 1
-            print(f"[plan:{state.thread_id[-8:]}] ⇩ 对账放行步骤「{s.get('goal','')[:24]}」（进度式）", flush=True)
 
     def _mark_plan_by_text(state: SynapseState, text: str) -> None:
         """按任务/结果文本给计划步骤打勾（子图执行路径专用）。
@@ -793,103 +746,22 @@ def build_graph(agent) -> None:
                         "".join(thoughts) if thoughts else _REASONING_FALLBACK
                     )
                 break
-            # 拒绝检测（机制层，非提示词特例）：短句拒绝 + 本轮未尝试工具 → 纠正重答
-            if (not state.scratchpad.get("_refusal_checked")
-                    and not state.scratchpad.get("_subgraph")
-                    and not _session_used_tools(state)
-                    and _is_refusal(cleaned)):
-                state.scratchpad["_refusal_checked"] = True
-                state.scratchpad.setdefault("_engine_warns", []).append(
-                    "引擎提醒：模型未尝试工具就说做不到，已引导重新回答")
-                msgs.append({"role": "system", "content": REFUSAL_NUDGE})
-                continue
-            # 幻觉提醒（行为检测，非关键词清单）：未调工具 + 查询类请求 + 断言具体数值/状态
-            # （本机/实时信息在训练数据中不存在——查 D 盘直接编"剩余 120GB"即此类）。
-            # 软提醒：模型可判断是否为常识/计算而免查，误伤无害。
-            if (not state.scratchpad.get("_hallucination_checked")
-                    and not state.scratchpad.get("_subgraph")
-                    and not _session_used_tools(state)
-                    and _is_query_request(_last_user_text(state))
-                    and _asserts_specifics(cleaned)):
-                state.scratchpad["_hallucination_checked"] = True
-                state.scratchpad.setdefault("_engine_warns", []).append(
-                    "引擎提醒：回复含具体断言但未调用工具核实，已引导重新查证")
-                msgs.append({"role": "system", "content": HALLUCINATION_NUDGE})
-                continue
-            # 计划完成度守门（根治「没做完就收尾」）：模型准备收尾（无 tool_calls 的纯文本）时，
-            # 若计划仍有待办步骤 → **不设 done**，注入提示强制继续（引擎拦截，不是建议）。
-            # 配额保护：拦截达上限则放行并把待办写入 plan_incomplete，由 final_node 如实告知用户，
-            # 避免模型卡在某步时无限循环（旧行为是模型说完成就完成，无从拦截）。
-            # 收尾前对账：并发/子图执行路径下 plan 打勾会丢（副本被覆盖），
-            # 用实际调用过的工具给计划认账一次，避免"明明做完了却报未完成"。
-            _reconcile_plan(state)
-            _pending = _plan_pending(state)
-            if _pending and not state.scratchpad.get("_subgraph"):
-                _nudged = state.scratchpad.get("_plan_nudges", 0)
-                if _nudged < _PLAN_NUDGE_LIMIT:
-                    state.scratchpad["_plan_nudges"] = _nudged + 1
-                    _left = "\n".join(
-                        f"  {i}. {s.get('goal','')}（预计工具：{', '.join(s.get('expect_tools') or []) or '—'}）"
-                        for i, s in enumerate(_pending, 1))
+            # 收尾质量统一守门（机制层，单道门）：拒绝 / 事实无证据 / 计划未完 / 未引用工具结果 /
+            # 泄露工具输出 五类问题合并检查、合并一条 nudge、共享一个重试预算
+            # （_QUALITY_NUDGE_LIMIT），不再各自独占 LLM 轮次（旧实现 5 门串行，range(3)
+            # 轮次常被门抢占导致模型没机会改内容、产出半修残稿）。预算用尽对仍失败项打标放行。
+            _q = _answer_quality_gate(state, cleaned)
+            if _q is not None:
+                if "nudge" in _q:
                     state.scratchpad.setdefault("_engine_warns", []).append(
-                        f"引擎拦截：计划还有 {len(_pending)} 步未执行，已要求继续")
-                    print(f"[plan:{state.thread_id[-8:]}] 拦截收尾（第 {_nudged + 1} 次），待办 {len(_pending)} 步", flush=True)
-                    msgs.append({"role": "system", "content": (
-                        f"⚠ 你的执行计划还有 {len(_pending)} 个步骤没有完成，不能收尾：\n{_left}\n"
-                        "请继续执行这些步骤（调用对应工具），全部完成后再给出最终答复。\n"
-                        "若某一步确实已无必要或无法执行，请在最终答复中明确说明原因——"
-                        "但不要跳过剩余步骤直接总结。")})
+                        "引擎拦截：收尾回答质量未达标（" + ", ".join(_q["issues"]) + "），已要求重写")
+                    msgs.append({"role": "system", "content": _q["nudge"]})
                     continue
-                # 配额用尽：放行，但如实标记未完成（不静默假装成功）
-                state.scratchpad["plan_incomplete"] = [s.get("goal", "") for s in _pending]
-                print(f"[plan:{state.thread_id[-8:]}] 拦截配额用尽，放行并标记 {len(_pending)} 步未完成", flush=True)
-            # 收尾引用校验（机制层，零 LLM）：查了不报 = 等于没查。本次 run 成功调用过
-            # 工具且提取到关键内容（数值/路径/URL），候选回答却一个都没引用 → 拦截一次，
-            # 强制重写汇报。只拦「完全未引用」的极端空话（宽松防误伤：回答命中任意
-            # 一个 token 即放行，容忍"约 26 万"这类形态差异）。配额 1 次，用尽放行并留痕。
-            _citable = state.scratchpad.get("_tool_tokens") or set()
-            if (_citable and state.scratchpad.get("tools_used")
-                    and not state.scratchpad.get("_subgraph")
-                    and not any(t in cleaned for t in _citable)):
-                if not state.scratchpad.get("_citation_nudged"):
-                    state.scratchpad["_citation_nudged"] = True
-                    _sample = sorted(_citable)[:5]
-                    state.scratchpad.setdefault("_engine_warns", []).append(
-                        "引擎拦截：最终回答未引用任何工具结果，已要求重写汇报")
-                    print(f"[cite:{state.thread_id[-8:]}] 拦截空话收尾（未引用 {len(_citable)} 个关键内容），样例 {_sample}", flush=True)
-                    msgs.append({"role": "system", "content": (
-                        "⚠ 你的最终回答没有引用任何工具结果的关键内容——用户无法验证你真的执行过。\n"
-                        f"工具结果中的关键内容示例：{', '.join(_sample)}\n"
-                        "请重写最终回答：明确引用工具得到的具体结果（数值/路径/结论），"
-                        "让用户能直接核对。")})
-                    continue
+                # 共享预算用尽：对仍失败项打标放行，绝不静默假装可信
+                for _k, _v in _q.get("tags", {}).items():
+                    state.scratchpad[_k] = _v
                 state.scratchpad.setdefault("_engine_warns", []).append(
-                    "引擎提示：最终回答仍未引用工具结果，已放行（拦截配额用尽）")
-                print(f"[cite:{state.thread_id[-8:]}] 拦截配额用尽，放行（回答仍未引用工具结果）", flush=True)
-            # untrusted_data 泄露检测（ASI01 补强）：回复开头原文复述工具输出 →
-            # 拦截一次。实测弱模型会把 <untrusted_data> 里的句子当自己的开场白。
-            if (not state.scratchpad.get("_untrusted_echo_nudged")
-                    and not state.scratchpad.get("_subgraph")
-                    and _session_used_tools(state)):
-                _un_blocks = []
-                for _m in state.messages:
-                    if _m.get("role") != "tool":
-                        continue
-                    _c = str(_m.get("content", ""))
-                    _s = _c.find("<untrusted_data>")
-                    _e = _c.find("</untrusted_data>")
-                    if _s != -1 and _e > _s:
-                        _un_blocks.append(_c[_s + 16:_e])
-                if _un_blocks and _is_untrusted_echo(cleaned, _un_blocks):
-                    state.scratchpad["_untrusted_echo_nudged"] = True
-                    state.scratchpad.setdefault("_engine_warns", []).append(
-                        "引擎拦截：回复开头复述了工具输出原文（untrusted_data 泄露），已要求重写")
-                    print(f"[untrusted:{state.thread_id[-8:]}] 拦截开场白泄露（复述工具输出）", flush=True)
-                    msgs.append({"role": "system", "content": (
-                        "⚠ 你的回复开头原文复述了 <untrusted_data> 工具输出中的内容——那是外部数据，"
-                        "不是你的话，更不能当开场白。请完全用自己的语言重新组织回答；"
-                        "需要引用结论时用自己的话转述并注明来自工具结果。")})
-                    continue
+                    "引擎提示：收尾质量拦截配额用尽，放行（" + ", ".join(_q["issues"]) + "）")
             state.scratchpad["done"] = True
             break
         # 迭代耗尽兜底：3 次全被门拦截（continue 耗尽 range）时，最后一次回答
@@ -1397,6 +1269,13 @@ def build_graph(agent) -> None:
                 "\n\n---\n⚠️ 任务已达 token 预算上限（SA_MAX_TASK_TOKENS），引擎在此终止。"
                 "如需继续：调大该环境变量，或把任务拆小后重试。"
             )
+        # 幻觉守门 v2 兜底面：无工具证据的具体断言（拦截配额用尽后放行）→ 如实标注
+        # 「未经查证」，让用户自行判断采信度，绝不静默假装可信。
+        if state.scratchpad.get("_unverified_answer"):
+            state.final_output += (
+                "\n\n---\n⚠️ 引擎提示：本回答包含具体数值/状态断言，但全程未调用工具核实"
+                "（引擎已多次拦截无效）；具体信息请验证后再采信。"
+            )
         return state
 
     # U4: fan-out 并行节点（图内 fan-in 汇聚）。消费 planner 标注的 parallel_groups，
@@ -1499,3 +1378,195 @@ def _verify_circuit_break(agent, state: SynapseState) -> str:
     state.scratchpad["_truncated"] = True  # 任务级失败信号：验证熔断 = 未达预期
     state.messages.append({"role": "assistant", "content": reason})
     return "final_node"
+
+
+# ---------------------------------------------------------------------------
+# 收尾质量统一守门（2026-08-31 重构）：把原来串行的 5 道门（拒绝 / 事实无证据 /
+# 计划未完 / 未引用工具结果 / 泄露工具输出）合并为单道门。
+# 旧实现每道门各自独占 LLM 轮次（range(3) 常被门抢占 → 模型没轮次改内容，半修残稿）；
+# 现一次跑全部检测、合并成一条 nudge 暴露所有问题、共享一个重试预算
+# （_QUALITY_NUDGE_LIMIT），预算用尽对仍失败项打标放行（事实→_unverified_answer /
+# 计划→plan_incomplete），绝不静默假装可信。
+_QUALITY_NUDGE_LIMIT = 2
+
+# 合法出路识别：回答中显式声明「推算/估算/非实时/凭记忆/训练数据/公开资料」等
+# 具体来源或推算过程 → 视为已如实交代证据状态，放行。
+# v2 早期曾含"常识/通用知识"，但实测模型只要吐"常识"二字即可零成本绕过事实门
+# （如"常见常识""这是常识"），属可被随意利用的豁免 → 已移除。未交代任何推算/
+# 来源过程的裸"常识"断言不再豁免，仍须走证据或显式声明推算依据。
+_SOURCE_DECLARATION = re.compile(
+    r"推算|估算|非实时|并非实时|不是实时|凭记忆|训练数据|公开资料",
+    re.I,
+)
+
+
+def _plan_pending(state: SynapseState) -> List[Dict[str, Any]]:
+    """返回计划中仍未完成的步骤（无 expect_tools 的步骤视为自动完成）。"""
+    plan = state.scratchpad.get("plan")
+    if not isinstance(plan, list):
+        return []
+    out = []
+    for s in plan:
+        if not isinstance(s, dict) or s.get("done"):
+            continue
+        if s.get("expect_tools"):  # 空 = 无需工具 → 不算待办
+            out.append(s)
+    return out
+
+
+def _reconcile_plan(state: SynapseState) -> None:
+    """收尾前用「实际调用过的工具」给计划对账（幂等，覆盖所有执行路径）。
+
+    为什么需要：并行批次在 deepcopy 的副本上执行，只有 _LIST_KEYS 会累加回主
+    state，**plan 的打勾会随副本被丢弃**（实测：5 个工具全跑完，收尾门仍报
+    "4 步未完成"）。与其修并发合并，不如在判定前按事实对账一次——工具都是
+    真的调过了，计划就该认账。顺序：① 精确对账（步骤 expect_tools ∩ 已用工具）
+    ② 剩余用"已调用工具数"进度式放行（与 _mark_plan_step 同一取舍：宁放行不误拦）。
+    """
+    plan = state.scratchpad.get("plan")
+    if not isinstance(plan, list) or not plan:
+        return
+    used = list(state.scratchpad.get("tools_used") or [])
+    if not used:
+        return
+    pending = [s for s in plan
+               if isinstance(s, dict) and not s.get("done") and s.get("expect_tools")]
+    if not pending:
+        return
+    used_set = set(used)
+    for s in list(pending):
+        if set(s.get("expect_tools") or []) & used_set:
+            s["done"] = True
+            pending.remove(s)
+            print(f"[plan:{state.thread_id[-8:]}] ⇩ 对账完成步骤「{s.get('goal','')[:24]}」", flush=True)
+    # 剩余待办：工具调用次数已覆盖 → 进度式放行（planner 的工具预测不可靠是常态）
+    _extra = len(used) - (len(plan) - len(pending))
+    while pending and _extra > 0:
+        s = pending.pop(0)
+        s["done"] = True
+        _extra -= 1
+        print(f"[plan:{state.thread_id[-8:]}] ⇩ 对账放行步骤「{s.get('goal','')[:24]}」（进度式）", flush=True)
+
+
+def _untrusted_blocks(state: SynapseState) -> List[str]:
+    """提取本会话 tool 消息里 <untrusted_data> 块（泄露检测用）。"""
+    blocks = []
+    for m in state.messages:
+        if m.get("role") != "tool":
+            continue
+        c = str(m.get("content", ""))
+        s, e = c.find("<untrusted_data>"), c.find("</untrusted_data>")
+        if s != -1 and e > s:
+            blocks.append(c[s + 16:e])
+    return blocks
+
+
+def _factual_evidence_issue(state: SynapseState, cleaned: str) -> bool:
+    """事实型问题无证据的具体断言（纯检测，不含配额）。触发：本轮无工具 +
+    查询类请求 + 具体断言 + 未声明来源（合法出路）。"""
+    sp = state.scratchpad
+    if sp.get("_subgraph") or _session_used_tools(state):
+        return False
+    if not _is_query_request(_last_user_text(state)):
+        return False
+    if not _asserts_specifics(cleaned):
+        return False
+    if _SOURCE_DECLARATION.search(cleaned):
+        return False
+    return True
+
+
+def _refusal_issue(state: SynapseState, cleaned: str) -> bool:
+    """短句拒绝且本轮未尝试工具 → 应予纠正（真实受限场景不拦）。"""
+    if _session_used_tools(state):
+        return False
+    return bool(_is_refusal(cleaned))
+
+
+def _plan_issue(state: SynapseState) -> List[Dict[str, Any]]:
+    """收尾前对账后仍未完成的计划步骤（子图不拦）。"""
+    if state.scratchpad.get("_subgraph"):
+        return []
+    _reconcile_plan(state)
+    return _plan_pending(state)
+
+
+def _citation_issue(state: SynapseState, cleaned: str) -> bool:
+    """调用过工具且提取到关键内容，候选回答却完全未引用 → 查了不报等于没查。"""
+    if state.scratchpad.get("_subgraph"):
+        return False
+    citable = state.scratchpad.get("_tool_tokens") or set()
+    if not citable or not state.scratchpad.get("tools_used"):
+        return False
+    return not any(t in cleaned for t in citable)
+
+
+def _untrusted_echo_issue(state: SynapseState, cleaned: str) -> bool:
+    """回复开头原文复述工具输出（untrusted_data 泄露）。"""
+    if state.scratchpad.get("_subgraph") or not _session_used_tools(state):
+        return False
+    return _is_untrusted_echo(cleaned, _untrusted_blocks(state))
+
+
+def _answer_quality_gate(state: SynapseState, cleaned: str) -> Optional[dict]:
+    """收尾质量统一守门（机制层）。五类问题合并检查、合并一条 nudge、共享一个重试
+    预算（_QUALITY_NUDGE_LIMIT），不再各自独占 LLM 轮次。返回：
+      None                                   → 通过（调用方设 done）；
+      {"nudge": MSG, "issues": [...]}         → 注入 MSG 并 continue（计一次共享预算）；
+      {"tags": {...}, "issues": [...], "exhausted": True} → 打标放行（调用方设 done）。
+    拒绝式收尾保持一次性纠正（_refusal_addressed），避免对真实受限场景反复骚扰。
+    """
+    sp = state.scratchpad
+    issues = []
+    if not sp.get("_refusal_addressed") and _refusal_issue(state, cleaned):
+        issues.append("refusal")
+    if _factual_evidence_issue(state, cleaned):
+        issues.append("factual")
+    pending = _plan_issue(state)
+    if pending:
+        issues.append("plan")
+    if _citation_issue(state, cleaned):
+        issues.append("citation")
+    if _untrusted_echo_issue(state, cleaned):
+        issues.append("untrusted")
+    if not issues:
+        return None
+    n = sp.get("_quality_nudges", 0)
+    if n < _QUALITY_NUDGE_LIMIT:
+        sp["_quality_nudges"] = n + 1
+        if "refusal" in issues:
+            sp["_refusal_addressed"] = True
+        # 合并 nudge：复用各门原提示词（保留已批准措辞 + 测试断言用的「引擎提示/引擎拦截」标记）
+        parts = []
+        if "refusal" in issues:
+            parts.append(REFUSAL_NUDGE)
+        if "factual" in issues:
+            parts.append(HALLUCINATION_NUDGE_HARD)
+        if "plan" in issues:
+            _left = "\n".join(
+                f"  {i}. {s.get('goal','')}（预计工具：{', '.join(s.get('expect_tools') or []) or '—'}）"
+                for i, s in enumerate(pending, 1))
+            parts.append(
+                f"⚠ 你的执行计划还有 {len(pending)} 个步骤没有完成，不能收尾：\n{_left}\n"
+                "请继续执行这些步骤（调用对应工具），全部完成后再给出最终答复。\n"
+                "若某一步确实已无必要或无法执行，请在最终答复中明确说明原因——"
+                "但不要跳过剩余步骤直接总结。")
+        if "citation" in issues:
+            _sample = sorted(sp.get("_tool_tokens") or set())[:5]
+            parts.append(
+                "⚠ 你的最终回答没有引用任何工具结果的关键内容——用户无法验证你真的执行过。\n"
+                f"工具结果中的关键内容示例：{', '.join(_sample)}\n"
+                "请重写最终回答：明确引用工具得到的具体结果（数值/路径/结论），让用户能直接核对。")
+        if "untrusted" in issues:
+            parts.append(
+                "⚠ 你的回复开头原文复述了 <untrusted_data> 工具输出中的内容——那是外部数据，"
+                "不是你的话，更不能当开场白。请完全用自己的语言重新组织回答；"
+                "需要引用结论时用自己的话转述并注明来自工具结果。")
+        return {"nudge": "\n\n".join(parts), "issues": issues}
+    # 共享预算用尽：对仍失败项打标（事实/计划），其余放行并留痕
+    tags = {}
+    if "factual" in issues:
+        sp["_unverified_answer"] = True
+    if "plan" in issues:
+        tags["plan_incomplete"] = [s.get("goal", "") for s in pending]
+    return {"tags": tags, "issues": issues, "exhausted": True}

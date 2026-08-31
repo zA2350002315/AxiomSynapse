@@ -654,13 +654,14 @@ class ToolAgent:
             "generated_images", "tools_used", "tool_calls_log", "thinking_logs",
             "skills_used", "_rules_count", "_engine_warns", "_credit_note",
             "_truncated", "anomaly_warning",
-            "_a2a_delegations", "_tool_tokens", "_citation_nudged", "_plan_nudges",
+            "_a2a_delegations", "_tool_tokens", "_quality_nudges", "_refusal_addressed",
             "_decisions_taken", "_tool_seq",
             "reflection_count", "total_tokens", "input_tokens",
             "cache_read_tokens", "cache_creation_tokens", "used_memories",
             "_write_commit_attempts", "_write_tools_called",
-            "_refusal_checked", "_hallucination_checked", "plan_incomplete",
-            "_tool_cache_hits", "_untrusted_echo_nudged", "_explore_reads",
+            "_hallucination_checked",
+            "_unverified_answer", "plan_incomplete",
+            "_tool_cache_hits", "_explore_reads",
             "_budget_hit",
         ):
             state.scratchpad.pop(_turn_key, None)
