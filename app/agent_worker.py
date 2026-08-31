@@ -1,6 +1,6 @@
 """AgentWorker —— 子 Agent 封装：独立 SynapseGraph + 工具子集 + 独立会话状态。
 
-通过官方 mcp SDK（FastMCP, stdio 传输）把子 Agent 暴露为 MCP server：
+通过官方 mcp SDK（MCPServer, stdio 传输）把子 Agent 暴露为 MCP server：
 主引擎用现有 MCPToolAdapter 客户端直接调用，模型通过 `delegate` 工具
 把子任务转交给子 Agent，实现多 Agent 协作（子 Agent 返回结构化 handoff）。
 
@@ -32,7 +32,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer  # mcp 2.x：FastMCP 更名 MCPServer
 
 from synapse_agent import (
     CoTProcessor,
@@ -290,13 +290,13 @@ class AgentWorker:
             }
 
 
-def create_worker_server(worker: AgentWorker) -> FastMCP:
-    """把 AgentWorker 包装成 FastMCP server（stdio 传输）。
+def create_worker_server(worker: AgentWorker) -> MCPServer:
+    """把 AgentWorker 包装成 MCP server（MCPServer，stdio 传输）。
 
     工具名带 worker 标识前缀（``delegate_<name>``），多角色子 Agent 共存时
     在 ToolRegistry 中不会重名冲突。
     """
-    mcp = FastMCP(worker.name)
+    mcp = MCPServer(worker.name)
     tname = f"delegate_{worker.tool_id}"
 
     @mcp.tool(name=tname)

@@ -2,7 +2,7 @@
 
 主代理通过 MCPToolAdapter 把本 server 当工具接入；``a2a_delegate`` 内部经
 ``app.a2a_client.delegate_to_agent`` 向生态内其他 agent 发 ``message/send``，
-返回其回复文本。复用已验证的 imagegen MCP 模式（零侵入主代理图）。
+返回其回复文本。复用既有的独立 stdio MCP server 模式（零侵入主代理图）。
 """
 import sys
 from pathlib import Path
@@ -10,9 +10,9 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT))
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer  # mcp 2.x：FastMCP 更名 MCPServer
 
-mcp = FastMCP("synapse-a2a")
+mcp = MCPServer("synapse-a2a")
 
 
 @mcp.tool()

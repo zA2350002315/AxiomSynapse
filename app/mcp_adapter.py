@@ -7,12 +7,12 @@
 两种传输模式（2026-08-28 起）::
 
     MCPToolAdapter(command=["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"])  # stdio 子进程
-    MCPToolAdapter(url="http://127.0.0.1:9000/mcp")                                           # Streamable HTTP（如 comfyui-mcp-server）
+    MCPToolAdapter(url="http://host:port/mcp")                                               # Streamable HTTP（常驻 HTTP MCP 服务）
 
 运行 Demo::
 
     python mcp_adapter.py            # 客户端模式：启动 mock MCP Server 子进程并完整演示
-    python mcp_adapter.py --mcp-server   # 子进程模式：作为 mock stdio MCP Server 运行（官方 FastMCP）
+    python mcp_adapter.py --mcp-server   # 子进程模式：作为 mock stdio MCP Server 运行（官方 MCPServer）
 """
 from __future__ import annotations
 
@@ -22,14 +22,17 @@ import os
 import shutil
 import sys
 from dataclasses import dataclass
-from datetime import timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
+import httpx2
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from mcp.client.streamable_http import streamablehttp_client  # noqa: F401 - 1.29 起标记 deprecated（新名 streamable_http_client 需自建 httpx client），签名带 timeout 仍最简
-from mcp.server.fastmcp import FastMCP, Image
+from mcp.client.streamable_http import (  # mcp 2.x：旧 streamablehttp_client 已移除
+    create_mcp_http_client,
+    streamable_http_client,
+)
+from mcp.server.mcpserver import Image, MCPServer  # mcp 2.x：FastMCP 更名 MCPServer
 
 from synapse_agent import SynapseError, ToolRegistry
 
@@ -59,12 +62,19 @@ class MCPToolResult:
         return "\n".join(parts)
 
     def to_dict(self) -> Dict[str, Any]:
-        """转换为可安全 JSON 序列化的 Dict（供 ToolRegistry 的 result 使用）。"""
+        """转换为可安全 JSON 序列化的 Dict（供 ToolRegistry 的 result 使用）。
+
+        mcp 2.x：ImageContent 字段 mimeType → mime_type；对外键名保持
+        "mimeType" 不变（消费方为测试与前端展示）。
+        """
         return {
             "is_error": self.is_error,
             "text": self.text(),
             "images": [
-                {"mimeType": c.get("mimeType"), "data_len": len(c.get("data", ""))}
+                {
+                    "mimeType": c.get("mime_type") or c.get("mimeType"),
+                    "data_len": len(c.get("data", "")),
+                }
                 for c in self.content if c.get("type") == "image"
             ],
             "structured": self.structured,
@@ -83,8 +93,8 @@ class MCPToolAdapter:
 
         # stdio 子进程模式（原有用法，完全兼容）
         adapter = MCPToolAdapter(command=["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"])
-        # Streamable HTTP 模式（2026-08-28 新增：官方 comfyui-mcp-server 等常驻 HTTP MCP）
-        adapter = MCPToolAdapter(url="http://127.0.0.1:9000/mcp", name="comfyui", timeout=200.0)
+        # Streamable HTTP 模式（常驻 HTTP MCP 服务）
+        adapter = MCPToolAdapter(url="http://host:port/mcp", name="remote", timeout=200.0)
         async with adapter:
             names = adapter.register_to_synapse(registry)   # 自动注册全部 MCP 工具
             result = await registry.acall("read_file", path="/tmp/x.txt")
@@ -166,12 +176,17 @@ class MCPToolAdapter:
             return self
         try:
             if self._url:
-                # Streamable HTTP 模式：常驻服务（如 comfyui-mcp-server），无子进程生命周期。
-                # timeout=握手/请求超时；会话级读超时由 ClientSession.read_timeout_seconds 控制。
-                self._client_ctx = streamablehttp_client(
-                    self._url, timeout=max(self.timeout, 30.0)
+                # Streamable HTTP 模式：常驻服务（任意 Streamable HTTP MCP），无子进程生命周期。
+                # mcp 2.x：streamable_http_client 不再收 timeout、只 yield (read, write)
+                # 二元组；超时经自建 http client 传入，且传入的 client 由调用方负责
+                # 关闭（见 close() 的 _http_client.aclose）。
+                self._http_client = create_mcp_http_client(
+                    timeout=httpx2.Timeout(max(self.timeout, 30.0))
                 )
-                read, write, _get_session_id = await self._client_ctx.__aenter__()
+                self._client_ctx = streamable_http_client(
+                    self._url, http_client=self._http_client
+                )
+                read, write = await self._client_ctx.__aenter__()
             else:
                 # stdio 模式：启动子进程（env 全量继承 + 覆盖）
                 env = dict(os.environ)
@@ -186,12 +201,14 @@ class MCPToolAdapter:
                 self._client_ctx = stdio_client(params)
                 read, write = await self._client_ctx.__aenter__()
             # 以下握手 / tools/list / call_tool 两种传输完全复用
-            self._session_ctx = ClientSession(read, write, read_timeout_seconds=timedelta(seconds=max(self.timeout, 30.0)))
+            # mcp 2.x：read_timeout_seconds 由 timedelta 改为 float 秒
+            self._session_ctx = ClientSession(read, write, read_timeout_seconds=max(self.timeout, 30.0))
             self._session = await self._session_ctx.__aenter__()
             init = await self._session.initialize()
+            # mcp 2.x：协议对象字段 snake_case（1.x 为 serverInfo/inputSchema）
             self._server_info = {
-                "name": getattr(init.serverInfo, "name", ""),
-                "version": getattr(init.serverInfo, "version", ""),
+                "name": getattr(init.server_info, "name", ""),
+                "version": getattr(init.server_info, "version", ""),
             }
             listed = await self._session.list_tools()
             wanted = set(self._include) if self._include else None
@@ -199,7 +216,7 @@ class MCPToolAdapter:
                 t.name: {
                     "name": t.name,
                     "description": t.description or "",
-                    "inputSchema": t.inputSchema or {},
+                    "inputSchema": t.input_schema or {},
                 }
                 for t in listed.tools
                 if wanted is None or t.name in wanted
@@ -242,6 +259,13 @@ class MCPToolAdapter:
                 except BaseException:  # noqa: BLE001 - 含 CancelledError（task group 取消）
                     pass
             setattr(self, cm_name, None)
+        hc = getattr(self, "_http_client", None)
+        if hc is not None:
+            try:
+                await hc.aclose()  # mcp 2.x：调用方自建的 http client 由调用方关闭
+            except BaseException:  # noqa: BLE001
+                pass
+        self._http_client = None
         self._session = None
         self._initialized = False
 
@@ -314,18 +338,18 @@ class MCPToolAdapter:
 
 
 # ============================================================================
-# Mock MCP Server（官方 FastMCP 实现，stdio）—— 供 Demo 与测试使用
+# Mock MCP Server（官方 MCPServer 实现，stdio）—— 供 Demo 与测试使用
 # ============================================================================
 
 
 def mock_stdio_server() -> None:
-    """mock stdio MCP Server（官方 FastMCP）：echo / add / cat_image 三个工具。
+    """mock stdio MCP Server（官方 MCPServer）：echo / add / cat_image 三个工具。
 
     用法::
 
         python mcp_adapter.py --mcp-server
     """
-    mcp = FastMCP("mock-stdio-server")
+    mcp = MCPServer("mock-stdio-server")
 
     @mcp.tool()
     def echo(message: str) -> str:
