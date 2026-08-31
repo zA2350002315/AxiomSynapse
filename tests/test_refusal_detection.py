@@ -118,28 +118,28 @@ class TestHallucinationNudge:
             assert _is_query_request(q), q
 
     def test_nudge_triggered(self, tmp_path):
-        """查询类请求 + 模型直接断言数值（未调工具）→ 注入提醒重答。"""
+        """查询类请求 + 模型直接断言数值（未调工具）→ 注入硬门拦截重答（v2 配额制）。"""
         seen = []
         agent = make_agent(tmp_path, ["D 盘剩余空间 120GB，E 盘 200GB", "好的，我核实一下"],
                            on_messages=lambda m: seen.append(list(m)))
         r = asyncio.run(agent.run("hal1", "帮我查一下 D 盘和 E 盘的剩余空间"))
         all_sys = "".join(str(m.get("content", "")) for batch in seen
                           for m in batch if m.get("role") == "system")
-        assert "引擎提醒" in all_sys  # 幻觉提醒注入
+        assert "引擎拦截" in all_sys  # 幻觉硬门拦截注入（v2：HALLUCINATION_NUDGE_HARD）
         assert "好的，我核实一下" in r.get("reply", "")
 
     def test_simple_qna_not_nudged(self, tmp_path):
-        """常识/计算问答（无单位断言）→ 不提醒。"""
+        """常识/计算问答（无单位断言）→ 不拦截。"""
         seen = []
         agent = make_agent(tmp_path, ["1+1=2"],
                            on_messages=lambda m: seen.append(list(m)))
         asyncio.run(agent.run("hal2", "1+1 等于几"))
         all_sys = "".join(str(m.get("content", "")) for batch in seen
                           for m in batch if m.get("role") == "system")
-        assert "引擎提醒" not in all_sys
+        assert "引擎拦截" not in all_sys
 
     def test_after_tool_use_not_nudged(self, tmp_path):
-        """已调用工具（有 tool 消息）→ 不再提醒（信息来自工具，可信）。"""
+        """已调用工具（有 tool 消息）→ 不再拦截（信息来自工具，可信）。"""
         seen = []
         agent = make_agent(tmp_path, [
             {"id": "c1", "function": {"name": "http_get",
@@ -149,4 +149,4 @@ class TestHallucinationNudge:
         asyncio.run(agent.run("hal3", "帮我查一下 D 盘剩余空间"))
         all_sys = "".join(str(m.get("content", "")) for batch in seen
                           for m in batch if m.get("role") == "system")
-        assert "引擎提醒" not in all_sys  # 工具已参与 → 断言可信，不提醒
+        assert "引擎拦截" not in all_sys  # 工具已参与 → 断言可信，不拦截
