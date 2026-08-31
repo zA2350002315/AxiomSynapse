@@ -2,7 +2,7 @@
 
 生产级、工程解耦、**纯异步**、自研内核的「状态-突触（State-Synapse）」图驱动多智能体 AI 应用平台（核心框架 `synapse_agent/` + 应用层 `app/`）。
 
-- **极简依赖**：运行时核心依赖仅 `pydantic>=2.0` + `mcp>=1.29,<2`，LLM 传输内核为 **LiteLLM**（OpenAI 兼容 / Anthropic 双协议，统一重试与协议归一），核心为 `synapse_agent/` 分层包，各模块可独立复用
+- **极简依赖**：运行时核心依赖仅 `pydantic>=2.0` + `mcp>=2`（官方 MCP SDK 2.x），LLM 传输内核为 **LiteLLM**（OpenAI 兼容 / Anthropic 双协议，统一重试与协议归一），核心为 `synapse_agent/` 分层包，各模块可独立复用
 - **四层解耦**：内核引擎 / 工具与接口抽象 / 功能节点 / 持久化适配器，层间只通过接口与 State 通信
 - **多模型路由**：`LLMRouter` 按模型名分发到 `BaseLLMAdapter` 实现；`models.json` 以 **provider 为头等概念**声明模型池（base_url + env_key，不存明文密钥），适配器按 provider 构建并即时重注册
 - **工具自描述**：`@tool` 由函数类型注解 + Docstring 自动提取 OpenAPI/JSON Schema
@@ -11,8 +11,8 @@
 - **长期记忆库**：多层记忆架构——重要性评分 + **时间衰减**（`score × 0.5^(idle/30d)`）、**纠错生命周期**（retract/reinstate/supersede）、**记忆图谱**（无向双链 + Dice 共现自动建链 + 定期 consolidate）、情绪标注，检索时邻接记忆一并注入
 - **安全内置**：HITL 审批、输入通道分离（`<untrusted_data>` 注入防护 + 复述泄露门）、一键终止、异常序列检测、只读结果 TTL 缓存
 - **Checkpoint**：内存 / SQLite / Redis 状态快照，支持按 thread_id 恢复
-- **应用层组装**：`app/` 在核心框架上落地完整 Agent 服务——Web 控制台（React + SSE 流式 / 审批 / 实时轨迹 / 突触图可视化）、MCP 工具总线（stdio + Streamable HTTP 双传输）、A2A mesh 多智能体协作与子代理（sub-agents）委派、**定时任务调度器**（cron 语义守护线程，独立 thread_id 执行）、技能库（`.skills/` SKILL.md 契约加载）、生图多通道（OpenRouter / ComfyUI）、90+ 内置/外部工具
-- **机制层护城河**：写承诺门（确定性写校验）/ 信用归因（突触边奖惩）/ 规则库（硬约束注入）/ `<untrusted_data>` 输入隔离 / 上下文压缩（规划锚定）/ 验证熔断（客观校验失败降级），工程化而非纯提示词
+- **应用层组装**：`app/` 在核心框架上落地完整 Agent 服务——Web 控制台（React + SSE 流式 / 审批 / 实时轨迹 / 突触图可视化）、MCP 工具总线（stdio + Streamable HTTP 双传输）、A2A mesh 多智能体协作与子代理（sub-agents）委派、**定时任务调度器**（cron 语义守护线程，独立 thread_id 执行）、技能库（`.skills/` SKILL.md 契约加载）、生图（**无写死默认后端**：`image_gen` 内建直调 OpenAI Images 兼容通道 / 本地 ComfyUI，复杂需求由智能体经 comfyui-mcp 自行搭建并运行工作流）、90+ 内置/外部工具
+- **机制层护城河**：写承诺门（确定性写校验）/ **收尾质量门**（拒绝·事实·计划·引用·泄露 5 类检查合并单道统一守门，共享重试预算，预算用尽打标放行绝不静默）/ 信用归因（突触边奖惩）/ 规则库（硬约束注入）/ `<untrusted_data>` 输入隔离 / 上下文压缩（规划锚定）/ 验证熔断（客观校验失败降级），工程化而非纯提示词
 
 ## 安装
 
@@ -148,6 +148,7 @@ python -m app.server   # 起本地代理：http://127.0.0.1:8765
 - **协议细节**：assistant 消息原样回传 `reasoning_content`（DeepSeek 推理模型要求）、
   历史只保留实际执行的 `tool_calls`（保证与 tool 消息严格配对）；
 - 敏感（写类）工具经 `HumanApprovalNode` 挂起，前端审批后 `resume`；
+- **收尾质量统一守门**（`graph_runtime._answer_quality_gate`）：模型纯文本收尾时单道门合并检查 5 类问题——无端拒答 / 事实断言无证据（强制走工具或声明来源，杜绝凭记忆编造）/ 计划步骤未完成 / 查了工具却不引用结果 / 复述 `<untrusted_data>` 泄露。合并为一条 nudge 纠正、共享重试预算（2 次），预算用尽按类别打标放行（`_unverified_answer` / `plan_incomplete`）如实标注，绝不静默放水；
 - 前端（React SPA，源码 `frontend/`）经 `/api/chat` 走本地代理，**key 只存在服务端**；
   代理不可达时自动降级为本地关键词池（离线演示不中断）。
 
@@ -200,7 +201,7 @@ final = await app.resume(state, decision=decision, note=note)   # 或传 thread_
 
 ## MCP 工具接入（app/mcp_adapter.py）
 
-把任意标准 MCP Server（**stdio / Streamable HTTP 双传输**）的工具动态接入 `ToolRegistry`（官方 mcp SDK 封装，ClientSession + stdio_client / streamablehttp_client）：
+把任意标准 MCP Server（**stdio / Streamable HTTP 双传输**）的工具动态接入 `ToolRegistry`（官方 **mcp SDK 2.x** 封装，ClientSession + stdio_client / streamablehttp_client）：
 
 ```python
 from app.mcp_adapter import MCPToolAdapter
@@ -261,7 +262,7 @@ python -m app.mcp_servers all --call tavily-search --args '{"query": "深圳今�
 python -m pytest tests/ -v
 ```
 
-496 个用例：核心引擎（线性流 / 分支纠错 / 并发隔离 / 条件跳转 / 规划 / 反思 / 经验吸收 / max_steps 熔断 / 轨迹）+
+528 个用例：核心引擎（线性流 / 分支纠错 / 并发隔离 / 条件跳转 / 规划 / 反思 / 经验吸收 / max_steps 熔断 / 轨迹）+
 工具与 MCP（内建 HTTP/SQLite / 沙箱 / 官方 SDK 适配 / 注入抵抗）+
 记忆 / 审批 / 定时任务 / 生产场景 + 前端 e2e（Playwright，服务未启动自动 skip）。
 
@@ -277,7 +278,7 @@ synapse-agent-portable/
 ├── app/                    # ★ 应用层：基于核心框架组装出的完整 Agent 服务
 │   ├── server.py           #   Web 控制台服务端（SSE 流式 / 审批 / 轨迹 / 工具管理）
 │   ├── agent_engine.py     #   真实工具 Agent 引擎（规划/执行/记忆/反思 + HITL 审批）
-│   ├── agent_worker.py     #   子 Agent（FastMCP server，可被主 Agent 委派）
+│   ├── agent_worker.py     #   子 Agent（MCP server，mcp 2.x MCPServer，可被主 Agent 委派）
 │   ├── workers_mgr.py      #   子 Agent 动态管理（配置驱动 CRUD）
 │   ├── runtime.py          #   运行时装配与启动入口
 │   ├── graph_runtime.py    #   图拓扑构建（节点/路由/边）+ 机制层节点（写承诺门/信用归因/验证熔断）
@@ -297,7 +298,7 @@ synapse-agent-portable/
 │   ├── image_backends.py   #   生图后端（通用 OpenAI Images 兼容 / 本地 ComfyUI 双通道）
 │   ├── image_config.py     #   生图配置适配层（单一源 = models.json 的 purpose:image 条目）
 │   ├── mcp_adapter.py      #   MCP 客户端（官方 SDK 封装，stdio + Streamable HTTP 双传输）
-│   ├── mcp_servers.py      #   MCP server 装配（离线直连 + 按需加载；comfyui 组=高级工作流通道）
+│   ├── mcp_servers.py      #   MCP server 装配（离线直连 + 按需加载；comfyui 组=comfy-mcp 生图主路径，智能体自搭工作流）
 │   ├── mcp_a2a_server.py   #   A2A mesh 的 MCP 接入
 │   ├── a2a_client.py       #   A2A mesh 客户端（跨实例委派）
 │   ├── a2a_registry.py     #   A2A 节点注册表
@@ -331,7 +332,7 @@ synapse-agent-portable/
 │   └── tax_demo.py         #   税费计算闭环演示
 ├── web/                    # 前端构建产物（React SPA，index.html + assets/；源码在 frontend/）
 ├── frontend/               # 前端源码（Vite + React18 + TypeScript + Zustand + react-markdown + @xyflow/react 突触图）
-├── tests/                  # 496 个用例（单测 + e2e，e2e 为 Playwright 脚本）
+├── tests/                  # 528 个用例（单测 + e2e，e2e 为 Playwright 脚本）
 └── eval/                   # 评估体系（golden set + 评分器 + LLM-as-judge）
 ```
 

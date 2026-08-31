@@ -9,7 +9,7 @@ description = "轻量级、纯异步、状态-突触（State-Synapse）图驱动
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
-dependencies = ["pydantic>=2.0", "mcp>=1.29,<2"]
+dependencies = ["pydantic>=2.0", "mcp>=2"]
 keywords = ["agent", "graph", "async", "llm", "framework", "asyncio"]
 
 [project.optional-dependencies]
