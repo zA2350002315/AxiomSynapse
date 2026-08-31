@@ -8,9 +8,9 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    # 硬超时：本地全量 2m44s，CI 慢 3-4 倍也该在 ~12min 内跑完；
-    # 超时被掐后日志会显示最后启动的用例 = 挂起点（离线套件不该有这现象）
-    timeout-minutes: 15
+    # 硬超时兜底：实测 CI 免费 runner 跑全量约 20 分钟（本地 2m44s 的 ~7 倍），
+    # 15min 会误杀正常慢跑——放宽到 40min；真挂死时仍会被掐且 -v 日志可定位
+    timeout-minutes: 40
     # 测试套件离线 / mock 驱动，无需任何 API key 即可全绿
     steps:
       - uses: actions/checkout@v4
