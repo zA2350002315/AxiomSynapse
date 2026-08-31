@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -236,13 +237,22 @@ def import_plugin_from_git(url: str, *, name: Optional[str] = None) -> Dict[str,
 
 
 def _rmtree_safe(dest: Path) -> None:
-    """逐文件 unlink + 自底向上 rmdir（绕开 Windows 沙箱对批量删除的 SAFE_DELETE 拦截）。"""
+    """逐文件 unlink + 自底向上 rmdir（绕开 Windows 沙箱对批量删除的 SAFE_DELETE 拦截）。
+
+    删除失败先尝试去只读再重试：git 松散对象（.git/objects/**）在 Windows 上是
+    只读文件，直接 unlink 会 PermissionError（2026-08-31 实测），不清掉只读位
+    插件副本（含 .git）永远删不干净。
+    """
     if not dest.exists():
         return
     for p in sorted(dest.rglob("*"), key=lambda x: len(x.parts), reverse=True):
         try:
             if p.is_file() or p.is_symlink():
-                p.unlink()
+                try:
+                    p.unlink()
+                except PermissionError:
+                    p.chmod(stat.S_IWRITE)
+                    p.unlink()
             else:
                 p.rmdir()
         except Exception:  # noqa: BLE001 - 单个文件失败不阻断其余
