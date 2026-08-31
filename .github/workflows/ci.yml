@@ -8,6 +8,9 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # 硬超时：本地全量 2m44s，CI 慢 3-4 倍也该在 ~12min 内跑完；
+    # 超时被掐后日志会显示最后启动的用例 = 挂起点（离线套件不该有这现象）
+    timeout-minutes: 15
     # 测试套件离线 / mock 驱动，无需任何 API key 即可全绿
     steps:
       - uses: actions/checkout@v4
@@ -28,4 +31,5 @@ jobs:
           pip install -e . --config-settings editable_mode=compat
 
       - name: Run test suite
-        run: pytest -q
+        # -v 逐用例输出：超时/失败时日志能定位到具体用例
+        run: pytest -v --tb=short
