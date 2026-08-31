@@ -24,6 +24,7 @@ from app.write_ops import (
 )
 from app.prompts import (  # noqa: F401 - 兼容再导出（提示词唯一真源在 app.prompts）
     HALLUCINATION_NUDGE,
+    HALLUCINATION_NUDGE_HARD,
     PLANNER_PROMPT,
     REFLECT_PROMPT,
     REFUSAL_NUDGE,
@@ -672,10 +673,15 @@ def automation_toggle(name: str, enabled: bool) -> str:
 async def image_gen(prompt: str, size: str = "1024x1024", n: int = 1, backend: str = "") -> str:
     """根据文字描述生成图片，返回可在对话直接展示的 /generated/ 链接（markdown）。
 
-    生图能力统一入口（2026-08-29）：不再走独立 MCP server / 子代理，主代理内建直调
-    image_backends.generate；模型配置单一源自 models.json 的 purpose:image 条目
-    （经 image_config.load_config 读取，backend 留空用 default_image_model）。
+    主代理内建生图入口（2026-08-29 收编，直调 image_backends.generate）；
+    模型配置单一源自 models.json 的 purpose:image 条目（经 image_config.load_config 读取）。
     async + to_thread：出图常需 30-60s，不能阻塞事件循环。
+
+    ⚠️ 当前**没有默认生图后端**（不再写死 dreamshaper-8 等固定检查点）：
+    - 调用时建议显式传 backend（如 backend='openrouter/nanobanana-pro'）；
+    - 复杂/定制需求应优先走 comfyui MCP 工具（search_templates/nodes/run_workflow/
+      fetch_outputs 等）由智能体自行搭建并运行工作流，而非套固定后端。
+    backend 留空且未配置默认时，本工具返回引导说明，不静默选模型。
     """
     import asyncio
 
@@ -688,11 +694,16 @@ async def image_gen(prompt: str, size: str = "1024x1024", n: int = 1, backend: s
     if cfg is None:
         default_id = config.get("default")
         cfg = backends.get(default_id) if default_id else None
-    if cfg is None and backends:
-        cfg = next(iter(backends.values()))
-    if cfg is None:
+    if cfg is not None:
+        return await asyncio.to_thread(_generate, cfg, prompt, size=size, n=n)
+    if not backends:
         return "[image_gen 失败] 没有可用的生图后端（models.json 无 purpose:image 条目）"
-    return await asyncio.to_thread(_generate, cfg, prompt, size=size, n=n)
+    # 有后端但无默认、且未显式指定 backend：引导走 comfyui MCP 或显式选 backend。
+    ids = "、".join(backends.keys())
+    return ("[image_gen] 当前未配置默认生图后端，无法自动选模型。两种做法：\n"
+            f"① 显式指定 backend（可选：{ids}），如 image_gen(prompt=..., backend='openrouter/nanobanana-pro')；\n"
+            "② 生图优先用 comfyui MCP 工具（search_templates / nodes / run_workflow / "
+            "fetch_outputs 等）按需求自行搭建并运行工作流。")
 
 
 def list_image_backends() -> str:
@@ -703,7 +714,9 @@ def list_image_backends() -> str:
     backends = config.get("backends", {})
     if not backends:
         return "（当前没有配置任何生图后端，请在设置里添加生图模型）"
-    lines = [f"当前生图后端（默认：{config.get('default')}）："]
+    default = config.get("default")
+    default_line = f"（默认：{default}）" if default else "（无默认——请显式指定 backend 或用 comfyui 工具自行搭工作流）"
+    lines = [f"当前生图后端{default_line}："]
     for bid, b in backends.items():
         lines.append(f"- {bid}：{b.get('name', bid)}（类型={b.get('backend', 'openrouter')}，模型={b.get('model', '—')}）")
     return "\n".join(lines)

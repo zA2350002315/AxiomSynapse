@@ -20,7 +20,7 @@ DEFAULT_MAX_CONTEXT_TOKENS = 24000
 
 # 工具组默认白名单（单一真源；server.py ToolAgent 构造与 e2e_run.js 与此对齐）。
 # schema 是 input 大头，browser(~20 长schema 工具)/a2a(暂停)/fetch(http_get 可代) 默认不注入。
-DEFAULT_TOOL_GROUPS = ["filesystem", "tavily", "imagegen", "context7", "local"]
+DEFAULT_TOOL_GROUPS = ["filesystem", "tavily", "context7", "local"]
 
 _DEFAULT: Dict[str, Any] = {
     "max_steps": DEFAULT_MAX_STEPS,

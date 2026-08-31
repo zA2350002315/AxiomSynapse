@@ -1,15 +1,16 @@
 """image_backends —— 生图后端（纯函数，stdlib-only，零第三方依赖）。
 
-被三处共用：
-- ``mcp_image_server``（独立 MCP server，配置在 image_config.json，主/子代理都连它）
-- ``builtin_tools``（仅 re-export extract_image_urls 供主引擎收集图片）
-- 将来任何需要落盘生图的模块
+被 ``tools_builtin.image_gen``（主代理内建工具，async + to_thread）直调；
+将来任何需要落盘生图的模块也可复用。无 MCP server、无子代理通道。
 
 设计要点：
 - 图片统一落盘到 web/generated/，返回 /generated/xxx.png 可访问 URL + markdown 图片链接；
-  主/子代理的工具结果里出现 /generated/ 链接会被引擎自动收集到消息的 images 字段，前端直接渲染画廊。
+  工具结果里出现 /generated/ 链接会被引擎自动收集到消息的 images 字段，前端直接渲染画廊。
 - key 优先直存（连接范式：backend_cfg.api_key），回退 env[env_key]（兼容 .env 注入）。
-- 后端由 image_config 的 backend 字段决定（openrouter / comfyui）。
+- 后端种类（backend 字段，image_config.load_config 翻译自 models.json 的 purpose:image 条目）：
+  * "openrouter"（别名 "openai_images"）：**通用 OpenAI Images 兼容通道** —— 任意提供
+    /images 端点的 provider（OpenRouter、OpenAI 本家、硅基流动等）配 base_url+key 即可；
+  * "comfyui"：本地 ComfyUI（内置 txt2img 工作流，经 /prompt 提交）。
 """
 from __future__ import annotations
 
@@ -70,13 +71,16 @@ def _urlopen_with_proxy(req: urllib.request.Request, timeout: int):
 
 
 # ============================================================================
-# 后端 1：OpenRouter 图像模型（/images 端点）
+# 后端 1：通用 OpenAI Images 兼容通道（OpenRouter 及任意兼容 /images 端点）
 # ============================================================================
 
 def gen_openrouter(prompt: str, size: str, n: int, *, base_url: str, model: str, api_key: str) -> str:
-    """调 OpenRouter 专用 /images 端点（非 /chat/completions），直连即可出图。"""
+    """调 OpenAI Images 兼容 /images 端点（OpenRouter / OpenAI 本家 / 硅基流动等均可）。
+
+    注意：OpenRouter 的图像模型 slug 需带 provider 前缀（如 google/gemini-3-pro-image）。
+    """
     if not api_key:
-        return "[image_gen 失败] 该后端未配置 API Key（请在 image_config 里设置 env_key 对应的环境变量）"
+        return "[image_gen 失败] 该后端未配置 API Key（请在设置-模型面板为对应 provider 直存 api_key 或配置 env_key 环境变量）"
     base = (base_url or "https://openrouter.ai/api/v1").rstrip("/")
     payload = {"model": model, "prompt": prompt, "size": size}
     req = urllib.request.Request(
@@ -181,11 +185,15 @@ def gen_comfyui(prompt: str, size: str, n: int, *, base_url: str, checkpoint: st
 
 
 # ============================================================================
-# 统一分发（按 image_config.json 的 backend 条目）
+# 统一分发（按 image_config.load_config() 翻译出的 backend 条目）
 # ============================================================================
 
 def generate(backend_cfg: Dict[str, object], prompt: str, size: str = "1024x1024", n: int = 1) -> str:
-    """按 backend 配置条目生成图片。backend_cfg: image_config.json 中某个后端记录。"""
+    """按后端配置条目生成图片。backend_cfg: image_config.load_config() 里某个后端记录。
+
+    backend 字段："comfyui" → 本地 ComfyUI；"openrouter"/"openai_images" → 通用
+    OpenAI Images 兼容 /images 通道（base_url 决定实际服务商）。
+    """
     n = max(1, min(int(n), 4))
     try:
         kind = (backend_cfg.get("backend") or "openrouter").lower()

@@ -25,8 +25,8 @@ function loadPlaywright() {
 const { chromium } = loadPlaywright();
 
 const BASE = process.env.E2E_BASE || "http://127.0.0.1:8765";
-const TABS = ["groups", "workers", "image", "model", "memories", "skills", "rules", "tasks", "a2a", "general"];
-const DEFAULT_GROUPS = ["filesystem", "tavily", "imagegen", "context7", "local"]; // 与 server.py:242 保持一致
+const TABS = ["groups", "workers", "model", "automations", "memories", "skills", "rules", "tasks", "a2a", "general"];
+const DEFAULT_GROUPS = ["filesystem", "tavily", "context7", "local"]; // 与 server.py:242 保持一致
 const results = [];
 let errors = [];
 

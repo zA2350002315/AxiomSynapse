@@ -23,7 +23,7 @@ AVAILABLE_TOOLS = [
     {"name": "http_post", "desc": "⚠ 副作用 · HTTP POST 请求", "readonly": False},
     {"name": "db_query", "desc": "只读 · SQLite 查询", "readonly": True},
     {"name": "db_execute", "desc": "⚠ 副作用 · SQLite 写操作", "readonly": False},
-    {"name": "image_gen", "desc": "生图 · 由独立生图 MCP server 提供（配置在 image_config.json），返回可展示链接", "readonly": True},
+    {"name": "image_gen", "desc": "生图 · 主代理内建工具，直调 image_backends（配置单一源 = models.json 的 purpose:image 条目），返回可展示链接", "readonly": True},
     {"name": "list_skills", "desc": "只读 · 列出技能库全部技能（SKILL.md 名称/描述）", "readonly": True},
     {"name": "find_skill", "desc": "只读 · 按关键词检索技能（匹配名称/描述）", "readonly": True},
     {"name": "load_skill", "desc": "⚠ 加载技能 · 读取 SKILL.md 指令全文注入上下文（第三方技能须人工确认）", "readonly": False},

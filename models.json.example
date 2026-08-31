@@ -320,6 +320,5 @@
       "purpose": "chat"
     }
   ],
-  "default_model": "openrouter/minimax/minimax-m3:free",
-  "default_image_model": "openrouter/nanobanana-pro"
+  "default_model": "openrouter/minimax/minimax-m3:free"
 }

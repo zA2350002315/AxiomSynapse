@@ -88,7 +88,10 @@ export default function ModelPane() {
       <div className="set-head">
         <span>
           模型连接{" "}
-          <span className="sub">对话默认：{defaultLabel} · 生图默认：{imageDefaultLabel}</span>
+          <span className="sub" title="ComfyUI 不再作为内置默认生图后端，由智能体通过 MCP 自搭工作流">
+            对话默认：{defaultLabel} · 生图默认：{imageDefaultLabel}
+            {cfg.default_image_model ? "" : "（ComfyUI 走 MCP 自搭工作流）"}
+          </span>
         </span>
         <button
           className="w-edit"
@@ -102,6 +105,7 @@ export default function ModelPane() {
       </div>
       <div className="tp-hint">
         选厂商预设 → 填 Key → 拉取模型列表；chat 与生图模型同列管理，点击设默认，🎨 标记为生图模型。
+        当前 ComfyUI 不再作为内置默认生图后端，用户描述需求后由智能体通过 comfyui-mcp 工具自行搭建并运行工作流。
       </div>
 
       {connections.length === 0 && (

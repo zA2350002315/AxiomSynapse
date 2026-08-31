@@ -199,33 +199,43 @@ def build_adapters(env: Dict[str, str], which: str = "all") -> List[MCPToolAdapt
     # models.json 的 purpose:image 条目（image_config 适配层）。
 
     if which in ("all", "comfyui"):
-        # ComfyUI 官方第一方 MCP（comfy-mcp，stdio）：驱动**本机** ComfyUI 安装。
-        # 官方方案（https://docs.comfy.org/agent-tools/mcp）：本地连接无 URL，客户端起
-        # comfy-mcp 子进程走 stdio；节点内省/模型搜索读真实本地安装（含自定义节点与
-        # LoRA），生图跑本地 GPU。工具：server_info / run_workflow / wait_for_job /
-        # fetch_outputs / launch_comfyui / search_nodes / validate_workflow 等。
+        # ComfyUI 官方第一方 MCP（comfy-mcp，stdio）：**生图主路径**——
+        # 用户只说需求，智能体用这里的工具自行搭建并运行工作流：
+        #   server_info  环境探活 → search_templates/get_template/fetch_template 取基础工作流
+        #                （或 nodes 内省节点 + search_models 列 checkpoint/LoRA 从零拼）
+        #   → upload_file 传输入图（img2img/参考图）→ validate_workflow 预检
+        #   → run_workflow 提交 → job 查进度 → fetch_outputs 取生成图。
+        # 不再有「写死默认后端 + 固定工作流」的旧模式（default_image_model 已移除）。
+        # 官方方案 https://docs.comfy.org/agent-tools/mcp ：本地连接无 URL，
+        # 客户端起 comfy-mcp 子进程走 stdio，读真实本地安装（含自定义节点与 LoRA）。
         #
-        # 依赖隔离：comfy-mcp 依赖 mcp>=2（会破坏本项目 mcp 1.29 的 streamablehttp_client），
-        # 故装在**独立 venv** .venv-comfy，此处按绝对路径起它的 console script。
-        comfy_mcp = env.get("COMFY_MCP_BIN") or _resolve_console_script("comfy-mcp") \
-            or str(Path(__file__).resolve().parents[1] / ".venv-comfy" / "Scripts" / "comfy-mcp.exe")
-        comfy_bin = env.get("COMFY_BIN") or _resolve_console_script("comfy") \
-            or str(Path(__file__).resolve().parents[1] / ".venv-comfy" / "Scripts" / "comfy.exe")
+        # 官方接入方式（https://docs.comfy.org/agent-tools/mcp）：comfy-mcp 与
+        # comfy-cli 装在**同一环境**。2026-08-31 起统一进主 .venv（mcp 已升 2.x，
+        # 适配层同步迁移 streamable_http_client，见 mcp_adapter.py），废弃
+        # .venv-comfy 隔离 venv。解析：env 覆盖 > _resolve_console_script——
+        # 后者优先 sys.executable 同级，统一 venv 后正是正确落点（官方要求
+        # COMFY_BIN 传绝对路径，因客户端子进程 PATH 不含 venv Scripts）。
+        comfy_mcp = env.get("COMFY_MCP_BIN") or _resolve_console_script("comfy-mcp")
+        comfy_bin = env.get("COMFY_BIN") or _resolve_console_script("comfy")
         if not Path(comfy_mcp).is_file():
             print(f"[comfyui] 未找到 comfy-mcp 可执行文件（{comfy_mcp}），跳过该 server"
-                  f"；安装：.venv-comfy/Scripts/python.exe -m pip install comfy-mcp")
+                  f"；安装：.venv/Scripts/python.exe -m pip install comfy-mcp")
         else:
             # COMFY_BIN 必传：MCP 客户端起子进程时 PATH 不含 comfy 所在 venv，
             # 不指绝对路径会导致工具调用找不到 comfy 命令（官方文档明确要求）。
             #
-            # 白名单：comfy-mcp 共 39 个工具，全量注入会把 wire schema 从 ~28k 撑到
-            # ~89k 字符（实测），压垮缓存命中率与弱模型选择质量。此处只注册生图主链路
-            # 常用工具；管理类（launch/stop/update/install_node/switch_version/get_logs）
-            # 与云端付费通道（partner_*）不注入——需要时改本清单即可（连接仍是全量）。
+            # 白名单：comfy-mcp 共 24 个工具，全量注入会把 wire schema 撑大、
+            # ~89k 字符（实测），压垮缓存命中率与弱模型选择质量。此处只注入「搭建并运行
+            # 工作流」所需的链路；管理类（launch/stop/update/install_node/switch_version/
+            # get_logs）、云端付费通道（partner_*）与 discover/which 等辅助不注入——
+            # 需要时改本清单或设 COMFY_MCP_TOOLS 环境变量即可（连接仍是全量）。
             comfy_include = [
                 g.strip() for g in env.get(
                     "COMFY_MCP_TOOLS",
-                    "server_info,generate_image,run_workflow,job,fetch_outputs,system_stats",
+                    "server_info,search_templates,get_template,fetch_template,nodes,"
+                    "node_dependencies,search_models,validate_workflow,run_workflow,job,"
+                    "fetch_outputs,system_stats,upload_file,set_workflow_slot,"
+                    "list_workflow_slots,vary_workflow",
                 ).split(",") if g.strip()
             ]
             adapters.append(MCPToolAdapter(

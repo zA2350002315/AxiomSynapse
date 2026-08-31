@@ -2,7 +2,8 @@
 
 本模块是 models.json 生图通道的「轻量适配层」，取代历史上的 image_config.json：
 - 读取：扫描 models.json 中 purpose=="image" 的模型条目，翻译成 image_backends.generate
-  所需的 backend 记录（openrouter 类走 /images 端点；comfyui 走本地 txt2img 工作流）。
+  所需的 backend 记录（openrouter/openai_images 类走通用 OpenAI Images 兼容 /images 端点；
+  comfyui 走本地 txt2img 工作流）。
 - 写入：/api/image-config 的增删改经本模块代理到 models_config（upsert_model / delete_model /
   default_image_model），不再有独立 image_config.json 文件，消除配置分裂。
 
@@ -17,7 +18,9 @@ from typing import Any, Dict, Optional
 from app.models_config import load_models, seed_defaults
 
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-]*$")
-_BACKEND_KINDS = ("openrouter", "comfyui")
+# backend 种类："openrouter" = 通用 OpenAI Images 兼容 /images 通道（任意 provider
+# base_url，不只限 OpenRouter；"openai_images" 是同义别名，写入时归一化）；"comfyui" = 本地 ComfyUI。
+_BACKEND_KINDS = ("openrouter", "openai_images", "comfyui")
 
 
 def _entry_to_backend(m: Dict[str, Any], providers: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -79,7 +82,10 @@ def load_config() -> Dict[str, Any]:
     if default and default in backends:
         default_id = default
     else:
-        default_id = next(iter(backends))
+        # 刻意不设硬编码兜底：未显式配置 default_image_model 即视为「无默认」。
+        # 调用方（image_gen / 前端）据此引导用户「用 comfyui MCP 工具自行搭工作流」
+        # 或显式指定 backend，避免静默落到某个固定检查点（如对 dreamshaper-8 的写死默认）。
+        default_id = None
     return {"backends": backends, "default": default_id}
 
 
@@ -94,7 +100,8 @@ def upsert_backend(entry: Dict[str, Any]) -> Dict[str, Any]:
 
     entry: {id, name, backend, base_url, model, env_key, checkpoint}
     - backend=="comfyui" → provider "comfyui"（本地端点，免 key）+ 模型条目（model=checkpoint）。
-    - 其它（openrouter 等）→ provider（默认 openrouter）+ 模型条目（model=图像模型 slug）。
+    - "openrouter"/"openai_images"（通用 OpenAI Images 兼容通道）→ provider（默认
+      openrouter，base_url 可指向任意兼容端点）+ 模型条目（model=图像模型 slug）。
     """
     from app.models_config import (
         get_provider, upsert_model, upsert_provider,
@@ -105,6 +112,8 @@ def upsert_backend(entry: Dict[str, Any]) -> Dict[str, Any]:
     kind = (entry.get("backend") or "openrouter").lower()
     if kind not in _BACKEND_KINDS:
         raise ValueError(f"backend 必须是 {_BACKEND_KINDS} 之一")
+    if kind == "openai_images":
+        kind = "openrouter"  # 别名归一化（存储层只留规范名）
 
     if kind == "comfyui":
         if not get_provider("comfyui"):
