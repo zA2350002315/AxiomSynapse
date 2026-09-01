@@ -60,6 +60,10 @@ interface ConsoleState extends PersistedState {
   send: (text: string) => Promise<void>;
   resume: (decision: "approve" | "reject", note?: string) => Promise<void>;
   stop: () => Promise<void>;
+  /** 消息反馈：点赞/点踩（同值再点取消），立即 syncThread 持久化 */
+  setFeedback: (index: number, fb: "up" | "down") => void;
+  /** 重新生成：截掉末尾 assistant 回复，基于原上下文重跑一轮 */
+  regenerate: () => Promise<void>;
 }
 
 /** 自定义存储：只写 {sessions, active, settings} 裸对象，与旧版格式二进制兼容 */
@@ -408,6 +412,42 @@ export const useConsole = create<ConsoleState>()(
           } catch (e) {
             toast("停止失败：" + (e instanceof Error ? e.message : e));
           }
+        },
+
+        setFeedback: (index, fb) => {
+          const t = get().active;
+          if (!t) return;
+          updateSession(t, (s) => {
+            const msgs = s.messages.slice();
+            const m = msgs[index];
+            if (!m || m.role !== "assistant") return s;
+            msgs[index] = { ...m, fb: m.fb === fb ? undefined : fb };
+            return { ...s, messages: msgs };
+          });
+          get().syncThread(t);
+        },
+
+        regenerate: async () => {
+          if (get().busy) {
+            toast("正在处理中，请稍等…");
+            return;
+          }
+          const t = get().active;
+          if (!t) return;
+          const msgs = get().sessions[t]?.messages ?? [];
+          // 截掉末尾连续的 assistant 消息，保留到最后一条 user 为止
+          let end = msgs.length;
+          while (end > 0 && msgs[end - 1].role === "assistant") end--;
+          if (end === 0 || end === msgs.length) {
+            toast("没有可重新生成的回复");
+            return;
+          }
+          if (msgs.slice(end).some((m) => m.pending)) {
+            toast("有待审批的操作，先处理后才能重新生成");
+            return;
+          }
+          updateSession(t, (st) => ({ ...st, messages: st.messages.slice(0, end), ts: Date.now() }));
+          await doTurn(t, null);
         },
 
         syncThread: (id) => {

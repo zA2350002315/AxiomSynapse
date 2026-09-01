@@ -575,3 +575,16 @@ body{
 /* 小E 吉祥物眨眼（idle/thinking/tool 态的圆点眼睛） */
 .xe-eye{animation:xeBlink 4.6s infinite;transform-origin:center;transform-box:fill-box}
 @keyframes xeBlink{0%,92%,100%{transform:scaleY(1)}95%{transform:scaleY(.12)}}
+
+/* ===== 消息操作条（复制 / 点赞 / 点踩 / 重新生成） ===== */
+.msg-col{display:flex;flex-direction:column;align-items:flex-start;max-width:80%;min-width:0}
+.msg.user .msg-col{align-items:flex-end}
+.msg-col .bubble{max-width:100%}
+.msg-acts{display:flex;gap:2px;margin-top:3px;opacity:0;transition:opacity .15s}
+.msg:hover .msg-acts,.msg-acts.stay{opacity:1}
+.act-btn{border:none;background:none;color:#9b8a92;cursor:pointer;font-size:12.5px;padding:3px 8px;border-radius:8px;transition:all .15s;font-family:inherit;display:inline-flex;align-items:center;gap:4px}
+.act-btn:hover{background:rgba(201,100,145,.1);color:#d4537e}
+.act-btn.on-up{color:#3b6d11;background:rgba(99,153,34,.13)}
+.act-btn.on-down{color:#c0392b;background:rgba(226,75,74,.12)}
+.act-btn.dim{opacity:.45;cursor:not-allowed}
+.act-btn.dim:hover{background:none;color:#9b8a92}

@@ -1,10 +1,101 @@
 import { useState } from "react";
 import type { A2aDelegation, A2aTranscriptMsg, ChatMessage, MsgContent } from "../types";
 import { useConsole } from "../store/console";
+import { toast } from "../store/ui";
 import { useUi } from "../store/ui";
 import { ATTACH_ICON } from "../lib/toolIcon";
 import { prettyJson } from "../lib/format";
 import Markdown from "./Markdown";
+
+/* 提取消息纯文本（复制用）：user 的附件分段只取文字部分 */
+function msgText(m: ChatMessage): string {
+  if (typeof m.content === "string") return m.content;
+  return (m.content ?? [])
+    .filter((p) => p.type === "text")
+    .map((p) => (p as { type: "text"; text: string }).text)
+    .join("\n");
+}
+
+/* 剪贴板写入：10.10.x 等非安全上下文没有 navigator.clipboard，走 execCommand 降级 */
+async function copyText(t: string) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(t);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = t;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+    toast("已复制");
+  } catch {
+    toast("复制失败");
+  }
+}
+
+/* 消息操作条：复制 / 点赞 / 点踩 / 重新生成（悬停显现，有反馈时常驻） */
+function MsgActions({
+  msg,
+  index,
+  isLast,
+  isUser,
+}: {
+  msg: ChatMessage;
+  index: number;
+  isLast: boolean;
+  isUser: boolean;
+}) {
+  const setFeedback = useConsole((s) => s.setFeedback);
+  const regenerate = useConsole((s) => s.regenerate);
+  if (msg.streaming || msg.pending) return null;
+
+  const canRegen = !isUser && isLast && !msg.waiting;
+  const showRegen = !isUser && isLast;
+  const hasFb = msg.fb === "up" || msg.fb === "down";
+
+  return (
+    <div className={"msg-acts" + (hasFb ? " stay" : "")}>
+      <button
+        className="act-btn"
+        title="复制"
+        onClick={() => void copyText(msgText(msg))}
+      >
+        ⧉ 复制
+      </button>
+      {!isUser && (
+        <>
+          <button
+            className={"act-btn" + (msg.fb === "up" ? " on-up" : "")}
+            title="点赞"
+            onClick={() => setFeedback(index, "up")}
+          >
+            👍{msg.fb === "up" ? " 已赞" : ""}
+          </button>
+          <button
+            className={"act-btn" + (msg.fb === "down" ? " on-down" : "")}
+            title="点踩"
+            onClick={() => setFeedback(index, "down")}
+          >
+            👎{msg.fb === "down" ? " 已踩" : ""}
+          </button>
+        </>
+      )}
+      {showRegen && (
+        <button
+          className={"act-btn" + (canRegen ? "" : " dim")}
+          title={canRegen ? "基于原上下文重新生成" : "仅最后一条回复可重新生成"}
+          onClick={() => canRegen && void regenerate()}
+        >
+          ↻ 重新生成
+        </button>
+      )}
+    </div>
+  );
+}
 
 /* 单条转录消息的精简渲染（对方 Agent 会话流） */
 function Truncated({ text, max = 600 }: { text: string; max?: number }) {
@@ -169,15 +260,26 @@ function ApprovalCard({ toolCall }: { toolCall?: Record<string, unknown> }) {
   );
 }
 
-export default function MessageBubble({ msg }: { msg: ChatMessage }) {
+export default function MessageBubble({
+  msg,
+  index,
+  isLast = false,
+}: {
+  msg: ChatMessage;
+  index: number;
+  isLast?: boolean;
+}) {
   const openLightbox = useUi((s) => s.openLightbox);
 
   if (msg.role === "user") {
     return (
       <div className="msg user">
         <div className="avatar">🐾</div>
-        <div className="bubble">
-          <UserContent content={msg.content ?? ""} />
+        <div className="msg-col">
+          <div className="bubble">
+            <UserContent content={msg.content ?? ""} />
+          </div>
+          <MsgActions msg={msg} index={index} isLast={isLast} isUser />
         </div>
       </div>
     );
@@ -203,64 +305,67 @@ export default function MessageBubble({ msg }: { msg: ChatMessage }) {
   return (
     <div className="msg bot">
       <div className="avatar">🌸</div>
-      <div className="bubble">
-        {Array.isArray(msg.thinking) && msg.thinking.length > 0 && (
-          <ThinkingBlock lines={msg.thinking} />
-        )}
-        {msg.streaming ? (
-          <>
+      <div className="msg-col">
+        <div className="bubble">
+          {Array.isArray(msg.thinking) && msg.thinking.length > 0 && (
+            <ThinkingBlock lines={msg.thinking} />
+          )}
+          {msg.streaming ? (
+            <>
+              <Markdown text={text} />
+              <span className="s-caret" />
+            </>
+          ) : (
             <Markdown text={text} />
-            <span className="s-caret" />
-          </>
-        ) : (
-          <Markdown text={text} />
-        )}
+          )}
 
-        {hasImages && (
-          <div className="img-gallery">
-            {msg.images!.map((src, i) => (
-              <img
-                key={i}
-                className="g-img"
-                src={src}
-                alt="生成图"
-                loading="lazy"
-                onClick={() => openLightbox(src)}
-              />
-            ))}
-          </div>
-        )}
+          {hasImages && (
+            <div className="img-gallery">
+              {msg.images!.map((src, i) => (
+                <img
+                  key={i}
+                  className="g-img"
+                  src={src}
+                  alt="生成图"
+                  loading="lazy"
+                  onClick={() => openLightbox(src)}
+                />
+              ))}
+            </div>
+          )}
 
-        {(msg.step_count || hasTools || msg.memories_used || msg.degraded || msg.stopped ||
-          msg.skills_used?.length || msg.rules_count || msg.engine_warns?.length || msg.credit_note) && (
-          <div className="meta">
-            {msg.step_count ? <span>⏱ {msg.step_count} 步</span> : null}
-            {hasTools ? <span>🔧 {msg.tools!.length} 次工具</span> : null}
-            {msg.memories_used ? <span>🧠 记忆 {msg.memories_used}</span> : null}
-            {msg.skills_used?.length ? <span>📖 技能 {msg.skills_used!.join("、")}</span> : null}
-            {msg.rules_count ? <span>🧭 规则 {msg.rules_count}</span> : null}
-            {msg.degraded ? <span>⚠️ 降级</span> : null}
-            {msg.stopped ? <span>🛑 已停止</span> : null}
-            {msg.engine_warns?.length ? (
-              <span className="meta-warn" title={msg.engine_warns!.join("\n")}>
-                ⚡ 引擎提醒 {msg.engine_warns!.length}
-              </span>
-            ) : null}
-            {msg.credit_note ? (
-              <span className="meta-credit" title="本次任务失败后的信用归因（已降权相关路径/沉淀教训）">
-                🧬 {msg.credit_note}
-              </span>
-            ) : null}
-          </div>
-        )}
+          {(msg.step_count || hasTools || msg.memories_used || msg.degraded || msg.stopped ||
+            msg.skills_used?.length || msg.rules_count || msg.engine_warns?.length || msg.credit_note) && (
+            <div className="meta">
+              {msg.step_count ? <span>⏱ {msg.step_count} 步</span> : null}
+              {hasTools ? <span>🔧 {msg.tools!.length} 次工具</span> : null}
+              {msg.memories_used ? <span>🧠 记忆 {msg.memories_used}</span> : null}
+              {msg.skills_used?.length ? <span>📖 技能 {msg.skills_used!.join("、")}</span> : null}
+              {msg.rules_count ? <span>🧭 规则 {msg.rules_count}</span> : null}
+              {msg.degraded ? <span>⚠️ 降级</span> : null}
+              {msg.stopped ? <span>🛑 已停止</span> : null}
+              {msg.engine_warns?.length ? (
+                <span className="meta-warn" title={msg.engine_warns!.join("\n")}>
+                  ⚡ 引擎提醒 {msg.engine_warns!.length}
+                </span>
+              ) : null}
+              {msg.credit_note ? (
+                <span className="meta-credit" title="本次任务失败后的信用归因（已降权相关路径/沉淀教训）">
+                  🧬 {msg.credit_note}
+                </span>
+              ) : null}
+            </div>
+          )}
 
-        {hasDelegations && (
-          <div className="a2a-dlgs">
-            {msg.a2a_delegations!.map((d) => (
-              <A2aDelegationBlock key={d.id} dlg={d} />
-            ))}
-          </div>
-        )}
+          {hasDelegations && (
+            <div className="a2a-dlgs">
+              {msg.a2a_delegations!.map((d) => (
+                <A2aDelegationBlock key={d.id} dlg={d} />
+              ))}
+            </div>
+          )}
+        </div>
+        <MsgActions msg={msg} index={index} isLast={isLast} isUser={false} />
       </div>
     </div>
   );

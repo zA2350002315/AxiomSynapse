@@ -68,6 +68,8 @@ export interface ChatMessage {
   credit_note?: string;
   /** A2A 委派转录：本回合触发的远程 Agent 协作对话（内联展开块渲染） */
   a2a_delegations?: A2aDelegation[];
+  /** 用户反馈：点赞/点踩（同值再点取消；随会话持久化，toWireMessages 不带上） */
+  fb?: "up" | "down";
 }
 
 export interface Session {

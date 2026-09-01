@@ -87,7 +87,7 @@ export default function ChatArea() {
           </div>
         )}
         {msgs.map((m, i) => (
-          <MessageBubble key={i} msg={m} />
+          <MessageBubble key={i} msg={m} index={i} isLast={i === msgs.length - 1} />
         ))}
       </div>
 
