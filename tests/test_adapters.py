@@ -20,6 +20,20 @@ from synapse_agent import (
 )
 
 
+@pytest.fixture
+def isolated_models(tmp_path, monkeypatch):
+    """把 models.json 重定向到临时文件，避免 seed_defaults 污染真实配置 / 跨测试串味。"""
+    import app.models_config as mc
+
+    p = tmp_path / "models.json"
+    monkeypatch.setattr(mc, "MODELS_FILE", p)
+    yield p
+    try:
+        p.unlink()
+    except FileNotFoundError:
+        pass
+
+
 # ---------------------------------------------------------------------------
 # 继承关系与默认端点
 # ---------------------------------------------------------------------------
@@ -212,6 +226,7 @@ def test_resolve_default_adapter_routing():
     assert isinstance(_resolve_default_adapter("some-unknown-model", env), DeepSeekAdapter)
 
 
+@pytest.mark.usefixtures("isolated_models")
 def test_build_router_from_env_openrouter_and_factories():
     """build_router_from_env 必须：注册 OpenRouter 生图通道 + 聊天中继 + 厂商 key。"""
     from synapse_agent import LLMRouter
@@ -230,6 +245,7 @@ def test_build_router_from_env_openrouter_and_factories():
     # OPENROUTER_CHAT_MODEL 用于 openrouter provider 配置的 chat 模板（seed 注入 openai/gpt-5 等）
 
 
+@pytest.mark.usefixtures("isolated_models")
 def test_worker_assigns_specified_model():
     """不同子 Agent 用不同模型：AgentWorker 构造时传 model 即按该模型选适配器。
 

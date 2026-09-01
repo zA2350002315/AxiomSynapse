@@ -30,6 +30,11 @@ jobs:
           # 导致 pytest 收集期 `cannot import name ... (unknown location)` 的故障。
           pip install -e . --config-settings editable_mode=compat
 
+      - name: Configure git identity (tests create repos)
+        run: |
+          git config --global user.email "ci@users.noreply.github.com"
+          git config --global user.name "ci-bot"
+
       - name: Run test suite
         # 关键：用 shell `timeout` 硬截断，而不是只靠 job 的 timeout-minutes——
         # 后者被杀时 job 结论是 cancelled 且日志 blob 404（排查不到任何东西）。

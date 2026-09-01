@@ -101,6 +101,10 @@ def _adapter_for_entry(entry: Dict[str, Any], providers: Dict[str, Any]):
         kwargs["max_tokens"] = entry["max_tokens"]
     if entry.get("temperature") is not None:
         kwargs["temperature"] = entry["temperature"]
+    # deepseek 走专用适配器：处理 reasoning_content 回传等 thinking 模式细节，
+    # 不能套通用 OpenAI 兼容内核，否则 DeepSeek 会 403「reasoning_content 必须回传」。
+    if pid == "deepseek" or (model and str(model).startswith("deepseek")):
+        return DeepSeekAdapter(**kwargs)
     if wire == "anthropic":
         return ClaudeAdapter(**kwargs)
     return OpenAICompatibleAdapter(**kwargs)

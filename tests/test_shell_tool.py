@@ -11,22 +11,30 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.agent_engine import DEFAULT_SENSITIVE, powershell  # noqa: E402
 
+# 本机命令执行工具基于 Windows PowerShell，仅 Windows 平台可测；
+# CI 跑在 Ubuntu runner 上无 powershell，跳过避免误红。
+_win = pytest.mark.skipif(sys.platform != "win32", reason="Windows-only: requires PowerShell")
+
 
 class TestShellTool:
+    @_win
     def test_echo(self):
         out = powershell("Write-Output hello-from-shell")
         assert "hello-from-shell" in out
         assert "exit=" not in out  # 成功无 exit 前缀
 
+    @_win
     def test_nonzero_exit_code(self):
         out = powershell("exit 7")
         assert "[exit=7]" in out
 
+    @_win
     def test_timeout_kills_tree(self):
         out = powershell("Start-Sleep -Seconds 5", timeout=1)
         assert "[超时]" in out
         assert "已被终止" in out
 
+    @_win
     def test_empty_output(self):
         out = powershell("$null")
         assert "(无输出)" in out
