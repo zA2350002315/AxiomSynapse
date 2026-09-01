@@ -301,3 +301,61 @@ def handle_synthesize_post(h, body):
         h._json(500, {"error": f"合成异常: {type(exc).__name__}: {exc}"})
         return
     h._json(200, result)
+
+
+def handle_feedback_post(h, body):
+    """POST /api/feedback —— 消息点赞/点踩：落库 + 学习闭环（点踩触发信用归因）。
+
+    body: {thread_id, msg_index, verdict("up"|"down"), content?, model?}
+    """
+    from app import feedback
+
+    tid = body.get("thread_id")
+    idx = body.get("msg_index")
+    verdict = body.get("verdict")
+    if tid is None or idx is None or verdict not in ("up", "down"):
+        h._json(400, {"error": "需要 thread_id / msg_index / verdict(up|down)"})
+        return
+    try:
+        idx = int(idx)
+    except (TypeError, ValueError):
+        h._json(400, {"error": "msg_index 必须是整数"})
+        return
+
+    entry = feedback.record(str(tid), idx, verdict,
+                            content=body.get("content") or "", model=body.get("model") or "")
+
+    learning: dict = {"verdict": verdict, "attributed": False, "lesson": False, "edges": []}
+    if verdict == "down":
+        # 点踩 = 用户裁决的失败：取会话轨迹跑信用归因（降权突触边 + lesson 沉淀）
+        msgs: list = []
+        try:
+            from app.chat_history import get_thread
+            th = get_thread(str(tid)) or {}
+            msgs = feedback.to_credit_messages(th.get("messages") or [])
+        except Exception:
+            msgs = []
+        memory = None
+        # 注意：不调 ensure_agent()——那会触发 MCP 全量懒启动（30-60s）把请求拖死。
+        # AGENT 对象在模块导入时已构造，_memory（lesson 沉淀）不依赖 MCP 连接。
+        try:
+            memory = h.svc.AGENT._memory
+        except Exception:
+            memory = None
+        try:
+            learning = feedback.apply_learning("down", msgs, str(tid), memory)
+        except Exception as exc:  # noqa: BLE001
+            learning = {"verdict": "down", "attributed": False, "lesson": False, "error": str(exc)}
+
+    h._json(200, {"ok": True, "entry": entry, "counts": feedback.counts(), "learning": learning})
+
+
+def handle_feedback_get(h):
+    """GET /api/feedback —— 反馈统计（up/down 计数 + 最近条目）。"""
+    from app import feedback
+    q = parse_qs(urlparse(h.path).query)
+    try:
+        limit = min(max(1, int((q.get("limit") or ["50"])[0])), 200)
+    except ValueError:
+        limit = 50
+    h._json(200, {"counts": feedback.counts(), "recent": feedback.recent(limit)})

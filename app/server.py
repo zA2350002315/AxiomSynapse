@@ -829,6 +829,7 @@ _GET_ROUTES = {
     "/api/artifacts/categories": api_artifacts.handle_categories,
     "/api/memories": api_system.handle_memories_get,
     "/api/search": api_system.handle_search,
+    "/api/feedback": api_system.handle_feedback_get,
     "/api/memory/links": api_system.handle_memory_links_get,
     "/api/profile": api_system.handle_profile_get,
     "/api/sessions": api_sessions.handle_sessions_list,
@@ -852,6 +853,7 @@ _POST_ROUTES = {
     "/api/settings": api_models.handle_settings_post,
     "/api/memories": api_system.handle_memories_post,
     "/api/profile": api_system.handle_profile_post,
+    "/api/feedback": api_system.handle_feedback_post,
     "/api/memory/synthesize": api_system.handle_synthesize_post,
     "/api/memory/retract": api_system.handle_memory_retract,
     "/api/memory/reinstate": api_system.handle_memory_reinstate,
@@ -902,6 +904,7 @@ _POST_ALLOWED = {
     "/api/models/discover",
     "/api/sessions", "/api/a2a", "/api/skills", "/api/rules", "/api/upload", "/api/browse",
     "/api/plugins", "/", "/a2a",
+    "/api/feedback",
 }
 
 

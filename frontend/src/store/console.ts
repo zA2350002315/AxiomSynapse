@@ -417,14 +417,32 @@ export const useConsole = create<ConsoleState>()(
         setFeedback: (index, fb) => {
           const t = get().active;
           if (!t) return;
+          let finalFb: "up" | "down" | undefined;
           updateSession(t, (s) => {
             const msgs = s.messages.slice();
             const m = msgs[index];
             if (!m || m.role !== "assistant") return s;
-            msgs[index] = { ...m, fb: m.fb === fb ? undefined : fb };
+            finalFb = m.fb === fb ? undefined : fb;
+            msgs[index] = { ...m, fb: finalFb };
             return { ...s, messages: msgs };
           });
           get().syncThread(t);
+          // 服务端落库 + 学习闭环（点踩触发信用归因/lesson）；取消反馈不打扰后端
+          if (finalFb) {
+            const m = get().sessions[t]?.messages[index];
+            const content = typeof m?.content === "string" ? m.content : "";
+            fetch("/api/feedback", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                thread_id: t,
+                msg_index: index,
+                verdict: finalFb,
+                content,
+                model: get().settings.model || "",
+              }),
+            }).catch(() => {});
+          }
         },
 
         regenerate: async () => {

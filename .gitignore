@@ -24,6 +24,7 @@ models.json.bak*
 *.db
 synapse_trace.jsonl
 synapses.json
+feedback.jsonl
 nohup.out
 *.log
 
