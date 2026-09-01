@@ -242,6 +242,7 @@ def _run_argv(argv: List[str], cwd: Path, timeout: int) -> RunResult:
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             creationflags=CREATE_NO_WINDOW,
+            start_new_session=(os.name != "nt"),  # POSIX: 独立进程组，killpg 只杀沙箱子树
         )
     except OSError as exc:
         return RunResult(exit_code=1, error=f"沙箱启动失败：{exc}")
