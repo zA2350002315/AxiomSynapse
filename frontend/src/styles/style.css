@@ -584,7 +584,7 @@ body{
 .msg:hover .msg-acts,.msg-acts.stay{opacity:1}
 .act-btn{border:none;background:none;color:#9b8a92;cursor:pointer;font-size:12.5px;padding:3px 8px;border-radius:8px;transition:all .15s;font-family:inherit;display:inline-flex;align-items:center;gap:4px}
 .act-btn:hover{background:rgba(201,100,145,.1);color:#d4537e}
-.act-btn.on-up{color:#3b6d11;background:rgba(99,153,34,.13)}
-.act-btn.on-down{color:#c0392b;background:rgba(226,75,74,.12)}
+.act-btn.on-up{color:#d4537e;background:rgba(212,83,126,.14)}
+.act-btn.on-down{color:#8a6bd1;background:rgba(138,107,209,.14)}
 .act-btn.dim{opacity:.45;cursor:not-allowed}
 .act-btn.dim:hover{background:none;color:#9b8a92}

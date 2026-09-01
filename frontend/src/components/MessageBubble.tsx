@@ -37,6 +37,45 @@ async function copyText(t: string) {
   }
 }
 
+/* 细线 SVG 图标（Lucide 风格，跟随 currentColor） */
+function ActIcon({ name }: { name: "copy" | "up" | "down" | "regen" }) {
+  const paths: Record<string, React.ReactNode> = {
+    copy: (
+      <>
+        <rect x="9" y="9" width="13" height="13" rx="2.5" ry="2.5" />
+        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+      </>
+    ),
+    up: (
+      <path d="M7 10v12M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z" />
+    ),
+    down: (
+      <path d="M17 14V2M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z" />
+    ),
+    regen: (
+      <>
+        <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+        <path d="M3 3v5h5" />
+      </>
+    ),
+  };
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      {paths[name]}
+    </svg>
+  );
+}
+
 /* 消息操作条：复制 / 点赞 / 点踩 / 重新生成（悬停显现，有反馈时常驻） */
 function MsgActions({
   msg,
@@ -64,7 +103,7 @@ function MsgActions({
         title="复制"
         onClick={() => void copyText(msgText(msg))}
       >
-        ⧉ 复制
+        <ActIcon name="copy" /> 复制
       </button>
       {!isUser && (
         <>
@@ -73,14 +112,14 @@ function MsgActions({
             title="点赞"
             onClick={() => setFeedback(index, "up")}
           >
-            👍{msg.fb === "up" ? " 已赞" : ""}
+            <ActIcon name="up" /> {msg.fb === "up" ? "已赞" : "赞"}
           </button>
           <button
             className={"act-btn" + (msg.fb === "down" ? " on-down" : "")}
             title="点踩"
             onClick={() => setFeedback(index, "down")}
           >
-            👎{msg.fb === "down" ? " 已踩" : ""}
+            <ActIcon name="down" /> {msg.fb === "down" ? "已踩" : "踩"}
           </button>
         </>
       )}
@@ -90,7 +129,7 @@ function MsgActions({
           title={canRegen ? "基于原上下文重新生成" : "仅最后一条回复可重新生成"}
           onClick={() => canRegen && void regenerate()}
         >
-          ↻ 重新生成
+          <ActIcon name="regen" /> 重新生成
         </button>
       )}
     </div>
