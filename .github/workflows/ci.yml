@@ -31,5 +31,8 @@ jobs:
           pip install -e . --config-settings editable_mode=compat
 
       - name: Run test suite
-        # -v 逐用例输出：超时/失败时日志能定位到具体用例
-        run: pytest -v --tb=short
+        # 关键：用 shell `timeout` 硬截断，而不是只靠 job 的 timeout-minutes——
+        # 后者被杀时 job 结论是 cancelled 且日志 blob 404（排查不到任何东西）。
+        # 这里超时后 pytest 收到 SIGTERM → step 正常失败 → 日志可下载，配合 -v 能
+        # 看到最后启动的用例（= 挂起点）；--durations 顺带暴露最慢用例。
+        run: timeout 900 pytest -v --durations=25 --tb=short

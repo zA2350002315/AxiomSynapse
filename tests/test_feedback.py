@@ -19,6 +19,10 @@ def _isolate_feedback_db(tmp_path, monkeypatch):
     monkeypatch.setattr(feedback, "_FILE", str(tmp_path / "feedback.jsonl"))
     monkeypatch.setattr(feedback, "_LATEST", {})
     monkeypatch.setattr(feedback, "_LOADED", False)
+    # rules 库落在项目根固定路径且会注入 system prompt，测试必须隔离，否则单测会
+    # 往生产规则库写条目（2026-09-01 实测污染过一次）。不改变被测行为，只换落盘位置。
+    from app import rules as rules_lib
+    monkeypatch.setattr(rules_lib, "RULES_PATH", tmp_path / "rules.json")
     yield
 
 
