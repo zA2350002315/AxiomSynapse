@@ -10,7 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.agent_engine import read_tool_output  # noqa: E402
+from app.tools_builtin import read_tool_output  # noqa: E402
 from tests.test_agent_engine import tc  # noqa: E402
 from tests.test_memory import make_agent  # noqa: E402
 
@@ -150,8 +150,11 @@ class TestToolOffload:
         assert len(out) < 21000  # 不会真的返回 10 万字符
 
     def test_registered(self, tmp_path):
-        import inspect
+        # 注册面已收敛：read_tool_output 由 register_builtin_tools 批量注册，断言其在注册集中
+        from synapse_agent.tools import ToolRegistry
+        from app.tools_builtin import register_builtin_tools
+        names = register_builtin_tools(ToolRegistry(name="selftest"))
+        assert "read_tool_output" in names
         from app import agent_engine
-        assert "read_tool_output" in inspect.getsource(agent_engine.ToolAgent.__init__)
         # 2026-08-28 SYSTEM_PROMPT 升级 V2（docs/SYSTEM_PROMPT_V2.md），原 7.5 段已合并至第三章
         assert "〇、环境事实" in agent_engine.SYSTEM_PROMPT or "上下文" in agent_engine.SYSTEM_PROMPT

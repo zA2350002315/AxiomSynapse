@@ -33,7 +33,6 @@ def make_agent(tmp_path, script, on_messages=None, **kw):
         llm_adapter=_Scripted(script, on_messages),
         active_groups=[],
         enable_planning=False,
-        enable_experience=False,
         **kw,
     )
 

@@ -132,8 +132,7 @@ class TestDependencyInjection:
                 return LLMResult(content="ok")
 
         agent = ToolAgent(model="deepseek-v4-flash", llm_adapter=_Mock(),
-                          sensitive_tools=set(), enable_planning=False,
-                          enable_experience=False, echo=False)
+                          sensitive_tools=set(), enable_planning=False, echo=False)
         spec = agent.tool_specs()
         assert "session_info" in {s["name"] for s in spec}
 
@@ -146,8 +145,7 @@ class TestDependencyInjection:
                 return LLMResult(content="ok")
 
         agent = ToolAgent(model="deepseek-v4-flash", llm_adapter=_Mock(),
-                          sensitive_tools=set(), enable_planning=False,
-                          enable_experience=False, echo=False)
+                          sensitive_tools=set(), enable_planning=False, echo=False)
         # 模拟 run() 内：thread/model 经 ContextVar 注入（并发安全）
         agent._thread_id_ctx.set("eval-t")
         agent._run_model_ctx.set("deepseek-v4-flash")

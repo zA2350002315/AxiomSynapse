@@ -9,7 +9,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.agent_engine import DEFAULT_SENSITIVE, powershell  # noqa: E402
+from app.agent_engine import DEFAULT_SENSITIVE  # noqa: E402
+from app.tools_builtin import powershell  # noqa: E402
 
 # 本机命令执行工具基于 Windows PowerShell，仅 Windows 平台可测；
 # CI 跑在 Ubuntu runner 上无 powershell，跳过避免误红。
@@ -41,8 +42,9 @@ class TestShellTool:
 
     def test_registered_and_sensitive(self):
         assert "powershell" in DEFAULT_SENSITIVE
-        # 主 Agent 注册（构造实例需要 adapter 等参数，这里只校验注册表静态存在）
-        import inspect
-        from app.agent_engine import ToolAgent
-        src = inspect.getsource(ToolAgent.__init__)
-        assert "powershell" in src
+        # 主 Agent 注册：构造 registry 调 register_builtin_tools，断言已注册（注册面收敛到 tools_builtin）
+        from synapse_agent.tools import ToolRegistry
+        from app.tools_builtin import register_builtin_tools
+        reg = ToolRegistry(name="selftest")
+        reg = register_builtin_tools(reg)
+        assert "powershell" in reg

@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pytest  # noqa: E402
 
 from synapse_agent import SynapseState  # noqa: E402
-from tests.test_experience import ScriptedLLM  # noqa: E402
+from tests.test_memory import ScriptedLLM  # noqa: E402
 
 
 def make_agent(tmp_path, script, **kw):
@@ -21,7 +21,6 @@ def make_agent(tmp_path, script, **kw):
         llm_adapter=ScriptedLLM(script),
         active_groups=[],
         enable_planning=False,
-        enable_experience=False,
         **kw,
     )
     agent._build_graph()
@@ -100,7 +99,6 @@ class TestCompressHistory:
             llm_adapter=ScriptedLLM(["ok"], on_messages),
             active_groups=[],
             enable_planning=False,
-            enable_experience=False,
         )
         agent._build_graph()
         state = SynapseState(thread_id="t1", messages=[{"role": "user", "content": "hi"}])

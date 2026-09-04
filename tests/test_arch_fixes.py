@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pytest  # noqa: E402
 
-from tests.test_experience import ScriptedLLM  # noqa: E402
+from tests.test_memory import ScriptedLLM  # noqa: E402
 
 
 def make_agent(tmp_path, script, **kw):
@@ -21,7 +21,6 @@ def make_agent(tmp_path, script, **kw):
         llm_adapter=ScriptedLLM(script),
         active_groups=[],
         enable_planning=False,
-        enable_experience=False,
         **kw,
     )
     agent._build_graph()
@@ -82,8 +81,10 @@ class TestThreadLock:
             return r1, r2
 
         r1, r2 = asyncio.run(_run())
-        assert (r1.get("reply") or "").strip() == "XA"
-        assert (r2.get("reply") or "").strip() == "XB"
+        # 两条回复取自共享脚本队列，asyncio.gather 的消费顺序不确定，
+        # 断言「各自完成且回复互补」，不耦合到 XA/XB 的分配顺序。
+        replies = {(r.get("reply") or "").strip() for r in (r1, r2)}
+        assert replies == {"XA", "XB"}, (r1, r2)
 
     def test_lock_for_returns_same_instance(self, tmp_path):
         agent = make_agent(tmp_path, ["x"] * 3)

@@ -29,7 +29,7 @@ def make_multi_agent(tmp_path, script, **kw):
     engine = ToolAgent(
         llm_adapter=MultiLLM(script), api_key="x", echo=False,
         memory=MemoryStore(str(tmp_path / "m.db")),
-        enable_planning=False, enable_experience=False,
+        enable_planning=False,
         **kw,
     )
 

@@ -42,7 +42,7 @@ class ScriptedLLM(BaseLLMAdapter):
 
 def build_engine(script):
     """不连接 MCP：注入 mock LLM + 本地 mock 工具，手动组装图。"""
-    engine = ToolAgent(llm_adapter=ScriptedLLM(script), api_key="x", echo=False, enable_planning=False, enable_experience=False)
+    engine = ToolAgent(llm_adapter=ScriptedLLM(script), api_key="x", echo=False, enable_planning=False)
 
     @engine.registry.tool
     def get_weather(city: str) -> dict:
@@ -143,7 +143,7 @@ def test_slow_tools_excluded_from_injection():
         return "tree"
 
     engine = ToolAgent(
-        llm_adapter=ScriptedLLM(["x"]), api_key="x", echo=False, enable_planning=False, enable_experience=False, active_groups=["filesystem"],
+        llm_adapter=ScriptedLLM(["x"]), api_key="x", echo=False, enable_planning=False, active_groups=["filesystem"],
     )
     engine.registry.register(_list_directory, name="list_directory", source="filesystem", description="列目录")
     engine.registry.register(_directory_tree, name="directory_tree", source="filesystem", description="目录树")
@@ -165,7 +165,7 @@ def test_transport_failure_auto_offlines_group():
             tc("gh_tool", {"q": "x"}),
             "github 工具不可用，任务结束。",
         ]),
-        api_key="x", echo=False, active_groups=["github"], enable_planning=False, enable_experience=False,
+        api_key="x", echo=False, active_groups=["github"], enable_planning=False,
     )
     engine.registry.register(_gh_tool, name="gh_tool", source="github", description="gh 搜索")
     engine._build_graph()
@@ -181,14 +181,14 @@ def test_transport_failure_auto_offlines_group():
 
 
 def test_run_requires_init():
-    engine = ToolAgent(llm_adapter=ScriptedLLM(["x"]), api_key="x", echo=False, enable_planning=False, enable_experience=False)
+    engine = ToolAgent(llm_adapter=ScriptedLLM(["x"]), api_key="x", echo=False, enable_planning=False)
     out = run(engine.run("t6", "hi"))
     assert out.get("error") and "未初始化" in out["error"]
 
 
 def test_sensitive_config_filterable():
     engine = ToolAgent(
-        llm_adapter=ScriptedLLM(["x"]), api_key="x", echo=False, enable_planning=False, enable_experience=False,
+        llm_adapter=ScriptedLLM(["x"]), api_key="x", echo=False, enable_planning=False,
         sensitive_tools={"write_file"},
     )
     specs = engine.tool_specs()
@@ -202,7 +202,7 @@ def test_sensitive_config_filterable():
 def test_active_groups_filters_tools():
     """按需加载：每轮只注入激活组的 schema，本地工具（source=None）常驻。"""
     engine = ToolAgent(
-        llm_adapter=ScriptedLLM(["x"]), api_key="x", echo=False, enable_planning=False, enable_experience=False,
+        llm_adapter=ScriptedLLM(["x"]), api_key="x", echo=False, enable_planning=False,
         active_groups=["filesystem"],
     )
 
@@ -231,7 +231,7 @@ def test_enable_tool_group_dynamic_loading():
             tc("gh_search", {"query": "openai"}),
             "找到 1 个仓库。",
         ]),
-        api_key="x", echo=False, active_groups=["filesystem"], enable_planning=False, enable_experience=False,
+        api_key="x", echo=False, active_groups=["filesystem"], enable_planning=False,
     )
 
     @engine.registry.tool
@@ -263,7 +263,7 @@ def test_trim_history_preserves_tool_pairing():
     """
     from synapse_agent import SynapseState
 
-    engine = ToolAgent(llm_adapter=ScriptedLLM(["x"]), api_key="x", echo=False, enable_planning=False, enable_experience=False)
+    engine = ToolAgent(llm_adapter=ScriptedLLM(["x"]), api_key="x", echo=False, enable_planning=False)
     msgs = []
     for i in range(15):
         msgs.append({"role": "user", "content": f"u{i}"})

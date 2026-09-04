@@ -7,7 +7,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app import sandbox  # noqa: E402
-from app.agent_engine import code_exec  # noqa: E402
+from app.tools_builtin import code_exec  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -121,19 +121,19 @@ class TestDeleteFile:
     """
 
     def test_delete_existing_file(self, tmp_path):
-        from app.agent_engine import delete_file
+        from app.tools_builtin import delete_file
         f = tmp_path / "a.txt"
         f.write_text("x", encoding="utf-8")
         r = delete_file(str(f))
         assert "已删除" in r and not f.exists()
 
     def test_delete_missing_returns_hint(self, tmp_path):
-        from app.agent_engine import delete_file
+        from app.tools_builtin import delete_file
         r = delete_file(str(tmp_path / "no-such.txt"))
         assert "不存在" in r
 
     def test_relative_path_resolves_to_workdir(self, tmp_path, monkeypatch):
-        from app.agent_engine import delete_file
+        from app.tools_builtin import delete_file
         from app import sandbox
         wd = tmp_path / "ws"
         wd.mkdir()
@@ -143,7 +143,7 @@ class TestDeleteFile:
         assert "已删除" in r and not (wd / "r.txt").exists()
 
     def test_dir_without_recursive_prompts(self, tmp_path):
-        from app.agent_engine import delete_file
+        from app.tools_builtin import delete_file
         d = tmp_path / "adir"
         d.mkdir()
         (d / "inner.txt").write_text("x", encoding="utf-8")
@@ -151,7 +151,7 @@ class TestDeleteFile:
         assert "recursive" in r and d.is_dir()
 
     def test_dir_recursive_deletes(self, tmp_path):
-        from app.agent_engine import delete_file
+        from app.tools_builtin import delete_file
         d = tmp_path / "adir"
         (d / "sub").mkdir(parents=True)
         (d / "f1.txt").write_text("x", encoding="utf-8")
@@ -168,8 +168,7 @@ class TestDeleteFile:
                 return LLMResult(content="ok", model="mock")
 
         agent = ToolAgent(model="deepseek-v4-flash", llm_adapter=_Mock(),
-                          sensitive_tools=set(), enable_planning=False,
-                          enable_experience=False, echo=False)
+                          sensitive_tools=set(), enable_planning=False, echo=False)
         names = {s["name"] for s in agent.tool_specs()}
         assert "delete_file" in names
         assert "delete_file" in DEFAULT_SENSITIVE

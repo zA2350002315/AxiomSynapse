@@ -83,7 +83,7 @@ class TestBudgetCompress:
             memory=MemoryStore(str(tmp_path / "m.db")),
             llm_adapter=BoomLLM(["ok"]),
             active_groups=[],
-            enable_planning=False, enable_experience=False,
+            enable_planning=False,
         )
         msgs = _mk_msgs(20)
         out = asyncio.run(agent._maybe_compress_budget(None, msgs))

@@ -30,8 +30,7 @@ def make_agent(tmp_path, script, on_messages=None, calls=None, **kw):
         api_key="x", echo=False,
         memory=MemoryStore(str(tmp_path / "m.db")),
         llm_adapter=ScriptedLLM(script, on_messages, calls),
-        active_groups=[],
-        enable_experience=False,  # 规划测试聚焦 planner，经验吸收单独测
+        active_groups=[],  # 规划测试聚焦 planner，经验吸收单独测
         **kw,
     )
 

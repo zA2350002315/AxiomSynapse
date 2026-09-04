@@ -23,7 +23,6 @@ def _mk_agent(script):
         llm_adapter=ScriptedLLM(script),
         active_groups=[],
         enable_planning=False,
-        enable_experience=False,
     )
 
 

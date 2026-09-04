@@ -36,8 +36,7 @@ class TestSceneAdaptive:
             llm_adapter=ScriptedLLM([tc("long_blob", {"size": 10}), "完成"]),
             api_key="x", echo=False,
             enable_planning=True,   # planner 在入口
-            scene_hint="dialogue",  # 但 dialogue 场景直接跳过规划
-            enable_experience=False,
+            scene_hint="dialogue",  # 但 dialogue 场景直接跳过规划,
         )
         engine.registry.register(long_blob)
         engine._build_graph()

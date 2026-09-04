@@ -58,7 +58,7 @@ class TestSessionPersistence:
         a1 = ToolAgent(api_key="x", echo=False,
                        memory=MemoryStore(str(tmp_path / "m1.db")),
                        llm_adapter=ScriptedLLM(script),
-                       active_groups=[], enable_planning=False, enable_experience=False)
+                       active_groups=[], enable_planning=False)
         # 用临时 checkpoint db（monkeypatch 类级默认路径）
         ck = tmp_path / "ck.db"
         from synapse_agent.checkpoint import SQLiteCheckpointSaver
@@ -76,7 +76,7 @@ class TestSessionPersistence:
         a2 = ToolAgent(api_key="x", echo=False,
                        memory=MemoryStore(str(tmp_path / "m2.db")),
                        llm_adapter=ScriptedLLM(["第二轮好了"]),
-                       active_groups=[], enable_planning=False, enable_experience=False)
+                       active_groups=[], enable_planning=False)
         a2.saver = SQLiteCheckpointSaver(str(ck))
         a2._build_graph()
         out2 = asyncio.run(a2.run("mt-1", "继续"))

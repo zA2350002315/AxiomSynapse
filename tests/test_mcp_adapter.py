@@ -156,3 +156,36 @@ def test_unknown_tool_via_adapter_raises():
 
     with pytest.raises(MCPRPCError, match="未知 MCP 工具"):
         run(main())
+
+
+def test_call_tool_raw_str_content_no_crash():
+    """非结构化 Content（raw str）不崩溃 —— 修复 get_template/fetch_template TypeError。
+
+    回归（2026-09-03 会话记录 34414/34416）：comfy-mcp 偶发把原始文本而非
+    TextContent 对象塞进 result.content，旧代码 `c.model_dump()` 对 str 抛
+    AttributeError（表现为『工具执行异常：TypeError』）。现兜底包装为 text content。
+    """
+    from types import SimpleNamespace
+
+    adapter = make_adapter()
+
+    class _FakeSession:
+        async def call_tool(self, name, arguments):  # noqa: ARG002
+            # 同时含 标准 TextContent 与 裸 str 的混合 content
+            return SimpleNamespace(
+                isError=False,
+                content=[
+                    SimpleNamespace(model_dump=lambda: {"type": "text", "text": "ok"}),
+                    "raw unexpected string content",
+                ],
+            )
+
+    async def main():
+        adapter._session = _FakeSession()
+        adapter._tools = {"t": {"inputSchema": {}}}
+        return await adapter.call_tool("t", {})
+
+    result = run(main())
+    texts = [c for c in result.content if c.get("type") == "text"]
+    assert any("ok" in c.get("text", "") for c in texts)
+    assert any("raw unexpected" in c.get("text", "") for c in texts), "裸 str 应被包装为 text"

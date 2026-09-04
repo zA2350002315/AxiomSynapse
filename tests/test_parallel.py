@@ -39,7 +39,7 @@ def _server_workers(monkeypatch):
 
 class TestParallelDelegate:
     async def _call(self, tasks):
-        from app.agent_engine import parallel_delegate
+        from app.tools_builtin import parallel_delegate
         return json.loads(await parallel_delegate(tasks))
 
     def test_parallel_worker_fanout(self, _server_workers):
@@ -129,8 +129,7 @@ class TestParallelDelegate:
                 return LLMResult(content="ok", model="mock")
 
         agent = ToolAgent(model="deepseek-v4-flash", llm_adapter=_Mock(),
-                          sensitive_tools=set(), enable_planning=False,
-                          enable_experience=False, echo=False)
+                          sensitive_tools=set(), enable_planning=False, echo=False)
         names = {s["name"] for s in agent.tool_specs()}
         assert "parallel_delegate" in names
         assert "parallel_delegate" in DEFAULT_SENSITIVE
@@ -138,5 +137,5 @@ class TestParallelDelegate:
 
 def parallel(tasks):
     """同步包装（内部 async 函数需事件循环）。"""
-    from app.agent_engine import parallel_delegate
+    from app.tools_builtin import parallel_delegate
     return parallel_delegate(tasks)

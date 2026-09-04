@@ -1,0 +1,44 @@
+name: golden-set
+
+# Golden Set 评测（文档 §4.4）：消耗真实 token，仅手动触发；不在 push/PR 自动跑。
+# 需要 repo secret ARK_API_KEY。跳过条件：secret 缺失 → 提示后正常退出（不红 CI）。
+on:
+  workflow_dispatch:
+    inputs:
+      min_pass:
+        description: "通过率门禁（0~1）"
+        default: "0.8"
+
+jobs:
+  golden:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: |
+          pip install -e . || pip install -r requirements.txt
+      - name: Run golden set against live instance
+        env:
+          ARK_API_KEY: ${{ secrets.ARK_API_KEY }}
+        run: |
+          if [ -z "$ARK_API_KEY" ]; then
+            echo "::notice::ARK_API_KEY 未配置，跳过 Golden Set（不阻塞 CI）"
+            exit 0
+          fi
+          # 本地起实例（回环），等待就绪后跑批
+          SA_PORT=8765 PYTHONIOENCODING=utf-8 python -m app.server > server.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -s -o /dev/null http://127.0.0.1:8765/ && break || sleep 2
+          done
+          python eval/run_golden.py --min-pass "${{ inputs.min_pass }}"
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-report
+          path: eval/report_*.json
+          if-no-files-found: ignore
