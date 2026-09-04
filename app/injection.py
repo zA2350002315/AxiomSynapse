@@ -16,6 +16,7 @@ LIKE 兜底、经验/规则/计划无条件常驻广播，导致两个症状：�
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from app import retrieval
@@ -121,32 +122,54 @@ def _block_plan(agent, state, q: str) -> List[Tuple[str, str]]:
     return [("plan", _format_plan(plan))]
 
 
+def _memory_tag(m: dict) -> str:
+    """注入标注：[M#id · 来源 · 日期]——可归因（出错可撤回污染源）、可判时效。"""
+    src = {"user": "用户明示", "agent": "Agent推断", "tool": "外部提炼"}.get(m.get("source"), m.get("source", ""))
+    day = time.strftime("%m-%d", time.localtime(m.get("created_at") or 0))
+    return f"[M#{m['id']} · {src} · {day}]"
+
+
 def _block_memory(agent, state, q: str) -> List[Tuple[str, str]]:
-    """长期记忆块：preference 豁免（用户长期要求，通用约束）；fact/skill/todo
-    走相关性优先检索（search：先 rel 后 score——top() 按 score 取候选会让
-    新写入的低分相关记忆进不了池子，实测"最喜欢的数字"召回失败即此因）。"""
-    memories = agent._memory.top(3, sources=TRUSTED_SOURCES,
-                                 kinds=("preference",),
-                                 include_related=2,
-                                 related_depth=2)
+    """长期记忆块（2026-09-03 三层重构版）：
+
+    - 只注入 user 明示来源（TRUSTED_SOURCES=("user",)）——agent 自述不进上下文，
+      幻觉无从自我强化（09-03 沙箱幻觉根因）。
+    - preference 豁免相关性门（用户长期要求，通用约束）；fact/skill/todo 走检索。
+    - 总量硬上限 5 条；每条带 [M#id · 来源 · 日期] 归因标注。
+    """
+    memories = agent._memory.top(2, sources=TRUSTED_SOURCES,
+                                 kinds=("preference",))
     if q:
-        refs = agent._memory.search(q, k=4, sources=TRUSTED_SOURCES,
+        refs = agent._memory.search(q, k=3, sources=TRUSTED_SOURCES,
                                     kinds=("fact", "skill", "todo"))
     else:
         refs = []
     if not memories and not refs:
         return []
-    # 反馈闭环记账：注入进上下文的记忆才参与 used_memories 反馈（原逻辑保留）
+    # 反馈闭环记账：注入进上下文的记忆才参与 used_memories 反馈（出错可撤回污染源）
     state.scratchpad["used_memories"] = ([m["id"] for m in memories]
                                          + [m["id"] for m in refs])
     parts = []
     if memories:
-        parts.append("用户偏好（必须严格遵守，回答前先检查是否违反）：\n" + "\n".join(f"- {m['content']}" for m in memories))
+        parts.append("用户偏好（用户明示，回答前先检查是否违反）：\n" + "\n".join(
+            f"- {m['content']} {_memory_tag(m)}" for m in memories))
     if refs:
-        parts.append("长期记忆（供参考，需结合当下任务判断）：\n" + "\n".join(f"- [{m['kind']}] {m['content']}" for m in refs))
+        parts.append("相关记忆（用户明示，供参考，需结合当下任务判断）：\n" + "\n".join(
+            f"- [{m['kind']}] {m['content']} {_memory_tag(m)}" for m in refs))
+    # MEMORY.md 层（2026-09-04 重做）：优先注入 LLM 蒸馏的主题化摘要文档
+    # （用户可在面板编辑；无文档时回退到派生速览）
+    doc = agent._memory.get_doc("brief")
+    if doc:
+        parts.append("用户档案摘要（长期记忆蒸馏，回答前先对照）：\n" + doc)
+    else:
+        brief = agent._memory.brief(
+            exclude=[m["id"] for m in memories] + [m["id"] for m in refs])
+        if brief:
+            parts.append("长期记忆速览（其余高价值记忆，一句话条目）：\n" + brief)
     if not parts:
         return []
-    print(f"[memory:{state.thread_id[-8:]}] 注入偏好 {len(memories)} 条 + 相关记忆 {len(refs)} 条", flush=True)
+    _mode = "摘要文档" if doc else "派生速览"
+    print(f"[memory:{state.thread_id[-8:]}] 注入偏好 {len(memories)} 条 + 相关记忆 {len(refs)} 条 + {_mode}（仅 user 来源）", flush=True)
     return [("memory", "\n\n".join(parts))]
 
 
@@ -161,77 +184,17 @@ def _block_hist_summary(agent, state, q: str, msgs: List[Dict[str, str]]) -> Lis
     return [("hist_summary", "此前对话摘要（早期内容已被裁剪，以下是要点，供延续上下文）：\n" + hist_summary)]
 
 
-def _block_experience(agent, state, q: str) -> List[Tuple[str, str]]:
-    """经验块（技能/教训）：原为无条件广播 → 收编为相关性优先检索。"""
-    if not q:
-        return []
-    exps = [m for m in agent._memory.search(q, k=4, kinds=("skill", "lesson"))
-            if m.get("score", 0) >= 2.0]
-    if not exps:
-        return []
-    exp_txt = "\n".join(f"- [{m['kind']}] {m['content']}" for m in exps)
-    return [("experience", "过往经验（同类任务请遵守）：\n" + exp_txt)]
-
-
-def _block_m2(agent, state, q: str) -> List[Tuple[str, str]]:
-    """M2 捷径块（学习系统资产，引擎固化门槛 5 次/80% 兜底 → 豁免文本相关性；
-    仅保留既有推理/代码类任务门控）。"""
-    from app.graph_runtime import _m2_shortcut_content  # 延迟导入避免环
-    content = _m2_shortcut_content(agent, q)
-    if content:
-        return [("m2_shortcut", content)]
-    return []
-
-
-def _block_m3(agent, state, q: str) -> List[Tuple[str, str]]:
-    """M3 跨会话路径召回（首轮 + 相关性命中；rel>0 由检索底座保证）。"""
-    if not agent.enable_synapse_routing:
-        return []
-    from app import synapses
-    if not synapses.memory_enabled():
-        return []
-    if any(m.get("role") == "assistant" for m in state.messages):
-        return []
-    if not q:
-        return []
-    try:
-        hits = agent._memory.search(q, k=4, sources=("synapse",))
-        hits = [h for h in hits if h.get("kind") == "skill"]
-        if hits:
-            pp = hits[0]
-            print(f"[synapse:M3] 注入 1 条跨会话历史路径提示（mem_id={pp.get('id')}）", flush=True)
-            return [("m3_recall",
-                     "历史相似任务路径（可参考，不必照搬）：\n- " + pp["content"])]
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
-    return []
-
-
-def _block_rules(agent, state, q: str) -> List[Tuple[str, str]]:
-    """自我改进规则块（通用纪律，豁免）。"""
-    rules_txt = agent._rules_text()
-    if not rules_txt:
-        return []
-    try:
-        from app import rules as rules_lib
-        state.scratchpad["_rules_count"] = len(rules_lib.all_rules())
-        print(f"[rules:{state.thread_id[-8:]}] 注入自我改进规则 {len(rules_lib.all_rules())} 条", flush=True)
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
-    return [("rules", rules_txt)]
-
-
 # 块注册表：顺序即注入顺序（保持历史行为，动态块恒沉尾）。
 # 新增注入源 = 在此注册一个 (name, build_fn)；不再改 llm_node。
+# 2026-09-03 用户拍板：experience / m2_shortcut / m3_recall / rules 四个自学习
+# 注入块整体移除——单次经验不具普适性，自动沉淀→注入形成自我强化毒回路
+# （实测：幻觉被存成 lesson 每轮回灌，改提示词都纠不回来）。保留：
+# memory（用户偏好/事实）/ resume / plan（长程任务）/ hist_summary（压缩摘要）。
 BLOCKS = [
     ("memory", _block_memory),
     ("resume", _block_resume),  # 长程任务续跑（④ 长任务闭环）：本轮无计划时恢复剩余步骤
     ("plan", _block_plan),
     ("hist_summary", _block_hist_summary),
-    ("experience", _block_experience),
-    ("m2_shortcut", _block_m2),
-    ("m3_recall", _block_m3),
-    ("rules", _block_rules),
 ]
 
 

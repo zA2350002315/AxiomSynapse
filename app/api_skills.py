@@ -80,24 +80,6 @@ def handle_skill_import(h, body):
         h._json(500, {"error": f"导入失败：{exc}"})
 
 
-def handle_rules(h):
-    """GET /api/rules —— 自我改进规则（引擎从失败中学习生成，注入 system）。"""
-    from app import rules
-    h._json(200, {"rules": rules.all_rules(), "count": len(rules.all_rules())})
-
-
-def handle_rules_delete(h):
-    """DELETE /api/rules?error_type= —— 删除规则（用户认为过时/错误时手动移除）。"""
-    qs = parse_qs(urlparse(h.path).query)
-    et = (qs.get("error_type") or [""])[0]
-    if not et:
-        h._json(400, {"error": "缺少 error_type 参数"})
-        return
-    from app import rules
-    ok = rules.remove(et)
-    h._json(200, {"ok": ok, "rules": rules.all_rules(), "count": len(rules.all_rules())})
-
-
 def handle_plugins_list(h):
     """GET /api/plugins —— Agent Plugins 1.0 已导入插件清单。"""
     from app import plugin_lib

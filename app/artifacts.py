@@ -53,10 +53,17 @@ def add(thread_id, type, name, uri="", *, source="", agent="", meta=None) -> str
     """登记一条产物，返回 id。type 非法时归为 text。"""
     if type not in _VALID_TYPES:
         type = "text"
-    aid = "art-" + uuid.uuid4().hex[:12]
+    # 2026-09-04 去重：同线程同类型的 image 重复登记（双通道 _pub+extract 对
+    # 同一段文本各扫一遍）直接跳过——产物面板不再出现重复图
     with _LOCK:
         c = _connect()
         try:
+            if type == "image" and uri:
+                dup = c.execute(
+                    "SELECT id FROM artifacts WHERE thread_id=? AND type='image'"
+                    " AND uri=? LIMIT 1", (thread_id, uri)).fetchone()
+                if dup:
+                    return dup[0]
             c.execute(
                 "INSERT INTO artifacts VALUES (?,?,?,?,?,?,?,?,?)",
                 (

@@ -26,10 +26,8 @@ from app.prompts import (  # noqa: F401 - 兼容再导出（提示词唯一真�
     HALLUCINATION_NUDGE,
     HALLUCINATION_NUDGE_HARD,
     PLANNER_PROMPT,
-    REFLECT_PROMPT,
     REFUSAL_NUDGE,
     SYSTEM_PROMPT,
-    EXPERIENCE_PROMPT,
     build_system_prompt,
     build_planner_prompt,
 )
@@ -419,7 +417,10 @@ def http_get(
     headers: Optional[Dict[str, str]] = None,
     timeout: int = 8,
 ) -> Dict[str, object]:
-    """发起 HTTP GET 请求。url: 完整 URL（http/https）；params: 查询参数（可选）；headers: 额外请求头（可选）；timeout: 超时秒数，默认 15。返回 {status, body, truncated}。"""
+    """发起 HTTP GET 请求。url: 完整 URL（http/https）；params: 查询参数（可选）；headers: 额外请求头（可选）；timeout: 超时秒数，默认 15。返回 {status, body, truncated}。
+
+    何时不用：读取本地文件用 read_text_file；查最新框架文档用 Context7；
+    需要实时资讯/搜索用 Tavily——不要用裸 GET 硬抓搜索引擎结果页。"""
     return _http_request("GET", url, params=params, headers=headers, timeout=timeout)
 
 
@@ -428,9 +429,18 @@ def http_post(
     json_body: Optional[Dict[str, object]] = None,
     headers: Optional[Dict[str, str]] = None,
     timeout: int = 8,
+    idempotency_key: str = "",
 ) -> Dict[str, object]:
-    """发起 HTTP POST 请求，json_body 自动序列化为 JSON。url: 完整 URL；headers: 额外请求头；timeout: 超时秒数。返回 {status, body, truncated}。"""
-    return _http_request("POST", url, json_body=json_body, headers=headers, timeout=timeout)
+    """发起 HTTP POST 请求，json_body 自动序列化为 JSON。
+
+    url: 完整 URL；headers: 额外请求头；timeout: 超时秒数。
+    idempotency_key: 幂等键（可选）——对创建/支付类接口，重试时传同一键防重复副作用
+    （自动附加 Idempotency-Key 请求头）。返回 {status, body, truncated}。
+    """
+    merged = dict(headers or {})
+    if idempotency_key.strip():
+        merged.setdefault("Idempotency-Key", idempotency_key.strip())
+    return _http_request("POST", url, json_body=json_body, headers=merged, timeout=timeout)
 
 
 def _offload_tool_output(action: str, text: str, *, thread_id: str, step: int) -> str:
@@ -1003,28 +1013,43 @@ def db_execute(
     db_path: str,
     sql: str,
     params: Optional[List[object]] = None,
+    dry_run: bool = False,
 ) -> Dict[str, object]:
-    """对 SQLite 数据库执行写操作（INSERT/UPDATE/DELETE/DDL），自动提交。db_path: .db 文件路径；sql: SQL 语句；params: 绑定参数（可选）。返回 {changes, last_rowid}。注意：写操作不可逆，会触发人工审批。"""
+    """对 SQLite 数据库执行写操作（INSERT/UPDATE/DELETE/DDL），自动提交。
+
+    db_path: .db 文件路径；sql: SQL 语句；params: 绑定参数（可选）。
+    dry_run: true 时执行后立即回滚，只报告将影响的行数（幂等预演，不落库）。
+    返回 {changes, last_rowid, dry_run}。写操作不可逆，会触发人工审批。
+    """
     import sqlite3
 
     conn = sqlite3.connect(db_path)
     try:
         cur = conn.execute(sql, params or [])
+        changes, last_rowid = cur.rowcount, cur.lastrowid
+        if dry_run:
+            conn.rollback()
+            return {"changes": changes, "last_rowid": last_rowid, "dry_run": True}
         conn.commit()
-        return {"changes": cur.rowcount, "last_rowid": cur.lastrowid}
+        return {"changes": changes, "last_rowid": last_rowid, "dry_run": False}
+    except Exception:
+        conn.rollback()  # 失败不留半提交状态（幂等底线）
+        raise
     finally:
         conn.close()
 
 
-def delete_file(path: str, recursive: bool = False) -> str:
-    """删除文件或目录（不可恢复）。path: 绝对路径，或相对【当前工作目录】的路径；recursive: 删除非空目录时置 true（递归删除整个目录树）。
+def delete_file(path: str, recursive: bool = False, dry_run: bool = False) -> str:
+    """删除文件或目录。path: 绝对路径，或相对【当前工作目录】的路径；recursive: 删除非空目录时置 true（递归删除整个目录树）；dry_run: true 时只报告将删除的内容，不执行。
 
-    安全：删除不可逆，属于敏感操作，会触发人工审批——只有用户批准后才真正删除；
-    目录非空且未置 recursive 时会提示而非误删。本工具是唯一的文件删除通道
-    （code_exec 沙箱禁止 remove/unlink，filesystem MCP 官方新版已移除删除工具）。
+    安全：删除属敏感操作，会触发人工审批——只有用户批准后才真正删除；
+    目录非空且未置 recursive 时会提示而非误删。目标不存在视为删除成功（幂等）。
+    本工具是唯一的文件删除通道（code_exec 沙箱禁止 remove/unlink，
+    filesystem MCP 官方新版已移除删除工具）。
     """
     from app import sandbox
     from pathlib import Path
+    from synapse_agent.tools import tool_error
 
     try:
         p = Path(path).expanduser()
@@ -1032,9 +1057,15 @@ def delete_file(path: str, recursive: bool = False) -> str:
             p = sandbox._workdir() / p
         p = p.resolve()
     except Exception as exc:  # noqa: BLE001
-        return f"[delete_file] 非法路径：{exc}"
+        return tool_error("invalid_params", f"delete_file 非法路径：{exc}")
     if not p.exists():
-        return f"[delete_file] 不存在：{p}"
+        return f"[delete_file] 目标已不存在（幂等成功，无需操作）：{p}"
+    if dry_run:
+        if p.is_dir():
+            n = sum(1 for _ in p.rglob("*") if _.is_file())
+            return f"[delete_file] dry_run：将递归删除目录 {p}（含 {n} 个文件），未执行"
+        size = p.stat().st_size if p.is_file() else 0
+        return f"[delete_file] dry_run：将删除文件 {p}（{size} 字节），未执行"
     if p.is_dir():
         if not recursive:
             return f"[delete_file] {p} 是目录，删除需置 recursive=true（会递归删除整个目录树，慎用）"
@@ -1127,8 +1158,13 @@ async def parallel_delegate(tasks: list, timeout: int = 120) -> str:
                     entry["result"] = str(r.text())[:400]
             entry["ok"] = True
         except asyncio.TimeoutError:
-            entry["result"] = "调用超时（>180s 无响应）"
+            # 2026-09-04：与全局超时契约对齐——超时不是"成功 + 一句话"，
+            # 而是 ok=False + 明确的 timed_out 标记（模型/护栏都能看见）
+            entry["ok"] = False
+            entry["result"] = "调用超时（>180s 无响应），任务未完成"
+            entry["timed_out"] = True
         except Exception as exc:  # noqa: BLE001 - 单路失败不影响其他路
+            entry["ok"] = False
             entry["result"] = f"{type(exc).__name__}: {str(exc)[:200]}"
         return entry
 
@@ -1144,6 +1180,8 @@ async def parallel_delegate(tasks: list, timeout: int = 120) -> str:
 def code_exec(code: str, timeout: int = 15) -> str:
     """在【自定义工作目录】中执行 Python 代码并返回运行结果。
 
+    何时不用：闲聊/简单问答/解释概念不要调用；列目录读文件优先用专用工具；
+    查询结构化数据优先 db_query；访问网页优先 http_get。
     工作目录由 SA_WORKDIR 指定（设置面板可改，任意磁盘路径；默认 <项目>/workspace）。
     代码在工作目录内执行：可用 open("x.txt","w") / Path("x").write_text() 读写文件，
     文件会**持久保存**，后续 code_exec 调用可继续读写（跨调用保留）。
@@ -1154,13 +1192,22 @@ def code_exec(code: str, timeout: int = 15) -> str:
     执行代码属高风险操作，会触发人工审批。
     """
     from app import sandbox
+    from synapse_agent.tools import tool_error
     try:
         r = sandbox.run_code(code, timeout=int(timeout))
+        # 同 2026-09-04 超时契约化：沙箱超时抛异常走 {error_code:"timeout}，
+        # 不返回"[超时]"成功字符串（否则模型看不出失败、引擎空产出计数器也看不见）
+        if getattr(r, "is_timeout", False):
+            raise TimeoutError(
+                f"代码执行超过 {timeout}s 已被终止。"
+                f"大范围/递归统计请用 disk 工具组（有界只读，不会超时）或缩小范围")
         return r.format()
     except sandbox.SandboxError as exc:
-        return f"[沙箱拦截] {exc}"
+        return tool_error("sandbox_denied", str(exc), retryable=False)
+    except TimeoutError:
+        raise  # 超时走错误契约 {error_code:"timeout"}（Exception 兜底不得拦截）
     except Exception as exc:  # noqa: BLE001 - 拦截异常转友好文本
-        return f"[沙箱错误] {type(exc).__name__}: {str(exc)[:300]}"
+        return tool_error("tool_error", f"{type(exc).__name__}: {str(exc)[:300]}", retryable=False)
 
 
 def estimate_tokens(text: str) -> int:
@@ -1182,32 +1229,112 @@ def powershell(command: str, timeout: int = 30) -> str:
     不便处理的本机系统级操作。以**非交互**模式运行（-NoProfile -NonInteractive），
     超时杀进程树（taskkill /T /F），输出截断 6000 字符。
 
+    用法要点：默认 timeout=30s；**预计耗时的命令（大目录遍历/远程请求/安装）
+    请显式传更大的 timeout（上限 120）**。超时会返回错误契约 + 超时前已产生的
+    部分输出；大范围递归统计请改用 disk 工具组。
+
     安全：PowerShell 是**任意本机命令执行**（无 AST 过滤），比 code_exec 更强大，
     故 default 模式触发人工审批（同 delete_file 策略）；仅注册主 Agent，不给子代理。
     """
     import os
     import subprocess
+    import base64
+    import shutil
 
-    from app.sandbox import _kill_tree  # 复用进程树强杀
+    from app.sandbox import _kill_tree  # 复用进程树强杀（psutil 递归，比裸 taskkill /T 更干净）
+
+    # 2026-09-04 编码修复（社区方案落地时实测两轮调优，最终比方案更简）：
+    #   - 传参：subprocess 走 CreateProcessW 宽字符 API，**中文命令文本天然安全**，
+    #     无需 -EncodedCommand（实测 EncodedCommand 反而会让 5.1 输出 CLIXML 序列化流）
+    #   - 解码：5.1 默认 GBK 输出 → utf-8 失败兜底 gbk（实测中文完美还原）；
+    #     pwsh 7 原生 UTF-8 → utf-8 直接过
+    #   - 错误流（stderr 合并）可能出 CLIXML 序列化（UTF-16LE）→ UTF-16 探测 + 剥壳
+    exe = shutil.which("pwsh") or shutil.which("powershell") \
+        or r"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.EXE"
+    argv = [exe, "-NoProfile", "-NonInteractive", "-NoLogo", "-Command", command]
 
     timeout = max(1, min(int(timeout), 120))
     try:
         proc = subprocess.Popen(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+            argv,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,  # 防交互式命令等待输入挂起（采纳社区方案）
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
         try:
             out, _ = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             _kill_tree(proc)
-            return f"[超时] 命令超过 {timeout}s 已被终止（进程树已清理）"
-        text = (out or b"").decode("utf-8", "replace").strip()
+            # 2026-09-04 两段修复：
+            # ① 超时抛异常走错误契约 {error_code:"timeout"}（"[超时]"成功字符串
+            #    会让模型看不出失败、空产出计数器也看不见）
+            # ② **超时不丢弃已产生的部分输出**——跑到一半的数据随错误带回，
+            #    模型可据此缩小范围重试，而不是全损重跑（等 120s 颗粒无收）。
+            partial = b""
+            try:
+                partial, _ = proc.communicate(timeout=5)
+            except Exception:  # noqa: BLE001 - 进程树已杀，读不到缓冲就算了
+                partial = b""
+            ptext = (partial or b"").decode("utf-8", "replace").strip()
+            if len(ptext) > 1500:
+                ptext = ptext[:1500] + f"\n...[部分输出截断，共 {len(ptext)} 字符]"
+            msg = f"命令超过 {timeout}s 已被终止（进程树已清理）。"
+            if ptext:
+                msg += f"\n[超时前已产生的部分输出]\n{ptext}\n[/部分输出]"
+            msg += "\n建议：拆成小任务分步执行（每步结果先落盘再继续），"
+            msg += "大范围/递归统计改用 disk 工具组（有界只读，不会超时）"
+            raise TimeoutError(msg)
+        # 智能解码（2026-09-04）：① 输出含大量 NUL → CLIXML/UTF-16LE 序列化流
+        # ② 否则 utf-8 优先（pwsh7/纯 ASCII）③ 失败兜底 gbk（5.1 中文系统）
+        raw = out or b""
+        if raw.count(b"\x00") > max(1, len(raw) // 4):
+            text = raw.decode("utf-16-le", errors="replace")
+        else:
+            try:
+                text = raw.decode("utf-8").strip()
+            except UnicodeDecodeError:
+                text = raw.decode("gbk", errors="replace").strip()
+        if "#< CLIXML" in text or "<Objs " in text:
+            # 5.1 错误流的 CLIXML 序列化——剥壳取纯文本
+            import re as _re
+            text = _re.sub(r'<S S="Error">(.*?)</S>', r"\1", text, flags=_re.S)
+            text = _re.sub(r"<[^>]+>", "", text)
+            text = text.replace("_x000D__x000A_", "\n").replace("_x000D_", "").strip()
+            text = _re.sub(r"\n{3,}", "\n\n", text)
         if len(text) > 6000:
             text = text[:6000] + f"\n...[输出截断，共 {len(text)} 字符]"
         prefix = "" if proc.returncode == 0 else f"[exit={proc.returncode}]\n"
         return (prefix + text) or "(无输出)"
+    except TimeoutError:
+        # ⚠ TimeoutError 是 OSError 子类，必须先于 OSError 透传——
+        # 否则超时被误分类成 launch_error，且以成功字符串返回（护栏失明）
+        raise
     except OSError as exc:
-        return f"[错误] 无法启动 PowerShell：{exc}"
+        from synapse_agent.tools import tool_error
+        return tool_error("launch_error", f"无法启动 PowerShell：{exc}", retryable=False)
+
+
+# ---- 内建工具注册收敛（2026-09-02 专项重构：工具注册解耦）----
+# agent_engine 不再顶层 from app.tools_builtin import 22 个内建工具符号再逐一注册，
+# 改由本函数一次性把常驻内建工具注册进 registry，收敛引擎的 import 面与注册点。
+# 仅含 source=None 常驻工具（HTTP/SQLite 记忆/沙箱/生图/自动化/记忆体检）；
+# 记忆/技能/任务/会话工具（remember/recall/skill_*/task_*）由 agent_engine 单独注册
+# （它们依赖 agent 实例状态，不在此收敛）。
+
+
+def register_builtin_tools(registry: Any) -> List[str]:
+    """把常驻内建工具批量注册进 ``registry``，返回已注册的工具名列表。
+
+    收敛 agent_engine 顶层对 tools_builtin 具体工具函数的 import（解耦 register 面）：
+    引擎只需调用本入口即可获得全部常驻内建工具，工具集合变更无需改动引擎。
+    """
+    for _fn in (http_get, http_post, db_query, db_execute, code_exec, delete_file,
+                parallel_delegate, powershell, read_tool_output, grep_code,
+                read_file_lines, edit_file, glob_files, web_fetch,
+                image_gen, list_image_backends,
+                automation_create, automation_list, automation_delete, automation_toggle,
+                memory_tidy):
+        registry.register(_fn)
+    return [s.name for s in registry.list_tools()]
 

@@ -7,7 +7,18 @@ import app.server 引发 ``python -m app.server`` 双初始化（双事件循环
 """
 from urllib.parse import urlparse, parse_qs
 
+import json
+import os
+import time
+from pathlib import Path
+
 from app.models_config import configured_default_model
+
+# 引擎 run 的 API 层等待上限（秒）。仅为兜底安全网——真正的执行预算在引擎侧
+# （max_steps / token 熔断 / 回合收集预算）。此前硬编码 300s 会腰斩合法的长编排
+# （实测：comfyui img2img 全流程 5m23s，300s 处被杀 → 引擎异常被吞 → 静默降级
+# 纯聊天，模型看不到任何工具上下文，产出"要不要我帮你跑"式作文）。
+_API_RUN_TIMEOUT = float(os.environ.get("SA_API_TIMEOUT", "900"))
 
 
 def handle_logs(h):
@@ -30,11 +41,153 @@ def handle_logs(h):
     if offset > total:
         offset = 0
     entries = [
-        {"ts": ts, "text": h.svc._mask_log(text), "level": level, "seq": seq}
-        for ts, text, level, seq in items[offset:offset + limit]
+        {"ts": ts, "text": h.svc._mask_log(text), "level": level, "seq": seq,
+         "f": f or {}}
+        for ts, text, level, seq, f in items[offset:offset + limit]
     ]
     h._json(200, {"entries": entries, "total": total, "offset": offset, "limit": limit})
 
+
+
+# ---------------------------------------------------------------------------
+# 日志行 → 评测用例草稿（2026-09-04）
+# ---------------------------------------------------------------------------
+_DRAFTS_PATH = Path(__file__).resolve().parents[1] / "eval" / "golden_drafts.json"
+
+
+def handle_golden_draft(h, body):
+    """POST /api/golden/draft —— 把一条运行日志（真实失败/慢事件）起草为评测用例。
+
+    body: {thread_id, text, fields?, expectation?}
+    落盘到 eval/golden_drafts.json（**不并入正式评测集**，需人工确认后迁移）。
+    查询原文优先取该线程首条 user 消息，便于复现。
+    """
+    body = body or {}
+    thread_id = str(body.get("thread_id") or "").strip()
+    text = str(body.get("text") or "").strip()
+    if not text:
+        h._json(400, {"error": "text 不能为空"})
+        return
+    fields = body.get("fields") or {}
+
+    # 查询原文：该线程首条 user 消息（复现用；取不到就用日志文本兜底）
+    query = ""
+    if thread_id:
+        # 兼容线程 id 的 t 前缀差异（前端存 "txxx"，日志环里是 "xxx"）
+        for tid in (thread_id, "t" + thread_id):
+            try:
+                st = h.svc.AGENT.sessions.get(tid)
+                msgs = (st.messages if st else None) or []
+                query = next((m.get("content", "") for m in msgs
+                              if m.get("role") == "user"), "")[:400]
+                if query:
+                    break
+            except Exception:  # noqa: BLE001 - 取查询失败不阻塞起草
+                continue
+
+    draft = {
+        "id": f"log_{int(time.time())}",
+        "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "source": "run-log",
+        "thread_id": thread_id,
+        "trigger": {"tag": fields.get("tag"), "cat": fields.get("cat"),
+                    "step": fields.get("step"), "dur_ms": fields.get("dur_ms"),
+                    "tool": fields.get("tool"), "ok": fields.get("ok")},
+        "log_text": text[:600],
+        "query": query or text[:200],
+        "max_steps": int(body.get("max_steps") or 30),
+        "expectation": str(body.get("expectation") or ""),
+        "status": "draft",
+    }
+
+    _DRAFTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    data = {"cases": []}
+    if _DRAFTS_PATH.exists():
+        try:
+            data = json.loads(_DRAFTS_PATH.read_text(encoding="utf-8")) or {"cases": []}
+        except Exception:  # noqa: BLE001 - 草稿文件损坏则重建
+            data = {"cases": []}
+    data.setdefault("cases", []).append(draft)
+    _DRAFTS_PATH.write_text(
+        json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"[golden] 起草用例 {draft['id']}（{fields.get('tag') or 'log'}）", flush=True)
+    h._json(200, {"ok": True, "draft": draft, "total_drafts": len(data["cases"])})
+
+
+def handle_golden_drafts(h):
+    """GET /api/golden/drafts —— 列出草稿（人工确认后迁移到正式评测集）。"""
+    if not _DRAFTS_PATH.exists():
+        h._json(200, {"cases": [], "total": 0})
+        return
+    try:
+        data = json.loads(_DRAFTS_PATH.read_text(encoding="utf-8"))
+        cases = data.get("cases") or []
+        h._json(200, {"cases": cases, "total": len(cases)})
+    except Exception as exc:  # noqa: BLE001
+        h._json(200, {"cases": [], "total": 0, "error": str(exc)})
+
+
+def handle_golden_draft_action(h, body):
+    """POST /api/golden/draft-action —— {id, action: "promote"|"delete"}。
+
+    promote：草稿迁入 eval/golden_set.json 正式评测集（id 冲突自动加后缀），
+    同时从草稿列表移除；delete：直接丢弃草稿。
+    """
+    body = body or {}
+    did = str(body.get("id") or "")
+    action = str(body.get("action") or "")
+    if not did or action not in ("promote", "delete"):
+        h._json(400, {"error": "需要 id 与 action（promote/delete）"})
+        return
+
+    _DRAFTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    drafts = {"cases": []}
+    if _DRAFTS_PATH.exists():
+        try:
+            drafts = json.loads(_DRAFTS_PATH.read_text(encoding="utf-8")) or {"cases": []}
+        except Exception:  # noqa: BLE001
+            drafts = {"cases": []}
+    cases = drafts.get("cases") or []
+    idx = next((i for i, c in enumerate(cases) if c.get("id") == did), -1)
+    if idx < 0:
+        h._json(404, {"error": f"草稿 {did} 不存在"})
+        return
+    draft = cases.pop(idx)
+
+    promoted = None
+    if action == "promote":
+        gs_path = _DRAFTS_PATH.parent / "golden_set.json"
+        gs = {"version": 1, "note": "", "cases": []}
+        if gs_path.exists():
+            try:
+                gs = json.loads(gs_path.read_text(encoding="utf-8")) or gs
+            except Exception:  # noqa: BLE001
+                gs = {"version": 1, "note": "", "cases": []}
+        existing_ids = {c.get("id") for c in gs.get("cases", [])}
+        new_id = draft["id"]
+        n = 1
+        while new_id in existing_ids:
+            n += 1
+            new_id = f"{draft['id']}_{n}"
+        trig = draft.get("trigger") or {}
+        promoted = {
+            "id": new_id,
+            "query": draft.get("query") or draft.get("log_text", "")[:200],
+            "max_steps": int(draft.get("max_steps") or 30),
+            "source": "run-log",
+            "trigger": trig,
+            "expectation": draft.get("expectation") or "",
+            "origin_log": draft.get("log_text", "")[:300],
+        }
+        gs.setdefault("cases", []).append(promoted)
+        gs_path.write_text(json.dumps(gs, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    drafts["cases"] = cases
+    _DRAFTS_PATH.write_text(
+        json.dumps(drafts, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"[golden] 草稿 {did} -> {action}", flush=True)
+    h._json(200, {"ok": True, "action": action, "promoted": promoted,
+                  "total_drafts": len(cases)})
 
 def handle_chat(h, body):
     """POST /api/chat —— 主对话端点（含 SSE 流式与引擎异常降级纯聊天）。"""
@@ -65,7 +218,7 @@ def handle_chat(h, body):
     if not err:
         result = None
         try:
-            result = h.svc.run_async(h.svc.AGENT.run(thread_id, user_msg, model=model), timeout=300)
+            result = h.svc.run_async(h.svc.AGENT.run(thread_id, user_msg, model=model), timeout=_API_RUN_TIMEOUT)
         except Exception as exc:  # noqa: BLE001 - 引擎异常降级纯聊天
             print(f"[agent] run 异常，降级纯聊天: {exc}")
         if result is not None:
@@ -103,7 +256,7 @@ def handle_resume(h, body):
         h._json(503, {"error": "agent 未就绪"})
         return
     try:
-        result = h.svc.run_async(h.svc.AGENT.resume(thread_id, decision=decision, note=note), timeout=300)
+        result = h.svc.run_async(h.svc.AGENT.resume(thread_id, decision=decision, note=note), timeout=_API_RUN_TIMEOUT)
         h._json(200, result)
     except Exception as exc:  # noqa: BLE001
         h._json(502, {"error": f"{type(exc).__name__}: {exc}"})
@@ -150,13 +303,79 @@ def handle_trace(h):
     h._json(200, {"events": h.svc.AGENT.tracer.events()})
 
 
-def handle_synapse_stats(h):
-    """GET /api/synapse-stats —— 突触权重历史边统计（图路由学习）。"""
+def handle_context(h):
+    """GET /api/context?thread_id= —— 上下文水位（最近一次 LLM 输入规模）。
+
+    语义：used = 最近一次 llm_node 的 prompt_tokens（真实输入规模，含系统+工具+历史）；
+    ref = 参考窗口 128k（业界主流长上下文档位，非模型硬限制，仅作水位标尺）。
+    """
+    err = h.svc.ensure_agent()
+    if err:
+        h._json(503, {"error": "agent 未就绪", "detail": err})
+        return
+    q = parse_qs(urlparse(h.path).query)
+    thread_id = (q.get("thread_id") or [""])[0]
+    used = 0
     try:
-        from app import synapses
-        h._json(200, {"edges": synapses.stats(limit=200)})
-    except Exception as exc:  # noqa: BLE001
-        h._json(500, {"error": str(exc)})
+        for e in reversed(h.svc.AGENT.tracer.events()):
+            if (e.get("thread_id") == thread_id and e.get("node") == "llm_node"
+                    and e.get("status") == "ok" and e.get("usage")):
+                used = int((e["usage"] or {}).get("prompt_tokens") or 0)
+                if used:
+                    break
+    except Exception:  # noqa: BLE001 - 遥测读取失败不阻塞
+        used = 0
+    ref = 128000
+    h._json(200, {"used": used, "ref": ref,
+                  "pct": round(used / ref * 100, 1) if used else 0})
+
+
+def handle_metrics(h):
+    """GET /api/metrics —— 今日运行指标聚合（文档 §4.5 监控最小闭环）。
+
+    数据源 = tracer 内存事件（当日）：LLM 调用数/输入 token、工具成败、
+    超时数、P95 节点耗时、涉及线程数。聚合而非留原始流水（流水在日志环）。
+    """
+    err = h.svc.ensure_agent()
+    if err:
+        h._json(503, {"error": "agent 未就绪", "detail": err})
+        return
+    today = time.strftime("%Y-%m-%d")
+    m = {"tasks": 0, "llm_calls": 0, "prompt_tokens": 0,
+         "tool_ok": 0, "tool_fail": 0, "timeouts": 0, "errors": 0,
+         "p95_ms": 0}
+    durs: list = []
+    threads: set = set()
+    try:
+        for e in h.svc.AGENT.tracer.events():
+            if not str(e.get("ts", "")).startswith(today):
+                continue
+            if e.get("thread_id"):
+                threads.add(e["thread_id"])
+            if e.get("event") == "node_end":
+                if e.get("node") == "llm_node" and e.get("status") == "ok":
+                    m["llm_calls"] += 1
+                    m["prompt_tokens"] += int((e.get("usage") or {}).get("prompt_tokens") or 0)
+                if e.get("status") == "error":
+                    m["errors"] += 1
+                d = e.get("duration_ms")
+                if d:
+                    durs.append(float(d))
+            t = e.get("tool")
+            if t:
+                if t.get("ok"):
+                    m["tool_ok"] += 1
+                else:
+                    m["tool_fail"] += 1
+                    if "timeout" in str(t.get("error") or "").lower():
+                        m["timeouts"] += 1
+    except Exception:  # noqa: BLE001 - 遥测聚合失败返回已收集部分
+        pass
+    m["tasks"] = len(threads)
+    if durs:
+        durs.sort()
+        m["p95_ms"] = int(durs[min(len(durs) - 1, int(len(durs) * 0.95))])
+    h._json(200, m)
 
 
 def handle_tools(h):

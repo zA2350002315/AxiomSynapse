@@ -20,6 +20,7 @@ DEFAULT_MAX_CONTEXT_TOKENS = 24000
 
 # 工具组默认白名单（单一真源；server.py ToolAgent 构造与 e2e_run.js 与此对齐）。
 # schema 是 input 大头，browser(~20 长schema 工具)/a2a(暂停)/fetch(http_get 可代) 默认不注入。
+# comfyui：默认激活——装了 comfy-mcp 即开箱即用，否则生图任务会退化成 http_get 裸打 REST API。
 DEFAULT_TOOL_GROUPS = ["filesystem", "tavily", "context7", "local"]
 
 _DEFAULT: Dict[str, Any] = {
@@ -31,12 +32,16 @@ _DEFAULT: Dict[str, Any] = {
 def _sanitize_tool_groups(value: Any, *, missing: bool = False) -> list | None:
     """归一化持久化的工具组配置。
 
-    - 字段缺失（配置文件是旧版本/首次生成）→ 默认核心组（missing=True）；
     - 显式 null → None（用户选择全量注入，对齐 set_active_groups(None) 语义）；
     - list[str] → 原样；非法形态（字符串/数字/元素非 str）→ 回退默认组（防手改配置搞挂引擎）。
+
+    2026-09-04：改为「默认按需挂载」——字段缺失回退默认核心组（而非全量）。
+    起因：全量注入 131 工具 = 107,910 字符/步，C 盘扫描任务实测每步 in≈43k token。
+    未激活组经 enable_tool_group 按需激活（工具目录里可见组名），调用未注入工具时
+    引擎还有无损兜底自动激活——能力不丢。想回到全量：POST /api/tool-groups {"groups": null}。
     """
     if missing:
-        return list(DEFAULT_TOOL_GROUPS)
+        return list(DEFAULT_TOOL_GROUPS)  # 默认按需：只挂核心组
     if value is None:
         return None
     if isinstance(value, list) and all(isinstance(g, str) and g.strip() for g in value):

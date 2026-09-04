@@ -10,7 +10,7 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT))
 
-from mcp.server.mcpserver import MCPServer  # mcp 2.x：FastMCP 更名 MCPServer
+from mcp.server.mcpserver import MCPServer
 
 mcp = MCPServer("synapse-a2a")
 

@@ -28,6 +28,7 @@ import re
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 from collections import deque
@@ -44,7 +45,7 @@ from app.a2a_server import build_agent_card, dispatch, message_send  # A2A 协�
 from app.a2a_registry import A2ARegistry  # A2A 生态注册中心（发现层）
 # 路由处理器（域逻辑外置）：仅定义函数，运行期经 Handler.svc 访问 server 共享状态，
 # 不反向 import app.server，规避 python -m app.server 双初始化。
-from app import api_chat, api_models, api_skills, api_a2a, api_files, api_system, api_sessions, api_artifacts
+from app import api_chat, api_models, api_skills, api_a2a, api_files, api_system, api_sessions, api_artifacts, api_mcp, api_market
 from app.artifacts import ARTIFACTS_ROOT
 
 # 加载 .env 配置（进程环境变量优先，.env 提供默认值；密钥一律不入代码）
@@ -107,6 +108,79 @@ _LEVEL_WARN = re.compile(r"warn|warning|告警|警告|⚠|降级|超时|timeout|
 _LEVEL_OK = re.compile(r"✓|✅|完成|就绪|成功|ok\b|已保存|已生成", re.I)
 
 
+# 结构化解析：从引擎 print 的平面文本里提取可过滤/聚合的字段。
+# 例：[tool:abc12345] powershell ✓ 0.60s  →  {tag:"tool", thread:"abc12345",
+#      tool:"powershell", ok:True, dur_ms:600}
+_TAG_RE = re.compile(r"^\[([a-z_]+)(?::([^\]]+))?\]", re.I)
+_STEP_RE = re.compile(r"step=(\d+)")
+_DUR_RE = re.compile(r"耗时=([\d.]+)s")
+_TOOLDUR_RE = re.compile(r"[✓✗]\s+([\d.]+)s")
+_IN_RE = re.compile(r"\bin=(\d+)")
+_OUT_RE = re.compile(r"\bout=(\d+)")
+_HIT_RE = re.compile(r"命中=(\d+)")
+_RATE_RE = re.compile(r"命中率=([\d.]+)")
+_TOOLSLEN_RE = re.compile(r"tools_len=(\d+)")
+_HISTLEN_RE = re.compile(r"hist_len=(\d+)")
+
+# 标签分类（前端过滤维度）：把 18 种引擎标签归并为 6 类
+_TAG_CATEGORY = {
+    "llm": "llm", "preq": "llm", "tail_sizes": "llm", "catalog": "llm", "lite": "llm",
+    "tool": "tool", "plan": "tool", "planner": "tool",
+    "memory": "memory", "transcript": "memory",
+    "yield": "guard", "budget": "guard", "dup": "guard", "anomaly": "guard",
+    "mcp": "system", "scheduler": "system", "longtask": "system", "resume": "system",
+    "skill": "system", "groups": "system",
+}
+
+
+def _parse_log_fields(text: str) -> dict:
+    """平面日志行 → 结构化字段（best-effort，解析不出就返回空字段）。"""
+    f: dict = {}
+    m = _TAG_RE.match(text or "")
+    if not m:
+        return f
+    tag = (m.group(1) or "").lower()
+    f["tag"] = tag
+    f["cat"] = _TAG_CATEGORY.get(tag, "system")
+    if m.group(2):
+        f["thread"] = m.group(2)
+
+    if (mm := _STEP_RE.search(text)):
+        f["step"] = int(mm.group(1))
+    if (mm := _DUR_RE.search(text)):
+        f["dur_ms"] = int(float(mm.group(1)) * 1000)
+    elif (mm := _TOOLDUR_RE.search(text)):
+        f["dur_ms"] = int(float(mm.group(1)) * 1000)
+    if (mm := _IN_RE.search(text)):
+        f["in_tokens"] = int(mm.group(1))
+    if (mm := _OUT_RE.search(text)):
+        f["out_tokens"] = int(mm.group(1))
+    if (mm := _HIT_RE.search(text)):
+        f["cache_hit"] = int(mm.group(1))
+    if (mm := _RATE_RE.search(text)):
+        f["cache_rate"] = float(mm.group(1))
+    if (mm := _TOOLSLEN_RE.search(text)):
+        f["tools_len"] = int(mm.group(1))
+    if (mm := _HISTLEN_RE.search(text)):
+        f["hist_len"] = int(mm.group(1))
+
+    if tag == "tool":
+        # [tool:xxx] <name> ✓/✗ <dur>s
+        body = text[m.end():].strip()
+        parts = body.split()
+        if parts:
+            f["tool"] = parts[0]
+        if "✓" in text:
+            f["ok"] = True
+        elif "✗" in text:
+            f["ok"] = False
+    elif "✓" in text:
+        f["ok"] = True
+    elif "✗" in text or "错误=" in text:
+        f["ok"] = False
+    return f
+
+
 def _infer_level(text: str) -> str:
     if _LEVEL_ERR.search(text):
         return "error"
@@ -117,11 +191,11 @@ def _infer_level(text: str) -> str:
     return "info"
 
 
-def _broadcast(ts: float, text: str, level: str, seq: int) -> None:
+def _broadcast(ts: float, text: str, level: str, seq: int, fields: dict) -> None:
     """推送给所有 SSE 订阅者（慢订阅者丢弃，靠增量轮询兜底）。"""
     for q in list(_LOG_SUBSCRIBERS.values()):
         try:
-            q.put_nowait({"ts": ts, "text": text, "level": level, "seq": seq})
+            q.put_nowait({"ts": ts, "text": text, "level": level, "seq": seq, "f": fields})
         except queue.Full:
             pass
 
@@ -130,12 +204,13 @@ def _ring_append(line: str) -> None:
     global _LOG_SEQ
     text = line if len(line) <= _RING_LINE_MAX else line[:_RING_LINE_MAX] + "…（截断）"
     level = _infer_level(text)
+    fields = _parse_log_fields(text)
     ts = time.time()
     with _RING_LOCK:
         _LOG_SEQ += 1
         seq = _LOG_SEQ
-        _LOG_RING.append((ts, text, level, seq))
-    _broadcast(ts, text, level, seq)
+        _LOG_RING.append((ts, text, level, seq, fields))
+    _broadcast(ts, text, level, seq, fields)
 
 # 敏感信息打码：sk-* 密钥 / Bearer 令牌 / XXX_KEY=xxx / Authorization 头
 # 注：KEY= 的值若以 sk- 开头交给 sk- 分支处理，保留前缀更友好
@@ -195,6 +270,13 @@ sys.stderr = _TeeStream(sys.stderr)
 # ============================================================================
 
 _LOOP = asyncio.new_event_loop()
+# 统一有界的默认 executor（2026-09-02 架构修复）：LLM/DB/图片/工具等同步 IO 默认经
+# asyncio.to_thread 走 loop 的默认 executor。原隐式池上限=min(32, cpu+4) 且无治理——
+# 高并发阻塞任务（如并发 LLM + SQLite）互相抢占同一池，一类阻塞可饿死另一类。此处显式
+# 创建有界池并设为默认 executor：上限用 SA_IO_WORKERS 调（默认 8~32），满载排队而非无限建线程。
+_IO_WORKERS = int(os.environ.get("SA_IO_WORKERS") or max(8, min(32, (os.cpu_count() or 4) * 4)))
+_LOOP.set_default_executor(concurrent.futures.ThreadPoolExecutor(
+    max_workers=_IO_WORKERS, thread_name_prefix="synapse-io"))
 threading.Thread(target=_LOOP.run_forever, name="synapse-loop", daemon=True).start()
 
 # 一键终止开关：thread_id -> 正在运行的 future（/api/stop 取消）
@@ -202,9 +284,24 @@ _RUNNING: "dict" = {}
 
 
 def run_async(coro, timeout: float = 300.0):
-    """在常驻事件循环上执行协程并同步等待结果（handler 线程内调用）。"""
+    """在常驻事件循环上执行协程并同步等待结果（handler 线程内调用）。
+    超时即放弃等待并取消底层协程，避免任务空转占住事件循环资源。
+    """
     fut = asyncio.run_coroutine_threadsafe(coro, _LOOP)
-    return fut.result(timeout=timeout)
+    try:
+        return fut.result(timeout=timeout)
+    except concurrent.futures.TimeoutError:
+        # 超时：不再干等，取消底层协程（2026-09-02 架构修复——防止挂飞任务长期占用 loop）
+        fut.cancel()
+        raise
+
+
+class _ClientGone(Exception):
+    """SSE 客户端提前断开：写入 wfile 失败。用于触发「断开即取消 agent 任务」语义。
+
+    2026-09-02 架构修复：此前断连只让 handler 线程静默退出，`AGENT.run` 对应 future
+    无人接收仍继续跑完，空耗 LLM 配额/占用资源；断连应等价于用户主动停止。
+    """
 
 
 # SSE 事件帧：data: {json}\n\n
@@ -242,16 +339,16 @@ AGENT = ToolAgent(
     echo=os.environ.get("SA_TRACE_ECHO") == "1",  # SA_TRACE_ECHO=1 打开节点级轨迹日志
     api_key=DEEPSEEK_API_KEY,
     # 工具组白名单：持久化于 runtime_settings.json（设置面板/POST /api/groups 改动落盘，
-    # 重启保持）；未配置时用 DEFAULT_TOOL_GROUPS 核心组。schema 是 input 大头（占 60-75%），
+    # 重启保持）；未配置(None)=全量注入（用户要求不设启动白名单）。
     # browser(~20 长schema 工具)/a2a(暂停)/fetch(http_get 可代) 默认不注入；功能无损：
     # 模型经 enable_tool_group 元工具按需激活（llm_node 无损兜底）或设置面板手动开。
     # null = 用户显式选择全量注入。
-    active_groups=_RT_SETTINGS.get("active_tool_groups") or list(DEFAULT_TOOL_GROUPS),
+    active_groups=_RT_SETTINGS.get("active_tool_groups"),  # None=全量（不设启动白名单）
     hitl_mode=os.environ.get("SA_HITL_MODE") or load_hitl(),  # HITL 审批模式（SA_HITL_MODE 可覆盖；默认落盘 hitl_config.json）
-    max_steps=int(os.environ.get("SA_MAX_STEPS", _RT_SETTINGS["max_steps"])),  # 图执行步数熔断上限（环境变量/设置面板可覆盖）
+    max_steps=int(os.environ.get("SA_MAX_STEPS", _RT_SETTINGS["max_steps"])),
+    # 连续"无产出"工具调用（超时/失败/空返回）达此值即强制收尾（防换方法试错死循环）
+    max_empty_yields=int(os.environ.get("SA_MAX_EMPTY_YIELDS", "3")),
     max_context_tokens=int(os.environ.get("SA_MAX_CONTEXT_TOKENS", _RT_SETTINGS["max_context_tokens"])),  # 上下文 token 预算
-    enable_synapse_routing=os.environ.get("SA_SYNAPSE_ROUTING") == "1",  # Learnable Synapse Graph M1：SA_SYNAPSE_ROUTING=1 开学习路由（默认关，灰度 A/B）
-    max_reflections=int(os.environ.get("SA_MAX_REFLECTIONS", "1")),  # 反思修订轮上限（默认 1，防修订循环；SA_MAX_REFLECTIONS 可覆盖）
     memory_path=os.environ.get("SA_MEMORY_PATH"),  # 隔离实例记忆库（A/B/灰度用，避免污染生产 memory.db）
     checkpoint_path=os.environ.get("SA_CHECKPOINT_DB"),  # 会话持久化隔离（体验副本用，避免恢复到主实例线程）
 )
@@ -455,8 +552,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
         def emit(payload: dict) -> None:
-            self.wfile.write(_sse_frame(payload))
-            self.wfile.flush()
+            try:
+                self.wfile.write(_sse_frame(payload))
+                self.wfile.flush()
+            except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError) as e:
+                # 客户端提前断开：写入即失败。抛出 _ClientGone 让外层取消正在运行的
+                # agent 任务（否则无人接收仍继续跑完，空耗 LLM 配额，2026-09-02 架构修复）。
+                raise _ClientGone from e
 
         err = ensure_agent()
         if err:
@@ -466,7 +568,13 @@ class Handler(BaseHTTPRequestHandler):
         q: "queue.Queue" = queue.Queue()
 
         def on_token(text: str) -> None:
-            q.put(("token", text))
+            # 空串 = 轮次重置标记：llm_node 每次生成前发一个，前端清空本轮累积——
+            # 否则多轮 LLM（工具轮先导文本/质量门重写/反思修订）的增量全部叠进
+            # 同一气泡，最终 reply 变成"N 次开头复读"的拼接串（2026-09-02 实测事故）。
+            if text == "":
+                q.put(("token_reset", ""))
+            else:
+                q.put(("token", text))
 
         # 轨迹真·实时：随 SSE 流增量下发 tracer 事件（前端轮询降级为兜底通道）。
         # 快照必须在 run 启动前打——否则 run_start 可能在调度与快照之间溜掉。
@@ -487,6 +595,7 @@ class Handler(BaseHTTPRequestHandler):
                 sent_keys.add((e.get("event"), e.get("ts")))
             emit({"type": "trace", "events": fresh})
 
+        fut = None  # 断连/_ClientGone 分支可能引用，先占位
         try:
             fut = asyncio.run_coroutine_threadsafe(
                 AGENT.run(thread_id, user_msg, stream=True, on_token=on_token, model=model), _LOOP
@@ -506,14 +615,19 @@ class Handler(BaseHTTPRequestHandler):
                         continue
                     if kind == "token":
                         emit({"type": "token", "content": text})
+                    elif kind == "token_reset":
+                        emit({"type": "token_reset"})
                 drain_trace()  # 收尾补发（含 run_end），再发 done/pending
-                result = fut.result(timeout=1.0)
+                # 兜底：引擎契约要求返回 dict；None 会让下面 result.get 抛 NoneType
+                # （2026-09-04 事故：_finalize 被误截断返回 None，前端先看到流式答案再被错误覆盖）
+                result = fut.result(timeout=1.0) or {}
             finally:
                 _RUNNING.pop(thread_id, None)
             if result.get("pending"):
                 emit({"type": "pending", "tool_call": result.get("tool_call") or {}, "task": result.get("task")})
             else:
                 emit({"type": "done",
+                      "reply": result.get("reply"),  # 权威最终回复（流式累积只是展示）
                       "tools_used": result.get("tools_used", []),
                       "tool_calls": result.get("tool_calls", []),  # 逐次调用明细（工具成功率统计）
                       "images": result.get("images", []),  # 本轮工具落盘的图片 URL（前端画廊）
@@ -524,12 +638,19 @@ class Handler(BaseHTTPRequestHandler):
                       "skills_used": result.get("skills_used", []),  # 机制徽标：技能命中
                       "rules_count": result.get("rules_count", 0),  # 机制徽标：注入规则条数
                       "engine_warns": result.get("engine_warns", []),  # 机制徽标：引擎提醒
-                      "credit_note": result.get("credit_note"),  # 机制徽标：失败归因
                       "a2a_delegations": result.get("a2a_delegations", [])})  # A2A 远程协作对话（前端内联展开）
+        except _ClientGone:
+            # 客户端提前断开：无人接收，等价于用户主动停止——取消正在运行的 agent 任务，
+            # 避免空转烧 LLM 配额/占用资源（2026-09-02 架构修复）。连接已断，不再写响应。
+            if fut is not None and not fut.done():
+                fut.cancel()
         except (concurrent.futures.CancelledError, asyncio.CancelledError):
             # 用户点击"停止"：取消当前运行，连接正常结束（done + stopped 标记）
             emit({"type": "done", "stopped": True})
         except Exception as exc:  # noqa: BLE001
+            # 全栈落盘：只发 str(exc) 曾让根因无法定位（2026-09-04）
+            _tb = traceback.format_exc()
+            print(f"[sse-error:{thread_id[-8:]}] {type(exc).__name__}: {exc}\n{_tb}", flush=True)
             emit({"type": "error", "error": str(exc)})
 
     def _sse_a2a(self, body: dict, executor) -> None:
@@ -640,8 +761,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "keep-alive")
             self.end_headers()
-            for ts, text, level, seq in recent:
-                self._sse_log({"ts": ts, "text": _mask_log(text), "level": level, "seq": seq})
+            for ts, text, level, seq, f in recent:
+                self._sse_log({"ts": ts, "text": _mask_log(text), "level": level,
+                               "seq": seq, "f": f})
             while True:
                 try:
                     evt = q.get(timeout=15)
@@ -650,6 +772,7 @@ class Handler(BaseHTTPRequestHandler):
                         "text": _mask_log(evt["text"]),
                         "level": evt["level"],
                         "seq": evt["seq"],
+                        "f": evt.get("f") or {},
                     })
                 except queue.Empty:
                     self.wfile.write(b": keepalive\n\n")
@@ -812,8 +935,9 @@ _GET_ROUTES = {
     "/api/logs": api_chat.handle_logs,
     "/api/logs/stream": lambda h: h._handle_logs_stream(),
     "/api/skills": api_skills.handle_skills_list,
-    "/api/rules": api_skills.handle_rules,
     "/api/plugins": api_skills.handle_plugins_list,
+    "/api/mcp": api_mcp.handle_mcp_list,
+    "/api/market": api_market.handle_market_list,
     "/api/tasks": api_system.handle_tasks,
     "/api/tools": api_chat.handle_tools,
     "/api/models": api_models.handle_models,
@@ -824,7 +948,11 @@ _GET_ROUTES = {
     "/api/image-config": api_models.handle_image_config_get,
     "/api/browse": api_files.handle_browse,
     "/api/trace": api_chat.handle_trace,
-    "/api/synapse-stats": api_chat.handle_synapse_stats,
+    "/api/golden/drafts": api_chat.handle_golden_drafts,
+    "/api/context": api_chat.handle_context,
+    "/api/memory/brief": api_system.handle_memory_brief,
+    "/api/memory/scenes": api_system.handle_memory_scenes,
+    "/api/metrics": api_chat.handle_metrics,
     "/api/artifacts": api_artifacts.handle_list,
     "/api/artifacts/categories": api_artifacts.handle_categories,
     "/api/memories": api_system.handle_memories_get,
@@ -850,6 +978,10 @@ _POST_ROUTES = {
     "/api/resume": api_chat.handle_resume,
     "/api/stop": api_chat.handle_stop,
     "/api/groups": api_chat.handle_groups,
+    "/api/golden/draft": api_chat.handle_golden_draft,
+    "/api/golden/draft-action": api_chat.handle_golden_draft_action,
+    "/api/memory/brief": api_system.handle_memory_brief_post,
+    "/api/memory/brief/regen": api_system.handle_memory_brief_regen,
     "/api/settings": api_models.handle_settings_post,
     "/api/memories": api_system.handle_memories_post,
     "/api/profile": api_system.handle_profile_post,
@@ -871,6 +1003,9 @@ _POST_ROUTES = {
     "/api/skills": api_skills.handle_skill_create,
     "/api/skills/import": api_skills.handle_skill_import,
     "/api/plugins": api_skills.handle_plugin_import,
+    "/api/mcp": api_mcp.handle_mcp_add,
+    "/api/mcp/toggle": api_mcp.handle_mcp_toggle,
+    "/api/market/install": api_market.handle_market_install,
 }
 _POST_PREFIX = [
     ("/api/skills/", api_skills.handle_skill_update),
@@ -880,8 +1015,9 @@ _POST_PREFIX = [
 _DELETE_ROUTES = {
     "/api/a2a": api_a2a.handle_a2a_delete,
     "/api/tasks": api_system.handle_tasks_delete,
-    "/api/rules": api_skills.handle_rules_delete,
     "/api/plugins": api_skills.handle_plugin_delete,
+    "/api/mcp": api_mcp.handle_mcp_delete,
+    "/api/market": api_market.handle_market_delete,
     "/api/image-config": api_models.handle_image_config_delete,
     "/api/automations": api_models.handle_automations_delete,
     "/api/models-config": api_models.handle_models_config_delete,
@@ -895,15 +1031,17 @@ _DELETE_PREFIX = [
 ]
 
 _POST_ALLOWED = {
-    "/api/chat", "/api/resume", "/api/groups", "/api/workers", "/api/settings",
+    "/api/chat", "/api/resume", "/api/groups", "/api/golden/draft", "/api/golden/draft-action", "/api/memory/brief", "/api/memory/brief/regen", "/api/workers", "/api/settings",
     "/api/automations",
     "/api/memories", "/api/stop", "/api/models-config", "/api/image-config",
     "/api/profile", "/api/memory/synthesize",
     "/api/memory/retract", "/api/memory/reinstate", "/api/memory/link",
     "/api/memory/rebuild-links",
     "/api/models/discover",
-    "/api/sessions", "/api/a2a", "/api/skills", "/api/rules", "/api/upload", "/api/browse",
+    "/api/sessions", "/api/a2a", "/api/skills", "/api/upload", "/api/browse",
     "/api/plugins", "/", "/a2a",
+    "/api/mcp", "/api/mcp/toggle",
+    "/api/market/install",
     "/api/feedback",
 }
 

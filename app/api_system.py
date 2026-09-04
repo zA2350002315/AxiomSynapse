@@ -69,6 +69,64 @@ def handle_memories_post(h, body):
     h._json(400, {"error": "未知操作（action: feedback|clear）"})
 
 
+def handle_memory_brief(h):
+    """GET /api/memory/brief —— 记忆摘要文档（MEMORY.md 层）+ 元信息。"""
+    err = h.svc.ensure_agent()
+    if err:
+        h._json(503, {"error": "agent 未就绪", "detail": err})
+        return
+    mem = h.svc.AGENT._memory
+    content = mem.get_doc("brief") or ""
+    ts = mem.doc_updated_at("brief")
+    h._json(200, {
+        "content": content,
+        "updated_at": time.strftime("%m-%d %H:%M", time.localtime(ts)) if ts else "",
+    })
+
+
+def handle_memory_brief_post(h, body):
+    """POST /api/memory/brief —— 保存用户编辑的摘要文档。"""
+    err = h.svc.ensure_agent()
+    if err:
+        h._json(503, {"error": "agent 未就绪", "detail": err})
+        return
+    content = str((body or {}).get("content") or "").strip()
+    if not content:
+        h._json(400, {"error": "内容不能为空"})
+        return
+    h.svc.AGENT._memory.set_doc(content[:2000])
+    h._json(200, {"ok": True})
+
+
+def handle_memory_brief_regen(h, body=None):
+    """POST /api/memory/brief/regen —— LLM 从 user 记忆蒸馏重建摘要（后台执行）。"""
+    err = h.svc.ensure_agent()
+    if err:
+        h._json(503, {"error": "agent 未就绪", "detail": err})
+        return
+    import asyncio as _aio
+    from app.server import _LOOP
+    fut = _aio.run_coroutine_threadsafe(h.svc.AGENT._regen_brief_doc(), _LOOP)
+    h._json(202, {"ok": True, "hint": "蒸馏已在后台执行，几秒后重新打开面板查看"})
+
+
+def handle_memory_scenes(h):
+    """GET /api/memory/scenes —— 会话流水（scenes 时间线，只读审计）。"""
+    err = h.svc.ensure_agent()
+    if err:
+        h._json(503, {"error": "agent 未就绪", "detail": err})
+        return
+    rows = h.svc.AGENT._memory.list_scenes(limit=50)
+    import time as _t
+    out = [{
+        "id": r["id"],
+        "thread_id": r["thread_id"],
+        "digest": r["digest"],
+        "when": _t.strftime("%m-%d %H:%M", _t.localtime(r["created_at"])),
+    } for r in rows]
+    h._json(200, {"scenes": out, "total": len(out)})
+
+
 def handle_memories_delete(h):
     """DELETE /api/memories?id= —— 强制淘汰单条记忆。"""
     err = h.svc.ensure_agent()
@@ -81,8 +139,10 @@ def handle_memories_delete(h):
     except ValueError:
         h._json(400, {"error": "id 必须是数字"})
         return
-    removed = h.svc.AGENT._memory.feedback(mem_id, -1000)  # 强制淘汰
-    h._json(200, {"ok": True, "removed": removed is None, "id": mem_id})
+    # 2026-09-04：用户点"删除" = 物理删除（feedback(-1000) 只是软撤回，
+    # 列表还显示"已撤回"——用户感知为"删不掉"）
+    removed = h.svc.AGENT._memory.hard_delete(mem_id)
+    h._json(200, {"ok": True, "removed": removed, "id": mem_id})
 
 
 # ============================================================================
@@ -325,28 +385,7 @@ def handle_feedback_post(h, body):
     entry = feedback.record(str(tid), idx, verdict,
                             content=body.get("content") or "", model=body.get("model") or "")
 
-    learning: dict = {"verdict": verdict, "attributed": False, "lesson": False, "edges": []}
-    if verdict == "down":
-        # 点踩 = 用户裁决的失败：取会话轨迹跑信用归因（降权突触边 + lesson 沉淀）
-        msgs: list = []
-        try:
-            from app.chat_history import get_thread
-            th = get_thread(str(tid)) or {}
-            msgs = feedback.to_credit_messages(th.get("messages") or [])
-        except Exception:
-            msgs = []
-        memory = None
-        # 注意：不调 ensure_agent()——那会触发 MCP 全量懒启动（30-60s）把请求拖死。
-        # AGENT 对象在模块导入时已构造，_memory（lesson 沉淀）不依赖 MCP 连接。
-        try:
-            memory = h.svc.AGENT._memory
-        except Exception:
-            memory = None
-        try:
-            learning = feedback.apply_learning("down", msgs, str(tid), memory)
-        except Exception as exc:  # noqa: BLE001
-            learning = {"verdict": "down", "attributed": False, "lesson": False, "error": str(exc)}
-
+    learning: dict = {"verdict": verdict, "attributed": False, "edges": []}
     h._json(200, {"ok": True, "entry": entry, "counts": feedback.counts(), "learning": learning})
 
 

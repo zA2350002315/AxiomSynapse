@@ -1,6 +1,6 @@
 """graph_runtime.py — 状态-突触图装配（从 agent_engine.py 解耦）。
 
-build_graph(agent) 把 planner/llm/tool/verify/reflect/fan/final 节点与 router 注册到
+build_graph(agent) 把 planner/llm/tool/verify/fan/final 节点与 router 注册到
 SynapseGraph。闭包深度引用 ToolAgent 状态，故统一以 agent 参数透传（self. -> agent.）。
 """
 from __future__ import annotations
@@ -19,23 +19,46 @@ logger = logging.getLogger("synapse_agent.graph_runtime")
 # 主进程在此提取、回读共享存储、挂到 scratchpad['_a2a_delegations']。
 _A2A_DLG_RE = re.compile(r"\[a2a-dlg:([A-Za-z0-9_-]+)\]")
 
-# ---- M2 捷径注入的任务类型门控 ----
-# 推理/代码类任务关闭 M2 捷径注入：固化路径是"历史成功工具序列"，对代码生成/调试类
-# 任务会误导弱模型照搬、反而拉长步数（A/B 实测 T1 类负收益 +28% 步数）；对检索/文件/
-# 规划类则确有降本。无显式任务标签，按请求文本轻量分类。
-_REASONING_PATTERNS = [
-    r"```",                                          # 代码块
-    r"\bdef\s+\w+\s*\(",                             # python 函数定义
-    r"\bfunction\s+\w+\s*\(",                        # js 函数定义
-    r"\bclass\s+\w+\s*[:\(]",                        # 类定义
-    r"\bimport\s+\w+",                               # import
-    r"=>",                                           # 箭头函数
-    r"\b(python|javascript|typescript|java|cpp|c\+\+|c#|go|golang|rust|sql|bash|shell)\b",
-    r"(写|编|生成|实现|调试|debug|写个|帮我写).{0,8}(代码|脚本|函数|程序|算法|爬虫|接口)",
-    r"(代码|脚本|函数|程序).{0,8}(报错|错误|bug|debug|调试|实现|生成|写|优化)",
-    r"(阶乘|斐波那契|fibonacci|质数|素数|快排|排序算法|二分查找|递归)",
-]
-_REASONING_RE = [re.compile(p, re.I) for p in _REASONING_PATTERNS]
+
+# ---- 工具边界路径契约（类级，非工具清单） ----
+# 病根：模型有多套文件视角（code_exec 沙箱 / write 真实 FS / MCP 进程 CWD），
+# 工具边界没有统一裁决 → 相对路径/沙箱内文件落到外部工具眼里 = 文件不存在死胡同。
+# 契约：凡参数键是路径语义（*_path/paths/file/filename/dir/folder...），一律归一化到
+# 引擎真实文件系统的绝对路径；**输入类动词**的工具（run/read/load/upload/...）还做
+# 存在性前置检查并给可行动错误；**输出类动词**（write/save/create/export/...）豁免。
+_PATH_ARG_SUFFIXES = ("path", "paths", "file", "filename", "filepath",
+                      "directory", "folder", "dir")
+_INPUT_VERBS = ("run", "validate", "read", "load", "open", "fetch", "get",
+                "upload", "check", "convert", "analyze", "execute", "play",
+                "render", "query", "search", "list")
+
+
+def _normalize_path_args(action: str, args: Dict[str, Any]) -> Optional[str]:
+    """归一化路径参数 → (绝对化后的 args 原地修改)；返回拒绝理由（None=放行）。"""
+    is_input = any(v in action.lower() for v in _INPUT_VERBS)
+    for k, v in list(args.items()):
+        kl = str(k).lower()
+        if not any(kl == s or kl.endswith("_" + s) for s in _PATH_ARG_SUFFIXES):
+            continue
+        items = v if isinstance(v, list) else [v]
+        out = []
+        for x in items:
+            s = str(x or "").strip()
+            if (not s or "://" in s or os.path.isabs(s) or s.startswith("~")):
+                out.append(x)
+                continue
+            abs_p = os.path.abspath(s)  # 引擎 cwd == MCP 进程 cwd，解析语义不变
+            out.append(abs_p)
+            if is_input and not os.path.exists(abs_p):
+                args[k] = out if isinstance(v, list) else out[0]  # 拒绝时也回写绝对路径（错误信息可复制）
+                return (f"文件不存在：{abs_p}。注意三套文件视角：code_exec 沙箱内写出的"
+                        "文件对外部工具不可见——请先用 write 工具把文件写到真实文件系统"
+                        "（建议绝对路径），再调用本工具。")
+        args[k] = out if isinstance(v, list) else out[0]
+    return None
+
+
+
 
 # ---- 工具 TTL 缓存的排除名单：副作用/不可复现类结果永不缓存 ----
 # （写类由 is_write_action 动态判定；这里只列语义上"每次调用都必须真执行"的）
@@ -57,31 +80,28 @@ _EXPLORE_TOOLS = {
     "glob_files", "list_allowed_directories", "read_media_file",
 }
 
+# ---- 检索收敛（治本：换词检索死循环）----
+# 打印第 2 档：检索类工具在跨轮“换近义词反复查询”时极易被当成新探索，
+# 让 LLM 陷入“已检索 N 次仍觉得不够”的循环（2026-09-03 实测：search_models
+# 换词 7 次）+ 反思轮“已有产出仍重搜”。识别用「名称特征 + 显式名单」双保险，
+# 累计达阈值后（a）从 tools 摘除阻止再调，（b）注入“已检索 N 次，直接执行/结题”。
+_RETRIEVAL_MAX = 3          # 检索类累计上限（业界检索类普遍封顶 3 次）
+_RETRIEVAL_COUNT = "_retrieval_uses"   # scratchpad 跨轮累计键
+_RETRIEVAL_HINTED = "_retrieval_hinted"  # 本轮是否已注入收敛提示（只注入一次）
+_RETRIEVAL_TOOLS = {  # 显式名单（优先于名称前缀特征，防误伤）
+    "search_models", "search_templates",
+}
 
-def _is_reasoning_task(text: str) -> bool:
-    """请求是否属推理/代码生成类（关闭 M2 捷径注入）。"""
-    if not text:
-        return False
-    return any(p.search(text) for p in _REASONING_RE)
 
+def _is_retrieval_tool(name: str) -> bool:
+    """判断工具是否为“检索/查询类”（连续多次会换词空转的元凶）。
 
-def _m2_shortcut_content(agent, q: str) -> Optional[str]:
-    """M2 捷径块内容（注入管道调用，见 app/injection.py）。
-
-    学习系统资产（固化门槛 5 次/80%）→ 豁免文本相关性门控，仅保留
-    推理/代码类任务门控（P1：固化路径对代码类有误导，A/B 实测负收益）。
-    返回 None = 本轮不注入。
+    名称特征覆盖 search/fetch/query/lookup/find/list 开头；显式名单兜底。
     """
-    if not agent.enable_synapse_routing:
-        return None
-    _sc = synapses.shortcut_prompt()
-    if not _sc:
-        return None
-    if _is_reasoning_task(q):
-        print("[synapse:M2] 跳过捷径注入（推理/代码类任务，避免误导）", flush=True)
-        return None
-    print(f"[synapse:M2] 注入 {len(synapses.active_shortcuts())} 条固化捷径提示", flush=True)
-    return _sc
+    if name in _RETRIEVAL_TOOLS:
+        return True
+    return (name.startswith(("search_", "fetch_", "query_", "lookup_", "find_"))
+            or (name.startswith("list_") and not name.startswith("list_allowed")))
 
 
 def _is_untrusted_echo(candidate: str, untrusted_blocks: List[str]) -> bool:
@@ -124,6 +144,31 @@ def _args_key(args: Any) -> str:
         key = repr(args)
     return key[:240]
 
+
+# 语义循环检测：识别『同工具 + 换用近义词/等价改写的重复调用』——既有的 _args_key
+# 只拦『完全相同参数』(==)，而弱模型常换词空转（同一检索意图换 7 种说法、反复改
+# 同一文件的不同措辞），此乃 OpenHands StuckDetector / LoopGuard 治的『语义重复』。
+# 用轻量字符级词袋 + Jaccard 相似度（零依赖、零嵌入成本），对最近 N 次同工具调用
+# 的参数归一化后比对，命中达阈值即视为语义循环（软提示 + 达阈值硬锁）。
+_SEM_SIM_WINDOW = 6        # 回溯最近同工具调用条数
+_SEM_SIM_FLOOR = 0.62      # Jaccard 下限：≥ 此值视为语义相近（漏检 < 误伤优先）
+_SEM_HIT_MIN = 3           # 语义相近命中 ≥ 3 次才判定循环（避免两两误报）
+_SEM_LOCK_N = 5            # 语义相近累计达 N 次即硬锁工具
+_SEM_LOCKED = "_semlocked"  # scratchpad 键：记录已因语义循环被硬锁的工具
+
+
+def _token_sig(text: str) -> frozenset:
+    """参数文本的词袋指纹：剥离 JSON 噪音/数字/单字，保留中英文语义词。"""
+    import re as _re
+    return frozenset(_re.findall(r"[A-Za-z]{2,}|[\u4e00-\u9fff]{2,}", text.lower()))
+
+
+def _jaccard(a: frozenset, b: frozenset) -> float:
+    """集合 Jaccard 相似度（0-1）；空集任一侧视为不相似(0)。"""
+    inter = len(a & b)
+    union = len(a | b)
+    return inter / union if union else 0.0
+
 from synapse_agent import HumanApprovalNode, SynapseGraph, SynapseState, ToolResult
 from synapse_agent.llm import _REASONING_FALLBACK  # 工具轮 reasoning 回传占位（与 llm.normalize_input 同源）
 from app.structured import StructuredOutputError, validate_json
@@ -133,16 +178,48 @@ from app.write_ops import (
 )
 from app import skills_lib
 from app.builtin_tools import extract_image_urls
+from app.image_backends import publish_local_image
+
+# ---- 工具边界产物发布契约（类级） ----
+# 工具结果/最终回复里出现的**本地图片文件**（绝对路径 / file:// 链接）对前端不可见：
+# 浏览器禁止 http 页面加载 file:// 子资源，且 extract_image_urls 只认 /generated/ 前缀。
+# 统一在此把本地图片发布为同源 /generated/ URL 并原位改写文本——模型、前端画廊、
+# Markdown 内嵌三方全部可用。file:// 形式一并改写，防止模型把 file:// 抄进回复。
+_IMG_FILE_RE = re.compile(
+    r"(?:file:///+)?([A-Za-z]:[\\/][^\"'\n<>\)\]]+?\.(?:png|jpe?g|webp|gif))", re.I)
+
+
+def _publish_image_artifacts(text: str) -> tuple:
+    """发布文本中的本地图片为 /generated/ URL。返回 (改写后文本, 发布 URL 列表)。"""
+    if not text:
+        return text, []
+    urls = []
+    seen = {}
+
+    def _sub(m):
+        raw_path = m.group(1).replace("\\/", "/")
+        key = raw_path.lower()
+        if key not in seen:
+            seen[key] = publish_local_image(raw_path)
+        url = seen[key]
+        if url:
+            urls.append(url)
+            return url
+        return m.group(0)  # 发布失败（文件不存在等）→ 原样保留
+
+    out = _IMG_FILE_RE.sub(_sub, text)
+    return out, urls
+from app.image_backends import publish_local_image
 from app import session_io
 from app.memory_store import TRUSTED_SOURCES
-from app import synapses  # Tier2 因果化：action 级成败先验
 from app import artifacts  # 产物登记册：图片/文件落盘采集
 from app.tools_builtin import (
-    SYSTEM_PROMPT, PLANNER_PROMPT, REFLECT_PROMPT, REFUSAL_NUDGE,
+    SYSTEM_PROMPT, PLANNER_PROMPT, REFUSAL_NUDGE,
     HALLUCINATION_NUDGE_HARD,
     build_system_prompt, build_planner_prompt,
-    _asserts_specifics, _requires_write, _is_refusal, _session_used_tools, _last_user_text,
-    _offload_tool_output, _extract_citable_tokens, PlannerOutput, ReflectOutput,
+    _asserts_specifics, _is_refusal, _session_used_tools, _last_user_text,
+    _offload_tool_output, _extract_citable_tokens, PlannerOutput,
+    _PATH_PAT, _CITE_URL,
 )
 from app.tool_args import parse_tool_args
 
@@ -151,6 +228,30 @@ from app.tool_args import parse_tool_args
 # 去掉 code_exec（其输出是脚本/构建产物/执行日志，非交付物），
 # 去掉 create_directory（建目录不产生文件）。
 _WRITE_ACTIONS = {"write_file", "move_file", "copy_file", "rename_file"}
+
+# 空产出判定阈值：工具返回实质内容少于该字符数视为"无产出"（2026-09-04）。
+# 起因：C 盘扫描任务 18 次工具调用全部 ok=true 但产出为空/超时，模型连换 8 种方法
+# 跑到 39 步——现有护栏（连续失败 / 同参数重复）认不出"成功但空产出"。
+# 阈值取 8：中文信息密度高，20 字已是实质回答；真正"空产出"是 0~3 字或纯空白
+_MIN_YIELD_CHARS = 8
+# 写类工具成功即完成使命，短输出（"已写入"）不算空产出
+_STATE_CHANGE_TOOLS = _WRITE_ACTIONS | {
+    "delete_file", "db_execute", "edit_file", "create_dir",
+}
+
+
+def _is_empty_yield(result: Any) -> bool:
+    """工具结果是否"无产出"：失败（含超时）或实质内容过短。
+
+    只针对读/查询类工具——写类工具的短输出（"已写入 3 行"）是正常成功信号。
+    """
+    if not getattr(result, "ok", False):
+        return True  # 失败/超时都算无产出：模型拿不到可行动的数据
+    if getattr(result, "name", "") in _STATE_CHANGE_TOOLS:
+        return False
+    txt = str(getattr(result, "result", "") or "").strip()
+    return len(txt) < _MIN_YIELD_CHARS
+
 _PATH_RE = __import__("re").compile(r'([A-Za-z]:\\[^\s"\'<>|]+|/(?:[^/\s"\'<>|]*/)*[^\s"\'<>|]+)')
 
 # 产物格式白名单：只沉淀「真正的交付物」，对齐 WorkBuddy present_files 设计哲学
@@ -266,13 +367,19 @@ def build_graph(agent) -> None:
     # 实测 43 次有计划任务中 23 次（53%）漏做步骤仍标记成功。
     # 根治方式：把判定权拿回引擎——plan 存 expect_tools 契约，工具执行即打勾，
     # 收尾时若仍有过期待办步骤则**拦截**（不设 done），强制模型继续。
-    def _mark_plan_step(state: SynapseState, tool_name: str) -> None:
-        """工具执行成功 → 步骤打勾。
+    def _mark_plan_step(state: SynapseState, tool_name: str, has_output: bool = True) -> None:
+        """工具执行 → 步骤打勾。
 
         精确匹配优先（expect_tools 含该工具）；无匹配时**进度式兜位**：给最早的
         待办步骤打勾——planner 的工具预测不可靠（弱模型常态，实测预测 http_get
         实际走 web_fetch，导致已完成步骤被永久判待办、连环误拦截）。放行方向
         的误差（提前打勾）代价远小于拦截方向（误拦 + 强制重做）。
+
+        兜位闸门（2026-09-02 审计修复）：兜位不加判据会在"反复失败/循环"时把
+        计划洗白（全勾完但任务没完成，收尾门失效）：
+        ① **有效产出**：本次工具调用无实质输出 → 不打勾；
+        ② **循环保护**：同一工具连续多次都落到兜位（疑似反复失败无进展）→
+           停止打勾并累计 `_plan_loop_watch`，供收尾门判定"疑似循环"而非放行。
         """
         plan = state.scratchpad.get("plan")
         if not isinstance(plan, list):
@@ -286,6 +393,18 @@ def build_graph(agent) -> None:
                 s["done"] = True
                 print(f"[plan:{state.thread_id[-8:]}] ✓ {tool_name} → 完成步骤「{s.get('goal','')[:28]}」", flush=True)
                 return
+        # ——— 兜位闸门：无产出 / 疑似循环 时不打勾，避免把计划勾空仅靠"兜位" ———
+        if not has_output:
+            print(f"[plan:{state.thread_id[-8:]}] ⊘ {tool_name} 无有效产出，跳过兜位打勾", flush=True)
+            return
+        sigs = state.scratchpad.get("_recent_tool_sigs") or []
+        same_streak = sum(1 for s in sigs[-4:]
+                          if str(s).split("|", 1)[0] == tool_name)
+        if same_streak >= 3:  # 最近 4 次里同一工具 ≥3 次 → 疑似无进展循环
+            state.scratchpad["_plan_loop_watch"] = state.scratchpad.get("_plan_loop_watch", 0) + 1
+            print(f"[plan:{state.thread_id[-8:]}] ⊘ {tool_name} 连续 {same_streak} 次兜位，"
+                  "疑似循环无进展，暂停打勾", flush=True)
+            return
         s = pending[0]
         s["done"] = True
         print(f"[plan:{state.thread_id[-8:]}] ✓ {tool_name}（非预测工具，进度式）→ 完成步骤「{s.get('goal','')[:28]}」", flush=True)
@@ -339,12 +458,8 @@ def build_graph(agent) -> None:
             else:
                 return state
         try:
-            # 轨迹即经验：注入过往技能/教训记忆，让规划参考"上次怎么做的"
-            exps = [m for m in agent._memory.top(6, min_score=2.0) if m["kind"] in ("skill", "lesson")]
-            exp_txt = "\n".join(f"- [{m['kind']}] {m['content']}" for m in exps)
+            # 2026-09-03：教训/经验注入已随自学习机制群砍除（毒回路），规划不再吃历史"经验"
             # 突触权重：注入路径健康度（图路由学习——避开高失败率路径）
-            from app import synapses
-            health_txt = synapses.health_summary()
             # 工具名清单注入 PLANNER_PROMPT：expect_tools 契约要求模型填精确工具名，
             # 只给目录（描述性文本）会让弱模型编造。取注册表真实工具名，按当前激活组过滤。
             _avail = sorted({
@@ -355,8 +470,6 @@ def build_graph(agent) -> None:
                 [{"role": "system", "content": build_planner_prompt(", ".join(_avail))},
                  {"role": "user", "content": (
                      f"用户请求：{req}\n\n可用工具目录：\n{agent._catalog_prompt(state.thread_id)}"
-                     + (f"\n\n以往经验（参考，同类任务可借鉴）：\n{exp_txt}" if exp_txt else "")
-                    + (f"\n\n{health_txt}" if health_txt else "")
                     + (f"\n\n⚠ 重规划触发（前次执行连续失败或陷入循环，已强制回到规划）："
                        f"{state.scratchpad.get('_replan_reason','')}。"
                        "请换一套明显不同的策略与工具，不要重复刚才失败的路径；"
@@ -415,6 +528,10 @@ def build_graph(agent) -> None:
                     (m.get("content", "") for m in reversed(state.messages)
                      if m.get("role") == "user"), "")
             print(f"[planner:{state.thread_id[-8:]}] needed={bool(steps)} 步骤={len(steps)}", flush=True)
+            # 闲聊精简档（P0 工具瘦身）：planner 判定无需规划 → 本轮只注入核心内建工具
+            # （省 ~25k token/轮）。模型真需要集外工具时 llm_node 升级兜底全量重发。
+            if not steps and not state.scratchpad.get("_subgraph"):
+                state.scratchpad["_lite_tools"] = True
             # U4: 解析可并行子任务组（fan-out）；空/格式非法则忽略，退化串行
             pgs = getattr(data, "parallel_groups", None)
             if isinstance(pgs, list):
@@ -466,8 +583,6 @@ def build_graph(agent) -> None:
     async def llm_node(state: SynapseState) -> SynapseState:
         state.scratchpad.pop("tool_call", None)  # 清上一轮残留（reject 等场景）
         state.scratchpad.pop("tool_calls", None)  # 并行调用残留同理
-        # 反思修订轮：上一次回答被评估出问题 → 注入修订意见（Reflexion）
-        reflection = state.scratchpad.pop("reflection_issues", None)
         # 前缀缓存优化（DeepSeek 按前缀命中）：所有「稳态大块」必须集中在最前、
         # 且每轮一致，历史居中，每轮变化的动态注入全部挪到消息末尾。
         # 稳态大块 = system(+规则) + 技能目录 + 工具组目录（三者集稳定，放最前构成
@@ -511,19 +626,8 @@ def build_graph(agent) -> None:
         tail_sizes: dict[str, int] = {}  # T0 遥测：各动态尾巴段 char 数
         from app.injection import apply_injections
         tail_sizes.update(apply_injections(agent, state, msgs))
-        # 异常序列检测注入：命中循环模式时提示换路（注入后清除，避免持续占用上下文）
-        if state.scratchpad.get("anomaly_warning"):
-            msgs.append({"role": "system", "content": "⚠ " + state.scratchpad.pop("anomaly_warning")})
-        # 探索收编注入：读/检索达阈值 → 引导把剩余探索打包进 parallel_delegate 子代理
-        # （子代理独立上下文，主对话只收结论报告；注入后清除）
-        if state.scratchpad.get("explore_nudge"):
-            msgs.append({"role": "system", "content": "⚠ " + state.scratchpad.pop("explore_nudge")})
-        # U2: 客观验证门拦截到的问题 → 注入让 LLM 修正后重试（注入后清除）
-        if state.scratchpad.get("verify_warnings"):
-            vw = "; ".join(state.scratchpad.pop("verify_warnings"))
-            msgs.append({"role": "system", "content":
-                         "⚠ 上一工具产出未通过客观校验：" + vw +
-                         "。请修正参数/方法后重试，或换用其它工具。"})
+        # 2026-09-03：anomaly_warning / explore_nudge / verify_warnings 三条杂音注入
+        # 通道已移除（用户拍板"引擎提醒画蛇添足"）——纠偏提醒放大表演性修订，实测反效果。
         # ① 重复调用改道：同工具 + 同参数连打 ≥3 次 = 死循环（弱模型最常见的步数黑洞）。
         # 只在同一签名上触发一次，避免自己变成新的循环。
         _sigs = state.scratchpad.get("_recent_tool_sigs") or []
@@ -554,28 +658,7 @@ def build_graph(agent) -> None:
                     "确实还没做完的部分，说明清楚还差什么（用户可回复「继续」从断点续跑）。")})
         except Exception:  # noqa: BLE001 - 预算提示失败不影响主流程
             pass
-        if reflection:
-            msgs.append({
-                "role": "system",
-                "content": "上次回答被评估出以下问题，请针对性修订后直接给出完整的新回答：\n"
-                           + "\n".join(f"- {i}" for i in reflection),
-            })
-        # 写承诺门：上一轮被拦截（该写未写）→ 注入纠正提示，迫使模型先执行写操作
-        if state.scratchpad.get("_write_commit_pending"):
-            state.scratchpad.pop("_write_commit_pending")
-            _hint = ""
-            plan = state.scratchpad.get("plan")
-            if isinstance(plan, list):
-                # 2026-08-28 修正：原按 `s["tool"]` 取值，但那是 planner 输出的自由文本
-                # （如"用 write_file 写文件"），拼进提示语义混乱。改用结构化契约 expect_tools
-                # （真实工具名数组），写承诺门的提示才指向可执行的具体工具。
-                _wt = [t for s in plan if isinstance(s, dict)
-                       for t in (s.get("expect_tools") or [])]
-                if _wt:
-                    _hint = f"（计划建议的写工具：{', '.join(sorted(set(_wt)))}）"
-            msgs.append({"role": "system", "content":
-                         "（引擎提醒）此请求需要执行写/状态变更操作，但你上一轮没有调用任何写工具就准备收尾。"
-                         "请立即调用正确的写工具完成操作，确认成功后再做总结。" + _hint})
+        # 反思修订注入：随 Reflexion 下线一并移除（reflection_issues 不再有产生源）
         # U4: 并行子任务结果汇总注入（fan_node 已完成并发执行，这里让 LLM 直接整合）
         pr = state.scratchpad.get("_parallel_results")
         if pr:
@@ -594,7 +677,8 @@ def build_graph(agent) -> None:
         _prefix_blob = (msgs[0].get("content", "") if msgs else "") + (msgs[1].get("content", "") if len(msgs) > 1 else "") + (msgs[2].get("content", "") if len(msgs) > 2 else "")
         _hist_blob = _json.dumps(state.messages, ensure_ascii=False)
         _hist_head_blob = _json.dumps(state.messages[:24], ensure_ascii=False)  # 锚头（frozen anchor=12轮×2）
-        _tools_blob = _json.dumps(agent._build_tools(state.thread_id), ensure_ascii=False)
+        _tools_blob = _json.dumps(agent._build_tools(
+            state.thread_id, lite=bool(state.scratchpad.get("_lite_tools"))), ensure_ascii=False)
         print(f"[preq:{state.thread_id[-8:]}] prefix_md5={_md5(_prefix_blob)} hist_head_md5={_md5(_hist_head_blob)} hist_md5={_md5(_hist_blob)} hist_len={len(_hist_blob)} tools_md5={_md5(_tools_blob)} tools_len={len(_tools_blob)}", flush=True)
         cb = agent._stream_cb_ctx.get()
         if state.scratchpad.get("_subgraph"):
@@ -617,16 +701,41 @@ def build_graph(agent) -> None:
         for _attempt in range(3):
             _t0 = time.time()
             if cb:
+                cb("")  # 轮次重置标记：前端清空上一轮的流式累积（每次生成都从零显示）
+            _tools_for_round = agent._build_tools(
+                state.thread_id, lite=bool(state.scratchpad.get("_lite_tools")))
+            # 检索收敛（第 2 档）：检索累计达上限 → 摘除全部检索工具，从机制层
+            # 阻断“换词反复查询”；并注入一次收敛提示引导直接执行/结题。
+            if _tools_for_round and state.scratchpad.get(_RETRIEVAL_COUNT, 0) >= _RETRIEVAL_MAX:
+                _tools_for_round = [t for t in _tools_for_round
+                                    if not (t.get("function", {}).get("name") or "")
+                                    .startswith(("search_", "fetch_", "query_", "lookup_", "find_"))
+                                    and not _is_retrieval_tool(t.get("function", {}).get("name") or "")]
+                if not state.scratchpad.get(_RETRIEVAL_HINTED):
+                    state.scratchpad[_RETRIEVAL_HINTED] = True
+                    _has_web = any(
+                        (t.get("function", {}).get("name") or "").startswith(("tavily_", "web_", "search_web"))
+                        for t in (_tools_for_round or [])
+                    )
+                    _extra = (
+                        "若确实拿不准且答案需最新信息，可改用 tavily_search / 联网工具查询一次，"
+                        "不要再反复检索本地资源。"
+                        if _has_web else "若确需补数，请基于已有结果推理出答案。")
+                    msgs.append({"role": "system", "content": (
+                        f"⚠ 你已经进行了 {_RETRIEVAL_MAX} 次检索类查询，尚未获得新的关键信息——"
+                        "按当前掌握的信息直接进入下一步（生成/执行/作答）。不要再换关键词检索同一主题，"
+                        + _extra)})
+            if cb:
                 # 流式：最终回答轮 token 实时上抛；工具调用轮只在 adapter 内聚合、不流式
                 result = await agent.router.stream_chat(
                     msgs, model=_m,
-                    tools=agent._build_tools(state.thread_id),
+                    tools=_tools_for_round,
                     on_token=cb,
                 )
             else:
                 result = await agent.router.chat(
                     msgs, model=_m,
-                    tools=agent._build_tools(state.thread_id)
+                    tools=_tools_for_round
                 )
             # 记录本轮实际使用的模型（供 node_end 透传到前端计费，避免事后按 UI 选中模型误算）
             state.scratchpad["_last_model"] = _m
@@ -701,6 +810,15 @@ def build_graph(agent) -> None:
                         "args": _args,
                         "id": tc["id"],
                     })
+                # 闲聊精简档升级兜底：模型调用了精简集外工具 → 清标志、全量重发本轮
+                # （能力零损失：真需要工具链的请求自动升级，日志可见）。
+                if state.scratchpad.get("_lite_tools"):
+                    _lite_names = {t["function"]["name"] for t in _tools_for_round}
+                    _missing = [c["action"] for c in calls if c["action"] not in _lite_names]
+                    if _missing:
+                        state.scratchpad.pop("_lite_tools", None)
+                        print(f"[lite:{state.thread_id[-8:]}] 精简集不足（模型调用 {_missing}），升级全量工具重发", flush=True)
+                        continue
                 # 无损兜底：模型请求了未注入 Schema 但注册表存在的工具 → 自动激活其所属组、
                 # 重发本轮 chat（带新 tools），模型下一轮即可见并调用——不丢工具、不报错。
                 # 仅在 active_groups 已收窄时生效；enable_tool_group 本身不受此约束。
@@ -721,12 +839,6 @@ def build_graph(agent) -> None:
                         continue  # 重发本轮 chat，带新 tools（模型可见后即可调用）
                 state.scratchpad["tool_calls"] = calls
                 # 记录 action 级"选择"边（中性计数，供突触权重统计候选分布）
-                if not state.scratchpad.get("_subgraph"):
-                    for c in calls:
-                        try:
-                            synapses.record("llm_node", f"action:{c['action']}", neutral=True)
-                        except Exception as exc:  # noqa: BLE001
-                            logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
                 assistant_msg["tool_calls"] = _kept_raw  # 过滤后的声明（与 role=tool 回包严格配对）
                 # 可视化：节点详情抽屉的「LLM 决策输出」（回复摘要 + 调用的工具）
                 _out_parts = []
@@ -757,11 +869,10 @@ def build_graph(agent) -> None:
                         "引擎拦截：收尾回答质量未达标（" + ", ".join(_q["issues"]) + "），已要求重写")
                     msgs.append({"role": "system", "content": _q["nudge"]})
                     continue
-                # 共享预算用尽：对仍失败项打标放行，绝不静默假装可信
+                # 打标放行（预算已归零，nudge 分支实际不可达）：只写 tags 供 trace
+                # 观测，不再追加引擎提醒徽标——提醒通道已按 2026-09-03 决策移除
                 for _k, _v in _q.get("tags", {}).items():
                     state.scratchpad[_k] = _v
-                state.scratchpad.setdefault("_engine_warns", []).append(
-                    "引擎提示：收尾质量拦截配额用尽，放行（" + ", ".join(_q["issues"]) + "）")
             state.scratchpad["done"] = True
             break
         # 迭代耗尽兜底：3 次全被门拦截（continue 耗尽 range）时，最后一次回答
@@ -780,7 +891,8 @@ def build_graph(agent) -> None:
         if state.scratchpad.get("_subgraph"):
             if calls or call:
                 return "tool_node"
-            return "reflect_node" if state.scratchpad.get("done") else "__END__"
+            # 子图 done → final_node 组装输出（Reflexion 已下线，不再经 reflect）
+            return "final_node" if state.scratchpad.get("done") else "__END__"
         if calls:
             # 并行工具调用：全部无需审批 → 整批并行；含任一需审批 → 退化为
             # 串行逐个（首个走审批路径，执行完剩的在下一轮 llm 由模型继续）
@@ -799,7 +911,11 @@ def build_graph(agent) -> None:
             if not needs_approval:
                 return "tool_node"
             state.scratchpad["tool_call"] = pending[0]  # 首个走既有审批/串行路径
-            state.scratchpad["tool_calls"] = pending[1:]  # 剩余保留，后续轮次继续
+            # 剩余调用转入「审批串行队列」（2026-09-02 修复）：原存 tool_calls 会在
+            # llm_node 开场被 pop 清空导致剩余批量静默丢失——改存 _deferred_calls，由
+            # tool_node 逐单推进、route_tool 直接续跑，不再让模型重新决策整批。
+            state.scratchpad["_deferred_calls"] = pending[1:]
+            state.scratchpad.pop("tool_calls", None)
         if call or state.scratchpad.get("tool_call"):
             call = call or state.scratchpad["tool_call"]
             # 强制审批：跨实例 A2A 委派无论全局 HITL 模式都先挂起等人确认
@@ -818,128 +934,42 @@ def build_graph(agent) -> None:
                 return "approval_node"  # 始终审批：任何工具都先挂起
             # default：仅敏感（写类）工具走人工审批
             return "approval_node" if call["action"] in agent.sensitive else "tool_node"
-        # 写承诺门（机制层，非提示词特例）：本请求需执行写操作但运行至今未成功调过
-        # 任何写工具 → 不收尾，bounded 退回 llm 注入纠正提示，迫使模型先执行写操作。
-        # 超限仍不满足则放行收尾（交给既有 credit 归因学习 unfinished，不无限循环）。
-        if (agent.enable_write_commit
-                and not state.scratchpad.get("_subgraph")
-                and not state.scratchpad.get("_write_tools_called")):
-            if _requires_write(state, agent.sensitive):
-                _att = state.scratchpad.get("_write_commit_attempts", 0)
-                if _att < agent.max_write_commits:
-                    state.scratchpad["_write_commit_pending"] = True
-                    state.scratchpad["_write_commit_attempts"] = _att + 1
-                    state.scratchpad.setdefault("_engine_warns", []).append(
-                        "引擎提醒：请求需执行写操作，但当前运行尚未调用任何写工具，已引导先执行")
-                    return "llm_node"
-                # 超限：放行收尾，credit 会标 unfinished（既有归因学习）
-                # Learnable Synapse Graph M1 · D3 决策点：超限后 retry 还是 give_up（受开关保护）
-                if agent.enable_synapse_routing:
-                    _rec = synapses.best_choice("D3", ["retry", "give_up"])
-                    if _rec == "retry":
-                        _hard_cap = agent.max_write_commits + 2
-                        if _att < _hard_cap:
-                            state.scratchpad.setdefault("_decisions_taken", []).append(("D3", "retry"))
-                            state.scratchpad["_write_commit_pending"] = True
-                            state.scratchpad["_write_commit_attempts"] = _att + 1
-                            state.scratchpad.setdefault("_engine_warns", []).append(
-                                "引擎提醒：写承诺门超限，但学习层建议再试一次（历史同类任务重试多成功）")
-                            logger.info("[synapse:D3] give_up→retry override, route=llm_node (learned: retry preferred)")
-                            return "llm_node"
-                    # 走到这里的都是 give_up（默认或超硬帽回落）：记录实际选择
-                    state.scratchpad.setdefault("_decisions_taken", []).append(("D3", "give_up"))
-        # Learnable Synapse Graph M1 · D1 决策点：done 后 reflect 还是 end。
-        # 默认 end（冷启动/无信用数据先收尾、不反思，直接省掉 Reflexion 轮，token -30%+）；
-        # 仅当历史强证 reflect 更优时切到 reflect（滞回+冷却保护，见 best_choice）。
+        # 写承诺门 + D3 retry override：2026-09-03 整体移除（用户拍板"过度设计"）——
+        # 纯提问被误判为需写操作 → 反复弹回 llm_node 重写；学习层 retry 又加两层循环。
+        # 2026-09-03 用户拍板：反思修订轮（Reflexion）整体下线——评估器误伤诚实回答
+        # → 强制"给出完整新回答"即一直在重写。done 一律直接收尾，不再有 rewrite 通道。
         if state.scratchpad.get("done"):
-            if agent.enable_synapse_routing:
-                _rec = synapses.best_choice("D1", ["reflect", "end"])
-                # S3 接线补全：记录实际选择（含默认 end）——决策信用双向记账的
-                # 数据来源；不记录则 credit 侧永远学不到 ok 样本（曾致 M1 全程失联）
-                state.scratchpad.setdefault("_decisions_taken", []).append(
-                    ("D1", "reflect" if _rec == "reflect" else "end"))
-                if _rec == "reflect":
-                    logger.info("[synapse:D1] route=reflect_node (learned: reflect preferred)")
-                    return "reflect_node"
-                # _rec 为 None（无数据/优势不足/冷却中）或 "end"（学得 end 恰为默认）→ 默认 end：收尾不反思。
-                # 注意必须经 final_node 收尾（它负责把 messages[-1] 组装成 final_output）——
-                # 直达 __END__ 会跳过 final_node，API reply 恒 None + plan_incomplete 告知失效
-                #（M1-M3 开启后才暴露的回归，测试波 m1wave-probe 实测复现）。
-                logger.info(f"[synapse:D1] route=final_node (default=end, rec={_rec})")
-                return "final_node"
-            # 灰度关闭：保持原静态行为（done 后仍走反思，作为对照基线）
-            return "reflect_node"
+            # 必须经 final_node 收尾（它负责把 messages[-1] 组装成 final_output）——
+            # 直达 __END__ 会跳过 final_node，API reply 恒 None
+            return "final_node"
         return "__END__"
-
-    async def reflect_node(state: SynapseState) -> SynapseState:
-        """反思（Reflexion）：复杂任务对最终候选回答做质量评估。
-
-        简单任务（未用工具且步数少）直接放行，不浪费评估轮；
-        发现问题则写 reflection_issues → 路由回 llm_node 修订（上限 max_reflections）。
-
-        全局循环预算互斥：正在重规划时跳过反思，避免嵌套叠加导致无限修补。
-        """
-        count = state.scratchpad.get("reflection_count", 0) + 1
-        state.scratchpad["reflection_count"] = count
-        tools_used = state.scratchpad.get("tools_used") or []
-        candidate = (state.messages[-1].get("content") or "") if state.messages else ""
-        # 全局循环预算互斥：如果已经触发过重规划，跳过反思（避免嵌套循环）
-        if state.scratchpad.get("_replan_count", 0) > 0:
-            state.scratchpad.pop("reflection_issues", None)
-            return state
-        if (not tools_used and state.step_count < 3) or not candidate or count > agent.max_reflections:
-            state.scratchpad.pop("reflection_issues", None)
-            return state
-        user_req = next(
-            (m.get("content", "") for m in reversed(state.messages) if m.get("role") == "user"),
-            "",
-        )
-        issues: List[str] = []
-        try:
-            r = await agent.router.chat(
-                [{"role": "system", "content": REFLECT_PROMPT},
-                 {"role": "user", "content": f"用户请求：{user_req}\n\n助手回答：{candidate[:1500]}"}],
-                model=agent._active_model(),
-            )
-            # 结构化输出校验：漂移 → 视为"未发现问题"放行（评估是质量把关，不阻塞任务）
-            data = validate_json(r.content or "", ReflectOutput)
-            if not data.ok:
-                issues = [str(i) for i in (data.issues or [])][:4]
-        except StructuredOutputError:
-            issues = []  # 评估器输出漂移：放行（不误判为需要回炉）
-        except Exception:  # noqa: BLE001 - 评估失败放行，不阻塞任务
-            issues = []
-        if issues:
-            state.scratchpad["reflection_issues"] = issues
-        else:
-            state.scratchpad.pop("reflection_issues", None)
-        return state
-
-    async def route_reflect(state: SynapseState) -> str:
-        if state.scratchpad.get("reflection_issues"):
-            # Learnable Synapse Graph M1 · D2 决策点：修订 or 放行（受开关保护）
-            # 默认回炉修订；历史证明"放行更好"且样本充足时跳过修订直接放行
-            if agent.enable_synapse_routing:
-                _rec = synapses.best_choice("D2", ["revise", "pass"])
-                if _rec == "pass":
-                    state.scratchpad.setdefault("_decisions_taken", []).append(("D2", "pass"))
-                    state.scratchpad.pop("reflection_issues", None)
-                    logger.info("[synapse:D2] rework→final_node override (learned: pass preferred)")
-                    return "final_node"
-                state.scratchpad.setdefault("_decisions_taken", []).append(("D2", "revise"))
-            return "llm_node"  # 回炉修订
-        return "final_node"
 
     async def tool_node(state: SynapseState) -> SynapseState:
         calls = state.scratchpad.pop("tool_calls", None)
         single = state.scratchpad.pop("tool_call", None)
+        # 审批串行队列：首个经审批放行后，剩余待执行调用在此逐个取队继续（2026-09-02 修复）。
+        # 剩余不占 tool_calls/tool_call（llm_node 开场会 pop 清掉），改存 _deferred_calls
+        # 逐单推进，避免 HITL 审批退化时整批剩余调用被静默丢弃。
+        _deferred = state.scratchpad.pop("_deferred_calls", None)
+        if _deferred and not calls and not single:
+            single = _deferred[0]
+            if len(_deferred) > 1:
+                state.scratchpad["_deferred_calls"] = _deferred[1:]
+        elif _deferred and (calls or single):
+            # 本轮已有调用在执行：暂存回队列，下一个 continue 轮次再取
+            state.scratchpad["_deferred_calls"] = _deferred
         if not calls and not single:
             return state
         if calls:
-            # 并行工具调用：使用隔离容器避免并发写冲突，gather 后批量合并到 state
-            results = []
+            # 并行工具调用：使用隔离容器避免并发写冲突，gather 后批量合并到 state。
+            # 合并是实现正确性的关键：字段必须按「累加/覆盖」区分策略，否则并行分支互相覆盖
+            # 会丢失数据——list/set 型累加器走累加，plan 走并集打勾，其余标量才覆盖。
+            _LIST_KEYS = ("tools_used", "tool_calls_log", "generated_images",
+                          "skills_used")  # 列表累加
+            _SET_KEYS = ("_tool_tokens",)  # 集合累加（引用校验 token 去重累积）
+
             async def _exec_isolated(call: Dict[str, Any]) -> Dict[str, Any]:
-                """在隔离容器中执行单个工具调用，返回结果快照。"""
+                """在隔离容器中执行单个工具调用，返回结果快照（整份 scratchpad + 新增消息）。"""
                 import copy
                 # 创建 state 的浅拷贝用于并发执行，避免直接修改共享 state
                 local_state = copy.copy(state)
@@ -947,32 +977,68 @@ def build_graph(agent) -> None:
                 # scratchpad 必须 deepcopy：嵌套可变值（plan 等列表/字典）若共享引用，
                 # 并行分支会互相污染（浅 dict 拷贝只断开顶层）
                 local_state.scratchpad = copy.deepcopy(state.scratchpad)
-                # 列表型累加器（tools_used 等）断开共享引用并重置为空，
-                # 仅收集本并发单元的执行结果，合并时再累加到主 state（防并行互相覆盖丢失）
-                _LIST_KEYS = ("tools_used", "tool_calls_log", "generated_images",
-                              "skills_used", "_write_tools_called")
+                # 列表/集合型累加器断开共享引用并重置为空，仅收集本并发单元结果，
+                # 合并时再累加到主 state（防并行互相覆盖丢失）。
                 for _k in _LIST_KEYS:
                     if _k in local_state.scratchpad:
                         local_state.scratchpad[_k] = []
+                for _k in _SET_KEYS:
+                    if _k in local_state.scratchpad:
+                        local_state.scratchpad[_k] = set()
                 await _exec_one(local_state, call)
                 return {
                     "messages": local_state.messages[len(state.messages):],  # 新增的消息
-                    "scratchpad_updates": {k: v for k, v in local_state.scratchpad.items()
-                                          if k not in state.scratchpad or state.scratchpad[k] != v},
+                    "scratch": local_state.scratchpad,
                 }
-            # 并发执行所有工具调用
-            results = await asyncio.gather(*[_exec_isolated(c) for c in calls])
-            # 批量合并结果到主 state（保持消息顺序）
-            for r in results:
-                state.messages.extend(r["messages"])
-                # 列表型字段累加，其余直接覆盖（避免并行多工具只记录末次）
-                upd = r["scratchpad_updates"]
-                _LIST_KEYS = ("tools_used", "tool_calls_log", "generated_images",
-                              "skills_used", "_write_tools_called")
-                for _k in _LIST_KEYS:
-                    if _k in upd:
-                        state.scratchpad.setdefault(_k, []).extend(upd.pop(_k))
-                state.scratchpad.update(upd)
+
+            def _merge_scratch(scr: Dict[str, Any]) -> None:
+                """把单个并行分支的 scratchpad 按键归并到主 state。
+                列表/集合累加、plan 并集打勾、其余标量后写覆盖（取最后一个执行分支）。
+                2026-09-02 修复：原实现整段 diff 后 update，plan/_tool_tokens 会被最后一个
+                分支整体覆盖——把别的分支勾掉的步骤写回 undone、引用 token 只留最后一笔。
+                """
+                for _k, _v in scr.items():
+                    if _k in _LIST_KEYS:
+                        if _v:
+                            state.scratchpad.setdefault(_k, []).extend(_v)
+                        else:
+                            state.scratchpad.setdefault(_k, [])
+                    elif _k in _SET_KEYS:
+                        state.scratchpad.setdefault(_k, set()).update(_v or set())
+                    elif _k == "plan":
+                        # 计划并集：任一并行分支勾掉的步骤都视为完成（不整段覆盖）。
+                        main = state.scratchpad.get("plan")
+                        if isinstance(main, list) and isinstance(_v, list):
+                            n = min(len(main), len(_v))
+                            for i in range(n):
+                                if (isinstance(_v[i], dict) and _v[i].get("done")
+                                        and isinstance(main[i], dict)):
+                                    main[i]["done"] = True
+                        elif not main:
+                            state.scratchpad["plan"] = _v
+                    else:
+                        state.scratchpad[_k] = _v
+
+            # 并发执行所有工具调用。return_exceptions=True：单个工具抛未捕获异常时隔离，
+            # 不牵连整批成功分支（裸异常转 engine_warns + 占位 tool 消息维持配对）。
+            results = await asyncio.gather(
+                *[_exec_isolated(c) for c in calls], return_exceptions=True)
+            for i, r in enumerate(results):
+                if isinstance(r, BaseException):
+                    c = calls[i] if i < len(calls) else None
+                    _ename = type(r).__name__
+                    state.scratchpad.setdefault("_engine_warns", []).append(
+                        f"并行工具执行异常：{_ename}: {str(r)[:120]}")
+                    if c is not None:
+                        # 补占位 tool 消息，维持 function-calling 配对（否则下轮 repair 剥离/400）
+                        state.messages.append({
+                            "role": "tool",
+                            "tool_call_id": c.get("id"),
+                            "content": f"[工具 {c.get('action','?')} 执行异常：{_ename}: {str(r)[:160]}]",
+                        })
+                    continue
+                state.messages.extend(r["messages"])  # 保持消息顺序
+                _merge_scratch(r["scratch"])
             return state
         # 串行退化路径：执行单个工具调用，保留剩余的 tool_calls（如果有）
         await _exec_one(state, single)
@@ -991,6 +1057,10 @@ def build_graph(agent) -> None:
             })
             return state
         args = dict(call.get("args", {}))
+        # 工具边界路径契约：归一化 + 输入类工具的存在性前置检查（错误可行动）
+        _perr = _normalize_path_args(call["action"], args)
+        if _perr:
+            return ToolResult(ok=False, name=call["action"], error=_perr)
         # 机制徽标：load_skill 命中时记录技能名（前端回合 meta 展示技能使用）
         if call["action"] == "load_skill":
             _sk_name = args.get("skill_name") or args.get("name") or "?"
@@ -1019,6 +1089,10 @@ def build_graph(agent) -> None:
             if _hit is not None:
                 result = _hit[1]
                 _dur = 0.0
+                try:
+                    agent._tool_cache.move_to_end(_ck)  # LRU：命中挪尾
+                except Exception:  # noqa: BLE001
+                    pass
                 state.scratchpad["_tool_cache_hits"] = state.scratchpad.get("_tool_cache_hits", 0) + 1
                 print(f"[tool:{state.thread_id[-8:]}] {call['action']} ⟲ TTL缓存命中", flush=True)
         if _hit is None:
@@ -1028,11 +1102,28 @@ def build_graph(agent) -> None:
                     error=(f"工具「{call['action']}」已连续失败 3 次被引擎锁定，本次调用未执行。"
                            "请立即停止调用该工具：换用其它工具/策略，或直接向用户说明无法完成。"))
             else:
-                result = await agent.registry.acall(call["action"], **args)
+                # 工具调用级超时护栏（2026-09-02 修复）：某工具（网络/子代理/阻塞后端）挂起时
+                # 不再拖死整条图主循环；超时返回可读错误，交由引擎既有失败自愈/重规划路径兜底。
+                # 使用 asyncio.timeout（定时器护栏，不额外 create_task，保持轻量）。
+                _tool_timeout = float(os.environ.get("SA_TOOL_TIMEOUT", "180") or 180)
+                try:
+                    async with asyncio.timeout(_tool_timeout):
+                        result = await agent.registry.acall_with(call["action"], args)
+                except TimeoutError:
+                    result = ToolResult(
+                        ok=False, name=call["action"],
+                        error=(f"工具「{call['action']}」执行超时"
+                               f"（>{_tool_timeout:.0f}s，可用 SA_TOOL_TIMEOUT 调整）。"))
             _dur = time.time() - _t0
             if _cacheable and result.ok:
-                if len(agent._tool_cache) > 400:
-                    agent._tool_cache.clear()  # 容量护栏：TTL 本就短，整体清空最简单
+                # LRU 容量护栏（2026-09-02 审计修复）：先清已过期项，仍超限则淘汰最旧
+                # ——不再"满 400 一把梭 clear"（命中率脉冲式归零）
+                _now = time.time()
+                _expired = [k for k, (exp, _) in agent._tool_cache.items() if exp <= _now]
+                for _k in _expired:
+                    agent._tool_cache.pop(_k, None)
+                while len(agent._tool_cache) >= 400:
+                    agent._tool_cache.popitem(last=False)  # 淘汰最旧（FIFO/LRU 尾部插入）
                 agent._tool_cache[_ck] = (time.time() + agent._tool_cache_ttl, result)
         # ---- A2A 委派转录提取（让远程 Agent 协作对话在 UI 内联可见） ----
         # delegate_and_record 把转录 id 埋进工具结果字符串；在此剥离标记、回读共享
@@ -1051,21 +1142,26 @@ def build_graph(agent) -> None:
                 result.result = _A2A_DLG_RE.sub("", result.result).strip()
         print(f"[tool:{state.thread_id[-8:]}] {call['action']} {'✓' if result.ok else '✗'} {_dur:.2f}s"
               + (f" 错误={str(result.error)[:70]}" if not result.ok else ""), flush=True)
-        # 突触因果化：记录 action→llm_node 成败边（供 llm_node 因果阻断确认差的工具）。
-        # 模块级全局 dict + 锁，并行隔离子图调用亦安全（不依赖 state 副本）。
-        try:
-            synapses.record(f"action:{result.name}", "llm_node",
-                            ok=result.ok, duration_ms=_dur * 1000)
-        except Exception as exc:  # noqa: BLE001 - 记账失败不影响工具执行
-            logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
         # 收集工具结果里落盘的图片 URL（/generated/...）→ 消息 images 字段，前端直接渲染画廊
         if result.ok:
             _res_txt = str(result.result)
+            # 产物发布契约：本地图片路径/file:// → 同源 /generated/ URL（原位改写，
+            # 模型下一轮看到的就是可用 URL，不再往回复里抄 file://）
+            _registered: set = set()  # 本条结果内去重（_pub 与 extract 双通道会对同一 URL 各扫一遍）
+            _res_txt, _pub = _publish_image_artifacts(_res_txt)
+            if _pub:
+                result.result = _res_txt
+                state.scratchpad.setdefault("generated_images", []).extend(_pub)
+                for _u in _pub:
+                    _registered.add(_u)
+                    _art_reg_image(state.thread_id, result.name, _u)
             _imgs = extract_image_urls(_res_txt)
             if _imgs:
-                state.scratchpad.setdefault("generated_images", []).extend(_imgs)
-                for _u in _imgs:
-                    _art_reg_image(state.thread_id, result.name, _u)
+                _fresh = [u for u in _imgs if u not in _registered]
+                if _fresh:
+                    state.scratchpad.setdefault("generated_images", []).extend(_fresh)
+                    for _u in _fresh:
+                        _art_reg_image(state.thread_id, result.name, _u)
             # 产物登记：落盘文件（write_file/code_exec 等）
             if result.name in _WRITE_ACTIONS:
                 _art_reg_file(state.thread_id, result.name, _res_txt)
@@ -1085,6 +1181,22 @@ def build_graph(agent) -> None:
         else:
             state.scratchpad["_tool_fail_streak"] = state.scratchpad.get("_tool_fail_streak", 0) + 1
             state.scratchpad["_last_failed_tool"] = result.name
+        # 空产出计数（2026-09-04）：失败/超时/空返回统一计为"无产出"，连续达阈值
+        # 即强制收尾——模型依据可见的失败历史如实总结，引擎**不注入任何文字提醒**
+        # （教训/纠偏类注入已于 09-03 全砍，此处只做客观计数与行为约束）。
+        if _is_empty_yield(result):
+            _streak = state.scratchpad.get("_empty_yield_streak", 0) + 1
+            state.scratchpad["_empty_yield_streak"] = _streak
+            print(f"[yield:{state.thread_id[-8:]}] 无产出 {_streak}/{agent.max_empty_yields}"
+                  f"（{result.name}）", flush=True)
+            if _streak >= agent.max_empty_yields:
+                # 强制收尾：不再让模型继续换方法试错（历史里已有 N 次失败证据）
+                state.scratchpad["done"] = True
+                state.scratchpad["_forced_wrapup"] = True
+                print(f"[yield:{state.thread_id[-8:]}] 连续 {_streak} 次无产出，强制收尾",
+                      flush=True)
+        else:
+            state.scratchpad["_empty_yield_streak"] = 0
         if result.ok:
             # ① 重复调用检测（步数浪费治理）：记录调用签名（工具名 + 规范化参数），
             # llm_node 据此识别"同工具同参数连打"的死循环并强制改道。TTL 缓存已经
@@ -1142,10 +1254,19 @@ def build_graph(agent) -> None:
                 state.scratchpad.setdefault("_tool_tokens", set()).add(_tk)
             # 计划完成度打勾：给「首个未完成且 expect_tools 含本工具」的步骤标记完成。
             # 这是根治"任务没做完就收尾"的进度来源——引擎按结构化契约记录，不依赖模型自述。
-            _mark_plan_step(state, result.name)
-            # 写承诺门：成功执行的写类工具记入 _write_tools_called（收尾前检查用）
-            if _is_write_action(result.name, agent.sensitive):
-                state.scratchpad.setdefault("_write_tools_called", []).append(result.name)
+            # 有效产出判定：工具返回值有实质内容才允许兜位打勾（防止空转/失败仍勾去计划）
+            _mark_plan_step(state, result.name,
+                            has_output=bool(str(getattr(result, "result", "") or "").strip()))
+            # 传输故障计数恢复：成功响应即清零该组故障（per-thread + 全局），
+            # MCP server 重连/抖动恢复后避免永久误下线
+            try:
+                if not state.scratchpad.get("_subgraph"):
+                    _spec = agent.registry.get(call["action"])
+                    if _spec and _spec.source:
+                        agent._group_failures.get(state.thread_id, {}).pop(_spec.source, None)
+                        agent._global_group_failures.pop(_spec.source, None)
+            except Exception:  # noqa: BLE001 - 恢复失败不影响执行
+                pass
         else:
             # 传输层故障（子进程崩溃/超时/管道断）→ 记账，连续失败自动下线该工具组，
             # 防止模型反复调用失效工具拖垮会话
@@ -1158,10 +1279,15 @@ def build_graph(agent) -> None:
                             agent._group_failures[state.thread_id] = {}
                         agent._group_failures[state.thread_id][spec.source] = \
                             agent._group_failures[state.thread_id].get(spec.source, 0) + 1
+                        # 全局维度：MCP server 共享，任一线程累计即全局计数，
+                        # 避免 N 会话各自计 2 次才下线（期间反复空转重试）
+                        agent._global_group_failures[spec.source] = \
+                            agent._global_group_failures.get(spec.source, 0) + 1
             # 错误也回填，由 LLM 读取后自愈（无需专门的 fixer 节点）
             text = f"[工具 {result.name} 报错] {result.error}"
-        # 异常序列检测：成功与失败调用都纳入——失败重试循环同样危险，必须检测
-        agent._check_anomaly(state, result.name, ok=result.ok)
+        # 异常序列检测：成功与失败调用都纳入——失败重试循环同样危险，必须检测。
+        # 传 args 供语义循环检测做换词相似度判定（_check_anomaly 内部按需消费）。
+        agent._check_anomaly(state, result.name, ok=result.ok, args=args)
         # 探索收编计数：读/检索类成功调用达阈值 → 在下一轮 llm 注入"打包子代理"提示
         # （per-turn 计数，_explore_reads 已在 run 启动清理清单）
         if (result.ok and result.name in _EXPLORE_TOOLS
@@ -1175,6 +1301,13 @@ def build_graph(agent) -> None:
                     "请把**剩余的探索工作**整理成一句明确的调研任务，改用 parallel_delegate 工具"
                     "交给子代理执行——子代理有独立上下文，只在完成后把结论带回主对话；"
                     "收到结论后直接整合作答，不要再在主对话里逐个 grep/read。")
+        # —— 检索收敛计数（第 2 档）：检索类跨轮累计，达到上限即由上层摘掉工具 +
+        # 注入收敛提示。区分于 _explore_reads（读文件类、per-run），检索类跨整会话
+        # 累计更符合“换词反复查询”的持久危害特征。
+        if (result.ok and _is_retrieval_tool(result.name)
+                and not state.scratchpad.get("_subgraph")):
+            state.scratchpad[_RETRIEVAL_COUNT] = (
+                state.scratchpad.get(_RETRIEVAL_COUNT, 0) + 1)
         # function calling 协议：role=tool 必须配 tool_call_id
         state.messages.append({
             "role": "tool",
@@ -1187,10 +1320,17 @@ def build_graph(agent) -> None:
             try:
                 await agent.saver.save(state.thread_id, state)
             except Exception:  # noqa: BLE001 - 落盘失败不阻塞执行（内存副本仍在）
-                logger.debug("中途 SQLite 落盘失败（不影响主流程）", exc_info=True)
+                # 升级为 warning（2026-09-02 架构修复）：这是崩溃容灾 checkpoint，静默 debug
+                # 会掩盖「长任务/崩溃重启后丢状态」——暴露以提示持久化异常。
+                logger.warning("中途 SQLite 落盘失败：重启后将丢失最近进度（不影响本轮执行）", exc_info=True)
         return state
 
     async def route_tool(state: SynapseState) -> str:
+        # 审批串行队列：仍有待执行调用 → 直接续跑 tool_node（首轮已获授权，剩余逐单执行，
+        # 不再重复走 LLM 重新决策，否则剩余批量被丢弃）。须先于 U1/U3 的重规划分支——
+        # 队列推进会显著增加步数，不应被误判为失败循环而误重规划。
+        if state.scratchpad.get("_deferred_calls"):
+            return "tool_node"
         # U1/U3: 连续失败 / 异常循环 → 改走 planner 重规划（而非永远回 llm 自愈）
         # 子图（fan-out 并发单元）未注册 planner_node：禁用重规划分支，
         # 否则会路由到未注册节点触发 NodeNotFoundError，整段子任务报销（BUG 1 修复）
@@ -1204,16 +1344,7 @@ def build_graph(agent) -> None:
                 return "planner_node"
             streak = state.scratchpad.get("_tool_fail_streak", 0)
             if streak >= agent.router_fail_threshold:
-                # 真读权重：注入历史 llm→tool 路径成功率，辅助 planner 换更优工具
-                htxt = ""
-                try:
-                    from app import synapses
-                    edges = {f"{e['from']}>{e['to']}": e for e in synapses.stats(limit=50)}
-                    e = edges.get("llm_node>tool_node")
-                    if e and e.get("ok_rate") is not None:
-                        htxt = f"（历史 llm→tool 路径成功率 {e['ok_rate']:.0f}%）"
-                except Exception:  # noqa: BLE001 - 权重读取失败不影响重规划
-                    htxt = ""
+                # 2026-09-03：突触权重学习层已砍，重规划不再注入历史成功率
                 state.scratchpad["_force_replan"] = True
                 state.scratchpad["_replan_reason"] = (
                     f"连续 {streak} 次工具调用失败（最后失败工具："
@@ -1317,11 +1448,11 @@ def build_graph(agent) -> None:
     _HANDLERS = {
         "planner_node": planner_node, "llm_node": llm_node,
         "tool_node": tool_node, "verify_node": verify_node,
-        "reflect_node": reflect_node, "fan_node": fan_node,
+        "fan_node": fan_node,
         "final_node": final_node,
         "route_planner": route_planner, "route_llm": route_llm,
         "route_tool": route_tool, "route_verify": route_verify,
-        "route_reflect": route_reflect, "route_fan": route_fan,
+        "route_fan": route_fan,
         "route_approval": route_approval,
     }
     _HANDLERS["approval_node"] = HumanApprovalNode(task="tool_approval")
@@ -1345,8 +1476,8 @@ def build_graph(agent) -> None:
     # U4: 收集节点闭包引用，供 _parallel_subrun 构建并发子图时复用
     agent._node_fns = {
         k: _HANDLERS[k] for k in
-        ("llm_node", "tool_node", "verify_node", "reflect_node", "final_node",
-         "route_llm", "route_tool", "route_verify", "route_reflect")
+        ("llm_node", "tool_node", "verify_node", "final_node",
+         "route_llm", "route_tool", "route_verify")
         if k in _HANDLERS
     }
     agent.tracer.attach(app)
@@ -1366,8 +1497,9 @@ def _verify_circuit_break(agent, state: SynapseState) -> str:
         return "llm_node"  # 验证通过：继续（回到 llm 决定下一步或收尾）
     attempts = state.scratchpad.get("_verify_attempts", 0)
     if attempts <= agent.max_verifications:
-        # 未超上限：让 LLM 看到校验失败并修正（verify-then-fix）
-        state.scratchpad.setdefault("verify_warnings", []).append(issue)
+        # 2026-09-03：verify_warnings 注入已随杂音通道砍除——弹回 llm 不再带警告
+        # （模型看不到原因就不会盲目重试）。保留 attempts 递增，超阈值熔断降级收尾。
+        state.scratchpad["verify_warnings"] = []  # 兼容占位：无消费者
         return "llm_node"
     # 超过验证熔断阈值：降级收尾，明确告知失败原因（不烧满全局步数上限）
     reason = (
@@ -1387,7 +1519,10 @@ def _verify_circuit_break(agent, state: SynapseState) -> str:
 # 现一次跑全部检测、合并成一条 nudge 暴露所有问题、共享一个重试预算
 # （_QUALITY_NUDGE_LIMIT），预算用尽对仍失败项打标放行（事实→_unverified_answer /
 # 计划→plan_incomplete），绝不静默假装可信。
-_QUALITY_NUDGE_LIMIT = 2
+# 2026-09-03 用户拍板：纠偏提醒通道（强制重写）画蛇添足——纯问答也被拦下重写，
+# 产出表演性修订。预算归零 = 质量门降级为「只检测打标」（tags 进 trace 可观测），
+# 不再向上下文注入任何 nudge、不再触发重写。
+_QUALITY_NUDGE_LIMIT = 0
 
 # 合法出路识别：回答中显式声明「推算/估算/非实时/凭记忆/训练数据/公开资料」等
 # 具体来源或推算过程 → 视为已如实交代证据状态，放行。
@@ -1491,14 +1626,71 @@ def _plan_issue(state: SynapseState) -> List[Dict[str, Any]]:
     return _plan_pending(state)
 
 
+# 引用匹配的归一化（2026-09-02 审计修复）：原实现 `t in cleaned` 是**精确子串**匹配——
+# 数值形态差异会误伤成"没引用"而反复拦截（模型写「约 26 万」vs 工具返回值 260000、
+# 千分位 26,000 vs 26000、路径大小写/trailing 点等）。这里做归一化 + 数值模糊匹配。
+_CITE_SEP = re.compile(r"[\s,，;；、]+")
+
+
+def _cite_norm(text: str) -> str:
+    """引用判定的归一化：小写、去空白/千分位分隔符、数字统一成整数形态。"""
+    t = _CITE_SEP.sub("", str(text or "").lower())
+    # 数字尾 .0 统一为整数：263.0 → 263，避免「工具返回 263.0、回答写 263」被误判未引用
+    return re.sub(r"(\d)\.0\b", r"\1", t)
+
+
+def _cite_match(tok: str, cleaned: str) -> bool:
+    """单 token 是否被候选回答引用（归一化子串 + 数值模糊：千分位/尾.0 差异忽略）。"""
+    norm_tok = _cite_norm(tok)
+    if not norm_tok:
+        return False
+    norm_clean = _cite_norm(cleaned)
+    if norm_tok in norm_clean:
+        return True
+    return _cite_num_fuzzy(tok, set(re.findall(r"-?\d{2,}", norm_clean)))
+
+
+def _cite_num_fuzzy(tok: str, answer_nums: set) -> bool:
+    """数值 token 的模糊匹配：回答中任一整数与工具数值相对误差 ≤2% 即视为已引用。
+
+    处理「约 26 万 / 26,000 / 260.0」等书写差异——精确子串那一套对这种形态一律误伤。
+    先去分隔符再取完整数值，避免千分位/裸 4 位数字被截断成前 3 位。
+    """
+    cleaned_tok = str(tok).replace(",", "").replace("，", "")
+    m = re.search(r"-?\d+(?:\.\d+)?", cleaned_tok)
+    if not m:
+        return False
+    num = float(m.group(0))
+    for a in answer_nums:
+        try:
+            av = float(a)
+        except ValueError:
+            continue
+        if av == 0:
+            if abs(num) < 1:
+                return True
+            continue
+        if abs(av - num) / abs(av) <= 0.02:
+            return True
+    return False
+
+
 def _citation_issue(state: SynapseState, cleaned: str) -> bool:
-    """调用过工具且提取到关键内容，候选回答却完全未引用 → 查了不报等于没查。"""
+    """调用过工具且提取到关键内容，候选回答却完全未引用 → 查了不报等于没查。
+
+    2026-09-02 审计修复：归一化 + 数值模糊匹配，同时加**断言强度**闸门——只有回答
+    确实做了具体事实断言（含 ≥2 位数字 / 路径 / URL）时才判「未引用」，避免对如实说明
+    「查无结果/取值失败」等低断言回答反复骚扰。
+    """
     if state.scratchpad.get("_subgraph"):
         return False
     citable = state.scratchpad.get("_tool_tokens") or set()
     if not citable or not state.scratchpad.get("tools_used"):
         return False
-    return not any(t in cleaned for t in citable)
+    # 断言强度闸门：回答连一个可核实的具体断言都没有（如「已尽力查询但无结果」）→ 不拦
+    if not (re.search(r"\d{2,}", cleaned) or _PATH_PAT.search(cleaned) or _CITE_URL.search(cleaned)):
+        return False
+    return not any(_cite_match(t, cleaned) for t in citable)
 
 
 def _untrusted_echo_issue(state: SynapseState, cleaned: str) -> bool:

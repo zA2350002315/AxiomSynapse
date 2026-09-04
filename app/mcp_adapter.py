@@ -21,8 +21,12 @@ import base64
 import os
 import shutil
 import sys
+
+import importlib.metadata as _im
 from dataclasses import dataclass
 from pathlib import Path
+
+
 from typing import Any, Dict, List, Optional, Union
 
 import httpx2
@@ -32,7 +36,22 @@ from mcp.client.streamable_http import (  # mcp 2.x：旧 streamablehttp_client 
     create_mcp_http_client,
     streamable_http_client,
 )
-from mcp.server.mcpserver import Image, MCPServer  # mcp 2.x：FastMCP 更名 MCPServer
+from mcp.server.mcpserver import Image, MCPServer
+
+# 版本护栏：本适配层按 mcp 2.x 编写（FastMCP→MCPServer、字段 snake_case、
+# read_timeout_seconds 收 float、streamable_http_client yield 二元组）。
+# requirements.txt 已声明 mcp>=2；若环境被降级（pip 副作用），此处立刻给出
+# 可读报错——否则失败会延迟到深层 import/请求时才炸，极难定位（2026-09-03 事故）。
+try:
+    _mcp_v = _im.version("mcp")
+    if int(_mcp_v.split(".")[0]) < 2:
+        raise RuntimeError(
+            f"mcp SDK 版本不匹配：已安装 {_mcp_v}，本适配层需 mcp>=2（comfy-mcp 亦要求 "
+            f"mcp>=2,<3）。修复：.venv/Scripts/python.exe -m pip install 'mcp==2.1.1'")
+except RuntimeError:
+    raise
+except Exception:  # noqa: BLE001 - 版本探测失败不阻断启动
+    pass
 
 from synapse_agent import SynapseError, ToolRegistry
 
@@ -201,11 +220,9 @@ class MCPToolAdapter:
                 self._client_ctx = stdio_client(params)
                 read, write = await self._client_ctx.__aenter__()
             # 以下握手 / tools/list / call_tool 两种传输完全复用
-            # mcp 2.x：read_timeout_seconds 由 timedelta 改为 float 秒
             self._session_ctx = ClientSession(read, write, read_timeout_seconds=max(self.timeout, 30.0))
             self._session = await self._session_ctx.__aenter__()
             init = await self._session.initialize()
-            # mcp 2.x：协议对象字段 snake_case（1.x 为 serverInfo/inputSchema）
             self._server_info = {
                 "name": getattr(init.server_info, "name", ""),
                 "version": getattr(init.server_info, "version", ""),
@@ -286,13 +303,32 @@ class MCPToolAdapter:
         except MCPRPCError:
             raise
         except Exception as exc:  # noqa: BLE001
-            raise MCPRPCError(f"MCP tool '{name}' 调用失败: {type(exc).__name__}: {exc}") from exc
+            detail = f"{type(exc).__name__}: {exc}"
+            # 参数不匹配类失败（服务端 rejected / TypeError）必须回传正确 schema——
+            # 否则模型只能对着裸 "TypeError" 瞎猜重试 → 死循环（2026-09-03 实测：
+            # fetch_template 被传成 template= 而正确是 name=，模型复读 6 轮）。
+            schema = (self._tools.get(name) or {}).get("inputSchema") or {}
+            props = list((schema.get("properties") or {}).keys())
+            _low = detail.lower()
+            if props and any(k in _low for k in (
+                    "typeerror", "keyword", "argument", "rejected", "missing",
+                    "required", "unexpected")):
+                required = (schema.get("required") or [])
+                detail += (f"。「{name}」的正确参数：{props}"
+                           + (f"（必填：{required}）" if required else "")
+                           + "——请用这些参数名重试")
+            raise MCPRPCError(f"MCP tool '{name}' 调用失败: {detail}") from exc
         content: List[Dict[str, Any]] = []
         for c in result.content:
             if hasattr(c, "model_dump"):
                 content.append(c.model_dump())
             elif isinstance(c, dict):
                 content.append(c)
+            else:
+                # 兜底：非结构化原始文本（如 comfy-mcp 偶发失败返回 raw str 而非 Content 对象）
+                # 包装成标准 text content 避免 AttributeError: 'str' has no 'model_dump'
+                # 这修复了 get_template/fetch_template 的 TypeError 崩溃（session 记录里的 34414/34416 就是这个错）
+                content.append({"type": "text", "text": str(c)})
         return MCPToolResult(
             content=content,
             is_error=bool(getattr(result, "isError", False)),
@@ -409,7 +445,7 @@ if __name__ == "__main__":
             @app.node("tool_executor")
             async def tool_executor(state: SynapseState) -> SynapseState:
                 call = state.scratchpad.get("tool_call")
-                result = await registry.acall(call["action"], **call["args"])
+                result = await registry.acall_with(call["action"], call["args"])
                 if result.ok:
                     state.scratchpad["tool_result"] = result.result
                     state.final_output = result.result

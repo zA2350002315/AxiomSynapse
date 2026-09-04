@@ -127,6 +127,34 @@ def sanitize_messages(state: SynapseState) -> None:
                    and not (m.get("role") == "assistant" and m.get("tool_calls")))]
 
 
+
+_SLIM_MARK = "[工具输出已精简"
+_SLIM_KEEP = 120       # 占位符里保留的前缀字符数
+_SLIM_LIMIT = 400      # 超过此长度的历史工具输出才值得精简
+
+
+def _slim_stale_tools(anchor: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """锚区陈旧工具输出一次性精简（2026-09-04，缺口2）。
+
+    Anthropic harness 实验：清理历史里的旧工具原始输出 +39% 性能。锚区（最老
+    12 轮）的工具输出永不参与裁剪，大输出会无限期占用上下文与注意力。这里把
+    超过 _SLIM_LIMIT 的锚区 tool 消息替换为短占位（保留配对与开头线索）；
+    占位本身幂等（带标记不重复处理）。锚前缀仅在首次精简时分叉一次，
+    之后重新稳定，缓存仍命中。
+    """
+    changed = False
+    for m in anchor:
+        if m.get("role") != "tool":
+            continue
+        c = str(m.get("content") or "")
+        if len(c) <= _SLIM_LIMIT or c.startswith(_SLIM_MARK):
+            continue
+        m["content"] = (f"{_SLIM_MARK}，关键信息已入摘要] "
+                        f"{c[:_SLIM_KEEP]}…（原 {len(c)} 字符）")
+        changed = True
+    return anchor if changed else anchor
+
+
 def trim_history(state: SynapseState, anchor_turns: int = 12,
                  recent_turns: int = 8) -> List[Dict[str, Any]]:
     """稳定锚裁剪：冻结最老 ``anchor_turns`` 轮作为缓存锚（byte 级永不动），
@@ -170,6 +198,7 @@ def trim_history(state: SynapseState, anchor_turns: int = 12,
                          for m in recent[:-1]):
             break  # tool 在本窗口内，配对有效，保留
         recent.pop()
+    anchor = _slim_stale_tools(anchor)
     state.messages = anchor + recent
     return middle
 
@@ -256,6 +285,12 @@ async def maybe_compress_budget(agent, state: SynapseState,
     total = estimate_tokens(json.dumps(msgs, ensure_ascii=False))
     if total <= budget:
         return msgs
+    # 缺口1（2026-09-04）：同一任务内已连续压缩 ≥2 次仍超限 = 长任务信号——
+    # 与其反复原地压缩（治不了 context anxiety），不如按 Anthropic harness 方案
+    # 做一次 context reset：生成结构化交接产物（目标/已完成/关键事实/产物/下一步），
+    # 干净重置后从交接清单续跑。当前用户消息必须保留。
+    if state is not None and state.scratchpad.get("_compress_count", 0) >= 2:
+        return await _context_reset(agent, state, msgs)
     keep_recent = 10
     if len(msgs) < keep_recent + 4:
         return msgs  # 消息太少，压缩无意义
@@ -331,7 +366,72 @@ async def maybe_compress_budget(agent, state: SynapseState,
         state.scratchpad["_last_compress"] = {
             "dropped": len(cleaned), "summary_len": len(summary),
         }
+        state.scratchpad["_compress_count"] = \
+            state.scratchpad.get("_compress_count", 0) + 1
     return repair_tool_pairs(head + new_body)
+
+
+
+HANDOFF_PROMPT = (
+    "你是长任务交接员。对话上下文即将重置，请把下面的对话片段蒸馏成一份"
+    "给下一个实例看的结构化交接产物（Markdown，≤350 字），分节："
+    "## 目标 / ## 已完成 / ## 关键事实（路径/数字/名称）/ ## 产物（文件/URL）/ "
+    "## 下一步。只输出正文，不要评论。"
+)
+
+
+async def _context_reset(agent, state: SynapseState,
+                         msgs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """context reset + 结构化交接（2026-09-04，缺口1）。
+
+    与压缩的区别：压缩=原地摘要续接（同一份越来越长的历史）；重置=干净的新
+    开局，只带一份交接产物。触发条件：同任务连续压缩 ≥2 次仍超预算。
+    保留：3 条头部 system（稳定前缀/缓存）+ 当前最新用户消息 + 交接产物。
+    失败语义：LLM 失败则退回普通压缩路径（不阻塞）。
+    """
+    keep_recent = 10
+    if len(msgs) < keep_recent + 4:
+        return msgs  # 太短，重置无意义
+    head_n = min(3, len(msgs))
+    head = msgs[:head_n]
+    body = msgs[head_n:]
+    frag = "\n".join(
+        f"[{m.get('role')}] {str(m.get('content') or '')[:200]}"
+        for m in body[-60:]
+    )[:4000]
+    plan = ""
+    try:
+        plan = str(state.scratchpad.get("plan") or "")[:800]
+    except Exception:  # noqa: BLE001
+        plan = ""
+    prompt = (f"【执行计划】\n{plan or '（无）'}\n\n【对话片段】\n{frag}")
+    try:
+        r = await agent.router.chat(
+            [{"role": "system", "content": HANDOFF_PROMPT},
+             {"role": "user", "content": prompt}],
+            model=agent._active_model(),
+        )
+        handoff = (r.content or "").strip()[:800]
+    except Exception:  # noqa: BLE001 - 交接失败退回压缩路径
+        state.scratchpad["_compress_count"] = 0  # 防死循环：重置计数清零走压缩
+        return await maybe_compress_budget(agent, state, msgs)
+    if not handoff:
+        state.scratchpad["_compress_count"] = 0
+        return await maybe_compress_budget(agent, state, msgs)
+    last_user = next((m for m in reversed(body) if m.get("role") == "user"), None)
+    handoff_msg = {"role": "system",
+                   "content": ("上一阶段已结束并重置上下文。以下是结构化交接产物，"
+                               "请从此续跑（当前任务的新输入见后续用户消息）：\n" + handoff)}
+    new_msgs = head + [handoff_msg] + ([last_user] if last_user else [])
+    state.messages = repair_tool_pairs(list(new_msgs))
+    state.scratchpad["_compress_count"] = 0
+    state.scratchpad["_ctx_reset"] = {
+        "handoff_len": len(handoff),
+        "dropped_msgs": len(body) - (1 if last_user else 0),
+    }
+    print(f"[ctx-reset:{state.thread_id[-8:]}] 上下文重置：交接产物 {len(handoff)} 字，"
+          f"丢弃 {len(body) - (1 if last_user else 0)} 条历史（当前输入保留）", flush=True)
+    return repair_tool_pairs(head + [handoff_msg] + ([last_user] if last_user else []))
 
 
 async def restore_session(agent, thread_id: str) -> SynapseState:
@@ -377,6 +477,20 @@ def prune_sessions(agent, keep: str) -> None:
                     saver._store.pop(tid, None)
                 except Exception:  # noqa: BLE001
                     pass
+            # 同步清理其余 per-thread 字典（2026-09-02 审计修复：这些此前只增不减，
+            # 长跑多会话内存稳步上涨）——被淘汰 thread 的锁/硬锁/故障计数一并释放
+            for attr in ("_thread_locks", "_tool_stop_locks", "_group_failures"):
+                d = getattr(agent, attr, None)
+                if isinstance(d, dict):
+                    d.pop(tid, None)
+            # tracer 的 per-thread 统计（_tokens 有自剪枝，_started 无）——对齐清理
+            tracer = getattr(agent, "tracer", None)
+            if tracer is not None:
+                for attr in ("_tokens", "_started"):
+                    d = getattr(tracer, attr, None)
+                    if isinstance(d, dict):
+                        for k in [k for k in d if (k if not isinstance(k, tuple) else k[0]) == tid]:
+                            d.pop(k, None)
             removed += 1
 
 

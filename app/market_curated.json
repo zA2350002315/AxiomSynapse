@@ -1,0 +1,95 @@
+{
+  "_comment": "精选连接器榜：人工策展（中文描述 + 所需凭据声明），与官方 Registry 全量源互补。command 为可执行入口，args 为参数模板，占位符 {path}/{dsn} 由用户在安装时填入。",
+  "items": [
+    {
+      "id": "time",
+      "title": "时间与时区",
+      "description": "获取当前时间与时区换算，给需要时间感知的对话补上时间基准。",
+      "registryType": "pypi",
+      "identifier": "mcp-server-time",
+      "command": "uvx",
+      "args": ["mcp-server-time"],
+      "env_keys": []
+    },
+    {
+      "id": "fetch-web",
+      "title": "网页抓取",
+      "description": "抓取网页正文并转为 Markdown，给联网问答提供原始内容。",
+      "registryType": "pypi",
+      "identifier": "mcp-server-fetch",
+      "command": "uvx",
+      "args": ["mcp-server-fetch"],
+      "env_keys": []
+    },
+    {
+      "id": "git",
+      "title": "Git 仓库",
+      "description": "读取、搜索、提交本地 Git 仓库，适合代码库问答与变更整理。",
+      "registryType": "pypi",
+      "identifier": "mcp-server-git",
+      "command": "uvx",
+      "args": ["mcp-server-git"],
+      "env_keys": []
+    },
+    {
+      "id": "memory",
+      "title": "知识图谱记忆",
+      "description": "以实体关系图持久化对话记忆，跨会话记住人物、项目与偏好。",
+      "registryType": "npm",
+      "identifier": "@modelcontextprotocol/server-memory",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-memory"],
+      "env_keys": []
+    },
+    {
+      "id": "brave-search",
+      "title": "Brave 搜索",
+      "description": "网页与本地搜索（需 Brave Search API Key，免费额度可用）。",
+      "registryType": "npm",
+      "identifier": "@modelcontextprotocol/server-brave-search",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-brave-search"],
+      "env_keys": ["BRAVE_API_KEY"]
+    },
+    {
+      "id": "sqlite",
+      "title": "SQLite 数据库",
+      "description": "查询与写入本地 SQLite 文件，适合结构化数据分析。需指定数据库文件路径。",
+      "registryType": "npm",
+      "identifier": "@modelcontextprotocol/server-sqlite",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-sqlite", "{path}"],
+      "env_keys": []
+    },
+    {
+      "id": "postgres",
+      "title": "PostgreSQL",
+      "description": "只读查询 PostgreSQL（需连接串，建议只读账号）。",
+      "registryType": "npm",
+      "identifier": "@modelcontextprotocol/server-postgres",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-postgres", "{dsn}"],
+      "env_keys": []
+    },
+    {
+      "id": "puppeteer",
+      "title": "浏览器自动化（Puppeteer）",
+      "description": "无头浏览器导航、点击、截图、抓 DOM，适合网页自动化任务。",
+      "registryType": "npm",
+      "identifier": "@modelcontextprotocol/server-puppeteer",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-puppeteer"],
+      "env_keys": []
+    },
+    {
+      "id": "sequential-thinking",
+      "title": "结构化思考",
+      "description": "把复杂推理拆成可回溯的思考链，提升多步任务稳定性。",
+      "registryType": "npm",
+      "identifier": "@modelcontextprotocol/server-sequentialthinking",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-sequentialthinking"],
+      "env_keys": []
+    }
+  ]
+}

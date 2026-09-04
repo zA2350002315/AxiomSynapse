@@ -349,6 +349,11 @@ class GraphTracer:
         # 合并 Span 并交给导出器（OTLP 等）
         if self._exporter is not None and t0 is not None:
             ctx = self._run_ctx.get(state.thread_id, {})
+            # 兜底保证 end 严格 > start（Windows 同 tick 分辨率下极快节点可能 start==end）
+            end_ns = time.time_ns()
+            start_ns = ctx.get("start_ns")
+            if start_ns is not None and end_ns <= start_ns:
+                end_ns = start_ns + 1
             attrs = {"thread_id": state.thread_id, "step": state.step_count,
                      "status": status, "latency_ms": duration}
             if usage:
@@ -360,7 +365,9 @@ class GraphTracer:
             self._exporter.export({
                 "name": node, "trace_id": ctx.get("trace_id"), "span_id": span_id,
                 "start_time_unix_nano": ctx.get("start_ns"),
-                "end_time_unix_nano": time.time_ns(),
+                # Windows 下 time.time_ns() 存在同 tick 分辨率：极快节点可能 start==end。
+                # 导出端兜底保证 end 严格 > start，维持 OTLP Span 时序不变式（end>=start）。
+                "end_time_unix_nano": end_ns,
                 "attributes": attrs,
             })
 

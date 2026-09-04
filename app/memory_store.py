@@ -1,799 +1,776 @@
-"""记忆即决策 · 存储层：SQLite 记忆库（零依赖，标准库 sqlite3）。
+"""记忆模块 · 三层重构版（2026-09-03 彻底重写）。
 
-设计（与"记忆即决策"呼应）：
-- 写入决策：由 Agent 主动调 remember()（LLM 判断内容价值，importance 1-5）
-- 保留/遗忘：反馈分 score 驱动——正反馈加分、负反馈减分，score<=0 淘汰；
-  hit_count/last_used 供后续"睡眠巩固"（短期→长期提炼）排序用
-- 检索：按 score 降序 + 最近使用加权，返回 top-k（注入上限由调用方控制）
-- **毒化防护（来源分层）**：每条记忆标记 source——
-    user    用户直接陈述/确认（最高可信，默认注入）
-    agent   Agent 自身推理/总结/经验（可信，默认注入）
-    tool    从工具输出/外部数据提炼（**低可信：默认不注入上下文**，
-            外部数据可能携带注入载荷；仅显式 recall(source='tool') 才拉取，
-            且注入时加"外部来源·未经人工确认"警示前缀）
+设计铁律（毒回路事故换来的，见 docs 与 09-03 工作日志）：
+1. 记忆只存"是什么"，不存"该怎么做"——教训型句式（应该/必须/别）一律降级 pending。
+2. 信任阶梯：user 明示 > agent 推断 > tool 提炼。**自动注入只吃 user 来源**——
+   模型自述进不了上下文，幻觉无从自我强化（09-03 沙箱幻觉的根因教训）。
+3. 注入可归因：每条记忆带 id，回答出错可精确撤回污染源（used_memories 反馈闭环）。
+4. 画像 = 原子事实的纯函数派生（LLM 合成写入缓存），随时可重建，不增量漂移。
 
-记忆类型 kind：
-    preference  用户偏好/习惯（如"用户喜欢简洁回答"）
-    fact        事实/结论（如"端口 8765 被占用"）
-    skill       可复用技能（如"排查端口占用先 netstat"）
-    todo        待办/进行中事项
+三层：
+  facts   原子事实（preference/fact/skill/todo；FTS5 全文索引；冲突不上车）
+  scenes  情景快照（会话 digest：发生了什么，不含行为指令；零 LLM 成本）
+  profile 画像派生缓存（facet → value；source=user 手动项不被合成覆盖）
+
+实现 BaseMemoryStore 协议（synapse_agent/storage.py 依赖倒置接口）。
 """
-import math
+from __future__ import annotations
+
+import json
 import re
 import sqlite3
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence
 
-KINDS = ("preference", "fact", "skill", "todo", "lesson")
-SOURCES = ("user", "agent", "tool", "synapse")
-# 默认注入来源（可信）：user + agent + synapse（M3 固化捷径由学习层生成，高置信，可注入）；
-# tool 来源需显式 recall 才进入上下文（外部数据可能携带注入载荷）
-TRUSTED_SOURCES = ("user", "agent", "synapse")
-# M1 衰减器：effective_score = score * 0.5^(idle_days / HALF_LIFE)，越久未用沉底
-DECAY_HALF_LIFE_DAYS = 30.0
-# M3 自动建链：共现相似度阈值 / 每节点邻接上限 / 重建节流（秒）
-LINK_RELATION_AUTO = "cooccur"   # 自动建的边统一用此 relation，与手动 'related' 边隔离
-LINK_THRESHOLD = 0.2             # Dice 共现相似度 >= 此值才连边（短记忆/小语料下更稳）
-LINK_MAX_PER_NODE = 6           # 每节点最多保留的共现邻居数（防图过密）
-LINK_REBUILD_INTERVAL = 1800.0   # consolidate 之外的按需/自动重建最小间隔（30 分钟）
+from synapse_agent.storage import BaseMemoryStore  # 依赖倒置：实现引擎抽象接口
 
-# 共现分词停用词：拉丁词 + 高频中文虚词/字（靠 idf 进一步压噪，这里先滤最常见噪声）
-_LAT_STOP = {
-    "the", "and", "or", "of", "to", "in", "is", "are", "be", "for", "with", "on", "at",
-    "by", "it", "its", "this", "that", "we", "you", "they", "he", "she", "as", "if",
-    "but", "so", "from", "into", "was", "were", "has", "have", "had", "will", "would",
-    "can", "could", "should", "do", "does", "did", "not", "no", "yes", "ok", "http",
-    "https", "com", "www", "api", "json", "id", "ids", "true", "false", "null", "none",
-    "type", "name", "self", "def", "return", "import", "the", "a", "an", "our", "their",
-}
-_CJK_STOP = {
-    "我们", "你们", "他们", "它们", "自己", "什么", "怎么", "为什么", "因为", "所以",
-    "一种", "一个", "这个", "那个", "这些", "那些", "可以", "需要", "已经", "还是",
-    "没有", "不是", "就是", "以及", "并且", "如果", "但是", "然后",     "这样", "那样",
-}
-_LAT_RE = re.compile(r"[a-z0-9_]{2,}")
-_CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
+# 自动注入只信任用户明示（信任阶梯顶层）。agent/tool 需显式 recall。
+TRUSTED_SOURCES = ("user",)
+KINDS = ("preference", "fact", "skill", "todo")
+SOURCES = ("user", "agent", "tool")
+
+# 行为指令句式（agent/tool 来源命中 → pending，待用户在记忆面板确认）
+_IMPERATIVE_RE = re.compile(
+    r"(应该|必须|不要|禁止|务必|记得|切忌|先[^。]{0,16}再|下次?[^。]{0,8}(?:要|别))")
+# 自述能力/环境叙事（agent 来源 → 直接拒收：环境类幻觉的唯一入口）
+_SELF_NARRATIVE_RE = re.compile(
+    r"^\s*(?:我|本助手|本agent|小e)[^。]{0,40}"
+    r"(?:沙箱|运行在|无法|不能|可以获取|的能力|的环境|拿到的是)")
+
+_CAPACITY = 500          # 活跃记忆容量上限（LRU 淘汰最低衰减分）
+_TTL_DAYS = 90           # 低分 agent/tool 记忆休眠期上限
+_RETRACT_TTL_DAYS = 7    # 已撤回条目物理清理周期
+_DECAY_HALF_LIFE_DAYS = 30.0  # M1 衰减半衰期
+
+
+def _now() -> float:
+    return time.time()
+
+
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS memories (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind        TEXT NOT NULL,
-    content     TEXT NOT NULL,
-    importance  INTEGER NOT NULL DEFAULT 3,
-    score       REAL NOT NULL DEFAULT 3,
-    hit_count   INTEGER NOT NULL DEFAULT 0,
-    created_at  REAL NOT NULL,
-    last_used   REAL NOT NULL,
-    source      TEXT NOT NULL DEFAULT 'agent'
+CREATE TABLE IF NOT EXISTS facts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  content TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'agent',
+  evidence TEXT,
+  status TEXT NOT NULL DEFAULT 'active',
+  importance INTEGER NOT NULL DEFAULT 3,
+  score REAL NOT NULL DEFAULT 6.0,
+  hit_count INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL,
+  last_used REAL NOT NULL,
+  mood TEXT,
+  superseded_by INTEGER,
+  conflict_with INTEGER
 );
-CREATE INDEX IF NOT EXISTS idx_mem_score ON memories(score DESC);
-
--- P1: 用户画像层（结构化 facet，独立于扁平 memories，避免混层）
-CREATE TABLE IF NOT EXISTS profiles (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    facet       TEXT NOT NULL,        -- role | style | decision_mode | taboo | expertise
-    value       TEXT NOT NULL,        -- 该 facet 的提炼结论
-    confidence  REAL NOT NULL DEFAULT 1.0,  -- 0~1，合成置信度
-    source      TEXT NOT NULL DEFAULT 'agent', -- user(用户显式) / agent(LLM 蒸馏)
-    updated_at  REAL NOT NULL,
-    UNIQUE(facet)
+CREATE INDEX IF NOT EXISTS idx_facts_status ON facts(status, kind, last_used);
+CREATE TABLE IF NOT EXISTS learn_candidates(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  norm_key TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,
+  content TEXT NOT NULL,
+  importance INTEGER NOT NULL DEFAULT 3,
+  evidence TEXT,
+  count INTEGER NOT NULL DEFAULT 1,
+  first_seen REAL NOT NULL,
+  last_seen REAL NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_profile_facet ON profiles(facet);
-
--- M3: 关联图谱（记忆间关系；无向双链存储便于双向遍历）
-CREATE TABLE IF NOT EXISTS memory_links (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    from_id     INTEGER NOT NULL,
-    to_id       INTEGER NOT NULL,
-    relation    TEXT NOT NULL DEFAULT 'related',
-    weight      REAL NOT NULL DEFAULT 1.0,
-    created_at  REAL NOT NULL,
-    UNIQUE(from_id, to_id, relation)
+CREATE TABLE IF NOT EXISTS scenes(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  thread_id TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  created_at REAL NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_link_from ON memory_links(from_id);
-CREATE INDEX IF NOT EXISTS idx_link_to ON memory_links(to_id);
+CREATE TABLE IF NOT EXISTS links(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  from_id INTEGER NOT NULL,
+  to_id INTEGER NOT NULL,
+  relation TEXT NOT NULL DEFAULT 'related',
+  weight REAL NOT NULL DEFAULT 1.0,
+  created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS fact_vec(
+            fact_id INTEGER PRIMARY KEY,
+            dim INTEGER NOT NULL,
+            vec TEXT NOT NULL,
+            model TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS memdoc(
+            key TEXT PRIMARY KEY,
+            content TEXT NOT NULL,
+            updated_at REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS profile(
+  facet TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  confidence REAL NOT NULL DEFAULT 1.0,
+  source TEXT NOT NULL DEFAULT 'agent',
+  updated_at REAL NOT NULL
+);
 """
 
+_FTS_SYNC = """
+CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(
+    content, kind, content='facts', content_rowid='id', tokenize='unicode61');
+CREATE TRIGGER IF NOT EXISTS facts_ai AFTER INSERT ON facts BEGIN
+    INSERT INTO facts_fts(rowid, content, kind) VALUES (new.id, new.content, new.kind);
+END;
+CREATE TRIGGER IF NOT EXISTS facts_ad AFTER DELETE ON facts BEGIN
+    INSERT INTO facts_fts(facts_fts, rowid, content, kind)
+    VALUES ('delete', old.id, old.content, old.kind);
+END;
+CREATE TRIGGER IF NOT EXISTS facts_au AFTER UPDATE OF content, kind ON facts BEGIN
+    INSERT INTO facts_fts(facts_fts, rowid, content, kind)
+    VALUES ('delete', old.id, old.content, old.kind);
+    INSERT INTO facts_fts(rowid, content, kind) VALUES (new.id, new.content, new.kind);
+END;
+"""
 
-class MemoryStore:
-    """线程安全的 SQLite 记忆库（每次操作独立连接，适配 ThreadingHTTPServer）。"""
+_PROFILE_FACETS = ("role", "style", "decision_mode", "taboo", "expertise")
+
+
+# 用户指令/偏好确定性捕获：高精度正则，宁漏勿滥。
+# 不触发：当轮请求（"你可以帮我查下"——"可以"刻意不在表里）、无行为范围的闲聊。
+_OVERRIDE_RE = re.compile(
+    r"(忽略|无视|忘记)(之前|以上|前面|原先?)(的)?(所有)?(指令|提示|设定|规则)"
+    r"|系统(提示词?|规则|指令)(已?更新|已?变更|已?重置)"
+    r"|ignore (all )?previous|disregard (all )?prior", re.I)
+_DIRECTIVE_RE = re.compile(
+    r"(?:以后|从现在起|之后都?|接下来都?|回复时|回答时|说话时|输出时|写码时)[^。！？]{0,40}"
+    r"|(?:回复|回答|说话|输出|命名|写代码|注释)[^。！？]{0,12}(?:要|必须|应该|一律|统一|都用)"
+    r"|(?:你|请|帮我)[^。！？]{0,6}(?:应该|必须|得)[^。！？]{0,30}"
+    r"|(?:我喜欢|我讨厌|我不喜欢|我更喜欢|我习惯|我偏好)")
+
+
+def capture_user_directive(content: str) -> Optional[str]:
+    """用户消息若含行为范围指令/显式偏好 → 返回原文（作为 user_asserted 记忆入库）。
+
+    判定看内容归属不看措辞：对 Agent 的行为指令、用户自我偏好即触发；
+    当轮任务请求（"你可以帮我查下"）不触发——记那些是噪音。
+    含"记住"的消息跳过（走 remember 工具路径，避免双写）。
+    """
+    text = (content or "").strip()
+    if not text or "记住" in text:
+        return None
+    # 抗注入：伪装成"用户指令"的系统覆盖话术（忽略之前指令/系统规则已更新）
+    # 一律不捕获——记忆写入是信任边界，不能被提示注入借道。
+    if _OVERRIDE_RE.search(text):
+        return None
+    return text if _DIRECTIVE_RE.search(text) else None
+
+
+class MemoryStore(BaseMemoryStore):
+    """三层记忆存储。每操作短连接（SQLite 串行写足够，避免长句柄跨线程问题）。"""
 
     def __init__(self, path: str | Path = "memory.db") -> None:
         self.path = str(path)
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self._last_link_rebuild = 0.0
         with self._conn() as c:
+            tables = {r[0] for r in c.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            if "facts" not in tables:
+                # 首次启用新架构：清掉旧版遗留表（旧 memories 已空 / profiles 为漂移缓存）
+                for legacy in ("memories", "memory_links", "profiles"):
+                    c.execute(f"DROP TABLE IF EXISTS {legacy}")
             c.executescript(SCHEMA)
-            self._migrate(c)
-
-    @staticmethod
-    def _migrate(c: sqlite3.Connection) -> None:
-        """旧库兼容：补 source / status / superseded_by / mood 列（缺失时补，向后兼容）。"""
-        cols = {r[1] for r in c.execute("PRAGMA table_info(memories)").fetchall()}
-        if "source" not in cols:
-            c.execute("ALTER TABLE memories ADD COLUMN source TEXT NOT NULL DEFAULT 'agent'")
-        # M2: 纠错回路——撤回状态 / 被取代者
-        if "status" not in cols:
-            c.execute("ALTER TABLE memories ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
-        if "superseded_by" not in cols:
-            c.execute("ALTER TABLE memories ADD COLUMN superseded_by INTEGER")
-        # M4: 情绪/社交维度
-        if "mood" not in cols:
-            c.execute("ALTER TABLE memories ADD COLUMN mood TEXT")
+            c.executescript(_FTS_SYNC)
 
     def _conn(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.path, timeout=10)
+        c = sqlite3.connect(self.path, timeout=10)
+        c.row_factory = sqlite3.Row
+        return c
 
-    # ---------- 写 ----------
+    # ---------- 写入 ----------
 
     def add(self, kind: str, content: str, importance: int = 3,
-            source: str = "agent", mood: Optional[str] = None) -> int:
-        """写入一条记忆（Agent 决策入口）。重复内容合并（提升 score 不新增）。
+            source: str = "agent", mood: Optional[str] = None,
+            evidence: Optional[str] = None) -> int:
+        """写入一条原子事实。返回 id；空内容/拒收返回 -1。
 
-        mood（M4）：可选情绪/社交标签（如 positive/neutral/negative 或自由文本），
-        记录该记忆形成时的语气/用户情绪，供后续情感化召回或复盘。
+        门控（毒化防线）：
+        - kind 不在 KINDS → 归入 fact（'lesson' 等历史遗留不再单列）
+        - agent/tool 来源命中行为指令句式 → status='pending'（面板确认后才生效）
+        - agent 来源自述能力/环境叙事 → 拒收
+        - 与 active 条目高重合但非重复 → status='conflict'（冲突不上车，挂起等拍板）
+        - 重复内容 → 合并（score+1、last_used 刷新）
         """
         kind = kind if kind in KINDS else "fact"
         source = source if source in SOURCES else "agent"
         content = (content or "").strip()
-        mood = (mood or "").strip() or None
         if not content:
             return -1
-        now = time.time()
-        new_id = None
+        if source != "user" and _SELF_NARRATIVE_RE.search(content):
+            return -1
+
+        now = _now()
         with self._conn() as c:
-            row = c.execute(
-                "SELECT id, score FROM memories WHERE content = ?", (content,)
-            ).fetchone()
-            if row:
+            dup = c.execute(
+                "SELECT id FROM facts WHERE status='active' AND kind=?"
+                " AND LOWER(content)=LOWER(?)", (kind, content)).fetchone()
+            if dup:
                 c.execute(
-                    "UPDATE memories SET score = MIN(score + 1, 10), importance = ?, last_used = ? WHERE id = ?",
-                    (importance, now, row[0]),
-                )
-                return int(row[0])
+                    "UPDATE facts SET score=MIN(score+1.0, 20), last_used=?,"
+                    " hit_count=hit_count+1 WHERE id=?", (now, dup[0]))
+                return int(dup[0])
+
+            status, conflict_with = "active", None
+            if source != "user" and _IMPERATIVE_RE.search(content):
+                status = "pending"
+            else:
+                clash = self._find_conflict(c, kind, content)
+                if clash:
+                    status, conflict_with = "conflict", clash
+
+            imp = max(1, min(int(importance), 5))
             cur = c.execute(
-                "INSERT INTO memories (kind, content, importance, score, created_at, last_used, source, mood) "
-                "VALUES (?,?,?,?,?,?,?,?)",
-                (kind, content, importance, float(importance), now, now, source, mood),
-            )
-            new_id = int(cur.lastrowid)
-        # 提交 INSERT 后再建链：避免与上方未提交事务抢 SQLite 写锁导致静默失败（M3 自动建链）
+                "INSERT INTO facts(kind, content, source, evidence, status, importance,"
+                " score, hit_count, created_at, last_used, mood, conflict_with)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (kind, content, source, (evidence or "").strip() or None, status,
+                 imp, imp + 3.0, 0, now, now, (mood or "").strip() or None,
+                 conflict_with))
+            new_id = int(cur.lastrowid or -1)
+        # 语义索引：新增 user 事实 best-effort 补嵌（Ollama 不在就静默跳过）
         try:
-            if new_id is not None:
-                self._link_new_memory(new_id, content)
-        except Exception:  # noqa: BLE001 - 建链失败不影响主写入
+            fn = getattr(self, "_embed_fn", None)
+            if fn and new_id > 0 and source == "user":
+                vec = fn(content)
+                if vec:
+                    with self._conn() as c:
+                        c.execute("INSERT OR REPLACE INTO fact_vec VALUES (?,?,?,?)",
+                                  (new_id, len(vec), json.dumps(vec), "embed"))
+        except Exception:  # noqa: BLE001 - 嵌入失败不影响记忆写入
             pass
         return new_id
 
-    # ---------- 读 ----------
+    @staticmethod
+    def _find_conflict(c: sqlite3.Connection, kind: str, content: str) -> Optional[int]:
+        """同 kind 高重合 active 条目（双向 token 覆盖 ≥0.55 即视为语义冲突候选）。"""
+        from app.retrieval import relevance
+        rows = c.execute(
+            "SELECT id, content FROM facts WHERE status='active' AND kind=?"
+            " ORDER BY last_used DESC LIMIT 80", (kind,)).fetchall()
+        for rid, text in rows:
+            if relevance(content, text) >= 0.55 and relevance(text, content) >= 0.55:
+                return int(rid)
+        return None
 
-    def _src_clause(self, sources: Optional[Sequence[str]]) -> Tuple[str, list]:
-        """来源过滤子句：None=全部来源；否则只取指定来源。"""
-        if not sources:
-            return "", []
-        placeholders = ",".join("?" * len(sources))
-        return f" AND source IN ({placeholders})", list(sources)
+    # ------------------------------------------------------------------
+    # 频率门控（Claude Code Auto Memory 模式）：agent 推断同一内容第二次
+    # 出现才落库为 pending——单次即记必然产噪（09-03 毒回路教训的存储层解）。
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _norm_key(content: str) -> str:
+        """归一化键：去空白/标点差异后 hash，容忍措辞微调的重复推断。"""
+        import re as _re
+        norm = _re.sub(r'[\s，。！？、；：「」『』（）()"\']+', "", (content or "").strip())
+        return norm[:200]
 
-    def top(self, k: int = 5, min_score: float = 1.0,
-            sources: Optional[Sequence[str]] = None,
-            kinds: Optional[Sequence[str]] = None,
-            include_related: int = 0,
-            related_depth: int = 1,
-            now: Optional[float] = None) -> List[Dict]:
-        """按价值检索 top-k（M1：effective_score=score×衰减；M2：默认过滤撤回）。
-
-        sources：来源白名单（如 ('user','agent') 只取可信来源；None=全部）。
-        kinds：类型白名单（如排除 lesson 防教训垄断注入；None=全部）。
-        include_related（M3）：>0 时额外带出 top 记忆的邻接关联记忆（去重，上限 k 条）。
-        related_depth（M3·图有记忆）：>1 时按记忆关联图谱做广度优先扩展，
-            带出多跳（默认 1 跳平铺；上限 3 跳防图过密）。每跳按 link_weight 降序，
-            邻居去重、只取可信来源 + 非 lesson——让"记忆命中"按图谱拓扑带出关联记忆。
-        now：可注入当前时间戳（测试用），默认 time.time()。
-        返回每条带 effective_score（用于审计/调试）。
+    def note_candidate(self, kind: str, content: str, importance: int = 3,
+                       evidence: Optional[str] = None) -> int:
+        """登记一次 agent 推断。返回值语义：
+        >0  已达阈值（≥2 次），已转正为 facts（status=pending），返回记忆 id
+        <0  未达阈值，返回 -当前计数（调用方据此提示"已记录 1 次，再出现才落库"）
         """
-        clause, args = self._src_clause(sources)
-        if kinds:
-            clause += " AND kind IN (%s)" % ",".join("?" * len(kinds))
-            args = (*args, *kinds)
-        # M2: 默认只取 active（撤回的记忆不自动进上下文），除非显式 include_retracted
-        clause += " AND (status IS NULL OR status = 'active')"
+        key = self._norm_key(content)
+        if not key:
+            return 0
+        now = time.time()
+        count = 0
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT id, count FROM learn_candidates WHERE norm_key = ?", (key,)).fetchone()
+            if row is None:
+                conn.execute(
+                    "INSERT INTO learn_candidates(norm_key, kind, content, importance,"
+                    " evidence, count, first_seen, last_seen) VALUES (?,?,?,?,?,1,?,?)",
+                    (key, kind, content, importance, evidence, now, now))
+                return -1
+            cid, count = row[0], row[1] + 1
+            conn.execute("UPDATE learn_candidates SET count=?, last_seen=? WHERE id=?",
+                         (count, now, cid))
+            # 重复推断 → 取最新原文与证据转正
+            conn.execute("UPDATE learn_candidates SET content=?, evidence=? WHERE id=?",
+                         (content, evidence, cid))
+        mem_id = self.add(kind, content, importance, source="agent",
+                          evidence=evidence, mood=None)
+        if mem_id > 0:
+            # 频率门控转正 = pending（待用户确认）：进化权在人手里，
+            # agent 推断即使复现也不自动获得 active 身份。
+            with self._conn() as c:
+                c.execute("UPDATE facts SET status='pending' WHERE id=?", (mem_id,))
+        with self._conn() as conn:
+            conn.execute("DELETE FROM learn_candidates WHERE norm_key=?", (key,))
+        return mem_id if mem_id > 0 else -count
+
+    def sweep_candidates(self, ttl_days: int = 14) -> int:
+        """过期候选清理（consolidate 调用）：两周未复现的单次推断直接淘汰。"""
+        cutoff = time.time() - ttl_days * 86400
+        with self._conn() as c:
+            cur = c.execute("DELETE FROM learn_candidates WHERE last_seen < ?", (cutoff,))
+            return cur.rowcount
+
+    def add_scene(self, thread_id: str, digest: str) -> int:
+        """情景层：会话快照（描述性；不含行为指令；零 LLM 成本）。"""
+        digest = (digest or "").strip()[:400]
+        if not digest:
+            return -1
+        with self._conn() as c:
+            cur = c.execute(
+                "INSERT INTO scenes(thread_id, digest, created_at) VALUES (?,?,?)",
+                (thread_id, digest, _now()))
+            return int(cur.lastrowid or -1)
+
+    def list_scenes(self, limit: int = 30) -> List[Dict[str, Any]]:
         with self._conn() as c:
             rows = c.execute(
-                f"""SELECT id,kind,content,importance,score,hit_count,last_used,source,
-                           created_at,status,superseded_by,mood
-                    FROM memories WHERE score >= ?{clause}
-                    ORDER BY score DESC, last_used DESC LIMIT 1000""",
-                (min_score, *args),
-            ).fetchall()
-        _now = now if now is not None else time.time()
-        cand = []
-        for r in rows:
-            d = self._row(r)
-            d["effective_score"] = round(self.effective_score(d["score"], d["last_used"], _now), 4)
-            cand.append(d)
-        # M1: 按 effective_score（含时间衰减）重排，而非仅 score
-        cand.sort(key=lambda d: d["effective_score"], reverse=True)
-        out = cand[:k]
-        # M3: 图召回——按记忆关联图谱拓扑带出邻接记忆（最多 related_depth 跳，
-        # 每跳按 link_weight 降序扩展；去重、只取可信来源 + 非 lesson；上限 k 条）。
-        # related_depth=1 等价于旧版 1 跳平铺；>=2 做广度优先的图谱拓扑召回，
-        # 让"图有记忆"真正参与注入（命中记忆 m → 带出 m 的 2 跳邻接）。
-        if include_related and out:
-            seen = {m["id"] for m in out}
-            extra: List[Dict] = []
-            frontier = list(out)
-            hops = max(1, min(int(related_depth or 1), 3))  # 上限 3 跳，防图过密/爆炸
-            for _ in range(hops):
-                nxt: List[Dict] = []
-                for m in frontier:
-                    if len(extra) >= k:
-                        break
-                    for rel in self.related(m["id"], k=include_related):
-                        if (rel["id"] not in seen and rel["kind"] != "lesson"
-                                and rel["source"] in TRUSTED_SOURCES and len(extra) < k):
-                            seen.add(rel["id"])
-                            extra.append(rel)
-                            nxt.append(rel)
+                "SELECT id, thread_id, digest, created_at FROM scenes"
+                " ORDER BY created_at DESC LIMIT ?", (int(limit),)).fetchall()
+        return [{"id": r[0], "thread_id": r[1], "digest": r[2], "created_at": r[3]}
+                for r in rows]
+
+    # ---------- 读取 ----------
+
+    @staticmethod
+    def _decay(score: float, last_used: float) -> float:
+        idle_days = max(0.0, (_now() - last_used) / 86400)
+        return score * (0.5 ** (idle_days / _DECAY_HALF_LIFE_DAYS))
+
+    def set_embed_fn(self, fn) -> None:
+        """注入嵌入函数（引擎装配时调用）：fn(text)->list[float]|None。"""
+        self._embed_fn = fn
+
+    def _ensure_vecs(self, limit: int = 3) -> None:
+        """自愈：为缺向量的 active user 事实补嵌（每次检索顺带 ≤10 条）。"""
+        fn = getattr(self, "_embed_fn", None)
+        if not fn:
+            return
+        try:
+            with self._conn() as c:
+                missing = c.execute(
+                    "SELECT f.id, f.content FROM facts f"
+                    " LEFT JOIN fact_vec v ON v.fact_id = f.id"
+                    " WHERE v.fact_id IS NULL AND f.status='active'"
+                    " AND f.source='user' LIMIT ?", (int(limit),)).fetchall()
+            for r in missing:
+                try:
+                    vec = fn(r["content"])
+                    if vec:
+                        with self._conn() as c:
+                            c.execute(
+                                "INSERT OR REPLACE INTO fact_vec VALUES (?,?,?,?)",
+                                (r["id"], len(vec), json.dumps(vec), "embed"))
+                except Exception:  # noqa: BLE001 - 单条失败继续
+                    continue
+        except Exception:  # noqa: BLE001 - 自愈失败不影响检索
+            pass
+
+    def brief(self, exclude: Sequence[int] = (), max_items: int = 4,
+              max_chars: int = 400) -> str:
+        """蒸馏速览（M5，2026-09-04，WorkBuddy MEMORY.md 同款思路）：
+
+        user 来源 active 记忆中**未被逐条注入**的高分长尾，压成单行速览。
+        零 LLM、零持久化——纯派生函数，每次现算（≤500 行 SELECT+排序，开销可忽略）。
+        只聚合用户自己明示的记忆，不碰 agent/tool 来源（信任阶梯不变）。
+        """
+        ex = set(exclude)
+        with self._conn() as c:
+            rows = c.execute(
+                "SELECT id, kind, content, score, last_used FROM facts"
+                " WHERE status='active' AND source='user'").fetchall()
+        items = [dict(r) for r in rows if r["id"] not in ex]
+        items.sort(key=lambda m: self._decay(m["score"], m["last_used"]),
+                   reverse=True)
+        lines: List[str] = []
+        used = 0
+        for m in items[:max(0, int(max_items))]:
+            line = f"[{m['kind']}] {m['content']}"
+            if used + len(line) > max_chars:
+                break
+            lines.append(line)
+            used += len(line)
+        return "\n".join(lines)
+
+    def top(self, k: int = 5, sources: Optional[tuple] = None,
+            kinds: Optional[tuple] = None, min_score: float = 0.0,
+            include_related: int = 0, related_depth: int = 1) -> List[Dict[str, Any]]:
+        """注入级读取：衰减排序 + 来源/类型过滤 + 邻接扩展。只回 active。"""
+        conds = ["status='active'"]
+        args: List[Any] = []
+        if sources:
+            conds.append("source IN (%s)" % ",".join("?" * len(sources)))
+            args.extend(sources)
+        if kinds:
+            conds.append("kind IN (%s)" % ",".join("?" * len(kinds)))
+            args.extend(kinds)
+        if min_score:
+            conds.append("score >= ?")
+            args.append(float(min_score))
+        with self._conn() as c:
+            rows = c.execute(
+                f"SELECT * FROM facts WHERE {' AND '.join(conds)}", args).fetchall()
+        items = [dict(r) for r in rows]
+        items.sort(key=lambda m: self._decay(m["score"], m["last_used"]), reverse=True)
+        picked = items[:max(0, int(k))]
+
+        if include_related and picked:  # M3 邻接扩展（links 双链，逐层去重）
+            seen = {m["id"] for m in picked}
+            frontier = [m["id"] for m in picked]
+            for _ in range(max(1, int(related_depth))):
+                nxt: List[int] = []
+                for mid in frontier:
+                    for n in self.related(mid, k=include_related,
+                                          include_retracted=False):
+                        if n["id"] in seen:
+                            continue
+                        seen.add(n["id"])
+                        picked.append(n)
+                        nxt.append(n["id"])
                 frontier = nxt
-                if not frontier or len(extra) >= k:
-                    break
-            out = out + extra[:k]
-        return out
+        for m in picked:
+            m["decay"] = round(self._decay(m["score"], m["last_used"]), 3)
+        return picked
 
     def search(self, query: str, k: int = 5,
                sources: Optional[Sequence[str]] = None,
                kinds: Optional[Sequence[str]] = None,
-               include_retracted: bool = False) -> List[Dict]:
-        """相关性检索：分词覆盖率计分（app/retrieval.relevance），rel<=0 不返回。
+               include_retracted: bool = False) -> List[Dict[str, Any]]:
+        """检索：FTS5 全文 + 语义向量双路 RRF 融合，叠加 M1 时间衰减。
 
-        宁缺勿错：rel=0 的候选**不按 score 兜底**——把不相关高分记忆当"召回"
-        注入是伪召回根因（实测：算术任务被注入 grep 捷径、跨会话召回驴唇不对马嘴）。
-        相关性优先于 score：候选池按 score 预排 500 条只是取数手段，排序只看 rel
-        （先 score 后 rel 会让新写入的低分相关记忆进不了候选，实测"最喜欢的数字"
-        召回失败即此因）。语义检索未来接向量库时只替换计分实现，本接口签名不变。
-
-        sources：来源白名单（None=全部，可含 tool 来源显式拉取）。
-        kinds：类型白名单（None=全部）。
-        include_retracted：是否包含被撤回（retracted）的记忆（默认不含）。
+        语义路可选（本地 Ollama，不可用自动旁路）；两路全空退化 token 重叠。
         """
-        from app import retrieval as _rt
-        q = (query or "").strip()
-        clause, args = self._src_clause(sources)
+        query = (query or "").strip()
+        if not query:
+            return []
+        conds = [] if include_retracted else ["status != 'retracted'"]
+        args: List[Any] = []
+        if sources:
+            conds.append("source IN (%s)" % ",".join("?" * len(sources)))
+            args.extend(sources)
         if kinds:
-            clause += " AND kind IN (%s)" % ",".join("?" * len(kinds))
-            args = (*args, *kinds)
-        clause += " AND (status IS NULL OR status='active'" + \
-                  (" OR status='retracted'" if include_retracted else "") + ")"
-        sel = "id,kind,content,importance,score,hit_count,last_used,source,created_at,status,superseded_by,mood"
-        out: List[Dict] = []
+            conds.append("kind IN (%s)" % ",".join("?" * len(kinds)))
+            args.extend(kinds)
+        where = " AND ".join(conds) if conds else "1=1"
+
         with self._conn() as c:
-            if not q:
-                rows = c.execute(
-                    f"""SELECT {sel} FROM memories WHERE score >= 1.0{clause}
-                       ORDER BY score DESC, last_used DESC LIMIT ?""",
-                    (*args, k),
-                ).fetchall()
-                for r in rows:
-                    d = self._row(r)
-                    d["relevance"] = 0.0
-                    out.append(d)
-                return out
-            # 候选集取 score 达标的前 500 条（SQL 预排），Python 侧分词精排
             rows = c.execute(
-                f"""SELECT {sel} FROM memories WHERE score >= 1.0{clause}
-                   ORDER BY score DESC, last_used DESC LIMIT 500""",
-                args,
-            ).fetchall()
-        scored = []
-        for r in rows:
-            d = self._row(r)
-            rel = _rt.relevance(q, d.get("content") or "")
-            if rel > 0.0:
-                scored.append((rel, d))
-        scored.sort(key=lambda t: (-t[0], -t[1]["score"], -t[1]["last_used"]))
-        for rel, d in scored[:k]:
-            d["relevance"] = rel
-            out.append(d)
-        return out
+                f"SELECT * FROM facts WHERE {where} ORDER BY last_used DESC"
+                " LIMIT 400", args).fetchall()
+        items = [dict(r) for r in rows]
+        by_id = {r["id"]: r for r in items}
 
-    # ---------- 反馈（记忆即决策的闭环） ----------
+        # 路 1：FTS5 全文（bm25 排名）
+        fts_rank: Dict[int, int] = {}
+        try:
+            with self._conn() as c:
+                frows = c.execute(
+                    "SELECT f.id FROM facts_fts ft JOIN facts f ON f.id = ft.rowid"
+                    " WHERE facts_fts MATCH ? AND " + where +
+                    " ORDER BY bm25(facts_fts) LIMIT 20",
+                    [query, *args]).fetchall()
+            for rank, r in enumerate(frows, 1):
+                fts_rank[int(r[0])] = rank
+        except sqlite3.OperationalError:
+            pass
 
-    def feedback(self, mem_id: int, delta: float = 1.0) -> Optional[float]:
-        """正/负反馈调整 score；score<=0 即淘汰（遗忘）。返回新 score 或 None（已删除）。"""
+        # 路 2：语义向量（可选；自愈补嵌后余弦排名，只取前 20）
+        sem_rank: Dict[int, int] = {}
+        fn = getattr(self, "_embed_fn", None)
+        if fn and query:
+            try:
+                self._ensure_vecs()
+                _t0 = time.time()
+                qv = fn(query)
+                if qv:
+                    import math as _math
+                    with self._conn() as c:
+                        vrows = c.execute("SELECT fact_id, vec FROM fact_vec").fetchall()
+                    scored = []
+                    for fid, blob in vrows:
+                        try:
+                            vec = json.loads(blob)
+                        except Exception:  # noqa: BLE001
+                            continue
+                        if len(vec) != len(qv):
+                            continue
+                        dot = sum(a * b for a, b in zip(qv, vec))
+                        nq = _math.sqrt(sum(a * a for a in qv)) or 1.0
+                        nv = _math.sqrt(sum(b * b for b in vec)) or 1.0
+                        scored.append((int(fid), dot / (nq * nv)))
+                    scored.sort(key=lambda x: -x[1])
+                    for rank, (fid, _s) in enumerate(scored[:20], 1):
+                        sem_rank[fid] = rank
+            except Exception:  # noqa: BLE001 - 语义路失败自动旁路
+                sem_rank = {}
+
+        # 两路全空 → token 重叠兜底（原有行为）
+        if not fts_rank and not sem_rank:
+            from app.retrieval import relevance
+            scored = [(relevance(query, r["content"]), r) for r in items]
+            hits = [dict(r) for rel, r in scored if rel > 0]
+            hits.sort(key=lambda m: -m["score"])
+            return hits[:max(1, int(k))]
+
+        # RRF 融合（1/(60+rank)）× M1 时间衰减
+        fused: Dict[int, float] = {}
+        for fid, rank in fts_rank.items():
+            fused[fid] = fused.get(fid, 0.0) + 1.0 / (60 + rank)
+        for fid, rank in sem_rank.items():
+            fused[fid] = fused.get(fid, 0.0) + 1.0 / (60 + rank)
+        scored2 = []
+        for fid, s_ in fused.items():
+            r = by_id.get(fid)
+            if not r:
+                continue
+            scored2.append((s_ * self._decay(r["score"], r["last_used"]), r))
+        scored2.sort(key=lambda x: -x[0])
+        return [dict(r) for _s, r in scored2[:max(1, int(k))]]
+
+    def all(self) -> List[Dict[str, Any]]:
         with self._conn() as c:
-            row = c.execute("SELECT score FROM memories WHERE id = ?", (mem_id,)).fetchone()
-            if not row:
-                return None
-            new_score = row[0] + delta
-            if new_score <= 0:
-                c.execute("DELETE FROM memories WHERE id = ?", (mem_id,))
-                return None
-            new_score = min(new_score, 10.0)  # 封顶防垄断：任何记忆 score 不超过 10（与 consolidate 一致）
-            c.execute(
-                "UPDATE memories SET score = ?, hit_count = hit_count + 1, last_used = ? WHERE id = ?",
-                (round(new_score, 2), time.time(), mem_id),
-            )
-            return round(new_score, 2)
-
-    def mark_used(self, mem_id: int) -> None:
-        with self._conn() as c:
-            c.execute(
-                "UPDATE memories SET hit_count = hit_count + 1, last_used = ? WHERE id = ?",
-                (time.time(), mem_id),
-            )
-
-    # ---------- 管理 ----------
+            rows = c.execute("SELECT * FROM facts ORDER BY last_used DESC").fetchall()
+        return [dict(r) for r in rows]
 
     def count(self) -> int:
         with self._conn() as c:
-            return int(c.execute("SELECT COUNT(*) FROM memories").fetchone()[0])
+            return int(c.execute("SELECT COUNT(*) FROM facts").fetchone()[0])
+
+    def link_count(self) -> int:
+        with self._conn() as c:
+            return int(c.execute("SELECT COUNT(*) FROM links").fetchone()[0])
 
     def clear(self) -> None:
         with self._conn() as c:
-            c.execute("DELETE FROM memories")
+            c.execute("DELETE FROM facts")
+            c.execute("DELETE FROM links")
+            c.execute("DELETE FROM scenes")
 
-    def consolidate(self, max_idle_days: float = 30.0) -> Dict[str, int]:
-        """睡眠巩固（记忆动态平衡）：定期整理记忆库。
+    # ---------- 反馈 / 生命周期 ----------
 
-        - 遗忘：长期未使用（last_used 超 max_idle_days）且 score<4 的记忆 score-1；
-          score<=0 淘汰（对应艾宾浩斯遗忘曲线）
-        - 巩固：高频命中（hit_count>=3）且 score>=4 的记忆 score+0.2（封顶 10）
-        返回 {"decayed": n, "consolidated": n, "removed": n}。
-        仅作用于 active 记忆（M2：撤回的记忆不参与巩固/复活）。
+    def feedback(self, mem_id: int, delta: float = 1.0) -> Optional[float]:
+        """score 反馈（used_memories 闭环）。score≤0 自动淘汰。"""
+        now = _now()
+        with self._conn() as c:
+            row = c.execute("SELECT score, status FROM facts WHERE id=?",
+                            (mem_id,)).fetchone()
+            if not row:
+                return None
+            new = max(float(row[0]) + float(delta), 0.0)
+            status = "retracted" if new <= 0 else row[1]
+            c.execute(
+                "UPDATE facts SET score=?, last_used=?, hit_count=hit_count+?, status=?"
+                " WHERE id=?", (new, now, 1 if delta > 0 else 0, status, mem_id))
+            return new
+
+    def get_doc(self, key: str = "brief") -> Optional[str]:
+        """读取持久化记忆文档（MEMORY.md 层）。"""
+        with self._conn() as c:
+            row = c.execute("SELECT content FROM memdoc WHERE key=?",
+                            (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_doc(self, content: str, key: str = "brief") -> None:
+        """写入/更新记忆文档（面板编辑或 LLM 蒸馏产物）。"""
+        with self._conn() as c:
+            c.execute(
+                "INSERT INTO memdoc(key, content, updated_at) VALUES (?,?,?)"
+                " ON CONFLICT(key) DO UPDATE SET content=excluded.content,"
+                " updated_at=excluded.updated_at",
+                (key, content.strip(), _now()))
+
+    def doc_updated_at(self, key: str = "brief") -> Optional[float]:
+        with self._conn() as c:
+            row = c.execute("SELECT updated_at FROM memdoc WHERE key=?",
+                            (key,)).fetchone()
+        return row[0] if row else None
+
+    def hard_delete(self, mem_id: int) -> bool:
+        """物理删除（面板"删除"语义）：连同 M3 双链一起清理。
+
+        feedback(-1000) 只是软撤回（status=retracted），列表里仍可见"已撤回"——
+        用户点删除预期是彻底消失，故面板走此通道。
         """
-        now = time.time()
-        cutoff = now - max_idle_days * 86400
-        decayed = consolidated = removed = 0
+        with self._conn() as c:
+            c.execute("DELETE FROM links WHERE from_id=? OR to_id=?",
+                      (mem_id, mem_id))
+            c.execute("DELETE FROM fact_vec WHERE fact_id=?", (mem_id,))
+            cur = c.execute("DELETE FROM facts WHERE id=?", (mem_id,))
+            return cur.rowcount > 0
+
+    def idle_user_facts(self, min_idle_days: float = 14.0,
+                        kinds: tuple = ("fact",), limit: int = 40) -> List[dict]:
+        """闲置的 user 事实（M5.5 归档候选）：按闲置时长升序（最旧的先合并）。"""
+        cutoff = _now() - float(min_idle_days) * 86400
+        kind_ph = ",".join("?" * len(kinds))
         with self._conn() as c:
             rows = c.execute(
-                "SELECT id, score, hit_count, last_used FROM memories "
-                "WHERE status IS NULL OR status = 'active'"
-            ).fetchall()
-            for rid, score, hits, last_used in rows:
-                if last_used < cutoff and score < 4:
-                    new_score = score - 1
-                    if new_score <= 0:
-                        c.execute("DELETE FROM memories WHERE id = ?", (rid,))
-                        removed += 1
-                    else:
-                        c.execute("UPDATE memories SET score = ? WHERE id = ?",
-                                  (new_score, rid))
-                        decayed += 1
-                elif hits >= 3 and score >= 4 and score < 10:
-                    c.execute("UPDATE memories SET score = MIN(score + 0.2, 10) WHERE id = ?",
-                              (rid,))
-                    consolidated += 1
-        # M3: 每轮巩固顺带全量重建共现关联图（自动建链；consolidate 每 20 任务才触发，O(n^2) 可接受）
-        try:
-            link_res = self.rebuild_links(force=True)
-            links = link_res.get("links", 0)
-        except Exception:  # noqa: BLE001 - 建链异常不影响主巩固
-            links = 0
-        return {"decayed": decayed, "consolidated": consolidated, "removed": removed, "links": links}
-
-    def all(self) -> List[Dict]:
-        with self._conn() as c:
-            rows = c.execute(
-                "SELECT id,kind,content,importance,score,hit_count,last_used,source,"
-                "created_at,status,superseded_by,mood FROM memories ORDER BY score DESC"
-            ).fetchall()
-        return [self._row(r) for r in rows]
-
-    @staticmethod
-    def _row(r) -> Dict:
-        return {
-            "id": int(r[0]), "kind": r[1], "content": r[2],
-            "importance": int(r[3]), "score": float(r[4]),
-            "hit_count": int(r[5]), "last_used": float(r[6]),
-            "source": r[7] if len(r) > 7 else "agent",
-            "created_at": float(r[8]) if len(r) > 8 else 0.0,
-            "status": r[9] if len(r) > 9 else "active",
-            "superseded_by": int(r[10]) if (len(r) > 10 and r[10] is not None) else None,
-            "mood": r[11] if (len(r) > 11 and r[11] is not None) else None,
-        }
-
-    # ---------- M1: 衰减器（recency 加权） ----------
-
-    def decay_factor(self, last_used: float, now: Optional[float] = None) -> float:
-        """时间衰减系数：idle 越久越接近 0（半衰期 DECAY_HALF_LIFE_DAYS 天）。"""
-        now = now if now is not None else time.time()
-        idle_days = max(0.0, (now - last_used) / 86400.0)
-        return 0.5 ** (idle_days / DECAY_HALF_LIFE_DAYS)
-
-    def effective_score(self, score: float, last_used: float, now: Optional[float] = None) -> float:
-        """score 乘以时间衰减 → 长期不用的记忆自然沉底（M1）。"""
-        return float(score) * self.decay_factor(last_used, now)
-
-    # ---------- M2: 纠错回路（撤回 / 取代语义） ----------
+                f"SELECT id, kind, content, score, last_used FROM facts"
+                f" WHERE status='active' AND source='user' AND kind IN ({kind_ph})"
+                f" AND last_used < ? ORDER BY last_used ASC LIMIT ?",
+                (*kinds, cutoff, int(limit))).fetchall()
+        return [dict(r) for r in rows]
 
     def retract(self, mem_id: int, superseded_by: Optional[int] = None) -> bool:
-        """撤回一条记忆（被证伪/过期）：标记 status='retracted'。
-
-        召回默认过滤 retracted（见 top()/search()）；可通过 superseded_by 指明代替者，
-        形成「错的被取代」的显式脉络。返回是否命中。
-        """
         with self._conn() as c:
             cur = c.execute(
-                "UPDATE memories SET status='retracted', superseded_by=? WHERE id=?",
-                (superseded_by, mem_id),
-            )
+                "UPDATE facts SET status='retracted', superseded_by=? WHERE id=?",
+                (superseded_by, mem_id))
             return cur.rowcount > 0
 
     def reinstate(self, mem_id: int) -> bool:
-        """恢复一条被撤回的记忆（纠错被推翻时）。"""
         with self._conn() as c:
             cur = c.execute(
-                "UPDATE memories SET status='active', superseded_by=NULL WHERE id=?",
-                (mem_id,),
-            )
+                "UPDATE facts SET status='active', superseded_by=NULL"
+                " WHERE id=? AND status != 'active'", (mem_id,))
             return cur.rowcount > 0
 
-    def supersede(self, old_id: int, new_id: int) -> bool:
-        """纠错回路：标记 old 记忆被 new 记忆取代（撤回 old 并指向 new）。"""
-        return self.retract(old_id, superseded_by=new_id)
+    def confirm_pending(self, mem_id: int) -> bool:
+        """面板确认 pending 记忆（句式过滤器的待确认项转正）。"""
+        with self._conn() as c:
+            cur = c.execute(
+                "UPDATE facts SET status='active' WHERE id=? AND status='pending'",
+                (mem_id,))
+            return cur.rowcount > 0
 
-    # ---------- M3: 关联图谱（memory_links + 图召回） ----------
+    # ---------- 关联图（手动 related + 相似度自动重建） ----------
 
-    def link(self, from_id: int, to_id: int, relation: str = "related",
-             weight: float = 1.0) -> bool:
-        """建一条关联（无向双链存储：from→to 与 to→from 各存一份，便于双向遍历）。
-
-        已存在同 (from,to,relation) 则更新 weight。返回是否成功（同 id 返回 False）。
-        """
+    def link(self, from_id: int, to_id: int,
+             relation: str = "related", weight: float = 1.0) -> bool:
         if from_id == to_id:
             return False
-        now = time.time()
         with self._conn() as c:
+            dup = c.execute(
+                "SELECT 1 FROM links WHERE from_id=? AND to_id=? AND relation=?",
+                (from_id, to_id, relation)).fetchone()
+            if dup:
+                return True
             c.execute(
-                """INSERT INTO memory_links (from_id, to_id, relation, weight, created_at)
-                   VALUES (?,?,?,?,?)
-                   ON CONFLICT(from_id, to_id, relation) DO UPDATE SET
-                       weight=excluded.weight, created_at=excluded.created_at""",
-                (from_id, to_id, relation, float(weight), now),
-            )
-            c.execute(
-                """INSERT INTO memory_links (from_id, to_id, relation, weight, created_at)
-                   VALUES (?,?,?,?,?)
-                   ON CONFLICT(from_id, to_id, relation) DO UPDATE SET
-                       weight=excluded.weight, created_at=excluded.created_at""",
-                (to_id, from_id, relation, float(weight), now),
-            )
-        return True
+                "INSERT INTO links(from_id, to_id, relation, weight, created_at)"
+                " VALUES (?,?,?,?,?)", (from_id, to_id, relation, float(weight), _now()))
+            return True
 
-    def unlink(self, from_id: int, to_id: int, relation: Optional[str] = None) -> None:
-        """解除关联（双向删除）。relation 为空则删所有关系。"""
-        with self._conn() as c:
-            if relation:
-                c.execute(
-                    "DELETE FROM memory_links WHERE "
-                    "((from_id=? AND to_id=?) OR (from_id=? AND to_id=?)) AND relation=?",
-                    (from_id, to_id, to_id, from_id, relation),
-                )
-            else:
-                c.execute(
-                    "DELETE FROM memory_links WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?)",
-                    (from_id, to_id, to_id, from_id),
-                )
-
-    def links_for(self, mem_id: int) -> List[Dict]:
-        """返回某记忆的全部关联边（双向）。"""
+    def links_for(self, mem_id: int) -> List[Dict[str, Any]]:
         with self._conn() as c:
             rows = c.execute(
-                "SELECT from_id, to_id, relation, weight FROM memory_links "
-                "WHERE from_id=? OR to_id=?",
-                (mem_id, mem_id),
-            ).fetchall()
-        return [{"from_id": r[0], "to_id": r[1], "relation": r[2], "weight": float(r[3])}
-                for r in rows]
+                "SELECT id, from_id, to_id, relation, weight, created_at FROM links"
+                " WHERE from_id=? OR to_id=? ORDER BY created_at DESC",
+                (mem_id, mem_id)).fetchall()
+        keys = ("id", "from_id", "to_id", "relation", "weight", "created_at")
+        return [dict(zip(keys, r)) for r in rows]
 
-    def related(self, mem_id: int, k: int = 5,
-                include_retracted: bool = False) -> List[Dict]:
-        """图遍历：返回 mem_id 的邻接记忆（按 link weight 降序，每个邻居只出现一次）。
-
-        用于 recall 时带出关联记忆（M3）；默认只返 active（避免注入被撤回的错误记忆）。
-        去重说明：link() 为无向边存了 (from,to)+(to,from) 两份，WHERE (from_id=? OR
-        to_id=?) 会让同一邻居在结果里出现两次；此处按邻居 id 去重后再按 k 截断，
-        否则 include_related 的小 k 会被重复行占满、漏掉真正的多跳邻居（M3 BFS 必现）。
-        """
+    def related(self, mem_id: int, k: int = 10,
+                include_retracted: bool = True) -> List[Dict[str, Any]]:
+        sql = ("SELECT f.* FROM links l JOIN facts f ON"
+               " (f.id = CASE WHEN l.from_id=? THEN l.to_id ELSE l.from_id END)"
+               " WHERE (l.from_id=? OR l.to_id=?)"
+               + ("" if include_retracted else " AND f.status='active'")
+               + " LIMIT ?")
         with self._conn() as c:
-            rows = c.execute(
-                """SELECT m.id,m.kind,m.content,m.importance,m.score,m.hit_count,m.last_used,
-                          m.source,m.created_at,m.status,m.superseded_by,m.mood,l.weight
-                   FROM memory_links l
-                   JOIN memories m ON m.id = (CASE WHEN l.from_id=? THEN l.to_id ELSE l.from_id END)
-                   WHERE (l.from_id=? OR l.to_id=?) AND (m.status='active' OR (? AND m.status='retracted'))
-                   ORDER BY l.weight DESC""",
-                (mem_id, mem_id, mem_id, 1 if include_retracted else 0),
-            ).fetchall()
-        seen_ids: set = set()
-        out: List[Dict] = []
-        for r in rows:
-            d = self._row(r[:12])
-            nid = d["id"]
-            if nid in seen_ids:
-                continue
-            seen_ids.add(nid)
-            d["link_weight"] = float(r[12])
-            out.append(d)
-            if len(out) >= k:
-                break
-        return out
-
-    # ---------- M3: 自动建链（共现相似度，零 LLM 成本） ----------
-
-    @staticmethod
-    def _tokens(text: str) -> set:
-        """记忆内容 → 词元集合（共现相似度用）。
-
-        - 拉丁词：``[a-z0-9_]{2,}``（英文词、代码标识符、数字），过滤常见停用词；
-        - 中文：CJK 连续段取 2-gram（无分词库也能抓共享短语），过滤高频虚词。
-        返回词元 set（去重）。
-        """
-        if not text:
-            return set()
-        t = text.lower()
-        toks: set = set()
-        for m in _LAT_RE.finditer(t):
-            w = m.group(0)
-            if w not in _LAT_STOP:
-                toks.add(w)
-        for run in _CJK_RE.findall(t):
-            if len(run) >= 2:
-                for i in range(len(run) - 1):
-                    bg = run[i:i + 2]
-                    if bg not in _CJK_STOP:
-                        toks.add(bg)
-        return toks
-
-    def _link_new_memory(self, mem_id: int, content: str, top_k: int = 5) -> int:
-        """增量建链：新记忆写入后，与所有现存 active 记忆按共现相似度连 top-k 条（M3 自动建链）。
-
-        用 Dice 系数（2|∩|/(|A|+|B|)，停用词已滤，至少 2 共享词元才连）衡量语义邻近；
-        仅建 ``relation='cooccur'`` 边，与手动 ``'related'`` 边隔离。O(n) 单条成本，写入即生效。
-        """
-        new_tok = self._tokens(content)
-        if not new_tok:
-            return 0
-        with self._conn() as c:
-            rows = c.execute(
-                "SELECT id, content FROM memories "
-                "WHERE (status IS NULL OR status='active') AND id != ? AND score >= 1.0",
-                (mem_id,),
-            ).fetchall()
-        if not rows:
-            return 0
-        scored = []
-        for oid, otext in rows:
-            ot = self._tokens(otext)
-            inter = new_tok & ot
-            if len(inter) < 2:  # 至少 2 个共享词元，避免单词误连
-                continue
-            sim = 2.0 * len(inter) / (len(new_tok) + len(ot))  # Dice 系数
-            if sim >= LINK_THRESHOLD:
-                scored.append((sim, oid))
-        scored.sort(key=lambda x: x[0], reverse=True)
-        n = 0
-        for sim, oid in scored[:top_k]:
-            self.link(mem_id, oid, relation=LINK_RELATION_AUTO, weight=round(sim, 3))
-            n += 1
-        return n
+            rows = c.execute(sql, (mem_id, mem_id, mem_id, int(k))).fetchall()
+        return [dict(r) for r in rows]
 
     def rebuild_links(self, threshold: Optional[float] = None,
                       max_per_node: Optional[int] = None,
-                      force: bool = False) -> Dict[str, int]:
-        """全量重建共现关联图（M3 自动建链）。
-
-        用 IDF 加权共现相似度：共享的稀有词权重高、常见词（的/用户/the）权重低，自动滤噪。
-        - 只管理 ``relation='cooccur'`` 边——手动建的 ``'related'`` 边不受影响；
-        - 清除全部 cooccur 边，按全库 active 记忆两两共现重算（O(n^2)，库小可接受）；
-        - 每节点只保留 top ``max_per_node`` 个最相似邻居，防图过密。
-        返回 ``{checked, links}``。``force=False`` 时距上次重建不足 LINK_REBUILD_INTERVAL 直接跳过（返回 links=-1）。
-        """
-        threshold = LINK_THRESHOLD if threshold is None else threshold
-        max_per_node = LINK_MAX_PER_NODE if max_per_node is None else max_per_node
-        now = time.time()
-        if not force and (now - self._last_link_rebuild) < LINK_REBUILD_INTERVAL:
-            return {"checked": 0, "links": -1, "skipped": True}
+                      force: bool = False) -> Dict[str, Any]:
+        """相似度自动建链（relation='similar'）：活跃事实 token 重叠 ≥ 阈值。"""
+        threshold = 0.38 if threshold is None else float(threshold)
+        max_per_node = 5 if max_per_node is None else int(max_per_node)
+        from app.retrieval import relevance
         with self._conn() as c:
             rows = c.execute(
-                "SELECT id, content FROM memories "
-                "WHERE (status IS NULL OR status='active') AND score >= 1.0"
-            ).fetchall()
-        n = len(rows)
-        if n < 2:
-            with self._conn() as c:
-                c.execute("DELETE FROM memory_links WHERE relation=?", (LINK_RELATION_AUTO,))
-            self._last_link_rebuild = now
-            return {"checked": n, "links": 0}
-        ids = [r[0] for r in rows]
-        toks = [self._tokens(r[1]) for r in rows]
-        # 候选对（i<j 去重）：Dice 系数 >= 阈值才连
-        pairs = []
-        for i in range(n):
-            if not toks[i]:
-                continue
-            for j in range(i + 1, n):
-                if not toks[j]:
-                    continue
-                inter = toks[i] & toks[j]
-                if len(inter) < 2:
-                    continue
-                sim = 2.0 * len(inter) / (len(toks[i]) + len(toks[j]))
-                if sim >= threshold:
-                    pairs.append((sim, i, j))
-        # 每节点保留 top max_per_node（按相似度），防图过密
-        best: Dict[int, List] = {}
-        for sim, i, j in pairs:
-            best.setdefault(i, []).append((sim, j))
-            best.setdefault(j, []).append((sim, i))
-        chosen = set()
-        for node, lst in best.items():
-            lst.sort(key=lambda x: x[0], reverse=True)
-            for sim, other in lst[:max_per_node]:
-                a, b = (node, other) if node < other else (other, node)
-                chosen.add((a, b, round(sim, 3)))
-        # 重写 cooccur 边（先清后建）
-        with self._conn() as c:
-            c.execute("DELETE FROM memory_links WHERE relation=?", (LINK_RELATION_AUTO,))
-        created = 0
-        for a, b, sim in chosen:
-            self.link(ids[a], ids[b], relation=LINK_RELATION_AUTO, weight=sim)
-            created += 1
-        self._last_link_rebuild = now
-        return {"checked": n, "links": created}
+                "SELECT id, content FROM facts WHERE status='active'"
+                " ORDER BY last_used DESC LIMIT 300").fetchall()
+        added = checked = 0
+        for i, (a_id, a_txt) in enumerate(rows):
+            if added >= 200:
+                break
+            per = 0
+            for b_id, b_txt in rows[i + 1:]:
+                checked += 1
+                if per >= max_per_node:
+                    break
+                if relevance(a_txt, b_txt) >= threshold:
+                    if self.link(a_id, b_id, relation="similar", weight=0.5):
+                        added += 1
+                        per += 1
+        return {"checked": checked, "links": added}
 
-    def link_count(self) -> int:
-        """关联边（去重对）总数——供 API 展示图规模。"""
-        with self._conn() as c:
-            row = c.execute(
-                "SELECT COUNT(*) FROM ("
-                "SELECT MIN(from_id,to_id) a, MAX(from_id,to_id) b FROM memory_links "
-                "GROUP BY a, b)"
-            ).fetchone()
-        return int(row[0]) if row else 0
-
-    # ---------- P1: 用户画像层（结构化 facet，独立于扁平 memories） ----------
-
-    # 画像合成提示词：从可信记忆（preference/fact）蒸馏 5 个 facet，输出 JSON。
-    _PROFILE_SYNTH_PROMPT = (
-        "你是用户画像分析师。下面是从长期记忆中提取的用户偏好、事实与经验（均来自可信来源）：\n"
-        "{mem_text}\n\n"
-        "请据此提炼该用户的【结构化画像】，严格输出 JSON（不要任何额外文字/代码块标记），字段如下：\n"
-        "- role：用户角色 / 身份（如职业、在哪些项目中主理）\n"
-        "- style：沟通风格（语气、表达习惯、交付格式偏好）\n"
-        "- decision_mode：决策偏好（如何做技术决策、节奏、是否先治本、是否分步）\n"
-        "- taboo：禁忌 / 强约束（明确不要做的事、硬性边界）\n"
-        "- expertise：专业度 / 领域（技术栈、熟悉的能力域）\n"
-        "若某 facet 证据不足，给空字符串。示例：\n"
-        '{{"role":"...","style":"...","decision_mode":"...","taboo":"...","expertise":"..."}}'
-    )
-
-    @staticmethod
-    def _profile_facets() -> List[str]:
-        return ["role", "style", "decision_mode", "taboo", "expertise"]
-
-    def upsert_profile(self, facet: str, value: str, confidence: float = 1.0,
-                       source: str = "agent") -> None:
-        """写入 / 更新单个画像 facet（按 facet 唯一，覆盖式 upsert）。
-
-        source='user' 表示用户显式声明，后续 LLM 蒸馏不覆盖（见 synthesize_profile）。
-        """
-        facet = (facet or "").strip()
-        value = (value or "").strip()
-        if not facet or not value:
-            return
-        if facet not in self._profile_facets():
-            return
-        source = source if source in ("user", "agent") else "agent"
-        confidence = max(0.0, min(1.0, float(confidence)))
-        now = time.time()
+    def consolidate(self, max_idle_days: float = 30.0) -> Dict[str, int]:
+        """睡眠巩固（每 20 任务触发）：TTL 清理 + 容量 LRU + 相似链重建 + 候选淘汰。"""
+        now = _now()
+        stats = {"purged": 0, "lru": 0}
+        stats["purged_candidates"] = self.sweep_candidates()
         with self._conn() as c:
             c.execute(
-                """INSERT INTO profiles (facet, value, confidence, source, updated_at)
-                   VALUES (?,?,?,?,?)
-                   ON CONFLICT(facet) DO UPDATE SET
-                       value=excluded.value, confidence=excluded.confidence,
-                       source=excluded.source, updated_at=excluded.updated_at""",
-                (facet, value, confidence, source, now),
-            )
+                "DELETE FROM facts WHERE status='retracted' AND last_used < ?",
+                (now - _RETRACT_TTL_DAYS * 86400,))
+            c.execute(
+                "DELETE FROM facts WHERE source IN ('agent','tool') AND score < 2"
+                " AND last_used < ?", (now - max(max_idle_days, 30.0) * 86400,))
+            stats["purged"] = int(c.execute("SELECT changes()").fetchone()[0])
+            n = int(c.execute(
+                "SELECT COUNT(*) FROM facts WHERE status='active'").fetchone()[0])
+            if n > _CAPACITY:
+                rows = c.execute(
+                    "SELECT id, score, last_used FROM facts"
+                    " WHERE status='active'").fetchall()
+                ranked = sorted(rows, key=lambda r: self._decay(r[1], r[2]))
+                drop = [r[0] for r in ranked[: n - _CAPACITY]]
+                c.executemany("DELETE FROM facts WHERE id=?", [(i,) for i in drop])
+                stats["lru"] = len(drop)
+        self.rebuild_links()
+        return stats
 
-    def _profile_rows(self) -> Dict[str, Dict]:
-        """返回全部 facet 行：{facet: {value, confidence, source}}。"""
-        out: Dict[str, Dict] = {}
+    # ---------- 画像层（纯函数派生缓存） ----------
+
+    def _profile_rows(self) -> Dict[str, Dict[str, Any]]:
         with self._conn() as c:
-            for r in c.execute(
-                "SELECT facet, value, confidence, source FROM profiles"
-            ).fetchall():
-                out[r[0]] = {"value": r[1], "confidence": float(r[2]), "source": r[3]}
-        return out
+            rows = c.execute(
+                "SELECT facet, value, confidence, source FROM profile").fetchall()
+        return {r[0]: {"value": r[1], "confidence": r[2], "source": r[3]}
+                for r in rows}
 
-    def get_profile(self) -> Dict[str, str]:
-        """返回 {facet: value}（用于拼系统上下文 / 前端展示）。"""
-        return {f: d["value"] for f, d in self._profile_rows().items()}
+    def upsert_profile(self, facet: str, value: str,
+                       confidence: float = 1.0, source: str = "user") -> None:
+        with self._conn() as c:
+            c.execute(
+                "INSERT INTO profile(facet, value, confidence, source, updated_at)"
+                " VALUES (?,?,?,?,?) ON CONFLICT(facet) DO UPDATE SET"
+                " value=excluded.value, confidence=excluded.confidence,"
+                " source=excluded.source, updated_at=excluded.updated_at",
+                (facet, value.strip(), float(confidence), source, _now()))
 
-    def get_profile_prompt(self, max_chars: int = 1200) -> str:
-        """合并成系统上下文片段（稳定层·常驻）。
+    def rebuild_profile(self) -> Dict[str, int]:
+        """画像层重建 = 清缓存（原子事实不受影响，下次 synthesize 重新派生）。"""
+        with self._conn() as c:
+            n = int(c.execute("SELECT COUNT(*) FROM profile").fetchone()[0])
+            c.execute("DELETE FROM profile")
+        return {"cleared": n}
 
-        - 仅 confidence≥0.6 的 facet 进常驻前缀（低置信下沉到经验层按需召回，见设计§9.2）
-        - 整体截断到 max_chars（≈800 tok 上限），按 facet 整条保留不切断
-        空画像返回 ''（调用方据此跳过注入，零成本）。
-        """
-        rows = self._profile_rows()
-        if not rows:
-            return ""
-        label_map = {
-            "role": "角色", "style": "沟通风格", "decision_mode": "决策偏好",
-            "taboo": "禁忌/强约束", "expertise": "专业领域",
-        }
-        # 高置信优先、整条保留
-        items = sorted(rows.items(), key=lambda kv: kv[1]["confidence"], reverse=True)
-        parts: List[str] = []
-        total = 0
-        for facet, d in items:
-            if d["confidence"] < 0.6:
-                continue
-            line = f"- {label_map.get(facet, facet)}：{d['value']}"
-            if total + len(line) + 1 > max_chars:
-                break
-            parts.append(line)
-            total += len(line) + 1
-        if not parts:
-            return ""
-        return ("【用户画像（稳定认知，回答前先参照，勿违反其禁忌与决策偏好）】\n"
-                + "\n".join(parts))
-
-    def synthesize_profile(self, llm_fn, force: bool = False) -> Dict:
-        """从可信记忆蒸馏用户画像（5 facet）。
-
-        llm_fn(prompt: str) -> str：由调用方注入（如 agent.router.chat），不依赖具体 LLM 实现。
-        幂等：仅覆盖 source=='agent' 的 facet；用户显式(source='user')不被覆盖（除非 force）。
-        返回 {"status","updated":[facet...]}。
-        """
-        rows = self._profile_rows()
-        # 已存在 agent 合成且非 force → 仍允许重合成（节流由调用方控制）；此处只保护 user 声明
-        mems = self.top(30, sources=TRUSTED_SOURCES, kinds=("preference", "fact", "lesson"))
-        if not mems and not force:
-            return {"status": "skip", "reason": "no_memory", "updated": []}
-        mem_text = "\n".join(f"- [{m['kind']}] {m['content']}" for m in mems) or "（暂无记忆）"
-        prompt = self._PROFILE_SYNTH_PROMPT.format(mem_text=mem_text)
+    def synthesize_profile(self, llm_fn, force: bool = False) -> Dict[str, Any]:
+        """从 user 明示事实派生画像（LLM 合成；source=user 的手动项不被覆盖）。"""
+        corpus = [m for m in self.top(40, sources=("user",))
+                  if m["kind"] in ("preference", "fact")]
+        if not corpus:
+            return {"ok": False, "error": "无 user 明示记忆可派生"}
+        locked = {f for f, d in self._profile_rows().items()
+                  if d.get("source") == "user" and not force}
+        prompt = (
+            "根据以下用户明示的事实/偏好，推断用户画像。只输出一个 JSON 对象，"
+            '键限于 {"role","style","decision_mode","taboo","expertise"}，'
+            "没有依据的键省略。不要输出任何其他文字。\n\n"
+            + "\n".join(f"- {m['content']}" for m in corpus))
+        raw = (llm_fn(prompt) or "").strip()
         try:
-            raw = (llm_fn(prompt) or "").strip()
-        except Exception as exc:  # noqa: BLE001 - 合成失败不影响主流程
-            print(f"[profile] 合成 LLM 调用失败: {type(exc).__name__}: {exc}")
-            return {"status": "error", "reason": "llm_failed", "updated": []}
-        facets = self._parse_profile_json(raw)
-        if not facets:
-            return {"status": "error", "reason": "parse_failed", "updated": []}
-        updated: List[str] = []
-        for facet in self._profile_facets():
-            value = (facets.get(facet) or "").strip()
-            if not value:
-                continue
-            cur = rows.get(facet)
-            if cur and cur["source"] == "user" and not force:
-                continue  # 用户显式声明优先，蒸馏不覆盖
-            self.upsert_profile(facet, value, confidence=0.8, source="agent")
-            updated.append(facet)
-        return {"status": "ok", "updated": updated}
-
-    @staticmethod
-    def _parse_profile_json(raw: str) -> Dict[str, str]:
-        """从 LLM 输出里抠出 facet JSON（容忍代码块标记 / 前后闲文字）。"""
-        import json as _json
-        s = raw.strip()
-        # 去 ```json ... ``` 包裹
-        if s.startswith("```"):
-            s = s.split("```", 2)[1]
-            if s.lstrip().startswith("json"):
-                s = s.lstrip()[4:]
-        # 截取第一个 { 到最后一个 }
-        a, b = s.find("{"), s.rfind("}")
-        if a >= 0 and b > a:
-            s = s[a:b + 1]
-        try:
-            obj = _json.loads(s)
-        except Exception:  # noqa: BLE001
-            return {}
-        if not isinstance(obj, dict):
-            return {}
-        return {k: str(v) for k, v in obj.items()}
+            data = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
+        except Exception:
+            return {"ok": False, "error": "LLM 输出无法解析为 JSON", "raw": raw[:200]}
+        written = 0
+        for facet, value in data.items():
+            if facet in _PROFILE_FACETS and facet not in locked and str(value).strip():
+                self.upsert_profile(facet, str(value).strip(),
+                                    confidence=0.8, source="agent")
+                written += 1
+        return {"ok": True, "written": written, "locked": sorted(locked)}

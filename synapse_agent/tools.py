@@ -139,6 +139,18 @@ def _build_parameters_schema(fn: Callable, args_desc: Dict[str, str]) -> Dict[st
     return {"type": "object", "properties": properties, "required": required}
 
 
+def tool_error(error_code: str, message: str, retryable: bool = False, **extra: Any) -> str:
+    """统一错误契约（文档 §3.2.4）：{error_code, message, retryable, ...}。
+
+    模型据此决策：retryable=true → 修正参数/重试一次；false → 换工具或如实告知。
+    所有工具错误的唯一出口格式——禁止裸字符串前缀（[错误]/[拦截]）回流上下文。
+    """
+    payload = {"error_code": error_code, "message": (message or "")[:500],
+               "retryable": bool(retryable)}
+    payload.update(extra)
+    return json.dumps(payload, ensure_ascii=False)
+
+
 class ToolRegistry:
     """工具注册器：``@tool`` 装饰器注册；自动提取 JSON Schema；异步 safe_call；tool_call 解析。
 
@@ -233,6 +245,7 @@ class ToolRegistry:
     def unregister(self, name: str) -> None:
         """注销指定工具（运行时动态移除 MCP server / 子 Agent 时使用）。"""
         self._tools.pop(name, None)
+        self._param_models.pop(name, None)  # 配套清理：漏掉会留孤儿校验模型（内存泄漏）
 
     def to_openapi_functions(self, include: Optional[set] = None) -> List[Dict[str, Any]]:
         """导出为 OpenAI function-calling 风格的 tools 列表。
@@ -314,25 +327,62 @@ class ToolRegistry:
             parts.append(f"字段[{loc}] {err.get('msg', 'invalid')} (传入值={err.get('input')!r})")
         return "参数校验失败: " + "; ".join(parts)
 
+    _PARAM_ERR_KEYWORDS = ("参数校验失败", "正确参数", "typeerror", "keyword",
+                           "argument", "rejected", "missing", "required", "unexpected")
+
+    @staticmethod
+    def _classify_error(exc: Exception) -> tuple:
+        """错误分类 → (error_code, retryable)。文本关键词兜底识别 MCP 参数类失败。"""
+        low = str(exc).lower()
+        if isinstance(exc, TimeoutError):
+            return "timeout", True
+        if isinstance(exc, (ConnectionError, OSError)):
+            return "network_error", True
+        if any(k in low for k in ToolRegistry._PARAM_ERR_KEYWORDS):
+            return "invalid_params", True
+        return "tool_error", False
+
     # ---------- 异步安全调用 ----------
 
-    async def acall(self, name: str, **kwargs: Any) -> ToolResult:
-        """异步调用工具：先 pydantic 参数校验，再执行；任何异常都捕获为 ToolResult.error。"""
+    async def acall_with(self, name: str, args: Dict[str, Any]) -> ToolResult:
+        """异步调用工具（dict 传参版，规范入口）：先 pydantic 参数校验，再执行。
+
+        为什么存在：``acall(name, **kwargs)`` 在工具参数也叫 ``name`` 时
+        （comfyui 的 fetch_template/run_template/nodes 等）会撞签名——
+        ``got multiple values for argument 'name'``。dict 是数据、永不解包
+        成形参名，凡调用方手里是 args dict 的一律走本入口。
+        """
         spec = self._tools.get(name)
         if spec is None:
-            return ToolResult(ok=False, name=name, error=f"Unknown tool '{name}'")
+            return ToolResult(ok=False, name=name, error=tool_error("unknown_tool", f"Unknown tool '{name}'"))
+        kwargs = dict(args or {})
         try:
             model = self._param_models[name]
             validated = model.model_validate(kwargs)
             # exclude_unset：只透传调用方显式提供的参数（外部工具不要塞默认值）
-            result = spec.func(**validated.model_dump(exclude_unset=True))
-            if inspect.isawaitable(result):
-                result = await result
+            call_args = validated.model_dump(exclude_unset=True)
+            if inspect.iscoroutinefunction(spec.func):
+                result = await spec.func(**call_args)
+            else:
+                # 同步工具丢到线程池执行，避免阻塞事件循环。
+                # 工具函数大多是 IO 密集型（文件读写、HTTP、SQLite 查、进程等待），
+                # 用默认线程池（默认 = min(32, os.cpu_count() + 4)）足够。
+                result = await asyncio.to_thread(spec.func, **call_args)
             return ToolResult(ok=True, name=name, result=result)
         except ValidationError as exc:
-            return ToolResult(ok=False, name=name, error=self._fmt_validation_error(exc))
+            return ToolResult(ok=False, name=name, error=tool_error(
+                "invalid_params", self._fmt_validation_error(exc), retryable=True))
         except Exception as exc:  # noqa: BLE001 - 工具异常一律转换为标准化结果
-            return ToolResult(ok=False, name=name, error=f"{type(exc).__name__}: {exc}")
+            code, retryable = self._classify_error(exc)
+            return ToolResult(ok=False, name=name, error=tool_error(
+                code, f"{type(exc).__name__}: {exc}", retryable=retryable))
+
+    async def acall(self, name: str, **kwargs: Any) -> ToolResult:
+        """异步调用工具（kwargs 便捷形式）——内部委托 acall_with。
+
+        注意：工具参数里若恰好有叫 ``name`` 的键，请改用 ``acall_with``。
+        """
+        return await self.acall_with(name, kwargs)
 
     async def safe_call(self, name: str, **kwargs: Any) -> ToolResult:
         """``acall`` 的语义别名（同步/异步工具均可，参数校验 + 异常捕获）。"""

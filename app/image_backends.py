@@ -52,6 +52,50 @@ def _save_b64(b64: str, ext: str = "png") -> str:
     return _save_bytes(base64.b64decode(b64), ext)
 
 
+def _safe_stem(name: str) -> str:
+    """把原始文件名清洗成可出现在 URL 中的安全片段（去掉空格/非法字符）。"""
+    return re.sub(r"[^A-Za-z0-9_.\-]", "_", name.strip()) or "img"
+
+
+def publish_local_image(src: str) -> Optional[str]:
+    """把工具落盘的本地图片发布为前端可访问的 /generated/ URL。
+
+    工具边界产物发布契约（类级）：comfyui-mcp 等外部工具返回的是本地绝对路径
+    （D:\\...\\outputs\\x.png）或 file:// 链接——浏览器在 http 页面里加载不了
+    file:// 子资源，extract_image_urls 也只认 /generated/ 前缀 → 画廊永远空。
+    统一在这里拷贝进 GEN_DIR 并换发同源 URL。文件不存在/非图片返回 None。
+
+    文件名清洗：原始文件名可能含空格/中文（如 ComfyUI 输出 xxx a b.png），直接
+    拼进 URL 会断链（浏览器把空格当成分隔符）。这里替换为非 `[A-Za-z0-9_.-]` 的
+    非法字符，保证 /generated/<file> 可被前端 <img> 与 extract_image_urls 正确解析。
+    """
+    try:
+        p = Path(src)
+        if not p.is_file() or p.stat().st_size == 0:
+            # 幂等兜底：路径不存在但 basename 此前已发布过（模型转述时会把发布
+            # 文件名拼到别的目录编造路径，如 ComfyUI output + 发布名）→ 复用
+            # 既有 /generated/ URL，让回复正文里的引用也能被改写成可内嵌链接。
+            if p.name:
+                safe = _safe_stem(p.stem or "")
+                ext = p.suffix.lower().lstrip(".")
+                for prev in GEN_DIR.glob(f"*_{safe}.{ext or '*'}"):
+                    return f"{GEN_URL_PREFIX}/{prev.name}"
+                exact = GEN_DIR / p.name
+                if exact.is_file():
+                    return f"{GEN_URL_PREFIX}/{p.name}"
+            return None
+        ext = p.suffix.lower().lstrip(".")
+        if ext not in ("png", "jpg", "jpeg", "webp", "gif"):
+            return None
+        _ensure_dir()
+        stem = _safe_stem(p.stem or "")
+        fn = f"{int(time.time() * 1000)}_{os.urandom(3).hex()}_{stem}.{ext}"
+        (GEN_DIR / fn).write_bytes(p.read_bytes())
+        return f"{GEN_URL_PREFIX}/{fn}"
+    except Exception:  # noqa: BLE001 - 发布失败不阻塞工具结果
+        return None
+
+
 # ============================================================================
 # 代理（仅生图用，不影响 LLM 聊天流量）
 # ============================================================================

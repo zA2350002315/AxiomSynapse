@@ -40,7 +40,7 @@ MODELS_FILE = Path(__file__).resolve().parents[1] / "models.json"
 
 WIRE_APIS = ["chat", "responses", "anthropic"]
 _PROVIDER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-]*$")
-_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_/\-]*$")
+_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./\-]*$")  # 允许 .：真实模型名常带点（gpt-4.1/qwen2.5）
 
 
 def _slug(text: str) -> str:
@@ -288,11 +288,52 @@ def delete_connection(pid: str) -> Dict[str, Any]:
 # ---------- models（provider/model-id 形式，无 vendor/kind） ----------
 
 def upsert_model(entry: Dict[str, Any]) -> Dict[str, Any]:
-    """新增/更新一个自定义模型：{id,label,provider,model}。"""
+    """新增/更新一个自定义模型：{id,label,provider,model}。
+
+    2026-09-02 WorkBuddy 化（快速添加单模型）：provider 可留空，改由
+    ``base_url`` + ``api_key``（可选 ``wire_api``）自包含接入——后端按 URL
+    host 自动生成/复用 provider 块（同 host 幂等），用户视角只需三字段：
+    URL / Key / 模型名。显式传 provider 时行为与旧版完全一致。
+    """
     mid = (entry.get("id") or "").strip()
     if not _MODEL_ID_RE.match(mid):
         raise ValueError("模型 id 必须为非空 ASCII（字母数字/_/-，可含 /，如 openrouter/gpt-x）")
     provider = (entry.get("provider") or "").strip()
+    base_url = (entry.get("base_url") or "").strip().rstrip("/")
+    api_key = (entry.get("api_key") or "").strip()
+
+    if not provider:
+        # WorkBuddy 式自包含接入：优先按 base_url 归入现有 provider（同端点的模型
+        # 自动归到同一连接，避免方舟等同 URL 重复建卡片）；无匹配才按 host 新建
+        if not base_url:
+            raise ValueError("provider 留空时必须提供 base_url（自包含接入）")
+        _norm = (lambda u: u.rstrip("/"))
+        existing_by_url = next(
+            (pid for pid, pb in load_models().get("providers", {}).items()
+             if _norm(pb.get("base_url") or "") == _norm(base_url)),
+            None,
+        )
+        if existing_by_url:
+            provider = existing_by_url
+    if not provider:
+        host = re.sub(r"^https?://", "", base_url).split("/")[0]
+        provider = _slug(host)
+        if not _PROVIDER_ID_RE.match(provider):
+            provider = "custom-" + provider if provider else "custom"
+        existing = get_provider(provider)
+        if existing is None:
+            upsert_provider({
+                "id": provider,
+                "name": host,
+                "base_url": base_url,
+                "api_key": api_key,
+                "env_key": (entry.get("env_key") or "").strip(),
+                "wire_api": entry.get("wire_api") or "chat",
+            })
+        elif api_key:
+            # 同 host 已有连接：仅当本次提供了 key 且原 provider 无直存 key 时补上
+            if not existing.get("api_key"):
+                upsert_provider({**existing, "api_key": api_key})
     if not provider:
         raise ValueError("provider 不能为空（必须是已存在的 provider id）")
     if not get_provider(provider):
@@ -348,17 +389,13 @@ def set_default_model(mid: Optional[str]) -> Dict[str, Any]:
 # ---------- 首次启动 seed（使 models.json 成为唯一真相源） ----------
 
 def seed_defaults(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-    """首次启动注入默认 providers + models，使运行时只走 register_custom_models 一条路径。
+    """首次启动注入默认 providers + models（2026-09-02 WorkBuddy 化瘦身版）。
 
-    调用前提：models.json 尚无任何 provider/models（用户未手动配置过）才注入；已配置则
-    原样返回，绝不覆盖用户改动。
+    原则：**每个厂商只给 2~3 个当前最强模型**，不做大而全的目录——用户要更多
+    就走「＋ 新增自定义模型」（URL + Key + 模型名，三字段自包含接入）。
 
-    - 始终注入 deepseek（默认 chat 模型；即使 key 403 也保证条目存在，注册不验 key）。
-    - 按 env 凭据可见性注入 openrouter / openai / anthropic / glm / qwen。
-    - 生图通道（nanobanana-pro）以 purpose:"image" 一并注入，与对话模型统一进 models.json，
-      消除独立 image_config 文件带来的配置分裂。
-    - anthropic provider 标 wire_api:"anthropic"，由 _adapter_for_entry 选 ClaudeAdapter
-      （其端点 /v1/messages 非 OpenAI 兼容），不再靠模型名前缀猜测厂商。
+    调用前提：models.json 尚无任何 provider/models 时才注入；已配置则原样返回。
+    凭据可见性决定注入哪些厂商；deepseek 始终注入（保证默认条目存在）。
     """
     env = env or dict(os.environ)
     cur = load_models()
@@ -368,97 +405,88 @@ def seed_defaults(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     providers: Dict[str, Any] = {}
     models: list = []
 
-    # 0) ComfyUI 本地生图（本地端点，免 key；保持与历史 image_config 默认一致可用）
-    providers["comfyui"] = {
-        "id": "comfyui", "name": "本地 ComfyUI",
-        "base_url": "http://127.0.0.1:8188", "env_key": "", "wire_api": "chat",
-    }
-    models.append({
-        "id": "comfyui/dreamshaper-8", "label": "本地 ComfyUI (DreamShaper)",
-        "provider": "comfyui", "model": "dreamshaper_8.safetensors", "purpose": "image",
-    })
+    def add_provider(pid: str, name: str, base_url: str, env_key: str = "",
+                     wire_api: str = "chat") -> None:
+        providers[pid] = {"id": pid, "name": name, "base_url": base_url,
+                          "env_key": env_key, "wire_api": wire_api}
 
-    # 1) DeepSeek —— 默认 chat 模型，永远存在
-    providers["deepseek"] = {
-        "id": "deepseek", "name": "DeepSeek",
-        "base_url": "https://api.deepseek.com/v1",
-        "env_key": "DEEPSEEK_API_KEY", "wire_api": "chat",
-    }
-    models.append({
-        "id": "deepseek-v4-flash", "label": "DeepSeek V4 Flash",
-        "provider": "deepseek", "model": "deepseek-v4-flash", "purpose": "chat",
-    })
+    def add_model(mid: str, label: str, pid: str, model: str,
+                  purpose: str = "chat") -> None:
+        models.append({"id": mid, "label": label, "provider": pid,
+                       "model": model, "purpose": purpose})
 
-    # 2) OpenRouter —— 聊天中继 + 生图通道
+    # 0) ComfyUI 本地生图（本地端点，免 key）
+    add_provider("comfyui", "本地 ComfyUI", "http://127.0.0.1:8188")
+    add_model("comfyui/dreamshaper-8", "本地 ComfyUI (DreamShaper)",
+              "comfyui", "dreamshaper_8.safetensors", "image")
+
+    # 1) DeepSeek —— 默认 chat 模型，永远存在（2 个）
+    add_provider("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "DEEPSEEK_API_KEY")
+    add_model("deepseek-v4-flash", "DeepSeek V4 Flash", "deepseek", "deepseek-v4-flash")
+    add_model("deepseek-reasoner", "DeepSeek Reasoner", "deepseek", "deepseek-reasoner")
+
+    # 2) OpenRouter —— 中继（image 生图 + free chat 通道，2 个）
     if env.get("OPENROUTER_API_KEY"):
-        providers["openrouter"] = {
-            "id": "openrouter", "name": "OpenRouter",
-            "base_url": "https://openrouter.ai/api/v1",
-            "env_key": "OPENROUTER_API_KEY", "wire_api": "chat",
-        }
-        models.append({
-            "id": "openrouter/nanobanana-pro", "label": "NanoBanana Pro (Image)",
-            "provider": "openrouter", "model": "google/gemini-3-pro-image",
-            "purpose": "image",
-        })
-        or_chat = (env.get("OPENROUTER_CHAT_MODEL") or "").strip()
-        if or_chat:
-            slug = or_chat.split("/")[-1]
-            models.append({
-                "id": f"openrouter/{slug}", "label": f"OpenRouter {or_chat}",
-                "provider": "openrouter", "model": or_chat, "purpose": "chat",
-            })
+        add_provider("openrouter", "OpenRouter", "https://openrouter.ai/api/v1",
+                     "OPENROUTER_API_KEY")
+        add_model("openrouter/nanobanana-pro", "NanoBanana Pro (Image)",
+                  "openrouter", "google/gemini-3-pro-image", "image")
+        add_model("openrouter/nemotron-3.5-lightning-free",
+                  "Nemotron 3.5 Lightning (free)", "openrouter",
+                  "nvidia/nemotron-3.5-lightning:free")
 
-    # 3) OpenAI
+    # 3) 火山方舟 Agent Plan（3 个）
+    if env.get("ARK_API_KEY"):
+        add_provider("ark", "火山方舟 Agent Plan",
+                     "https://ark.cn-beijing.volces.com/api/plan/v3", "ARK_API_KEY")
+        add_model("ark/ark-code-latest", "方舟代码路由（最新）", "ark", "ark-code-latest")
+        add_model("ark/doubao-seed-2.0-pro", "Doubao Seed 2.0 Pro", "ark",
+                  "doubao-seed-2.0-pro")
+        add_model("ark/kimi-k2.6", "Kimi K2.6", "ark", "kimi-k2.6")
+
+    # 4) OpenAI（2 个）
     if env.get("OPENAI_API_KEY"):
-        providers["openai"] = {
-            "id": "openai", "name": "OpenAI",
-            "base_url": "https://api.openai.com/v1",
-            "env_key": "OPENAI_API_KEY", "wire_api": "chat",
-        }
-        models.append({"id": "gpt-4o-mini", "label": "GPT-4o mini",
-                       "provider": "openai", "model": "gpt-4o-mini", "purpose": "chat"})
-        models.append({"id": "gpt-4o", "label": "GPT-4o",
-                       "provider": "openai", "model": "gpt-4o", "purpose": "chat"})
+        add_provider("openai", "OpenAI", "https://api.openai.com/v1", "OPENAI_API_KEY")
+        add_model("openai/gpt-5.1", "GPT-5.1", "openai", "gpt-5.1")
+        add_model("openai/gpt-5.1-mini", "GPT-5.1 mini", "openai", "gpt-5.1-mini")
 
-    # 4) Anthropic —— 走 ClaudeAdapter（base_url 不含 /v1，端点内部拼 /v1/messages）
+    # 5) Anthropic（2 个）
     if env.get("ANTHROPIC_API_KEY"):
-        providers["anthropic"] = {
-            "id": "anthropic", "name": "Anthropic",
-            "base_url": "https://api.anthropic.com",
-            "env_key": "ANTHROPIC_API_KEY", "wire_api": "anthropic",
-        }
-        models.append({"id": "claude-sonnet-4-20250514", "label": "Claude Sonnet 4",
-                       "provider": "anthropic", "model": "claude-sonnet-4-20250514",
-                       "purpose": "chat"})
+        add_provider("anthropic", "Anthropic", "https://api.anthropic.com/v1",
+                     "ANTHROPIC_API_KEY", "anthropic")
+        add_model("anthropic/claude-opus-5", "Claude Opus 5", "anthropic", "claude-opus-5")
+        add_model("anthropic/claude-sonnet-5", "Claude Sonnet 5", "anthropic",
+                  "claude-sonnet-5")
 
-    # 5) GLM
-    if env.get("GLM_API_KEY"):
-        providers["glm"] = {
-            "id": "glm", "name": "智谱 GLM",
-            "base_url": "https://open.bigmodel.cn/api/paas/v4",
-            "env_key": "GLM_API_KEY", "wire_api": "chat",
-        }
-        models.append({"id": "glm-4-flash", "label": "GLM-4-Flash",
-                       "provider": "glm", "model": "glm-4-flash", "purpose": "chat"})
-        models.append({"id": "glm-4-plus", "label": "GLM-4-Plus",
-                       "provider": "glm", "model": "glm-4-plus", "purpose": "chat"})
+    # 6) Google（2 个）
+    if env.get("GOOGLE_API_KEY") or env.get("GEMINI_API_KEY"):
+        add_provider("google", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta",
+                     "GEMINI_API_KEY")
+        add_model("google/gemini-3.5-flash", "Gemini 3.5 Flash", "google",
+                  "gemini-3.5-flash")
+        add_model("google/gemini-2.5-pro", "Gemini 2.5 Pro", "google", "gemini-2.5-pro")
 
-    # 6) Qwen
-    qkey = env.get("QWEN_API_KEY") or env.get("DASHSCOPE_API_KEY")
-    if qkey:
-        providers["qwen"] = {
-            "id": "qwen", "name": "阿里 Qwen",
-            "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-            "env_key": "QWEN_API_KEY", "wire_api": "chat",
-        }
-        models.append({"id": "qwen-plus", "label": "Qwen Plus",
-                       "provider": "qwen", "model": "qwen-plus", "purpose": "chat"})
-        models.append({"id": "qwen-max", "label": "Qwen Max",
-                       "provider": "qwen", "model": "qwen-max", "purpose": "chat"})
+    # 7) Qwen（2 个）
+    if env.get("QWEN_API_KEY") or env.get("DASHSCOPE_API_KEY"):
+        add_provider("qwen", "通义千问", "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                     "QWEN_API_KEY")
+        add_model("qwen/qwen3.8-max", "Qwen3.8 Max", "qwen", "qwen3.8-max")
+        add_model("qwen/qwen3.8-flash", "Qwen3.8 Flash", "qwen", "qwen3.8-flash")
 
-    # 种子数据不预设默认模型：厂商/模型目录可按凭据自动发现，但"用哪个模型"必须由
-    # 用户在配置里明确选择，不替用户偷偷定一个内置模型。
+    # 8) 智谱（2 个）
+    if env.get("ZHIPU_API_KEY") or env.get("GLM_API_KEY"):
+        add_provider("zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4",
+                     "ZHIPU_API_KEY")
+        add_model("zhipu/glm-5.2", "GLM-5.2", "zhipu", "glm-5.2")
+        add_model("zhipu/glm-4.7", "GLM-4.7", "zhipu", "glm-4.7")
+
+    # 9) Moonshot（2 个）
+    if env.get("MOONSHOT_API_KEY"):
+        add_provider("moonshot", "Moonshot Kimi", "https://api.moonshot.cn/v1",
+                     "MOONSHOT_API_KEY")
+        add_model("moonshot/kimi-k3", "Kimi K3", "moonshot", "kimi-k3")
+        add_model("moonshot/kimi-k2.7-code", "Kimi K2.7 Code", "moonshot", "kimi-k2.7-code")
+
     data = {"providers": providers, "models": models, "default_model": None}
     save_models(data)
     return data

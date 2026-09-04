@@ -2,6 +2,9 @@
 """
 from __future__ import annotations
 
+# 默认采样温度 0.2（文档 §2.1：工具调用场景建议 0~0.3，提高 tool_calls 稳定性）。
+# 需要 1.0 以上的创作场景由调用方显式覆盖。
+
 import asyncio
 import os
 import json
@@ -335,7 +338,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         model: Optional[str] = None,
         base_url: str = "https://api.deepseek.com/v1",
         timeout: float = 60.0,
-        temperature: float = 0.7,
+        temperature: float = 0.2,
         max_tokens: int = int(os.environ.get("SA_MAX_TOKENS", "8192")),
     ) -> None:
         self.api_key = api_key
@@ -613,7 +616,7 @@ class ClaudeAdapter(BaseLLMAdapter):
         model: str = "claude-sonnet-4-20250514",
         base_url: str = "https://api.anthropic.com",
         timeout: float = 60.0,
-        temperature: float = 0.7,
+        temperature: float = 0.2,
         max_tokens: int = int(os.environ.get("SA_MAX_TOKENS", "8192")),
         anthropic_version: str = "2023-06-01",
     ) -> None:
@@ -857,8 +860,26 @@ class ClaudeAdapter(BaseLLMAdapter):
         if tools:
             payload["tools"] = self._convert_tools(tools)
         agg = await asyncio.to_thread(self._stream_post, payload, on_token)
+        # 流式 tool 调用不得丢弃（2026-09-02 修复）：_stream_post 已把 tool_use 增量聚合成
+        # agg["tool_calls"]，组装 raw 时必须还原为 Anthropic tool_use 内容块——否则
+        # parse_output 解析不出 tool_calls，Claude 流式工具轮整轮丢失（回复为空/错失工具调用）。
+        content_blocks: List[Dict[str, Any]] = []
+        if agg["content"]:
+            content_blocks.append({"type": "text", "text": agg["content"]})
+        for _tc in agg["tool_calls"]:
+            _fn = _tc.get("function") or {}
+            try:
+                _args = json.loads(_fn.get("arguments") or "{}")
+            except (json.JSONDecodeError, TypeError):
+                _args = {}
+            content_blocks.append({
+                "type": "tool_use",
+                "id": _tc.get("id") or "",
+                "name": _fn.get("name") or "",
+                "input": _args,
+            })
         raw = {
-            "content": [{"type": "text", "text": agg["content"]}],
+            "content": content_blocks,
             "model": payload["model"],
             "usage": agg["usage"],
         }

@@ -148,6 +148,21 @@ def build_adapters(env: Dict[str, str], which: str = "all") -> List[MCPToolAdapt
                 name="filesystem",
             ))
 
+    if which in ("all", "disk"):
+        # 磁盘占用只读分析（disk-cleaner-mcp，第三方）：有界只读扫描，替代
+        # "用 powershell/code_exec 反复试错扫盘"（2026-09-04：C 盘扫描 39 步的根因）。
+        # ⚠ 该包依赖 mcp 1.x（FastMCP），与主 venv 的 mcp>=2 冲突，故装在独立
+        # venv `.venv-disk`（与 .venv-comfy 同样的隔离惯例）。缺失则自动跳过。
+        _disk_py = Path(__file__).resolve().parents[1] / ".venv-disk" / (
+            "Scripts/python.exe" if os.name == "nt" else "bin/python")
+        if _disk_py.is_file():
+            adapters.append(MCPToolAdapter(
+                [str(_disk_py), "-m", "disk_cleaner_mcp"],
+                name="disk", timeout=120.0,  # 大目录扫描慢
+            ))
+        elif which == "disk":
+            print("[mcp:disk] .venv-disk 不存在，跳过（pip install 后可启用）")
+
     if which in ("all", "tavily") and env.get("TAVILY_API_KEY"):
         adapters.append(MCPToolAdapter(
             _mcp_cmd("tavily-mcp", []),
@@ -217,9 +232,20 @@ def build_adapters(env: Dict[str, str], which: str = "all") -> List[MCPToolAdapt
         # COMFY_BIN 传绝对路径，因客户端子进程 PATH 不含 venv Scripts）。
         comfy_mcp = env.get("COMFY_MCP_BIN") or _resolve_console_script("comfy-mcp")
         comfy_bin = env.get("COMFY_BIN") or _resolve_console_script("comfy")
-        if not Path(comfy_mcp).is_file():
-            print(f"[comfyui] 未找到 comfy-mcp 可执行文件（{comfy_mcp}），跳过该 server"
+        # 容错优先于崩溃：comfy_mcp/comfy 解析可能为 None（未安装/未配置），
+        # 直接 Path(None).is_file() 会抛 TypeError，且此段位于 start() 的
+        # 逐-server try/except 之外——一旦 comfyui 组启用，None 会拖垮整套
+        # MCP 启动而不是给出可读的「缺失」提示。故先判 None、再判路径文件性。
+        if not comfy_mcp:
+            print("[comfyui] 未找到 comfy-mcp（未安装或 COMFY_MCP_BIN 未配置），跳过该 server"
                   f"；安装：.venv/Scripts/python.exe -m pip install comfy-mcp")
+        elif not Path(comfy_mcp).is_file():
+            print(f"[comfyui] comfy-mcp 路径不存在（{comfy_mcp}），跳过该 server；请检查 COMFY_MCP_BIN")
+        elif not comfy_bin:
+            # comfy-mcp 需与 comfy-cli 同环境才能定位本地安装；缺 comfy 时若把
+            # str(None) 当 COMFY_BIN 传给子进程，会得到坏路径 "None"，工具调用必失败。
+            print("[comfyui] 未找到 comfy（comfy-cli），跳过该 server"
+                  f"；comfy-mcp 需与 comfy-cli 装在同一环境，或设 COMFY_BIN")
         else:
             # COMFY_BIN 必传：MCP 客户端起子进程时 PATH 不含 comfy 所在 venv，
             # 不指绝对路径会导致工具调用找不到 comfy 命令（官方文档明确要求）。
@@ -232,9 +258,9 @@ def build_adapters(env: Dict[str, str], which: str = "all") -> List[MCPToolAdapt
             comfy_include = [
                 g.strip() for g in env.get(
                     "COMFY_MCP_TOOLS",
-                    "server_info,search_templates,get_template,fetch_template,nodes,"
-                    "node_dependencies,search_models,validate_workflow,run_workflow,job,"
-                    "fetch_outputs,system_stats,upload_file,set_workflow_slot,"
+                    "server_info,search_templates,get_template,fetch_template,run_template,"
+                    "generate_image,nodes,node_dependencies,search_models,validate_workflow,"
+                    "run_workflow,job,fetch_outputs,system_stats,upload_file,set_workflow_slot,"
                     "list_workflow_slots,vary_workflow",
                 ).split(",") if g.strip()
             ]
@@ -255,17 +281,22 @@ def build_adapters(env: Dict[str, str], which: str = "all") -> List[MCPToolAdapt
             timeout=200.0,
         ))
 
-    # Agent Plugins 1.0 导入的 stdio MCP servers（plugins_mcp.json，导入即生效）
-    for sname, cfg in _plugin_stdio_servers().items():
-        try:
-            adapters.append(MCPToolAdapter(
-                [cfg["command"], *cfg.get("args", [])],
-                name=f"plugin-{sname}",
-                env={**env, **cfg.get("env", {})},
-                timeout=120.0,
-            ))
-        except Exception:  # noqa: BLE001 - 单个插件 MCP 失败不阻断其余
-            pass
+    # 自定义/插件 MCP servers：唯一事实源 = mcp.json（连接器中心 P0）。
+    # 旧 plugins_mcp.json（Agent Plugins 1.0）在 mcp_config.load_mcp 首次读取时
+    # 自动迁移并入，此文件保留作回滚备份。enabled=false 的条目跳过构建。
+    # include_tools 白名单在此生效（替代旧的 COMFY_MCP_TOOLS 仅 comfyui 的做法）。
+    try:
+        from app import mcp_config
+        for sname, entry in mcp_config.load_mcp().items():
+            if not entry.get("enabled", True):
+                continue
+            try:
+                aname = mcp_config.adapter_name(sname, entry.get("source", "custom"))
+                adapters.append(MCPToolAdapter(name=aname, **mcp_config.build_adapter_kwargs(entry)))
+            except Exception:  # noqa: BLE001 - 单个自定义 MCP 失败不阻断其余
+                pass
+    except Exception:  # noqa: BLE001 - 清单读取失败不阻断内置 adapters
+        pass
 
     return adapters
 
@@ -335,7 +366,7 @@ async def main() -> None:
         # 调用演示
         if call_tool:
             print(f"\n=== 调用 {call_tool} {call_args} ===")
-            result = await registry.acall(call_tool, **call_args)
+            result = await registry.acall_with(call_tool, call_args)
             if result.ok:
                 print("OK:", json.dumps(result.result, ensure_ascii=False, indent=2)[:2000])
             else:

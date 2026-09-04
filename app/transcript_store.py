@@ -19,6 +19,8 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
+from synapse_agent.storage import BaseTranscriptStore  # 依赖倒置：本类实现引擎所需抽象接口
+
 # 单条 content 存储上限（字符）：避免巨型 tool 输出撑爆 DB / FTS 索引。
 # 完整输出仍保留在 session 消息与 checkpoint 中；存档仅用于检索召回。
 MAX_CONTENT_CHARS = 6000
@@ -50,8 +52,11 @@ def _msg_hash(thread_id: str, role: str, content: str) -> str:
     return hashlib.sha1(f"{thread_id}|{role}|{content}".encode("utf-8")).hexdigest()
 
 
-class TranscriptStore:
-    """线程安全的原文存档库（每次操作独立连接，适配 ThreadingHTTPServer）。"""
+class TranscriptStore(BaseTranscriptStore):
+    """线程安全的原文存档库（每次操作独立连接，适配 ThreadingHTTPServer）。
+
+    结构实现 :class:`synapse_agent.storage.BaseTranscriptStore` Protocol。
+    """
 
     def __init__(self, path: str | Path = "transcripts.db") -> None:
         self.path = str(path)

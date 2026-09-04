@@ -33,6 +33,10 @@ from .checkpoint import (
     SQLiteCheckpointSaver,
 )
 from .tracer import BaseSpanExporter, GraphTracer, OtlpHttpExporter
+from .storage import (
+    BaseMemoryStore,
+    BaseTranscriptStore,
+)
 
 __version__ = "2.0.0"
 
@@ -70,4 +74,6 @@ __all__ = [
     "BaseSpanExporter",
     "OtlpHttpExporter",
     "GraphTracer",
+    "BaseMemoryStore",
+    "BaseTranscriptStore",
 ]

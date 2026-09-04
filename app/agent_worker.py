@@ -32,7 +32,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from mcp.server.mcpserver import MCPServer  # mcp 2.x：FastMCP 更名 MCPServer
+from mcp.server.mcpserver import MCPServer
 
 from synapse_agent import (
     CoTProcessor,
@@ -54,15 +54,17 @@ from app.mcp_servers import load_env
 
 # 子 Agent 默认工具（复用主引擎内建函数对象，零重复实现）
 from app.agent_engine import (
-    db_execute,
-    db_query,
-    http_get,
-    http_post,
     find_skill,
     list_skills,
     load_skill,
     read_skill_file,
     run_skill_script,
+)
+from app.tools_builtin import (
+    db_execute,
+    db_query,
+    http_get,
+    http_post,
 )
 from app.builtin_tools import extract_image_urls  # 生图结果链接收集
 from app.mcp_adapter import MCPToolAdapter  # 接入生图 MCP server（与主代理共用生图能力）
@@ -217,7 +219,7 @@ class AgentWorker:
             if not call:
                 return state
             args = dict(call.get("args", {}))
-            result = await self.registry.acall(call["action"], **args)
+            result = await self.registry.acall_with(call["action"], args)
             if result.ok:
                 state.scratchpad.setdefault("generated_images", []).extend(
                     extract_image_urls(str(result.result)))

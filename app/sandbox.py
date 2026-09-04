@@ -204,14 +204,37 @@ def scan(code: str) -> Optional[str]:
     return err
 
 
+# 2026-09-04：透传「只读路径 / 身份类」环境变量（白名单，绝不含任何凭据）。
+# 起因：C 盘扫描任务里 os.environ.get("LOCALAPPDATA") 返回 None，模型误判为
+# "我的方法不对"，连换两种路径构造方式（实测 step35/37）——**变量缺失且静默**
+# 比直接报错更误导。白名单机制保证不会把 KEY/TOKEN/SECRET 类变量漏进沙箱。
+_ENV_PASSTHROUGH = (
+    # 路径类（扫描/读写本机文件必需）
+    "LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH",
+    "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "ALLUSERSPROFILE",
+    "PUBLIC", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP",
+    # 身份/环境类（低敏，便于脚本判断运行环境）
+    "USERNAME", "USERDOMAIN", "COMPUTERNAME", "OS",
+    "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
+)
+
+
 def _min_env(workdir: Path) -> dict:
-    """最小环境变量：不含 API key 等敏感项；注入 WORKDIR 供代码读取。"""
+    """最小环境变量：不含 API key 等敏感项；注入 WORKDIR 供代码读取。
+
+    在最小化之上**白名单透传**路径/身份类变量——沙箱的目的是防凭据泄露与
+    失控，不是让脚本对环境失明（失明会静默误导模型，见 _ENV_PASSTHROUGH 注释）。
+    """
     env = {
         "PATH": os.environ.get("PATH", ""),
         "SYSTEMROOT": os.environ.get("SYSTEMROOT", "C:\\Windows"),
         "PYTHONIOENCODING": "utf-8",
         "WORKDIR": str(workdir),
     }
+    for _k in _ENV_PASSTHROUGH:
+        _v = os.environ.get(_k)
+        if _v:
+            env.setdefault(_k, _v)
     if os.name == "nt":
         env.setdefault("TEMP", os.environ.get("TEMP", str(workdir)))
         env.setdefault("TMP", os.environ.get("TMP", str(workdir)))
@@ -219,6 +242,39 @@ def _min_env(workdir: Path) -> dict:
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
+    """杀掉整棵进程树（含已脱离父子关系的孙进程）。
+
+    2026-09-02 修复：原实现只靠 taskkill /T /F（依赖进程父子关系快照）——
+    孙进程若被脱离（如 code_exec 里再 spawn 后台进程），taskkill 杀不干净，
+    泄漏的进程会锁住临时目录/端口越积越多（实测 test_timeout_kills 踩中）。
+    现优先用 psutil 递归收集整棵树逐一强杀，taskkill / killpg 降为回退。
+    """
+    try:
+        import psutil
+
+        parent = psutil.Process(proc.pid)
+        children = parent.children(recursive=True)  # 含脱离原父子关系的孙进程
+        procs = children + [parent]
+        for p in procs:
+            try:
+                p.kill()
+            except psutil.NoSuchProcess:
+                pass
+            except psutil.AccessDenied:
+                pass
+        _, alive = psutil.wait_procs(procs, timeout=5)
+        for p in alive:  # 极少数 kill 后仍存活的（权限问题），再补一刀
+            try:
+                p.terminate()
+            except Exception:  # noqa: BLE001
+                pass
+        return
+    except ImportError:
+        pass  # psutil 未安装 → 回退系统命令
+    except psutil.Error:  # noqa: F821 - 进程已死等正常情况 → 走回退
+        pass
+    except Exception:  # noqa: BLE001 - psutil 其他异常 → 回退系统命令
+        pass
     try:
         if os.name == "nt":
             subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],

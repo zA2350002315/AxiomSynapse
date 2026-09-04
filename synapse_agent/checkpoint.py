@@ -7,6 +7,7 @@ import json
 import logging
 import sqlite3
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import (
     Any,
@@ -61,57 +62,121 @@ class MemoryCheckpointSaver(BaseCheckpointSaver):
 class SQLiteCheckpointSaver(BaseCheckpointSaver):
     """SQLite 级实现（标准库 sqlite3）：state 以 JSON 序列化落盘。
 
-    线程安全：``sqlite3.connect(..., check_same_thread=False)`` + 写锁。
+    并发语义（2026-09-02 审计优化）：
+    - WAL 模式：同一库单写 + 多读并发；
+    - 写（save/delete）用**单写锁**串行（SQLite 单写者），read-modify 归属清晰；
+    - 读（load/list_threads）用**短生命周期连接**且**不加全局锁**——SQLite 天然支持
+      多连接并发读，去掉读锁无损正确性但显著释放高并发读吞吐（旧实现读写全被一把锁串行）。
     """
 
     def __init__(self, db_path: str = "synapse_checkpoints.db") -> None:
         self._db_path = db_path
-        self._lock = asyncio.Lock()
-        self._conn = sqlite3.connect(db_path, check_same_thread=False)
-        self._conn.execute(
-            "CREATE TABLE IF NOT EXISTS checkpoints ("
-            "thread_id TEXT PRIMARY KEY, state_json TEXT NOT NULL, updated_at TEXT NOT NULL)"
-        )
-        self._conn.commit()
+        self._write_lock = asyncio.Lock()  # 仅保护写路径（单写者语义）
+        self._is_memory = db_path == ":memory:"
+        # 内存库：未命名共享内存库(cache=shared)是进程级全局共享，会跨实例泄漏；
+        # 因此给每实例唯一命名，保证各 saver 相互隔离。共享内存库在「连接全关」时
+        # 会销毁，须用长连接 `_anchor` 锚定到 saver 生命周期。
+        self._uri = None
+        if self._is_memory:
+            self._uri = f"file:mem-{id(self):x}?mode=memory&cache=shared"
+        self._anchor: Optional[sqlite3.Connection] = None
+        # 建库（建表 + WAL 开关）一次性完成
+        self._init_db()
+
+    def _init_db(self) -> None:
+        """建表（+ 文件库开 WAL），完成后文件连接即关。
+
+        内存库特例：``:memory:`` 为每连接独立内存库，短生命周期连接不适用——
+        建表连接关闭后其他连接看不到表；因此用命名共享内存 URI 使同一实例多连接
+        共享同一内存库，并保留长连接 `_anchor` 防内存库被回收。
+        """
+        if self._is_memory:
+            anchor = sqlite3.connect(self._uri, uri=True, check_same_thread=False)
+            anchor.execute(
+                "CREATE TABLE IF NOT EXISTS checkpoints ("
+                "thread_id TEXT PRIMARY KEY, state_json TEXT NOT NULL, updated_at TEXT NOT NULL)"
+            )
+            anchor.commit()
+            self._anchor = anchor
+            return
+        conn = sqlite3.connect(self._db_path)
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS checkpoints ("
+                "thread_id TEXT PRIMARY KEY, state_json TEXT NOT NULL, updated_at TEXT NOT NULL)"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    @contextmanager
+    def _conn(self):
+        """会话连接上下文：文件库用短生命周期连接（读-读并发），内存库复用长连接锚定。
+
+        内存库：直接复用 `_anchor`，不随会话关闭，避免销毁共享内存库。
+        """
+        if self._is_memory:
+            yield self._anchor
+            return
+        conn = sqlite3.connect(self._db_path, check_same_thread=False)
+        conn.execute("PRAGMA busy_timeout=5000")
+        try:
+            yield conn
+        finally:
+            conn.close()
 
     async def save(self, thread_id: str, state: SynapseState) -> None:
-        payload = state.model_dump_json()
         # updated_at 语义修正：此前误存 state.step_count（int），列名与内容不符
         updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        async with self._lock:
-            await asyncio.to_thread(
-                self._conn.execute,
-                "INSERT OR REPLACE INTO checkpoints (thread_id, state_json, updated_at) VALUES (?, ?, ?)",
-                (thread_id, payload, updated_at),
-            )
-            await asyncio.to_thread(self._conn.commit)
+
+        def _do() -> None:
+            # JSON 序列化是 CPU 密集操作，一并移入线程，避免阻塞事件循环
+            payload = state.model_dump_json()
+            with self._conn() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO checkpoints (thread_id, state_json, updated_at)"
+                    " VALUES (?, ?, ?)",
+                    (thread_id, payload, updated_at),
+                )
+                conn.commit()
+
+        async with self._write_lock:
+            await asyncio.to_thread(_do)
 
     async def load(self, thread_id: str) -> Optional[SynapseState]:
-        async with self._lock:
-            row = await asyncio.to_thread(
-                self._conn.execute,
-                "SELECT state_json FROM checkpoints WHERE thread_id = ?",
-                (thread_id,),
-            )
-            result = row.fetchone()
-        if result is None:
-            return None
-        return SynapseState.model_validate_json(result[0])
+        def _do() -> Optional[str]:
+            with self._conn() as conn:
+                row = conn.execute(
+                    "SELECT state_json FROM checkpoints WHERE thread_id = ?", (thread_id,)
+                ).fetchone()
+                return row[0] if row is not None else None
+
+        payload = await asyncio.to_thread(_do)  # 读不抢写锁：读-读并发、读-写经 WAL 并发
+        return SynapseState.model_validate_json(payload) if payload else None
 
     async def delete(self, thread_id: str) -> None:
-        async with self._lock:
-            await asyncio.to_thread(
-                self._conn.execute, "DELETE FROM checkpoints WHERE thread_id = ?", (thread_id,)
-            )
-            await asyncio.to_thread(self._conn.commit)
+        def _do() -> None:
+            with self._conn() as conn:
+                conn.execute("DELETE FROM checkpoints WHERE thread_id = ?", (thread_id,))
+                conn.commit()
+
+        async with self._write_lock:
+            await asyncio.to_thread(_do)
 
     async def list_threads(self) -> List[str]:
-        async with self._lock:
-            row = await asyncio.to_thread(self._conn.execute, "SELECT thread_id FROM checkpoints")
-            return [r[0] for r in row.fetchall()]
+        def _do() -> List[str]:
+            with self._conn() as conn:
+                row = conn.execute("SELECT thread_id FROM checkpoints")
+                return [r[0] for r in row.fetchall()]
+
+        return await asyncio.to_thread(_do)
 
     def close(self) -> None:
-        self._conn.close()
+        # 文件库连接均为短生命周期，无需显式关闭；内存库释放锚定连接
+        if self._anchor is not None:
+            self._anchor.close()
+            self._anchor = None
 
 
 class RedisCheckpointSaver(BaseCheckpointSaver):
