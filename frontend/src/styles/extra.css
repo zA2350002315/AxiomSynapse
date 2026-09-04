@@ -671,3 +671,75 @@
 
 /* ===== 无障碍：键盘焦点可见（WCAG 2.2 · 焦点外观） ===== */
 :focus-visible{outline:2px solid var(--purple);outline-offset:2px;border-radius:4px}
+
+/* ================= 设置面板设计原语（产品化统一样式） =================
+   供 components/ui.tsx 的 Card / Chip / Switch / Empty / Skeleton / Segmented 使用。
+   目标：消除各面板各自堆 div 的"原始表单感"，统一圆角/留白/状态色语义。 */
+.ui-card{
+  background:var(--panel2); border:1px solid var(--line); border-radius:var(--r);
+  padding:12px 14px; margin-bottom:10px;
+}
+.ui-card-head{display:flex; align-items:flex-start; justify-content:space-between; gap:10px; margin-bottom:8px}
+.ui-card-title{font-size:14px; font-weight:600; color:var(--txt)}
+.ui-card-desc{margin-top:2px; font-size:12px; color:var(--txt3)}
+.ui-card-actions{display:flex; gap:6px; flex-shrink:0}
+
+.ui-chip{
+  display:inline-flex; align-items:center; gap:4px;
+  padding:1px 8px; border-radius:999px; font-size:11px; line-height:18px;
+  border:1px solid var(--line); background:rgba(255,255,255,.6); color:var(--txt2);
+}
+.ui-chip-ok{border-color:rgba(108,181,143,.4); background:rgba(108,181,143,.12); color:#43785c}
+.ui-chip-warn{border-color:rgba(217,169,94,.45); background:rgba(217,169,94,.14); color:#8a6520}
+.ui-chip-danger{border-color:rgba(217,106,112,.42); background:rgba(217,106,112,.12); color:#a44046}
+.ui-chip-muted{color:var(--txt3)}
+
+.ui-switch{
+  display:inline-flex; align-items:center; gap:7px; cursor:pointer;
+  background:transparent; border:none; padding:2px 0; font:inherit; color:var(--txt3);
+}
+.ui-switch:disabled{opacity:.5; cursor:not-allowed}
+.ui-switch-knob{
+  position:relative; width:34px; height:19px; border-radius:999px;
+  background:rgba(154,73,110,.18); transition:background .18s ease; flex-shrink:0;
+}
+.ui-switch-knob::after{
+  content:""; position:absolute; top:2px; left:2px; width:15px; height:15px; border-radius:50%;
+  background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.15); transition:transform .18s ease;
+}
+.ui-switch.on .ui-switch-knob{background:var(--grad)}
+.ui-switch.on .ui-switch-knob::after{transform:translateX(15px)}
+.ui-switch.on .ui-switch-label{color:var(--pink-text)}
+.ui-switch-label{font-size:12px}
+
+.ui-empty{
+  display:flex; flex-direction:column; align-items:center; justify-content:center;
+  gap:6px; padding:26px 12px; text-align:center; color:var(--txt3);
+}
+.ui-empty-icon{font-size:26px; opacity:.55}
+.ui-empty-text{font-size:12.5px}
+
+.ui-skeleton{display:flex; flex-direction:column; gap:8px; padding:6px 0}
+.ui-skeleton-row{
+  height:38px; border-radius:10px;
+  background:linear-gradient(90deg,rgba(154,73,110,.07),rgba(154,73,110,.13),rgba(154,73,110,.07));
+  background-size:200% 100%; animation:ui-shimmer 1.2s linear infinite;
+}
+@keyframes ui-shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
+
+.ui-segmented{
+  display:inline-flex; gap:2px; padding:2px; border-radius:999px;
+  background:rgba(154,73,110,.07); border:1px solid var(--line); margin-bottom:10px;
+}
+.ui-seg-item{
+  border:none; background:transparent; cursor:pointer; font:inherit;
+  padding:4px 12px; border-radius:999px; font-size:12px; color:var(--txt3);
+}
+.ui-seg-item.active{background:var(--panel2); color:var(--pink-text); font-weight:600; box-shadow:0 1px 3px rgba(0,0,0,.06)}
+
+/* ================= 设置弹窗（WorkBuddy 式居中弹出，替代右侧抽屉） ================= */
+.settings-mask{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;background:rgba(80,50,70,.32);backdrop-filter:blur(4px);visibility:hidden;pointer-events:none;opacity:0;transition:opacity .18s ease,visibility .18s}
+.settings-mask.show{visibility:visible;pointer-events:auto;opacity:1}
+.settings-modal{width:min(880px,94vw);height:min(680px,88vh);background:#fff;border:1px solid rgba(201,100,145,.3);border-radius:18px;box-shadow:0 24px 70px rgba(201,100,145,.22);display:flex;flex-direction:column;overflow:hidden;transform:scale(.96) translateY(10px);transition:transform .18s ease;color-scheme:light}
+.settings-mask.show .settings-modal{transform:scale(1) translateY(0)}
+.settings-modal .set-tabs{padding:0 18px}

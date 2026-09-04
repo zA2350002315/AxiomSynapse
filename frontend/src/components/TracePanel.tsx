@@ -8,7 +8,6 @@ import { fmtMs, relSec, prettyJson } from "../lib/format";
 import { recordRun, todayCost } from "../lib/costStore";
 import type { TraceFin, TraceRow, TraceSep } from "../types";
 import LogsPane from "./settings/LogsPane";
-import GraphPanel from "./GraphPanel";
 import ArtifactsPanel from "./ArtifactsPanel";
 
 /** 单次/会话成本偏高阈值（¥）：超过则标红提醒 */
@@ -145,6 +144,19 @@ export default function TracePanel() {
   const threadId = useConsole((s) => s.active);
 
   const [today, setToday] = useState(() => todayCost());
+  const [metrics, setMetrics] = useState<{ tasks: number; llm_calls: number; prompt_tokens: number; tool_ok: number; tool_fail: number; timeouts: number; p95_ms: number } | null>(null);
+
+  useEffect(() => {
+    const load = () => {
+      fetch("/api/metrics")
+        .then((r) => r.json())
+        .then((d) => { if (d && typeof d.tasks === "number") setMetrics(d); })
+        .catch(() => {});
+    };
+    load();
+    const t = setInterval(load, 30000);
+    return () => clearInterval(t);
+  }, []);
   const view = useMemo(() => buildTraceView(events, model), [events, model]);
 
   // 每轮结束（run_end）记一笔到成本 store（按 runKey 去重），更新「今日」汇总
@@ -179,12 +191,6 @@ export default function TracePanel() {
             运行日志
           </button>
           <button
-            className={"tp-tab" + (rightView === "graph" ? " on" : "")}
-            onClick={() => setRightView("graph")}
-          >
-            突触图
-          </button>
-          <button
             className={"tp-tab" + (rightView === "artifacts" ? " on" : "")}
             onClick={() => setRightView("artifacts")}
           >
@@ -193,9 +199,7 @@ export default function TracePanel() {
         </div>
       </div>
 
-      {!collapsed && (rightView === "graph" ? (
-        <GraphPanel />
-      ) : rightView === "logs" ? (
+      {!collapsed && (rightView === "logs" ? (
         <LogsPane />
       ) : rightView === "artifacts" ? (
         <ArtifactsPanel />
@@ -204,6 +208,14 @@ export default function TracePanel() {
           {today > 0 && (
             <div className="tp-today">
               📅 今日已花 <b className={today > COST_WARN ? "err" : ""}>{fmtCny(today)}</b>
+            </div>
+          )}
+          {metrics && (metrics.llm_calls > 0 || metrics.tool_ok > 0 || metrics.tool_fail > 0) && (
+            <div className="tp-metrics" title="今日运行指标（§4.5 监控最小闭环）">
+              任务 {metrics.tasks} · LLM {metrics.llm_calls} · 工具 ✓{metrics.tool_ok}
+              {metrics.tool_fail > 0 && <b className="err"> ✕{metrics.tool_fail}</b>}
+              {metrics.timeouts > 0 && <b className="warn"> · 超时 {metrics.timeouts}</b>}
+              {metrics.p95_ms > 0 && ` · P95 ${(metrics.p95_ms / 1000).toFixed(1)}s`}
             </div>
           )}
           {view.summary && (

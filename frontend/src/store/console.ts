@@ -13,6 +13,7 @@ import {
 } from "../lib/api";
 import { runTurn } from "../lib/sse";
 import type { ChatMessage, ContentPart, PendingUpload, PersistedState, Session, UploadedFile } from "../types";
+import { notify, requestNotifyPermission } from "../lib/notify";
 import { toast } from "./ui";
 import { useTrace } from "./trace";
 
@@ -20,8 +21,6 @@ const STORE_KEY = "synapse_console_v2";
 /** 前端不再硬编码默认模型：空 = 请求不带 model 字段，由后端按 models.json 的
  *  default_model 解析（后端唯一真源）。启动时 syncDefaultModel 会再把配置值写进来。 */
 const DEFAULT_MODEL = "";
-/** token 落地节流：60ms 刷一次，避免每个 token 都触发消息树重排 */
-const STREAM_FLUSH_MS = 60;
 
 /* 上传中占位：key 自增 + AbortController 映射（模块级，不进 store，避免 persist 序列化） */
 let _uploadKey = 0;
@@ -143,24 +142,25 @@ export const useConsole = create<ConsoleState>()(
         // 流式占位气泡：token 到达后原地增长，不重排整个列表
         pushMsg(threadId, { role: "assistant", content: "", streaming: true, tools: [], step_count: 0 });
 
-        let flushTimer: number | null = null;
+        let rafId: number | null = null;
         let flushText = "";
         const cancelFlush = () => {
-          if (flushTimer !== null) {
-            clearTimeout(flushTimer);
-            flushTimer = null;
+          if (rafId !== null) {
+            cancelAnimationFrame(rafId);
+            rafId = null;
           }
         };
 
         try {
           const result = await runTurn(url, body, {
             onToken: (_chunk, full) => {
+              // 每渲染帧至多 patch 一次，且始终携带最新 full：不跳字、不触发整列表重排
               flushText = full;
-              if (flushTimer !== null) return;
-              flushTimer = window.setTimeout(() => {
-                flushTimer = null;
+              if (rafId !== null) return;
+              rafId = requestAnimationFrame(() => {
+                rafId = null;
                 patchLast(threadId, { content: flushText });
-              }, STREAM_FLUSH_MS);
+              });
             },
             // 轨迹真·实时：SSE 推送的事件直接进 trace store（轮询降为兜底）
             onTrace: (evs) => useTrace.getState().ingestTrace(evs),
@@ -190,13 +190,16 @@ export const useConsole = create<ConsoleState>()(
               memories_used: result.memories_used,
               images: result.images,
               stopped: result.stopped,
-              thinking: result.thinking,
+              thinking: result.thinking_logs ?? result.thinking,
+              // 长任务陪伴感：页面在后台时完成 → 标题闪烁 + 桌面通知
+
               skills_used: result.skills_used,
               rules_count: result.rules_count,
               engine_warns: result.engine_warns,
               credit_note: result.credit_note,
               a2a_delegations: result.a2a_delegations,
             });
+            if (!result.stopped) notify("done", result.reply);
           }
         } catch (err) {
           cancelFlush();
@@ -205,7 +208,15 @@ export const useConsole = create<ConsoleState>()(
             replaceLast(threadId, { role: "assistant", content: "⏹ 已停止生成", stopped: true });
           } else {
             const msg = err instanceof Error ? err.message : String(err);
-            replaceLast(threadId, { role: "assistant", content: "呜…出错了喵：" + msg });
+            // 断线 UX（P1）：保留已生成的部分，明确告知连接中断，而不是整条替换成错误
+            const partial = typeof flushText === "string" ? flushText : "";
+            replaceLast(threadId, {
+              role: "assistant",
+              streaming: false,
+              content: (partial ? partial + "\n\n" : "") +
+                "⚠️ 连接中断（" + msg + "）。已生成的部分已保留，可检查服务后在原会话重发。",
+            });
+            notify("error", msg);
           }
         }
 
@@ -359,6 +370,7 @@ export const useConsole = create<ConsoleState>()(
         },
 
         send: async (raw) => {
+    requestNotifyPermission();
           const text = raw.trim();
           const atts = get().attachments;
           if (get().pendingUploads.length) {

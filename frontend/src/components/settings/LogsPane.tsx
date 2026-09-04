@@ -9,7 +9,43 @@ import { fetchLogs, type LogEntry } from "../../lib/api";
 
 const MAX_SHOWN = 2000;
 
-type LevelFilter = "all" | "error" | "warn" | "ok" | "info";
+type QuickFilter = "all" | "issues" | "slow" | "tool" | "llm";
+
+/* 结构化字段（后端 _parse_log_fields 解析引擎 print 文本而来）。
+   主流可观测性（LangSmith/Langfuse）的做法：日志=带元数据的事件，可按
+   tag/thread/step/耗时/token 任意维度过滤聚合，而不是纯文本流。 */
+type LogFields = {
+  tag?: string; cat?: CatFilter; thread?: string; step?: number;
+  dur_ms?: number; ok?: boolean; tool?: string;
+  in_tokens?: number; out_tokens?: number; cache_hit?: number; cache_rate?: number;
+  tools_len?: number; hist_len?: number;
+};
+
+type CatFilter = "llm" | "tool" | "memory" | "guard" | "system";
+
+const CAT_META: Record<string, { label: string; icon: string }> = {
+  llm: { label: "LLM", icon: "🧠" },
+  tool: { label: "工具", icon: "🔧" },
+  memory: { label: "记忆", icon: "📚" },
+  guard: { label: "护栏", icon: "🛡" },
+  system: { label: "系统", icon: "⚙" },
+};
+
+/* 任务导向快捷筛选（产品化：不暴露"级别/分类"两个专业维度，合并成语义动作） */
+const QUICKS: { id: QuickFilter; label: string; title: string }[] = [
+  { id: "all", label: "全部", title: "显示全部日志" },
+  { id: "issues", label: "⚠ 问题", title: "只看错误与警告" },
+  { id: "slow", label: "⏱ 慢", title: "只看耗时 >3s 的事件（定位瓶颈）" },
+  { id: "tool", label: "🔧 工具", title: "只看工具执行" },
+  { id: "llm", label: "🧠 LLM", title: "只看模型调用" },
+];
+
+/** 耗时徽标：>3s 黄、>10s 红（瓶颈一眼可见） */
+function durBadge(ms?: number) {
+  if (ms === undefined) return null;
+  const cls = ms > 10000 ? "slow-bad" : ms > 3000 ? "slow-warn" : "";
+  return <span className={"log-badge " + cls}>{ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`}</span>;
+}
 
 const LEVEL_ICON: Record<string, string> = {
   error: "✕",
@@ -24,7 +60,9 @@ export default function LogsPane() {
   const [paused, setPaused] = useState(false);
   const [stuck, setStuck] = useState(true);
   const [live, setLive] = useState(true);
-  const [filter, setFilter] = useState<LevelFilter>("all");
+  const [quick, setQuick] = useState<QuickFilter>("all");
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [expanded, setExpanded] = useState<number | null>(null);
   const [keyword, setKeyword] = useState("");
   const boxRef = useRef<HTMLDivElement>(null);
   const seqRef = useRef(0);
@@ -112,6 +150,7 @@ export default function LogsPane() {
     if (el && stuck && !paused) el.scrollTop = el.scrollHeight;
   }, [lines, stuck, paused]);
 
+  const closeMenu = () => { if (menuOpen) setMenuOpen(false); };
   const onScroll = () => {
     const el = boxRef.current;
     if (!el) return;
@@ -124,6 +163,61 @@ export default function LogsPane() {
     setTotal(0);
     maxSeq.current = 0;
     seqRef.current++;
+  };
+
+  const [draftMsg, setDraftMsg] = useState("");
+  const [showDrafts, setShowDrafts] = useState(false);
+  const [drafts, setDrafts] = useState<{ id: string; created_at?: string; query?: string; log_text?: string; trigger?: Record<string, unknown> }[]>([]);
+
+  const loadDrafts = async () => {
+    try {
+      const r = await fetch("/api/golden/drafts");
+      const d = await r.json();
+      setDrafts(d?.cases || []);
+      return d?.cases || [];
+    } catch { return []; }
+  };
+
+  const toggleDrafts = async () => {
+    const next = !showDrafts;
+    setShowDrafts(next);
+    if (next) void loadDrafts();
+  };
+
+  const draftAction = async (id: string, action: "promote" | "delete") => {
+    try {
+      const r = await fetch("/api/golden/draft-action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, action }),
+      });
+      const d = await r.json();
+      if (d?.ok) {
+        setDrafts((prev) => prev.filter((x) => x.id !== id));
+        setDraftMsg(action === "promote" ? `✓ 已迁入正式评测集（${d.promoted?.id}）` : "✓ 草稿已删除");
+      } else {
+        setDraftMsg(`✕ ${d?.error || "操作失败"}`);
+      }
+    } catch { setDraftMsg("✕ 操作失败"); }
+    setTimeout(() => setDraftMsg(""), 4000);
+  };
+
+  /** 一键起草评测用例：真实失败/慢事件 → eval/golden_drafts.json（人工确认后入正式集） */
+  const draftCase = async (l: LogEntry) => {
+    const f = (l as LogEntry & { f?: LogFields }).f || {};
+    setDraftMsg("…起草中");
+    try {
+      const r = await fetch("/api/golden/draft", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ thread_id: f.thread || "", text: l.text, fields: f }),
+      });
+      const d = await r.json();
+      setDraftMsg(d?.ok ? `✓ 已起草 ${d.draft?.id}（待人工确认入正式集）` : "✕ 起草失败");
+    } catch {
+      setDraftMsg("✕ 起草失败");
+    }
+    setTimeout(() => setDraftMsg(""), 4000);
   };
 
   const copy = async () => {
@@ -140,58 +234,153 @@ export default function LogsPane() {
   const filtered = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
     return lines.filter((l) => {
-      if (filter !== "all" && (l.level || "info") !== filter) return false;
+      const f = (l as LogEntry & { f?: LogFields }).f;
+      const lv = l.level || "info";
+      if (quick === "issues" && lv !== "error" && lv !== "warn") return false;
+      if (quick === "slow" && !(f?.dur_ms !== undefined && f.dur_ms > 3000)) return false;
+      if (quick === "tool" && (f?.cat || "system") !== "tool") return false;
+      if (quick === "llm" && (f?.cat || "system") !== "llm") return false;
       if (kw && !l.text.toLowerCase().includes(kw)) return false;
       return true;
     });
-  }, [lines, filter, keyword]);
+  }, [lines, quick, keyword]);
 
-  const levelClass = (l: LogEntry) => (l.level || "info") === "error" ? "err" : (l.level || "info") === "warn" ? "warn" : (l.level || "info") === "ok" ? "ok" : "";
+  /* 汇总条：本屏日志的关键指标（主流 trace UI 顶部必带） */
+  const stats = useMemo(() => {
+    let llmCalls = 0, toolOk = 0, toolFail = 0, tokens = 0, slowest = 0;
+    for (const l of filtered) {
+      const f = (l as LogEntry & { f?: LogFields }).f;
+      if (!f) continue;
+      if (f.cat === "llm" && f.dur_ms !== undefined && f.step !== undefined) llmCalls++;
+      if (f.cat === "tool") { if (f.ok === false) toolFail++; else if (f.ok === true) toolOk++; }
+      if (f.in_tokens) tokens += f.in_tokens;
+      if (f.out_tokens) tokens += f.out_tokens;
+      if (f.dur_ms && f.dur_ms > slowest) slowest = f.dur_ms;
+    }
+    return { llmCalls, toolOk, toolFail, tokens, slowest };
+  }, [filtered]);
 
-  const LEVELS: { id: LevelFilter; label: string }[] = [
-    { id: "all", label: "全部" },
-    { id: "error", label: "错误" },
-    { id: "warn", label: "警告" },
-    { id: "ok", label: "成功" },
-    { id: "info", label: "信息" },
-  ];
+  
+/** 产品化文案：默认显示人话摘要（原始引擎文本在展开详情里）。
+    Codex/Hermes 原则：界面说人话，内部术语不外露。 */
+function friendlyText(l: LogEntry): string | null {
+  const f = (l as LogEntry & { f?: LogFields }).f;
+  if (!f || !f.tag) return null;
+  const fmt = (n?: number) => (n ?? 0).toLocaleString();
+  const strip = (t: string) => t.replace(/^\[[a-z_]+(?::[^\]]+)?\]\s*/i, "");
+  switch (f.tag) {
+    case "llm":
+      return `模型调用 · ${fmt(f.in_tokens)}→${fmt(f.out_tokens)} tok`
+        + (f.cache_rate !== undefined ? ` · 命中 ${(f.cache_rate * 100).toFixed(0)}%` : "");
+    case "tool":
+      return `工具 ${f.tool || ""} · ${f.ok === false ? "失败" : "完成"}`;
+    case "preq":
+      return `上下文组装 · schema ${(f.tools_len || 0).toLocaleString()} 字符 · 历史 ${(f.hist_len || 0).toLocaleString()}`;
+    case "transcript":
+      return "会话原文已存档";
+    case "memory":
+    case "plan":
+    case "yield":
+    case "budget":
+    case "lite":
+      return strip(l.text);
+    default:
+      return null;  // system 类（mcp/scheduler 等）保持原文
+  }
+}
+
+const levelClass = (l: LogEntry) => (l.level || "info") === "error" ? "err" : (l.level || "info") === "warn" ? "warn" : (l.level || "info") === "ok" ? "ok" : "";
 
   return (
     <div className="set-pane logs-pane">
       <div className="logs-toolbar">
-        <span className={"logs-dot " + (live ? "on" : "off")} title={live ? "SSE 实时连接" : "SSE 断开，轮询兜底"}>
-          {live ? "● 实时" : "○ 轮询"}
+        <span className={"logs-dot " + (live ? "on" : "off")} title={live ? "实时连接" : "轮询兜底"}>
+          {live ? "●" : "○"}
         </span>
-        <button className="w-edit" onClick={() => setPaused(!paused)}>
-          {paused ? "▶ 继续" : "⏸ 暂停"}
-        </button>
-        <button className={"w-edit" + (stuck ? "" : " muted")} onClick={() => { setStuck(true); }}>
-          ⬇ 跟随
-        </button>
-        <button className="w-edit" onClick={clear}>🧹 清屏</button>
-        <button className="w-edit" onClick={() => void copy()}>📋 复制</button>
-        <span className="logs-count">{filtered.length} 行 / 缓冲 {total}</span>
-      </div>
-
-      <div className="logs-filters">
-        {LEVELS.map((lv) => (
-          <button
-            key={lv.id}
-            className={"lv-chip" + (filter === lv.id ? " active" : "")}
-            onClick={() => setFilter(lv.id)}
-          >
-            {lv.label}
-          </button>
-        ))}
         <input
           className="lv-search"
-          placeholder="🔍 搜索日志…（如 llm / tool / error）"
+          placeholder="搜索日志…"
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
         />
+        <span className="logs-count" title={`缓冲 ${total} 条`}>{filtered.length} 行</span>
+        <div className="logs-more-wrap">
+          <button
+            className={"w-edit logs-more" + (menuOpen ? " active" : "")}
+            onClick={() => { setMenuOpen(!menuOpen); if (!menuOpen) void loadDrafts(); }}
+            title="更多操作"
+          >
+            ⋯
+          </button>
+          {menuOpen && (
+            <div className="logs-menu">
+              <button onClick={() => { setPaused(!paused); setMenuOpen(false); }}>
+                {paused ? "▶ 继续滚动" : "⏸ 暂停滚动"}
+              </button>
+              <button onClick={() => { setStuck(true); setMenuOpen(false); }}>⬇ 跟随底部</button>
+              <button onClick={() => { void copy(); setMenuOpen(false); }}>📋 复制日志</button>
+              <button onClick={() => { clear(); setMenuOpen(false); }}>🧹 清屏</button>
+              <div className="logs-menu-sep" />
+              <button onClick={() => { void toggleDrafts(); }}>
+                📥 用例草稿{drafts.length > 0 ? `（${drafts.length}）` : ""}
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
-      <div ref={boxRef} className="logs-box" onScroll={onScroll} tabIndex={0}>
+      <div className="logs-filters">
+        {QUICKS.map((q) => (
+          <button
+            key={q.id}
+            className={"lv-chip" + (quick === q.id ? " active" : "")}
+            title={q.title}
+            onClick={() => setQuick(q.id)}
+          >
+            {q.label}
+          </button>
+        ))}
+        <span className="logs-stats">
+          LLM {stats.llmCalls} · 工具 ✓{stats.toolOk}
+          {stats.toolFail > 0 && <b className="err"> ✕{stats.toolFail}</b>} ·
+          {" "}{stats.tokens.toLocaleString()} tok
+        </span>
+      </div>
+
+      {draftMsg && <div className="logs-draft-msg">{draftMsg}</div>}
+
+      {showDrafts && (
+        <div className="drafts-panel">
+          <div className="drafts-head">
+            评测用例草稿（真实运行事件起草；确认有价值 → 迁入正式集参与跑批）
+          </div>
+          {drafts.length === 0 && <div className="drafts-empty">暂无草稿——点击日志行展开详情，点「存为评测用例」即可起草</div>}
+          {drafts.map((d) => (
+            <div key={d.id} className="draft-item">
+              <div className="draft-meta">
+                <b>{d.id}</b>
+                <span>{d.created_at}</span>
+                {d.trigger && (
+                  <span className="draft-trig">
+                    {String((d.trigger as { tag?: string }).tag || "")}
+                    {(d.trigger as { dur_ms?: number }).dur_ms !== undefined &&
+                      ` · ${(((d.trigger as { dur_ms?: number }).dur_ms) || 0) / 1000}s`}
+                    {(d.trigger as { tool?: string }).tool &&
+                      ` · ${String((d.trigger as { tool?: string }).tool)}`}
+                  </span>
+                )}
+              </div>
+              <div className="draft-q">{d.query || d.log_text}</div>
+              <div className="draft-ops">
+                <button className="w-edit" onClick={() => void draftAction(d.id, "promote")}>✓ 迁入正式集</button>
+                <button className="w-edit" onClick={() => void draftAction(d.id, "delete")}>✕ 丢弃</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div ref={boxRef} className="logs-box" onScroll={onScroll} onClick={closeMenu} tabIndex={0}>
         {filtered.length === 0 && (
           <div className="tp-empty">
             {lines.length === 0
@@ -199,15 +388,58 @@ export default function LogsPane() {
               : "没有符合过滤条件的日志"}
           </div>
         )}
-        {filtered.map((l, i) => (
-          <div key={l.seq ?? i} className={"log-line " + levelClass(l)}>
-            <span className="log-lv">{LEVEL_ICON[l.level || "info"]}</span>
-            <span className="log-ts">
-              {new Date(l.ts * 1000).toLocaleTimeString("zh-CN", { hour12: false })}
-            </span>
-            <span className="log-text">{l.text}</span>
-          </div>
-        ))}
+        {filtered.map((l, i) => {
+          const f = (l as LogEntry & { f?: LogFields }).f;
+          const key = l.seq ?? i;
+          const open = expanded === key;
+          return (
+            <div key={key}>
+              <div
+                className={"log-line " + levelClass(l) + (f ? " clickable" : "")}
+                onClick={() => f && setExpanded(open ? null : key)}
+              >
+                <span className="log-lv">{LEVEL_ICON[l.level || "info"]}</span>
+                <span className="log-ts">
+                  {new Date(l.ts * 1000).toLocaleTimeString("zh-CN", { hour12: false })}
+                </span>
+                {f?.cat && (
+                  <span className="log-cat" title={`标签 ${f.tag || ""}`}>
+                    {CAT_META[f.cat]?.icon || "⚙"}
+                  </span>
+                )}
+                {f?.step !== undefined && <span className="log-step">#{f.step}</span>}
+                <span className="log-text" title={l.text}>{friendlyText(l) ?? l.text}</span>
+                {f?.in_tokens !== undefined && (
+                  <span className="log-badge tok">
+                    {f.in_tokens.toLocaleString()}→{f.out_tokens ?? 0}
+                  </span>
+                )}
+                {durBadge(f?.dur_ms)}
+              </div>
+              {open && f && (
+                <div className="log-detail">
+                  <div className="log-detail-row">
+                    <b>标签</b> {f.tag} <b>分类</b> {f.cat}
+                    {f.thread && <><b>线程</b> {f.thread}</>}
+                    {f.tool && <><b>工具</b> {f.tool}</>}
+                    {f.ok !== undefined && <><b>状态</b> {f.ok ? "成功" : "失败"}</>}
+                  </div>
+                  {f.cache_rate !== undefined && (
+                    <div className="log-detail-row">
+                      <b>缓存命中</b> {(f.cache_rate * 100).toFixed(1)}%（{f.cache_hit ?? 0} tok）
+                      {f.tools_len !== undefined && <><b>工具 schema</b> {f.tools_len.toLocaleString()} 字符</>}
+                      {f.hist_len !== undefined && <><b>历史</b> {f.hist_len.toLocaleString()} 字符</>}
+                    </div>
+                  )}
+                  <div className="log-detail-raw">{l.text}</div>
+                  <button className="log-case-btn in-detail" onClick={() => void draftCase(l)}>
+                    📋 存为评测用例
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
     </div>
   );

@@ -13,6 +13,8 @@ import type {
   ImageConfig,
   LongTask,
   MemoryItem,
+  McpServerInfo,
+  MarketItem,
   ModelsConfig,
   MsgContent,
   RuleMeta,
@@ -21,7 +23,6 @@ import type {
   SkillMeta,
   ToolsResponse,
   TraceEvent,
-  SynapseEdge,
   UploadedFile,
   WorkerDef,
   WorkersResponse,
@@ -88,9 +89,22 @@ export const saveConnection = (connection: ConnectionDef) =>
 export const saveDefaultModel = (default_model: string) =>
   postJson<ModelsConfig>("/api/models-config", { default_model });
 
+/** WorkBuddy 式快速添加单模型（URL + Key + 模型名，provider 按 host 自动生成） */
+export const saveQuickModel = (model: {
+  id: string;
+  base_url: string;
+  api_key?: string;
+  model: string;
+  label?: string;
+}) => postJson<ModelsConfig>("/api/models-config", { model });
+
 /** 删除一个「连接」（仅删 chat 模型，保留生图后端） */
 export const deleteConnection = (id: string) =>
   delJson<{ ok?: boolean }>(`/api/models-config?kind=connection&id=${encodeURIComponent(id)}`);
+
+/** 删除单个模型条目（平铺列表用） */
+export const deleteModel = (id: string) =>
+  delJson<{ ok?: boolean }>(`/api/models-config?kind=model&id=${encodeURIComponent(id)}`);
 
 /** 调 /v1/models 自动发现模型列表（body={url,key}） */
 export const discoverModels = (url: string, key: string) =>
@@ -282,15 +296,6 @@ export async function fetchTrace(): Promise<{ events: TraceEvent[] }> {
   }
 }
 
-export async function fetchSynapseStats(): Promise<{ edges: SynapseEdge[] }> {
-  try {
-    const r = await fetch("/api/synapse-stats");
-    if (!r.ok) return { edges: [] };
-    return (await r.json()) as { edges: SynapseEdge[] };
-  } catch {
-    return { edges: [] };
-  }
-}
 
 /* ---------------- 产物登记册 ---------------- */
 
@@ -356,3 +361,39 @@ export function toWireMessages(msgs: ChatMessage[]): { role: string; content: Ms
     .filter((m) => !m.pending)
     .map((m) => ({ role: m.role, content: m.content ?? "" }));
 }
+
+/* ---------------- MCP 连接器中心（插件化 P0） ---------------- */
+export const fetchMcpServers = () => getJson<{ servers: McpServerInfo[] }>("/api/mcp");
+
+export const addMcpServer = (s: {
+  name: string;
+  transport: "stdio" | "http";
+  command?: string;
+  args?: string[];
+  url?: string;
+  env?: Record<string, string>;
+  include_tools?: string[];
+  description?: string;
+}) => postJson<{ ok?: boolean; name?: string; attached?: string[]; warn?: string }>("/api/mcp", s);
+
+export const toggleMcpServer = (name: string, enabled: boolean) =>
+  postJson<{ ok?: boolean; name?: string; attached?: string[] }>("/api/mcp/toggle", { name, enabled });
+
+export const deleteMcpServer = (name: string) =>
+  delJson<{ ok?: boolean }>("/api/mcp?name=" + encodeURIComponent(name));
+
+/* ---------------- 市场（P1） ---------------- */
+export const fetchMarket = (q = "", limit = 24) =>
+  getJson<{ items: MarketItem[]; count: number }>(
+    "/api/market?q=" + encodeURIComponent(q) + "&limit=" + limit);
+
+export const installMarket = (p: {
+  id: string;
+  env?: Record<string, string>;
+  placeholders?: Record<string, string>;
+  include_tools?: string[];
+}) => postJson<{ ok?: boolean; attached?: string[]; warn?: string; hint?: string }>(
+  "/api/market/install", p);
+
+export const uninstallMarket = (name: string) =>
+  delJson<{ ok?: boolean }>("/api/market?name=" + encodeURIComponent(name));

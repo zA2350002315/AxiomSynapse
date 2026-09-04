@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useConsole } from "../store/console";
 import { useUi, askConfirm } from "../store/ui";
 import MessageBubble from "./MessageBubble";
@@ -8,15 +8,42 @@ import { XiaoE, useXiaoEState, XIAOE_STATE_LABEL } from "./XiaoE";
    顶栏（小E 状态 + 会话标题 + 当前模型 + 清空）、消息流（自动滚到底）、底部输入区。 */
 export default function ChatArea() {
   const active = useConsole((s) => s.active);
-  const sessions = useConsole((s) => s.sessions);
+  // 只订阅当前会话对象：其他会话更新时其引用稳定（updateSession 用 spread 保留），
+  // 避免整个 sessions 变更导致 ChatArea 为无关会话也重渲染
+  const session = useConsole((s) => (s.active ? s.sessions[s.active] : null));
   const clearThread = useConsole((s) => s.clearThread);
-  const openSettings = useUi((s) => s.openSettings);
   const toggleSb = useUi((s) => s.toggleSb);
   const xeState = useXiaoEState();
 
-  const session = active ? sessions[active] : null;
   const msgs = session?.messages ?? [];
   const msgAreaRef = useRef<HTMLDivElement>(null);
+  const [showJump, setShowJump] = useState(false);
+  const [ctx, setCtx] = useState<{ used: number; ref: number; pct: number } | null>(null);
+
+  // 上下文水位：随消息数变化 + 每 15s 轮询（流式期间也能看到爬升）
+  useEffect(() => {
+    let alive = true;
+    const load = () => {
+      if (!active) { setCtx(null); return; }
+      fetch(`/api/context?thread_id=${encodeURIComponent(active)}`)
+        .then((r) => r.json())
+        .then((d) => { if (alive && d && typeof d.used === "number") setCtx(d); })
+        .catch(() => {});
+    };
+    load();
+    const t = setInterval(load, 15000);
+    return () => { alive = false; clearInterval(t); };
+  }, [active, msgs.length]);
+
+  const onScroll = () => {
+    const el = msgAreaRef.current;
+    if (!el) return;
+    setShowJump(el.scrollHeight - el.scrollTop - el.clientHeight > 300);
+  };
+  const jumpBottom = () => {
+    const el = msgAreaRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  };
   const stateLabel =
     xeState === "idle" || xeState === "error"
       ? XIAOE_STATE_LABEL[xeState]
@@ -33,7 +60,7 @@ export default function ChatArea() {
   };
 
   return (
-    <section id="chat" className="panel">
+    <section id="chat" className="panel" style={{ position: "relative" }}>
       <div className="chat-top">
         <div className="chat-title">
           <button className="btn-ghost btn-menu" onClick={toggleSb} title="会话列表" aria-label="会话列表">
@@ -45,10 +72,15 @@ export default function ChatArea() {
             <div className={"xe-state-label" + (xeState === "error" ? " err" : "")}>{stateLabel}</div>
           </div>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <button className="btn-ghost btn-sq" style={{ width: "auto", padding: "6px 14px" }} onClick={openSettings} title="模型/设置">
-            ⚙<span className="btn-label"> 模型/设置</span>
-          </button>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          {ctx && ctx.used > 0 && (
+            <span
+              className={"ctx-pill" + (ctx.pct >= 90 ? " hot" : ctx.pct >= 50 ? " warm" : "")}
+              title={`上下文水位：最近一次输入 ${ctx.used.toLocaleString()} tok / 参考 ${Math.round(ctx.ref / 1000)}k（超过约 75% 会触发历史压缩）`}
+            >
+              📄 {ctx.pct}%
+            </span>
+          )}
           <button
             className="btn-ghost btn-sq"
             style={{ width: "auto", padding: "6px 14px" }}
@@ -61,7 +93,12 @@ export default function ChatArea() {
         </div>
       </div>
 
-      <div id="msgArea" ref={msgAreaRef}>
+      <div id="msgArea" ref={msgAreaRef} onScroll={onScroll}>
+        {showJump && (
+          <button className="jump-bottom" onClick={jumpBottom} title="回到底部">
+            ↓
+          </button>
+        )}
         {msgs.length === 0 && (
           <div className="hello">
             <div className="xe-hello-avatar">

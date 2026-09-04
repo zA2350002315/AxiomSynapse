@@ -3,18 +3,12 @@
 
 import { create } from "zustand";
 
+// 设置域 5 个（2026-09-03 产品化收敛）：原 12 个一级 tab 收编，低频面板走域内二级分段
 export type SettingsTab =
-  | "groups"
-  | "workers"
-  | "image"
   | "model"
-  | "automations"
-  | "memories"
-  | "skills"
-  | "rules"
+  | "ability"
+  | "memory"
   | "tasks"
-  | "a2a"
-  | "logs"
   | "general";
 
 interface UiState {
@@ -55,8 +49,8 @@ interface UiState {
   clearErr: () => void;
 
   /* 右栏视图：轨迹 / 运行日志 / 突触图 / 产物 */
-  rightView: "trace" | "logs" | "graph" | "artifacts";
-  setRightView: (v: "trace" | "logs" | "graph" | "artifacts") => void;
+  rightView: "trace" | "logs" | "artifacts";
+  setRightView: (v: "trace" | "logs" | "artifacts") => void;
 
   /* 移动端会话抽屉（≤760px 时侧栏变抽屉，桌面端 CSS 忽略该状态） */
   sbOpen: boolean;
@@ -81,9 +75,9 @@ export const useUi = create<UiState>((set, get) => ({
   confirmNo: () => set({ confirmMsg: null, confirmCb: null }),
 
   settingsOpen: false,
-  tab: "groups",
+  tab: "model",
   footHint: "",
-  openSettings: () => set({ settingsOpen: true, tab: "groups", footHint: "" }),
+  openSettings: () => set({ settingsOpen: true, tab: "model", footHint: "" }),
   closeSettings: () => set({ settingsOpen: false }),
   switchTab: (t) => set({ tab: t, footHint: "" }),
   setFootHint: (s) => set({ footHint: s }),

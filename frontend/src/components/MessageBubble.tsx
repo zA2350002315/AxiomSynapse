@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import type { A2aDelegation, A2aTranscriptMsg, ChatMessage, MsgContent } from "../types";
 import { useConsole } from "../store/console";
 import { toast } from "../store/ui";
@@ -243,21 +243,45 @@ function UserContent({ content }: { content: MsgContent }) {
 }
 
 /* 深度思考折叠块：展示推理模型的 reasoning 过程（可展开/收起） */
-function ThinkingBlock({ lines }: { lines: string[] }) {
+function ThinkingBlock({
+  lines,
+  tools,
+}: {
+  lines: string[];
+  tools?: { name: string; ok: boolean; dur?: number }[];
+}) {
   const [open, setOpen] = useState(false);
+  /* 有思考段 → 深度思考；没有（非推理模型）但有工具调用 → 执行步骤兜底。
+     两者都没有则不渲染——保证"💭/🔧 折叠条"出现即有内容。 */
+  if (lines.length === 0 && (!tools || tools.length === 0)) return null;
+  const isThought = lines.length > 0;
   return (
     <div className="think-wrap">
       <button className="think-toggle" onClick={() => setOpen(!open)}>
-        💭 {open ? "收起思考" : `深度思考（${lines.length} 段）`}
+        {isThought
+          ? `💭 ${open ? "收起思考" : `深度思考（${lines.length} 段）`}`
+          : `🔧 ${open ? "收起步骤" : `执行步骤（${tools!.length} 步）`}`}
       </button>
       {open && (
         <div className="think-body">
-          {lines.map((t, i) => (
-            <div key={i} className="think-seg">
-              <span className="think-tag">请求 {i + 1}</span>
-              <div className="think-line">{t}</div>
-            </div>
-          ))}
+          {isThought
+            ? lines.map((t, i) => (
+                <div key={i} className="think-seg">
+                  <span className="think-tag">请求 {i + 1}</span>
+                  <div className="think-line">{t}</div>
+                </div>
+              ))
+            : tools!.map((t, i) => (
+                <div key={i} className="think-seg">
+                  <span className="think-tag">
+                    {t.ok ? "✓" : "✕"} {i + 1}
+                  </span>
+                  <div className="think-line">
+                    <b>{t.name}</b>
+                    {t.dur !== undefined && ` · ${t.dur < 1000 ? `${t.dur}ms` : `${(t.dur / 1000).toFixed(1)}s`}`}
+                  </div>
+                </div>
+              ))}
         </div>
       )}
     </div>
@@ -299,7 +323,7 @@ function ApprovalCard({ toolCall }: { toolCall?: Record<string, unknown> }) {
   );
 }
 
-export default function MessageBubble({
+export default memo(function MessageBubble({
   msg,
   index,
   isLast = false,
@@ -346,9 +370,10 @@ export default function MessageBubble({
       <div className="avatar">🌸</div>
       <div className="msg-col">
         <div className="bubble">
-          {Array.isArray(msg.thinking) && msg.thinking.length > 0 && (
-            <ThinkingBlock lines={msg.thinking} />
-          )}
+          <ThinkingBlock
+            lines={Array.isArray(msg.thinking) ? msg.thinking : []}
+            tools={msg.tools as { name: string; ok: boolean; dur?: number }[] | undefined}
+          />
           {msg.streaming ? (
             <>
               <Markdown text={text} />
@@ -373,24 +398,17 @@ export default function MessageBubble({
             </div>
           )}
 
-          {(msg.step_count || hasTools || msg.memories_used || msg.degraded || msg.stopped ||
-            msg.skills_used?.length || msg.rules_count || msg.engine_warns?.length || msg.credit_note) && (
+          {(msg.step_count || hasTools || msg.degraded || msg.stopped ||
+            msg.skills_used?.length || msg.engine_warns?.length) && (
             <div className="meta">
               {msg.step_count ? <span>⏱ {msg.step_count} 步</span> : null}
               {hasTools ? <span>🔧 {msg.tools!.length} 次工具</span> : null}
-              {msg.memories_used ? <span>🧠 记忆 {msg.memories_used}</span> : null}
-              {msg.skills_used?.length ? <span>📖 技能 {msg.skills_used!.join("、")}</span> : null}
-              {msg.rules_count ? <span>🧭 规则 {msg.rules_count}</span> : null}
-              {msg.degraded ? <span>⚠️ 降级</span> : null}
+              {msg.skills_used?.length ? <span>📖 {msg.skills_used!.join("、")}</span> : null}
+              {msg.degraded ? <span title="模型不可用，已切换备用通道">⚠️ 降级</span> : null}
               {msg.stopped ? <span>🛑 已停止</span> : null}
               {msg.engine_warns?.length ? (
                 <span className="meta-warn" title={msg.engine_warns!.join("\n")}>
-                  ⚡ 引擎提醒 {msg.engine_warns!.length}
-                </span>
-              ) : null}
-              {msg.credit_note ? (
-                <span className="meta-credit" title="本次任务失败后的信用归因（已降权相关路径/沉淀教训）">
-                  🧬 {msg.credit_note}
+                  ⚠️ {msg.engine_warns!.length} 条运行提示
                 </span>
               ) : null}
             </div>
@@ -408,4 +426,4 @@ export default function MessageBubble({
       </div>
     </div>
   );
-}
+});

@@ -13,6 +13,7 @@ export interface TurnDone {
   images: string[];
   stopped: boolean;
   thinking?: string[];
+  thinking_logs?: string[];  // 后端 done 事件的实际字段名（server.py）
   skills_used?: string[];
   rules_count?: number;
   engine_warns?: string[];
@@ -106,6 +107,10 @@ export async function runTurn(
         if (ev.type === "token") {
           full += ev.content;
           handlers.onToken?.(ev.content, full);
+        } else if (ev.type === "token_reset") {
+          // 引擎声明新一轮 LLM 生成开始：清空累积（多轮 LLM 的增量不得叠加展示）
+          full = "";
+          handlers.onToken?.("", full);
         } else if (ev.type === "pending") {
           pendingEvt = ev.tool_call || {};
         } else if (ev.type === "done") {
@@ -124,7 +129,9 @@ export async function runTurn(
 
   return {
     kind: "done",
-    reply: full,
+    // done 事件的 reply 是服务端权威最终回复（state.final_output）；流式累积 full
+    // 只是展示缓冲——多轮 LLM（工具轮/重写轮）的 token 曾被错误累加成复读串。
+    reply: (doneEvt as { reply?: string })?.reply || full,
     step_count: doneEvt?.step_count || 0,
     degraded: !!doneEvt?.degraded,
     memories_used: doneEvt?.memories_used || 0,

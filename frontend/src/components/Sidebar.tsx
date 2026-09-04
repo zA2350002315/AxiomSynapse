@@ -168,7 +168,7 @@ export default function Sidebar() {
         </div>
         <div className="sb-title">
           Synapse 控制台
-          <small>状态-突触图驱动 · 异步 Agent</small>
+          <small>纯异步 Agent 引擎</small>
         </div>
         {selectMode && (
           <button

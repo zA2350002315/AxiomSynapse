@@ -26,13 +26,6 @@ export type ContentPart =
 export type MsgContent = string | ContentPart[];
 
 /** 一次工具调用（从 trace 的 node_end 事件提炼，落到消息的 meta 行） */
-export interface ToolCallSummary {
-  name: string;
-  args?: unknown;
-  ok: boolean;
-  dur: number;
-}
-
 /** 待审批的工具调用（SSE pending 事件里的 tool_call） */
 export interface PendingToolCall {
   action?: string;
@@ -80,11 +73,6 @@ export interface Session {
   pinned?: boolean;
 }
 
-export interface ConsoleSettings {
-  model: string;
-  groups: string[];
-}
-
 /** localStorage 持久化结构（沿用旧键 synapse_console_v2，老会话可无缝继承） */
 export interface PersistedState {
   sessions: Record<string, Session>;
@@ -96,6 +84,7 @@ export interface PersistedState {
 
 export type SseEvent =
   | { type: "token"; content: string }
+  | { type: "token_reset" }
   | { type: "pending"; tool_call?: PendingToolCall }
   | {
       type: "done";
@@ -138,26 +127,11 @@ export interface ChatJsonResponse {
 
 /* ---------- 执行轨迹 ---------- */
 
-export interface TokenUsage {
-  prompt_tokens?: number;
-  completion_tokens?: number;
-  total_tokens?: number;
-  prompt_cache_hit_tokens?: number;
-  prompt_tokens_details?: { cached_tokens?: number };
-}
-
 export interface TraceTool {
   name: string;
   args?: unknown;
   ok?: boolean;
   error?: string;
-}
-
-export interface TraceDetail {
-  type?: string;
-  steps?: Array<string | { goal?: string; tool?: string }>;
-  context_compressed?: { dropped: number; summary_len: number };
-  [k: string]: unknown;
 }
 
 export interface TraceEvent {
@@ -188,17 +162,6 @@ export interface TraceEvent {
   /** 实际使用的模型 id（node_end 透传，优先于 UI 选中模型计费） */
   model?: string;
   error?: string;
-}
-
-/** 突触权重：单条历史边（from→to）的执行统计，来自 synapses.stats() */
-export interface SynapseEdge {
-  from: string;
-  to: string;
-  count: number;
-  ok: number;
-  fail: number;
-  ok_rate: number;
-  avg_dur_ms: number;
 }
 
 /** 渲染用的一行轨迹（node_start + node_end 合并后的视图模型） */
@@ -249,14 +212,6 @@ export interface TraceFin {
 export type TraceItem = TraceRow | TraceSep | TraceFin;
 
 /* ---------- 工具组 ---------- */
-
-export interface ToolInfo {
-  name: string;
-  source: string;
-  description?: string;
-  active?: boolean;
-  sensitive?: boolean;
-}
 
 export interface ToolsResponse {
   tools: ToolInfo[];
@@ -322,17 +277,6 @@ export interface ProviderDef {
   /** 直存 API Key（连接范式，单操作员部署） */
   api_key?: string;
   wire_api?: "chat" | "responses" | "anthropic";
-}
-
-export interface CustomModelDef {
-  id: string;
-  label?: string;
-  provider: string;
-  model: string;
-  /** chat=对话 / image=生图；分组展示时用于区分「连接」与生图后端 */
-  purpose?: string;
-  max_tokens?: number;
-  temperature?: number;
 }
 
 /** 一次「连接」提交：Base URL + Key + 自动发现/手动勾选的模型列表 */
@@ -417,7 +361,7 @@ export interface LongTask {
 
 /* ---------- 记忆 ---------- */
 
-export type MemoryKind = "preference" | "fact" | "skill" | "todo" | "lesson";
+
 
 export interface MemoryItem {
   id: number;
@@ -426,6 +370,8 @@ export interface MemoryItem {
   score: number;
   hit_count: number;
   source?: "user" | "agent" | "tool";
+  status?: "active" | "pending" | "conflict" | "retracted";
+  evidence?: string | null;
   created?: string;
 }
 
@@ -528,16 +474,7 @@ export interface BrowseResponse {
  *  image -> { tool }
  *  file  -> { size, ext }
  *  code  -> { lang, snippet } */
-export interface ArtifactMeta {
-  tool?: string;
-  size?: number;
-  ext?: string;
-  lang?: string;
-  snippet?: string;
-  [k: string]: unknown;
-}
 
-export type ArtifactType = "image" | "file" | "code" | "text";
 
 export interface Artifact {
   id: string;
@@ -558,15 +495,101 @@ export interface Artifact {
   meta?: ArtifactMeta;
 }
 
-export interface ArtifactCategory {
-  type: string;
-  label: string;
-  count: number;
-}
-
 export interface ArtifactsResponse {
   items: Artifact[];
   categories: ArtifactCategory[];
   /** 去重后的 thread_id 列表（供会话分组筛选） */
   threads: string[];
+}
+
+/** MCP 连接器条目（GET /api/mcp） */
+export interface McpServerInfo {
+  name: string;
+  adapter: string;
+  kind: string;
+  transport: string;
+  enabled: boolean;
+  live: boolean;
+  description: string;
+  tools: string[];
+  include_tools: string[];
+}
+
+/** 市场条目（GET /api/market） */
+export interface MarketItem {
+  id: string;
+  title?: string;
+  description?: string;
+  source?: string;
+  registryType?: string;
+  identifier?: string;
+  transport?: string;
+  env_keys?: string[];
+  args?: string[];
+  installed?: boolean;
+}
+
+export interface ToolCallSummary {
+  name: string;
+  args?: unknown;
+  ok: boolean;
+  dur: number;
+}
+
+export interface ConsoleSettings {
+  model: string;
+  groups: string[];
+}
+
+export interface TokenUsage {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+  prompt_cache_hit_tokens?: number;
+  prompt_tokens_details?: { cached_tokens?: number };
+}
+
+export interface TraceDetail {
+  type?: string;
+  steps?: Array<string | { goal?: string; tool?: string }>;
+  context_compressed?: { dropped: number; summary_len: number };
+  [k: string]: unknown;
+}
+
+export interface ToolInfo {
+  name: string;
+  source: string;
+  description?: string;
+  active?: boolean;
+  sensitive?: boolean;
+}
+
+export interface CustomModelDef {
+  id: string;
+  label?: string;
+  provider: string;
+  model: string;
+  /** chat=对话 / image=生图；分组展示时用于区分「连接」与生图后端 */
+  purpose?: string;
+  max_tokens?: number;
+  temperature?: number;
+}
+
+export type MemoryKind = "preference" | "fact" | "skill" | "todo" | "lesson";
+
+export interface ArtifactMeta {
+  tool?: string;
+  size?: number;
+  ext?: string;
+  lang?: string;
+  snippet?: string;
+  [k: string]: unknown;
+}
+
+export type ArtifactType = "image" | "file" | "code" | "text";
+
+export interface ArtifactCategory {
+  type: string;
+  label: string;
+  count: number;
 }
