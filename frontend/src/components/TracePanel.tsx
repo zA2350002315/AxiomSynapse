@@ -254,25 +254,15 @@ export default function TracePanel() {
 
           {view.summary && view.summary.tokens > 0 && (
             <div className="tp-cost">
-              <div className="tp-cost-title">
-                💰 本次对话成本
-                <span className={"tp-cost-tier" + (view.summary.peak ? " peak" : "")}>
-                  {view.summary.peak ? "🔥 高峰价" : "🌙 空闲价"}
+              <div className="tp-cost-title">💰 本次对话成本</div>
+              <div className="tp-cost-head">
+                <span className={"tp-cost-amt" + (view.summary.costCny > COST_WARN ? " err" : "")}>
+                  {fmtCny(view.summary.costCny)}
+                  {!view.summary.priceKnown && <span className="tp-cost-est">估算</span>}
                 </span>
-              </div>
-              <div className="tp-cost-row">
-                <span>输入 <b>{view.summary.promptTokens}</b></span>
-                <span>输出 <b>{view.summary.completionTokens}</b></span>
-              </div>
-              <div className="tp-cost-row cache">
-                <span>缓存命中 <b>{fmtPct(view.summary.cacheHitRate)}</b></span>
-                <span>
-                  <b>{view.summary.cacheHitTokens}</b> 命中 / <b>{view.summary.promptTokens - view.summary.cacheHitTokens}</b> 未命中
+                <span className="tp-cost-mid" title="缓存命中率（命中 / 输入总数）">
+                  🗄 平均命中 <b>{fmtPct(view.summary.cacheHitRate)}</b>
                 </span>
-              </div>
-              <div className={"tp-cost-amt" + (view.summary.costCny > COST_WARN ? " err" : "")}>
-                {fmtCny(view.summary.costCny)}
-                {!view.summary.priceKnown && <span className="tp-cost-est">估算</span>}
               </div>
             </div>
           )}
