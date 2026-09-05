@@ -1,6 +1,5 @@
-import { useEffect, useState } from "react";
 import { useUi } from "../store/ui";
-import { Segmented } from "./ui";
+import { Segmented, Tabs } from "./ui";
 import type { SettingsTab } from "../store/ui";
 import WorkersPane from "./settings/WorkersPane";
 import ModelPane from "./settings/ModelPane";
@@ -45,11 +44,10 @@ export default function SettingsModal() {
   const closeSettings = useUi((s) => s.closeSettings);
   const switchTab = useUi((s) => s.switchTab);
   const footHint = useUi((s) => s.footHint);
-  const [sub, setSub] = useState(
-    (SUB[tab as SettingsTab]?.[0]?.id as string) ?? "");
-  useEffect(() => {
-    setSub((SUB[tab as SettingsTab]?.[0]?.id as string) ?? "");
-  }, [tab]);
+  // 二级分段提升到全局 store，便于 URL 同步（hash 恢复 / 深链）
+  const subRaw = useUi((s) => s.settingsSub);
+  const setSettingsSub = useUi((s) => s.setSettingsSub);
+  const sub = subRaw || (SUB[tab as SettingsTab]?.[0]?.id ?? "");
 
   return (
     <div className={"settings-mask" + (open ? " show" : "")}>
@@ -63,18 +61,12 @@ export default function SettingsModal() {
           </button>
         </div>
 
-        <div className="set-tabs">
-          {TABS.map((t) => (
-            <div
-              key={t.id}
-              className={"set-tab" + (tab === t.id ? " active" : "")}
-              onClick={() => switchTab(t.id)}
-            >
-              <span>{t.icon}</span>
-              <span>{t.label}</span>
-            </div>
-          ))}
-        </div>
+        <Tabs
+          value={tab}
+          onChange={switchTab}
+          variant="line"
+          options={TABS.map((t) => ({ id: t.id, label: t.label, icon: t.icon }))}
+        />
 
         <div className="modal-body">
           {tab === "model" && <ModelPane />}
@@ -83,7 +75,7 @@ export default function SettingsModal() {
             <>
               <Segmented
                 value={sub}
-                onChange={setSub}
+                onChange={setSettingsSub}
                 options={(SUB[tab] ?? []).map((o) => ({ ...o }))}
               />
               {tab === "memory" && sub === "memories" && <MemoriesPane />}

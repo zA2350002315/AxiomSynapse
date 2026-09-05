@@ -19,6 +19,7 @@ export default function InputArea() {
   const cancelUpload = useConsole((s) => s.cancelUpload);
   const openDirPicker = useUi((s) => s.openDirPicker);
   const model = useConsole((s) => s.settings.model);
+  const modelLabel = useConsole((s) => s.modelLabel);
 
   /* ---------- 斜杠命令（2026-09-04，对标 Codex/CC 的效率入口） ----------
      产品判据：命令是"动作的名字"，不是新按钮——全部映射到已有能力。 */
@@ -104,18 +105,19 @@ export default function InputArea() {
     );
   })();
 
-  const pickModel = async (mid: string) => {
+  const pickModel = async (m: { id: string; label: string }) => {
     try {
-      await saveDefaultModel(mid); // 持久默认（与设置页行为一致）
+      await saveDefaultModel(m.id); // 持久默认（与设置页行为一致）
     } catch {
       /* 持久化失败不阻断本会话切换 */
     }
-    useConsole.getState().setModel(mid);
+    useConsole.getState().setModel(m.id, m.label);
     setMOpen(false);
   };
 
-  const currentLabel =
-    chatModels.find((m) => m.id === model)?.label || model || "默认模型";
+  // 统一取 store 的 modelLabel（启动时由配置解析、切换时由 selection 透传），
+  // 不再依赖本地 mCfg 是否已加载——避免未点开🧠前显示原始 id、点开后显示标签的不一致。
+  const currentLabel = modelLabel || model || "默认模型";
 
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -142,6 +144,34 @@ export default function InputArea() {
     return () => window.removeEventListener("xe-prefill", onPrefill);
   }, []);
 
+  /* ---------- 键盘层（T6）：slash 弹层键盘导航 + Esc 停止/关弹层 + 输入历史 ---------- */
+  const [slashIdx, setSlashIdx] = useState(0);
+  const histRef = useRef<string[]>([]);
+  const histIdxRef = useRef(-1);
+  useEffect(() => {
+    try { histRef.current = JSON.parse(localStorage.getItem("xe_input_history") || "[]"); }
+    catch { histRef.current = []; }
+  }, []);
+  const pushHistory = (text: string) => {
+    const h = histRef.current.filter((t) => t !== text);
+    h.push(text);
+    if (h.length > 50) h.splice(0, h.length - 50);
+    histRef.current = h;
+    histIdxRef.current = -1;
+    try { localStorage.setItem("xe_input_history", JSON.stringify(h)); } catch { /* 隐私模式等忽略 */ }
+  };
+  const histNav = (dir: -1 | 1, ta: HTMLTextAreaElement) => {
+    const h = histRef.current;
+    if (!h.length) return;
+    let i = histIdxRef.current;
+    if (dir === -1) i = i === -1 ? h.length - 1 : Math.max(0, i - 1);
+    else i = i === -1 ? -1 : (i + 1 >= h.length ? -1 : i + 1);
+    histIdxRef.current = i;
+    ta.value = i === -1 ? "" : h[i];
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    autoSize();
+  };
+
   const doSend = () => {
     const ta = taRef.current;
     if (!ta) return;
@@ -155,6 +185,7 @@ export default function InputArea() {
       return;
     }
     void send(text);
+    pushHistory(text);
     ta.value = "";
     autoSize();
   };
@@ -172,6 +203,38 @@ export default function InputArea() {
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // 中文输入法组词中：Enter/方向键属于候选操作，不劫持（否则选词即误发送）
+    if (e.nativeEvent.isComposing) return;
+    const ta = e.currentTarget;
+    // slash 弹层开着：↑↓ 选择 / Tab 补全 / Enter 直接执行
+    if (slashMatches.length > 0 && !helpOpen) {
+      if (e.key === "ArrowDown") { e.preventDefault(); setSlashIdx((i) => (i + 1) % slashMatches.length); return; }
+      if (e.key === "ArrowUp") { e.preventDefault(); setSlashIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length); return; }
+      if (e.key === "Tab") { e.preventDefault(); pickSlash(slashMatches[slashIdx] ?? slashMatches[0]); return; }
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        if (taRef.current) taRef.current.value = slashMatches[slashIdx]?.cmd ?? ta.value;
+        doSend();
+        return;
+      }
+    }
+    if (e.key === "Escape") {
+      if (mOpen || helpOpen) { setMOpen(false); setHelpOpen(false); e.preventDefault(); return; }
+      if (busy) { e.preventDefault(); void stop(); setFootHint("已停止生成"); setTimeout(() => setFootHint(""), 2500); }
+      return;
+    }
+    // 输入历史：↑ 召回（空输入或已在导航中），↓ 前进到末尾回空
+    if (e.key === "ArrowUp" && !e.shiftKey && slashMatches.length === 0 &&
+        (ta.value === "" || histIdxRef.current !== -1)) {
+      e.preventDefault();
+      histNav(-1, ta);
+      return;
+    }
+    if (e.key === "ArrowDown" && !e.shiftKey && slashMatches.length === 0 && histIdxRef.current !== -1) {
+      e.preventDefault();
+      histNav(1, ta);
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       doSend();
@@ -255,7 +318,7 @@ export default function InputArea() {
                     <div
                       key={m.id}
                       className={"model-menu-item" + (sel ? " sel" : "")}
-                      onClick={() => void pickModel(m.id)}
+                      onClick={() => void pickModel(m)}
                     >
                       <span className="model-dot">●</span>
                       <span className="model-name">{m.label}</span>
@@ -283,8 +346,11 @@ export default function InputArea() {
         )}
         {slashMatches.length > 0 && !helpOpen && (
           <div className="slash-pop">
-            {slashMatches.map((c) => (
-              <button key={c.cmd} className="slash-item" onClick={() => pickSlash(c)}>
+            {slashMatches.map((c, i) => (
+              <button key={c.cmd}
+                className={"slash-item" + (i === slashIdx ? " sel" : "")}
+                onMouseEnter={() => setSlashIdx(i)}
+                onClick={() => { if (taRef.current) taRef.current.value = c.cmd; doSend(); }}>
                 <b>{c.cmd}</b>
                 <span>{c.desc}</span>
               </button>
@@ -295,7 +361,7 @@ export default function InputArea() {
           id="msgInput"
           ref={taRef}
           placeholder="发消息给 Synapse…（Enter 发送，/ 唤起命令，Shift+Enter 换行）"
-          onInput={(e) => { setSlashDraft((e.target as HTMLTextAreaElement).value); autoSize(); }}
+          onInput={(e) => { setSlashDraft((e.target as HTMLTextAreaElement).value); setSlashIdx(0); autoSize(); }}
           onKeyDown={onKeyDown}
           rows={1}
         />

@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useConsole } from "../store/console";
+import { useTrace } from "../store/trace";
 import { useUi, askConfirm } from "../store/ui";
 import MessageBubble from "./MessageBubble";
 import InputArea from "./InputArea";
@@ -54,10 +55,39 @@ export default function ChatArea() {
     if (el) el.scrollTop = el.scrollHeight;
   }, [msgs.length, active]);
 
+  // 主题切换（暗色/亮色）：持久化 localStorage，配合 index.html 防 FOUC 脚本
+  const _initTheme = document.documentElement.dataset.theme;
+  const [theme, setTheme] = useState<'light' | 'dark'>(_initTheme === 'dark' ? 'dark' : 'light');
+  const toggleTheme = () => {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    try { localStorage.setItem('synapse_theme', next); } catch {}
+    setTheme(next);
+  };
+
   const onClear = () => {
     if (!msgs.length) return;
     askConfirm("确定清空当前会话的全部消息吗？", () => clearThread());
   };
+
+  /* T9 成本水印：本轮 LLM 消耗（从 trace 事件流聚合，右栏收起也可见）。
+     usage 由 tracer emit-once 下发（仅 llm 节点携带），聚合无重复计数。 */
+  const traceEvents = useTrace((s) => s.events);
+  const cost = useMemo(() => {
+    let tok = 0, rounds = 0, hit = 0, pt = 0;
+    for (const e of traceEvents) {
+      if (e.event !== "node_end" || !e.usage) continue;
+      const u = e.usage;
+      const t = u.total_tokens || (u.prompt_tokens || 0) + (u.completion_tokens || 0);
+      if (!t) continue;
+      tok += t;
+      pt += u.prompt_tokens || 0;
+      hit += u.prompt_cache_hit_tokens || u.prompt_tokens_details?.cached_tokens || 0;
+      if ((e.node || "").includes("llm")) rounds += 1;
+    }
+    return { tok, rounds, pct: pt > 0 ? Math.round((hit / pt) * 100) : null };
+  }, [traceEvents]);
+  const fmtTok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 
   return (
     <section id="chat" className="panel" style={{ position: "relative" }}>
@@ -81,6 +111,23 @@ export default function ChatArea() {
               📄 {ctx.pct}%
             </span>
           )}
+          {cost.tok > 0 && (
+            <span
+              className="cost-pill"
+              title={`本轮 LLM 消耗：${cost.tok.toLocaleString()} tok · ${cost.rounds} 轮调用 · 缓存命中 ${cost.pct != null ? cost.pct + "%" : "—"}`}
+            >
+              ⚡ {fmtTok(cost.tok)} tok{cost.pct != null ? ` · 🗄 ${cost.pct}%` : ""}
+            </span>
+          )}
+          <button
+            className="btn-ghost btn-sq"
+            style={{ width: "auto", padding: "6px 12px" }}
+            onClick={toggleTheme}
+            title={theme === 'dark' ? '切换到亮色' : '切换到暗色'}
+            aria-label="切换主题"
+          >
+            {theme === 'dark' ? '🌙' : '☀️'}
+          </button>
           <button
             className="btn-ghost btn-sq"
             style={{ width: "auto", padding: "6px 14px" }}

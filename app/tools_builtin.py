@@ -136,7 +136,7 @@ _STATE_CHANGE_VERBS = (
 )
 
 # 写类工具名判定（首 token 动词匹配）已统一到 app.write_ops.is_write_action，
-# 工具关键词清单 WRITE_ACTION_HINTS 亦为单一真源，引擎与 credit 共用。
+# 工具关键词清单 WRITE_ACTION_HINTS 亦为单一真源。
 
 def _has_state_change_verb(text: str) -> bool:
     """用户请求是否含状态变更动词（写操作意图信号，非对象关键词）。"""
@@ -419,7 +419,7 @@ def http_get(
 ) -> Dict[str, object]:
     """发起 HTTP GET 请求。url: 完整 URL（http/https）；params: 查询参数（可选）；headers: 额外请求头（可选）；timeout: 超时秒数，默认 15。返回 {status, body, truncated}。
 
-    何时不用：读取本地文件用 read_text_file；查最新框架文档用 Context7；
+    何时不用：读取本地文件用 read_file_lines；查最新框架文档用 Context7；
     需要实时资讯/搜索用 Tavily——不要用裸 GET 硬抓搜索引擎结果页。"""
     return _http_request("GET", url, params=params, headers=headers, timeout=timeout)
 
@@ -738,7 +738,7 @@ def grep_code(pattern: str, path: str = ".", glob: str = "", ignore_case: bool =
 
     pattern: 正则表达式或普通子串；path: 起始目录或单个文件（相对工作区或绝对路径）；
     glob: 可选文件名过滤（如 "*.py"）；ignore_case: 忽略大小写；max_results: 最多返回条数（默认 60，上限 200）。
-    返回 "文件:行号: 命中行" 列表——用法：先 grep_code 定位，再用 read_text_file/read_tool_output 精读目标行附近内容。
+    返回 "文件:行号: 命中行" 列表——用法：先 grep_code 定位，再用 read_file_lines 行号窗口精读目标行附近内容（limit≤200）。
 
     双引擎：优先本机 ripgrep（PATH 或 项目 bin/rg.exe，毫秒级）；缺失时纯 Python 扫描兜底。
     自动跳过 node_modules/.venv/.git/__pycache__/web 等目录与超大文件（>2MB）。
@@ -815,16 +815,18 @@ def grep_code(pattern: str, path: str = ".", glob: str = "", ignore_case: bool =
     shown = lines[:max_results]
     if not shown:
         return f"[grep_code/{engine}] 无命中：pattern={pattern!r} path={path}"
-    head = f"[grep_code/{engine}] 命中 {len(lines)} 条（显示前 {len(shown)} 条）· 定位后请 read_text_file/read_tool_output 精读目标行附近内容："
+    head = f"[grep_code/{engine}] 命中 {len(lines)} 条（显示前 {len(shown)} 条）· 定位后请 read_file_lines 行号窗口精读目标行附近内容（limit≤200，一次最多 200 行）："
     more = "\n…（结果截断，请缩小 pattern/path 或调大 max_results）" if len(lines) > len(shown) else ""
     return head + "\n" + "\n".join(shown) + more
 
 
-def read_file_lines(path: str, offset: int = 1, limit: int = 50) -> str:
+def read_file_lines(path: str, offset: int = 1, limit: int = 200) -> str:
     """按行号窗口读取文件片段（配合 grep_code 定位后精读，避免整读大文件）。
 
-    path: 文件路径（相对工作区或绝对路径）；offset: 起始行号（从 1 起）；limit: 行数（1-200，默认 50）。
+    path: 文件路径（相对工作区或绝对路径）；offset: 起始行号（从 1 起）；limit: 行数（1-200，默认 200）。
     返回带行号的片段 + 文件总行数；未读完时提示用 offset 续读。
+    默认 200 行（2026-09-05 调整，原 50）：代码阅读轮次减半；引擎对 read_file_lines
+    豁免离线化（同 read_tool_output），本工具输出不会落盘 tool_outputs/ 再回读。
     """
     import os as _os
     from pathlib import Path as _Path

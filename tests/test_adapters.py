@@ -351,3 +351,117 @@ def test_router_multi_model_registration():
     # 每个适配器都是 BaseLLMAdapter 实例
     for m in rt.available_models():
         assert isinstance(rt.adapter_for(m), BaseLLMAdapter)
+
+
+# ---------------------------------------------------------------------------
+# 发送边界加固（2026-09-05 审查）：默认模型不硬编码 / reasoning 显式优先 /
+# 相邻 assistant 合并 / payload 统一组装
+# ---------------------------------------------------------------------------
+def test_subclass_adapters_have_no_hardcoded_default_model():
+    """原则一致性：基类声明「默认模型不硬编码」，子类必须同律。
+
+    实际模型一律来自 models.json 配置；子类若各自留一个内置默认值，配置缺失时就会
+    静默用到过期模型，且两处声明自相矛盾。
+    """
+    for cls in (OpenAIAdapter, GLMAdapter, QwenAdapter, ClaudeAdapter, DeepSeekAdapter):
+        assert cls(api_key="k").model is None, f"{cls.__name__} 仍带硬编码默认模型"
+
+
+def test_reasoning_override_beats_keyword_heuristic():
+    """显式声明优先于关键词启发式。
+
+    启发式靠子串匹配（"glm"/"think" 等）必然误判：这里 deepseek-chat 按关键词应判
+    为推理模型，但配置显式 reasoning=False 时必须以配置为准；反之 some-model 关键词
+    不命中，显式 True 也必须生效。
+    """
+    # 未声明 → 回退启发式
+    assert ClaudeAdapter(api_key="k", model="deepseek-chat")._is_reasoning_model() is True
+    assert ClaudeAdapter(api_key="k", model="some-model")._is_reasoning_model() is False
+    # 显式覆盖：两个方向都要压过启发式
+    assert ClaudeAdapter(api_key="k", model="deepseek-chat", reasoning=False)._is_reasoning_model() is False
+    assert ClaudeAdapter(api_key="k", model="some-model", reasoning=True)._is_reasoning_model() is True
+
+
+def test_reasoning_override_reaches_normalize_input():
+    """配置项要真正作用到发送边界（reasoning_content 回传），而非停留在字段上。"""
+    msgs = [
+        {"role": "user", "content": "查天气"},
+        {"role": "assistant", "content": "",
+         "tool_calls": [{"id": "c1", "type": "function",
+                         "function": {"name": "get_weather", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "晴"},
+    ]
+    # 关键词不命中的模型，显式 reasoning=True 后应补 reasoning_content 占位
+    forced = OpenAICompatibleAdapter(api_key="k", model="some-model", reasoning=True)
+    out = forced.normalize_input(msgs)
+    assistant = [m for m in out if m["role"] == "assistant"][0]
+    assert assistant.get("reasoning_content"), "显式 reasoning=True 未作用到 normalize_input"
+    # 反向：deepseek 关键词会命中，显式 False 后不应补占位
+    off = OpenAICompatibleAdapter(api_key="k", model="deepseek-chat", reasoning=False)
+    out2 = off.normalize_input(msgs)
+    assistant2 = [m for m in out2 if m["role"] == "assistant"][0]
+    assert "reasoning_content" not in assistant2
+
+
+def test_anthropic_merges_adjacent_assistant_messages():
+    """相邻 assistant 必须合并——Anthropic 要求 role 严格交替。
+
+    触发路径：assistant 的 tool_calls 全畸形 → normalize_input 剥掉 tool_calls 但
+    保留正文 → 其配对的 tool 消息因 id 不匹配被丢弃 → 该 assistant 与下一条
+    assistant 直接相邻。原实现只合并相邻 user，此处会 400。
+    """
+    claude = ClaudeAdapter(api_key="k", model="claude-x")
+    msgs = [
+        {"role": "user", "content": "查天气"},
+        # tool_calls 缺 id 与 name → 判为畸形，整块剥离，正文保留
+        {"role": "assistant", "content": "我先看看",
+         "tool_calls": [{"id": "", "function": {"name": "", "arguments": "{}"}}]},
+        # 配套 tool 消息因 tool_call_id 无法匹配任何合法调用 → 孤儿丢弃
+        {"role": "tool", "tool_call_id": "orphan", "content": "晴"},
+        {"role": "assistant", "content": "结果是晴天"},
+    ]
+    _, merged = claude._to_anthropic(msgs)
+    roles = [m["role"] for m in merged]
+    # 严格交替：不得出现相邻同 role
+    for a, b in zip(roles, roles[1:]):
+        assert a != b, f"存在相邻同 role：{roles}"
+    assert roles == ["user", "assistant"]
+    texts = [b["text"] for b in merged[1]["content"] if b["type"] == "text"]
+    assert "我先看看" in texts and "结果是晴天" in texts, "合并时丢了正文"
+
+
+def test_anthropic_drops_degenerate_empty_assistant():
+    """剥掉畸形 tool_calls 后正文也为空的 assistant 应整体剔除。
+
+    Anthropic 拒收空文本块，补占位反而污染上下文。
+    """
+    claude = ClaudeAdapter(api_key="k", model="claude-x")
+    msgs = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "",
+         "tool_calls": [{"id": "", "function": {"name": "", "arguments": "{}"}}]},
+        {"role": "assistant", "content": "真正回答"},
+    ]
+    _, merged = claude._to_anthropic(msgs)
+    assert [m["role"] for m in merged] == ["user", "assistant"]
+    assert [b["text"] for b in merged[1]["content"]] == ["真正回答"]
+
+
+def test_build_payload_shared_by_chat_and_stream():
+    """chat / stream_chat 共用同一组装路径，仅 stream 位与 stream_options 不同。
+
+    两处原本逐字段重复，漏改一侧会让流式与非流式行为分叉（如漏带 stream_options
+    就拿不到 usage）。
+    """
+    ad = OpenAICompatibleAdapter(api_key="k", model="m")
+    tools = [{"type": "function", "function": {"name": "f", "parameters": {}}}]
+    p1 = ad._build_payload([{"role": "user", "content": "hi"}], {"tools": tools}, stream=False)
+    p2 = ad._build_payload([{"role": "user", "content": "hi"}], {"tools": tools}, stream=True)
+    assert p1["stream"] is False and p2["stream"] is True
+    assert "stream_options" not in p1
+    assert p2["stream_options"] == {"include_usage": True}
+    # 其余字段必须一致（这是提取的目的）
+    for k in ("model", "messages", "temperature", "max_tokens", "tools"):
+        assert p1[k] == p2[k], f"{k} 在两条路径上分叉"
+    # 无 tools 时不带 tools 键（严格 provider 会拒空数组）
+    assert "tools" not in ad._build_payload([{"role": "user", "content": "hi"}], {}, stream=False)

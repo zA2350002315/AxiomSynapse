@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from app.models_config import configured_default_model
+from app.graph_export import export_graph
 
 # 引擎 run 的 API 层等待上限（秒）。仅为兜底安全网——真正的执行预算在引擎侧
 # （max_steps / token 熔断 / 回合收集预算）。此前硬编码 300s 会腰斩合法的长编排
@@ -389,3 +390,286 @@ def handle_tools(h):
         "total": len(h.svc.AGENT.tool_specs()),
         "active_groups": sorted(h.svc.AGENT.active_groups) if h.svc.AGENT.active_groups else "all",
     })
+
+
+def handle_graph(h):
+    """GET /api/graph?format=mermaid|dot —— 导出当前图拓扑（调试/文档）。"""
+    err = h.svc.ensure_agent()
+    if err:
+        h._json(503, {"error": "agent 未就绪", "detail": err})
+        return
+    q = parse_qs(urlparse(h.path).query)
+    fmt = (q.get("format") or ["mermaid"])[0].lower()
+    if fmt not in ("mermaid", "dot"):
+        fmt = "mermaid"
+    try:
+        text = export_graph(h.svc.AGENT, fmt)
+    except Exception as exc:  # noqa: BLE001
+        h._json(502, {"error": f"{type(exc).__name__}: {exc}"})
+        return
+    h._json(200, {"format": fmt, "graph": text})
+
+
+def handle_rollback_points(h):
+    """GET /api/rollback-points?thread_id= —— 列出可回退的节点快照点。"""
+    err = h.svc.ensure_agent()
+    if err:
+        h._json(503, {"error": "agent 未就绪", "detail": err})
+        return
+    q = parse_qs(urlparse(h.path).query)
+    thread_id = (q.get("thread_id") or ["default"])[0]
+    try:
+        points = h.svc.AGENT.list_rollback_points(thread_id)
+    except Exception as exc:  # noqa: BLE001
+        h._json(502, {"error": f"{type(exc).__name__}: {exc}"})
+        return
+    h._json(200, {"thread_id": thread_id, "count": len(points), "points": points})
+
+
+def handle_rollback(h, body):
+    """POST /api/rollback {thread_id, index} —— 回退到指定节点快照（用户反悔）。"""
+    err = h.svc.ensure_agent()
+    if err:
+        h._json(503, {"error": "agent 未就绪", "detail": err})
+        return
+    thread_id = str(body.get("thread_id") or "default")
+    try:
+        index = int(body.get("index"))
+    except (TypeError, ValueError):
+        h._json(400, {"error": "index 必须是整数"})
+        return
+    try:
+        result = h.svc.run_async(
+            h.svc.AGENT.rollback_thread(thread_id, index), timeout=_API_RUN_TIMEOUT)
+        h._json(200, result)
+    except Exception as exc:  # noqa: BLE001
+        h._json(502, {"error": f"{type(exc).__name__}: {exc}"})
+
+
+# ---------------------------------------------------------------------------
+# Agent 即编译器（Program / 路由前置）控制端点
+# ---------------------------------------------------------------------------
+
+def handle_program(h):
+    """GET /api/program —— 查看程序注册表与路由状态。
+
+    可选查询参数：
+    - ``thread_id``           仅用于上下文展示（默认 ``default``）。
+    - ``message``             若提供，额外返回该消息的路由预览（命中程序 id，或 null 走默认 loop）。
+
+    返回：routing_enabled（运行时开关）、routing_env（SA_PROGRAM_ROUTING 环境变量）、
+    programs（已注册程序摘要）、count、可选 route_preview。
+    """
+    err = h.svc.ensure_agent()
+    if err:
+        h._json(503, {"error": "agent 未就绪", "detail": err})
+        return
+    q = parse_qs(urlparse(h.path).query)
+    agent = h.svc.AGENT
+    out = {
+        "routing_enabled": bool(getattr(agent, "enable_program_routing", False)),
+        "routing_env": os.environ.get("SA_PROGRAM_ROUTING", "0"),
+        "programs": agent.list_programs(),
+        "count": len(getattr(agent, "_programs", {}) or {}),
+    }
+    msg = (q.get("message") or [None])[0]
+    if msg:
+        try:
+            out["route_preview"] = agent._route_program(msg)
+        except Exception as exc:  # noqa: BLE001
+            out["route_preview_error"] = f"{type(exc).__name__}: {exc}"
+    h._json(200, out)
+
+
+def handle_program_post(h, body):
+    """POST /api/program —— 程序注册 / 路由开关 / 显式运行 / 路由预览。
+
+    body 动作：
+    - ``{"action": "register", "artifact": {...}}``
+        或 ``{"action": "register", "path": "/abs/artifact.json"}``
+        → 注册程序，返回 {"id", "ok"}。
+    - ``{"action": "set_routing", "enabled": true|false}``
+        → 运行时切换路由前置，返回 {"enabled"}。
+    - ``{"action": "run", "program_id": "...", "thread_id": "...", "message": "...", "model": "?"}``
+        → 绕过路由显式编译运行某程序，返回运行结果 dict（异步，受 _API_RUN_TIMEOUT 约束）。
+    - ``{"action": "route", "message": "..."}``
+        → 仅做路由决策预览，返回 {"program_id"}（命中）或 {"program_id": null}。
+    - ``{"action": "baseline", "program_id": "...", "thread_id": "...", "message": "...", "model": "?"}``
+        → 跑一次默认 loop（同任务），成本记到 ledger 的 ``loop:<pid>`` 标签下，
+          作 amortize 的真分母。返回运行结果 dict。
+    - ``{"action": "amortize", "program_id": "...", "runs": 10, "compile_cost": 0, "loop_per_run": null}``
+        → 返回该程序的编译摊销曲线（program_cumulative / loop_cumulative / crossover_run）。
+          loop_per_run 缺省自动取 ledger 里 ``loop:<pid>`` 均值（需先 baseline 跑过）。
+    - ``{"action": "produce", "task": "自然语言任务描述", "tools": [...], "model": "?", "register": false}``
+        → Stage 1 生产者：把任务编译成 ProgramArtifact（compiled_by="llm"），返回工件 dict。
+          tools 为可选可用工具清单（约束模型只选真实存在的 tool）；register=true 时编译后直接登记。
+    - ``{"action": "produce", "task": "...", "run": true, "run_thread": "t1",
+        "run_message": "实际要跑的用户话", "register": false}``
+        → **重编译回路接真 run**：编译出合法工件后真实执行一次，跑挂了把运行错误喂回重编译，
+          直至跑通或重试耗尽。run=true 才触发真实运行（耗 token），缺省只做静态编译。
+          run_message 缺省回退 task；run_thread 缺省 "default"。
+    """
+    err = h.svc.ensure_agent()
+    if err:
+        h._json(503, {"error": "agent 未就绪", "detail": err})
+        return
+    agent = h.svc.AGENT
+    action = (body or {}).get("action")
+    if action == "register":
+        src = body.get("artifact") or body.get("path")
+        if src is None:
+            h._json(400, {"error": "register 需提供 artifact(dict) 或 path(str)"})
+            return
+        try:
+            pid = agent.register_program(src)
+        except Exception as exc:  # noqa: BLE001
+            h._json(400, {"error": f"register 失败：{type(exc).__name__}: {exc}"})
+            return
+        h._json(200, {"id": pid, "ok": True,
+                      "routing_enabled": bool(agent.enable_program_routing)})
+        return
+    if action == "get":
+        pid = (body or {}).get("program_id")
+        art = agent._programs.get(pid) if pid else None
+        if art is None:
+            h._json(404, {"error": f"程序 {pid or ''} 未在册"})
+            return
+        h._json(200, {"id": art.id, "artifact": art.model_dump(mode="json")})
+        return
+    if action == "delete":
+        pid = (body or {}).get("program_id")
+        if not pid:
+            h._json(400, {"error": "delete 需提供 program_id"})
+            return
+        out = agent.unregister_program(pid)
+        h._json(200 if out.get("ok") else 404, out)
+        return
+    if action == "set_enabled":
+        pid = (body or {}).get("program_id")
+        enabled = bool(body.get("enabled", False))
+        if not pid:
+            h._json(400, {"error": "set_enabled 需提供 program_id"})
+            return
+        out = agent.set_program_enabled(pid, enabled)
+        h._json(200 if out.get("ok") else 400, out)
+        return
+    if action == "update_match":
+        pid = (body or {}).get("program_id")
+        if not pid:
+            h._json(400, {"error": "update_match 需提供 program_id"})
+            return
+        kw = body.get("keywords")
+        rx = body.get("regex")
+        if kw is not None and not isinstance(kw, list):
+            h._json(400, {"error": "keywords 须为字符串数组"})
+            return
+        if rx is not None and not isinstance(rx, str):
+            h._json(400, {"error": "regex 须为字符串（null 表示无正则）"})
+            return
+        try:
+            out = agent.update_program_match(pid, keywords=kw, regex=rx)
+        except Exception as exc:  # noqa: BLE001
+            h._json(400, {"error": f"update_match 失败：{type(exc).__name__}: {exc}"})
+            return
+        h._json(200 if out.get("ok") else 404, out)
+        return
+    if action == "set_routing":
+        enabled = bool(body.get("enabled", False))
+        now = agent.set_program_routing(enabled)
+        h._json(200, {"enabled": bool(now),
+                      "note": "路由前置仅对未运行中的新请求生效；程序需在内存态注册后才可能被命中"})
+        return
+    if action == "route":
+        msg = body.get("message") or ""
+        try:
+            pid = agent._route_program(msg)
+        except Exception as exc:  # noqa: BLE001
+            h._json(502, {"error": f"{type(exc).__name__}: {exc}"})
+            return
+        h._json(200, {"program_id": pid})
+        return
+    if action == "run":
+        pid = body.get("program_id")
+        if not pid:
+            h._json(400, {"error": "run 需提供 program_id"})
+            return
+        thread_id = str(body.get("thread_id") or "default")
+        message = body.get("message") or ""
+        model = body.get("model")
+        try:
+            result = h.svc.run_async(
+                agent.run_program(pid, thread_id, message, model=model),
+                timeout=_API_RUN_TIMEOUT)
+        except Exception as exc:  # noqa: BLE001
+            h._json(502, {"error": f"{type(exc).__name__}: {exc}"})
+            return
+        h._json(200, result)
+        return
+    if action == "baseline":
+        pid = body.get("program_id")
+        if not pid:
+            h._json(400, {"error": "baseline 需提供 program_id"})
+            return
+        thread_id = str(body.get("thread_id") or "default")
+        message = body.get("message") or ""
+        model = body.get("model")
+        try:
+            result = h.svc.run_async(
+                agent.run_baseline(pid, thread_id, message, model=model),
+                timeout=_API_RUN_TIMEOUT)
+        except Exception as exc:  # noqa: BLE001
+            h._json(502, {"error": f"{type(exc).__name__}: {exc}"})
+            return
+        h._json(200, result)
+        return
+    if action == "amortize":
+        pid = body.get("program_id")
+        if not pid:
+            h._json(400, {"error": "amortize 需提供 program_id"})
+            return
+        try:
+            curve = agent.amortize_program(
+                pid,
+                runs=int(body.get("runs", 10)),
+                compile_cost=int(body.get("compile_cost", 0) or 0),
+                loop_per_run=(int(body["loop_per_run"]) if body.get("loop_per_run") is not None else None),
+            )
+        except Exception as exc:  # noqa: BLE001
+            h._json(502, {"error": f"{type(exc).__name__}: {exc}"})
+            return
+        h._json(200, curve)
+        return
+    if action == "produce":
+        task = (body or {}).get("task") or (body or {}).get("message") or ""
+        if not task:
+            h._json(400, {"error": "produce 需提供 task（任务描述）"})
+            return
+        tools = body.get("tools")
+        model = body.get("model")
+        register = bool(body.get("register", False))
+        if bool(body.get("run", False)):
+            # 重编译回路接真 run（opt-in，缺省只静态编译）
+            run_thread_id = str(body.get("run_thread") or body.get("thread_id") or "default")
+            run_message = body.get("run_message") or task
+            try:
+                result = h.svc.run_async(
+                    agent.produce_and_run(
+                        task, tools=tools, model=model,
+                        run_thread_id=run_thread_id, run_user_message=run_message,
+                        register=register),
+                    timeout=_API_RUN_TIMEOUT)
+            except Exception as exc:  # noqa: BLE001
+                h._json(502, {"error": f"{type(exc).__name__}: {exc}"})
+                return
+            h._json(200, result)
+            return
+        try:
+            result = h.svc.run_async(
+                agent.produce_program(task, tools=tools, model=model, register=register),
+                timeout=_API_RUN_TIMEOUT)
+        except Exception as exc:  # noqa: BLE001
+            h._json(502, {"error": f"{type(exc).__name__}: {exc}"})
+            return
+        h._json(200, result)
+        return
+    h._json(400, {"error": f"未知 action：{action!r}（支持 register/set_routing/route/run/baseline/amortize/produce）"})

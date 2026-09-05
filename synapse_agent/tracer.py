@@ -28,6 +28,15 @@ from typing import (
 )
 
 from .core import SynapseError, SynapseGraph, SynapseState, _now_iso, logger
+from .keys import (
+    ENGINE_WARNS_KEY,
+    LAST_INPUT_KEY,
+    LAST_MODEL_KEY,
+    LAST_OUTPUT_KEY,
+    LAST_TOOL_CALL_KEY,
+    LAST_USAGE_KEY,
+    NODE_DETAIL_KEY,
+)
 
 # ============================================================================
 # 敏感信息脱敏（trace 工具参数/结果落盘前打码，防 API key / token 泄露）
@@ -198,8 +207,8 @@ class GraphTracer:
         color: bool = True,
         out=None,
         trace_file: Optional[Union[str, Path]] = None,
-        usage_key: str = "last_usage",
-        tool_key: str = "last_tool_call",
+        usage_key: str = LAST_USAGE_KEY,
+        tool_key: str = LAST_TOOL_CALL_KEY,
         exporter: Optional[BaseSpanExporter] = None,
     ) -> None:
         if os.name == "nt":
@@ -218,12 +227,28 @@ class GraphTracer:
         self._tokens: Dict[str, Dict[str, int]] = {}  # thread_id -> 累计 token
         self._run_ctx: Dict[str, Dict[str, Any]] = {}  # thread_id -> {trace_id, start_ns}
         self._app: Optional[SynapseGraph] = None
+        self._wrapped_run: Optional[Any] = None  # attach 时创建的 traced_run，detach 只认这一层
+        # (thread_id, key) -> 已发出过的值对象引用：_consume 的 emit-once 依据
+        self._emitted: Dict[tuple, Any] = {}
+        self._trace_file_warned = False  # trace 写盘失败仅告警一次
 
     # ---------- 挂载 ----------
 
     def attach(self, app: SynapseGraph) -> "GraphTracer":
+        if self._app is app:
+            return self  # 同图重复挂载：跳过（build_graph 重入安全）
         if self._app is not None:
-            raise SynapseError("GraphTracer already attached to a graph")
+            # 换图（程序运行 → 还原默认图时会重建图）：走完整 detach，摘掉旧图上的
+            # 钩子并撤销其 run 包装，保证 attach/detach 严格对称；不再抛
+            # "already attached"（该约束只服务于单次 attach，现已支持图重建）。
+            self.detach()
+        if getattr(app.run, "__wrapped__", None) is not None:
+            # run 已被其它 tracer 包装（多 tracer 同图 = 未定义行为：两个包装各自
+            # 以 __wrapped__ 链式叠套，detach 顺序不对就会解错层、把别人的包装
+            # 当成自己的摘掉）。直接拒绝叠加，要求先 detach 既有 tracer。
+            raise SynapseError(
+                "graph.run 已被其它 GraphTracer 包装：同一张图只允许一个 tracer "
+                "持有 run 包装（先对既有 tracer 调 detach() 再挂载）")
         self._app = app
         app.on_node_start(self._on_node_start)
         app.on_node_end(self._on_node_end)
@@ -262,15 +287,31 @@ class GraphTracer:
                 )
                 raise
 
+        self._wrapped_run = traced_run  # detach 时只认自己包的这一层
         app.run = traced_run  # type: ignore[method-assign]
         return self
 
-    def detach(self) -> None:
-        """恢复原始 run（钩子由图持有，detach 仅撤销 run 包装）。"""
+    def detach(self) -> "GraphTracer":
+        """解除挂载：撤销 run 包装**并摘掉本 tracer 的钩子**，返回 self 便于链式。
+
+        历史有两个同名的 ``detach``（前一个被后一个覆盖成死代码，且返回类型不一致：
+        ``GraphTracer`` vs ``None``），且只撤销 ``run`` 包装、不摘钩子 —— 对同一张图
+        attach → detach → attach 会让 ``_start_hooks`` / ``_end_hooks`` 里堆进两份本
+        tracer 的钩子，每个节点被消费两次（token 重复累加、trace 重复输出）。
+
+        per-thread 累计状态（_tokens / _run_ctx / _started / _emitted）按 thread_id
+        隔离，跨图重建无副作用，保留即可。
+        """
         if self._app is None:
-            return
-        self._app.run = self._app.run.__wrapped__  # type: ignore[attr-defined]
+            return self
+        self._app.remove_hook("on_node_start", self._on_node_start)
+        self._app.remove_hook("on_node_end", self._on_node_end)
+        # 只解自己包的那层：若期间被他人再包装（attach 已拒绝叠加，此处为纵深
+        # 防御），不能盲目取 __wrapped__ 解开别人的层
+        if getattr(self._app.run, "__wrapped__", None) is not None and self._app.run is self._wrapped_run:
+            self._app.run = self._app.run.__wrapped__  # type: ignore[attr-defined]
         self._app = None
+        return self
 
     # ---------- Token 统计 ----------
 
@@ -313,35 +354,36 @@ class GraphTracer:
             "thread_id": state.thread_id, "node": node,
             "step": state.step_count, "duration_ms": duration, "status": status,
         }
-        # 实时 Token 统计：消费 LLM 节点写入的 usage
-        usage = state.scratchpad.pop(self.usage_key, None)
+        # 实时 Token 统计：读取 LLM 节点写入的 usage（非破坏，详见 _consume）
+        usage = self._consume(state, self.usage_key)
         if usage:
             rec["usage"] = usage
             self._accrue_tokens(state.thread_id, usage)
-            # 透传本轮实际使用的模型（graph_runtime llm_node 写入 _last_model），
+            # 透传本轮实际使用的模型（graph_runtime llm_node 写入 LAST_MODEL_KEY），
             # 供前端按真实用量计费，而非事后按 UI 选中模型误算
-            _lm = state.scratchpad.get("_last_model")
+            _lm = state.scratchpad.get(LAST_MODEL_KEY)
             if _lm:
                 rec["model"] = _lm
-        # 工具参数快照：消费工具节点写入的调用信息。
-        # **脱敏后进可观测出口**（事件/JSONL/OTLP/echo）；scratchpad 内存保持原始供 agent 使用
-        tool = state.scratchpad.pop(self.tool_key, None)
+        # 工具参数快照：读取工具节点写入的调用信息（非破坏）。
+        # **脱敏后进可观测出口**（事件/JSONL/OTLP/echo）；scratchpad 保持原始供下游使用
+        tool = self._consume(state, self.tool_key)
         if tool:
             rec["tool"] = mask_secrets(tool)
         # 节点产出快照（通用）：planner 计划等结构化输出，供前端展示
-        detail = state.scratchpad.pop("_node_detail", None)
+        detail = self._consume(state, NODE_DETAIL_KEY)
         if detail:
             rec["detail"] = detail
         # LLM 决策原文（输入预览 / 输出摘要）：供前端节点详情抽屉展示「模型到底看了什么、决定了什么」
-        inp = state.scratchpad.pop("last_input", None)
+        inp = self._consume(state, LAST_INPUT_KEY)
         if inp:
             rec["input"] = inp
-        outp = state.scratchpad.pop("last_output", None)
+        outp = self._consume(state, LAST_OUTPUT_KEY)
         if outp:
             rec["output"] = outp
         # 机制层异常计数（工具参数解析失败 / 拒绝检测 / 幻觉提醒 / 循环防护等）：
-        # _engine_warns 跨节点累积保留于 scratchpad，tracer 只读不删，前端据此做异常脉冲告警
-        warns = state.scratchpad.get("_engine_warns")
+        # ENGINE_WARNS_KEY 跨节点累积保留于 scratchpad，tracer 只读不删，
+        # 前端据此做异常脉冲告警
+        warns = state.scratchpad.get(ENGINE_WARNS_KEY)
         if warns:
             rec["warns"] = len(warns)
         self._emit_record(rec)
@@ -371,14 +413,49 @@ class GraphTracer:
                 "attributes": attrs,
             })
 
+    def _consume(self, state: SynapseState, key: str) -> Any:
+        """非破坏性「消费一次」：仅当值对象发生变化时才视为本节点的新产出。
+
+        历史实现用 ``scratchpad.pop(key)`` 销毁键，后果有二（调用序已按 core.py 实测）：
+        1. checkpoint 在 end 钩子**之后**才落盘，这些键永远进不了存档；
+        2. 路由函数在 end 钩子**之后**执行（``core.py:_route``），而 ``route_tool``
+           依赖 ``last_tool_call`` 判定是否进入 verify 门 —— pop 使其恒读到空值，
+           **U2 verify-then-commit 验证门被静默旁路、永不触发**。
+
+        改为「读 + 记录已发对象引用」：值对象未变（说明本节点没有新产出）则跳过，
+        既保留 emit-once 语义（避免后续节点把上一节点的 usage/tool 重复计入 token），
+        又不再破坏共享状态。
+        """
+        val = state.scratchpad.get(key)
+        if val is None:
+            return None
+        marker = (state.thread_id, key)
+        if self._emitted.get(marker) is val:
+            return None  # 同一对象已发过 → 本节点无新产出
+        # 上限防长跑无界增长（策略同 _tokens）
+        if len(self._emitted) > 4096:
+            for _k in list(self._emitted)[:2048]:
+                self._emitted.pop(_k, None)
+        self._emitted[marker] = val
+        return val
+
     def _emit(self, event: str, **fields: Any) -> None:
         self._emit_record({"event": event, "ts": _now_iso(), **fields})
 
     def _emit_record(self, record: Dict[str, Any]) -> None:
         self._events.append(record)
         if self._trace_file is not None:
-            with open(self._trace_file, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+            # 观测层绝不能拖垮主流程：本方法由节点 end 钩子调用，磁盘满 / 权限不足 /
+            # 路径失效若向上抛，会直接穿出 app.run 打断 Agent 主循环。写盘失败降级为
+            # 仅内存缓冲 + 一次性告警——trace 文件缺失不影响执行。
+            try:
+                with open(self._trace_file, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+            except OSError as exc:
+                if not self._trace_file_warned:
+                    self._trace_file_warned = True
+                    print(f"[tracer] trace 文件写入失败，降级为仅内存缓冲：{exc}",
+                          file=sys.stderr, flush=True)
         if self.echo:
             self._render(record)
 

@@ -320,5 +320,12 @@
       "purpose": "chat"
     }
   ],
+  "tiers": {
+    "cheap": "openrouter/minimax/minimax-m3:free",
+    "strong": "openrouter/nvidia/nemotron-3-super-120b-a12b:free",
+    "code": "deepseek/deepseek-v4-flash",
+    "deep-reason": "openrouter/nvidia/nemotron-3-super-120b-a12b:free",
+    "fast-batch": "openrouter/minimax/minimax-m3:free"
+  },
   "default_model": "openrouter/minimax/minimax-m3:free"
 }

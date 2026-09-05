@@ -9,6 +9,9 @@ import { recordRun, todayCost } from "../lib/costStore";
 import type { TraceFin, TraceRow, TraceSep } from "../types";
 import LogsPane from "./settings/LogsPane";
 import ArtifactsPanel from "./ArtifactsPanel";
+import ProgramsPanel from "./ProgramsPanel";
+import InboxPanel from "./InboxPanel";
+import { Tabs } from "./ui";
 
 /** 单次/会话成本偏高阈值（¥）：超过则标红提醒 */
 const COST_WARN = 0.5;
@@ -142,6 +145,10 @@ export default function TracePanel() {
   const setRightView = useUi((s) => s.setRightView);
   const model = useConsole((s) => s.settings.model);
   const threadId = useConsole((s) => s.active);
+  // 收件箱徽标：跨会话聚合待审批数（挂起的 agent 卡在各会话里，顶层面板要看得见）
+  const pendingCount = useConsole((s) =>
+    Object.values(s.sessions || {}).reduce(
+      (n, sess) => n + (sess.messages || []).filter((m) => m.pending).length, 0));
 
   const [today, setToday] = useState(() => todayCost());
   const [metrics, setMetrics] = useState<{ tasks: number; llm_calls: number; prompt_tokens: number; tool_ok: number; tool_fail: number; timeouts: number; p95_ms: number } | null>(null);
@@ -178,24 +185,18 @@ export default function TracePanel() {
           {collapsed ? "◀" : "▶"}
         </button>
         <div className="tp-tabs">
-          <button
-            className={"tp-tab" + (rightView === "trace" ? " on" : "")}
-            onClick={() => setRightView("trace")}
-          >
-            轨迹
-          </button>
-          <button
-            className={"tp-tab" + (rightView === "logs" ? " on" : "")}
-            onClick={() => setRightView("logs")}
-          >
-            运行日志
-          </button>
-          <button
-            className={"tp-tab" + (rightView === "artifacts" ? " on" : "")}
-            onClick={() => setRightView("artifacts")}
-          >
-            产物
-          </button>
+          <Tabs
+            value={rightView}
+            onChange={setRightView}
+            variant="pill"
+            options={[
+              { id: "trace", label: "轨迹" },
+              { id: "logs", label: "运行日志" },
+              { id: "artifacts", label: "产物" },
+              { id: "programs", label: "程序" },
+              { id: "inbox", label: pendingCount > 0 ? `收件箱 ${pendingCount}` : "收件箱" },
+            ]}
+          />
         </div>
       </div>
 
@@ -203,6 +204,10 @@ export default function TracePanel() {
         <LogsPane />
       ) : rightView === "artifacts" ? (
         <ArtifactsPanel />
+      ) : rightView === "programs" ? (
+        <ProgramsPanel />
+      ) : rightView === "inbox" ? (
+        <InboxPanel />
       ) : (
         <>
           {today > 0 && (

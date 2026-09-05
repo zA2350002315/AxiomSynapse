@@ -1,0 +1,66 @@
+{
+  "schema_version": "synapse.program/v1",
+  "id": "p1",
+  "version": 1,
+  "task": {},
+  "budget": {
+    "max_tokens": 0,
+    "max_steps": 0,
+    "deadline_s": 0
+  },
+  "nodes": [
+    {
+      "id": "n1",
+      "kind": "llm",
+      "tool": null,
+      "args": {},
+      "tier": "strong",
+      "prompt": "x",
+      "retry": 0,
+      "on_fail": "retry",
+      "output_schema": null,
+      "condition": null
+    },
+    {
+      "id": "n2",
+      "kind": "tool",
+      "tool": "filesystem_write",
+      "args": {},
+      "tier": null,
+      "prompt": null,
+      "retry": 0,
+      "on_fail": "retry",
+      "output_schema": null,
+      "condition": null
+    },
+    {
+      "id": "chk",
+      "kind": "verify",
+      "tool": null,
+      "args": {},
+      "tier": null,
+      "prompt": null,
+      "retry": 0,
+      "on_fail": "retry",
+      "output_schema": null,
+      "condition": "ok"
+    }
+  ],
+  "edges": [
+    [
+      "n1",
+      "n2"
+    ]
+  ],
+  "acceptance": {
+    "tests": [],
+    "pass_n": 1
+  },
+  "provenance": {
+    "compiled_by": "llm",
+    "trace_ref": null,
+    "source_task": "task x",
+    "run_verified": false
+  },
+  "match": null
+}

@@ -18,11 +18,28 @@ from typing import (
 from pydantic import BaseModel, Field
 
 from .core import InterruptSignal, SynapseState
+from .keys import (
+    APPROVAL_NOTE_KEY,
+    ARCHIVED_MESSAGES_KEY,
+    FIX_ATTEMPTS_KEY,
+    HUMAN_DECISION_KEY,
+    LAST_ERROR_KEY,
+    PARSE_ERROR_KEY,
+    THINKING_LOGS_KEY,
+    TOOL_CALL_KEY,
+    TOOL_ERROR_KEY,
+)
 class ContextCompressor:
     """可调用的上下文裁剪器：``await compressor(state)`` 返回裁剪后的 state。
 
-    保留 System 消息 + 最近 max_turns 轮对话（1 轮 = 1 user + 1 assistant），
-    其余消息按时间顺序归档到 ``scratchpad[archive_key]``。
+    保留 System 消息 + 最近 max_turns 个**完整轮**（轮 = 一条 user 提问及其后续
+    直到下一条 user 前的全部 assistant / tool 消息），其余消息按时间顺序归档到
+    ``scratchpad[archive_key]``。
+
+    为什么按 user 起点配对裁剪而非 ``max_turns * 2`` 条尾部切片：消息流中一旦出现
+    tool 角色（1 轮 = user + assistant + N 条 tool 结果），按条数切会把 tool 结果
+    留下、对应的提问裁掉（上下文断裂），且实际保留轮数虚短。按 user 起点切段保证
+    一个轮整体保留或整体归档——tool 结果永不与其提问分离。
     """
 
     def __init__(
@@ -30,7 +47,7 @@ class ContextCompressor:
         max_turns: int = 10,
         *,
         system_roles: Sequence[str] = ("system", "developer"),
-        archive_key: str = "archived_messages",
+        archive_key: str = ARCHIVED_MESSAGES_KEY,
         keep_system: bool = True,
     ) -> None:
         if max_turns < 0:
@@ -47,9 +64,18 @@ class ContextCompressor:
         messages: List[dict] = list(state.messages)
         system = [m for m in messages if m.get("role") in self.system_roles] if self.keep_system else []
         rest = [m for m in messages if m.get("role") not in self.system_roles]
-        window = self.max_turns * 2
-        keep = rest[-window:] if window > 0 else []
-        archived = rest[: len(rest) - len(keep)]
+        if self.max_turns <= 0:
+            keep_from = len(rest)  # max_turns=0：只留 system，其余全归档
+        else:
+            # 定位要保留的起始 user：从末尾数第 max_turns 个 user 消息。
+            # 该 user 起（含其后的 tool/assistant）整体保留，更早的整体归档。
+            user_idx = [i for i, m in enumerate(rest) if m.get("role") == "user"]
+            if len(user_idx) <= self.max_turns:
+                keep_from = 0  # 轮数不足窗口：不裁剪
+            else:
+                keep_from = user_idx[-self.max_turns]
+        keep = rest[keep_from:]
+        archived = rest[:keep_from]
         state.messages = system + keep
         if archived:
             prev = state.scratchpad.get(self.archive_key, [])
@@ -67,7 +93,7 @@ class CoTProcessor:
 
     THOUGHT_RE = re.compile(r"<thought>(.*?)</thought>", re.DOTALL)
 
-    def __init__(self, thinking_key: str = "thinking_logs") -> None:
+    def __init__(self, thinking_key: str = THINKING_LOGS_KEY) -> None:
         self.thinking_key = thinking_key
 
     def extract(self, text: str) -> tuple[str, List[str]]:
@@ -104,8 +130,8 @@ class JSONFixerNode:
         self,
         max_fixes: int = 2,
         *,
-        error_key: str = "last_error",
-        attempts_key: str = "fix_attempts",
+        error_key: str = LAST_ERROR_KEY,
+        attempts_key: str = FIX_ATTEMPTS_KEY,
     ) -> None:
         self.max_fixes = max_fixes
         self.error_key = error_key
@@ -126,7 +152,7 @@ class JSONFixerNode:
 
     async def __call__(self, state: SynapseState) -> SynapseState:
         # 新错误优先；无新错误时回退到上次归档的错误（保证连续调用可计数到超限）
-        error = state.scratchpad.get("parse_error") or state.scratchpad.get("tool_error")
+        error = state.scratchpad.get(PARSE_ERROR_KEY) or state.scratchpad.get(TOOL_ERROR_KEY)
         if error is None:
             error = state.scratchpad.get(self.error_key)
         if error is None:
@@ -142,8 +168,8 @@ class JSONFixerNode:
             {"role": "user", "content": self.build_fix_prompt(error)}
         )
         # 清除错误标记，让路由回到 LLM 节点重试
-        state.scratchpad.pop("parse_error", None)
-        state.scratchpad.pop("tool_error", None)
+        state.scratchpad.pop(PARSE_ERROR_KEY, None)
+        state.scratchpad.pop(TOOL_ERROR_KEY, None)
         return state
 
 
@@ -167,7 +193,7 @@ class HumanApprovalNode:
     - 其他 action 视为带修正意见的放行（note 原样保留）。
     """
 
-    def __init__(self, *, task: str = "tool_approval", decision_key: str = "human_decision") -> None:
+    def __init__(self, *, task: str = "tool_approval", decision_key: str = HUMAN_DECISION_KEY) -> None:
         self.task = task
         self.decision_key = decision_key
 
@@ -178,7 +204,7 @@ class HumanApprovalNode:
             raise InterruptSignal(
                 task=self.task,
                 payload={
-                    "tool_call": state.scratchpad.get("tool_call"),
+                    "tool_call": state.scratchpad.get(TOOL_CALL_KEY),
                     "last_user_msg": state.messages[-1].get("content", "")[:200] if state.messages else "",
                 },
                 thread_id=state.thread_id,
@@ -187,7 +213,7 @@ class HumanApprovalNode:
         if decision.get("action") == "reject":
             state.error = f"Human rejected ({self.task}): {decision.get('note') or '未提供原因'}"
         else:
-            state.scratchpad["approval_note"] = decision.get("note")
+            state.scratchpad[APPROVAL_NOTE_KEY] = decision.get("note")
         return state
 
 

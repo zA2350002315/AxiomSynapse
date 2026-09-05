@@ -1,11 +1,13 @@
 import { memo, useState } from "react";
-import type { A2aDelegation, A2aTranscriptMsg, ChatMessage, MsgContent } from "../types";
+import type { A2aDelegation, A2aTranscriptMsg, ChatMessage, MsgContent, PlanStep } from "../types";
 import { useConsole } from "../store/console";
+import { useTrace } from "../store/trace";
 import { toast } from "../store/ui";
 import { useUi } from "../store/ui";
 import { ATTACH_ICON } from "../lib/toolIcon";
 import { prettyJson } from "../lib/format";
 import Markdown from "./Markdown";
+import { Button } from "./ui";
 
 /* 提取消息纯文本（复制用）：user 的附件分段只取文字部分 */
 function msgText(m: ChatMessage): string {
@@ -312,13 +314,62 @@ function ApprovalCard({ toolCall }: { toolCall?: Record<string, unknown> }) {
         onChange={(e) => setNote(e.target.value)}
       />
       <div className="ap-btns">
-        <button className="ap-no" onClick={() => send("reject")} disabled={pending}>
+        <Button variant="danger" onClick={() => send("reject")} disabled={pending}>
           拒绝
-        </button>
-        <button className="ap-ok" onClick={() => send("approve")} disabled={pending}>
+        </Button>
+        <Button variant="primary" onClick={() => send("approve")} disabled={pending} loading={pending}>
           {pending ? "处理中…" : "批准"}
-        </button>
+        </Button>
       </div>
+    </div>
+  );
+}
+
+/* 引擎活动 chip（T4）：流式期间显示引擎此刻在干什么——消费 trace 事件流的最后一拍。
+   node_start → 进行时态（思考中/执行工具中/等待审批）；node_end 带工具 → 一拍完成
+   回执（✓ 工具名 · 耗时）。数据经 SSE 实时推送（trace store），气泡不再"静默忙碌"。 */
+function ActivityChip() {
+  const last = useTrace((s) => s.events[s.events.length - 1]);
+  if (!last) return null;
+  let icon = "⚙️";
+  let text = "";
+  if (last.event === "node_start") {
+    const n = last.node || "";
+    if (n.includes("llm") || n.includes("planner")) { icon = "🤔"; text = "思考中…"; }
+    else if (n.includes("tool")) { icon = "🔧"; text = "执行工具中…"; }
+    else if (n.includes("approval")) { icon = "⚠️"; text = "等待审批"; }
+    else if (n.includes("verify")) { icon = "🔍"; text = "验证产出…"; }
+    else { icon = "⚙️"; text = n ? `执行 ${n}…` : "工作中…"; }
+  } else if (last.event === "node_end" && last.tool) {
+    icon = last.tool.ok === false ? "✕" : "✓";
+    const dur = last.duration_ms;
+    text = `${last.tool.name}${dur ? ` · ${dur < 1000 ? `${Math.round(dur)}ms` : `${(dur / 1000).toFixed(1)}s`}` : ""}`;
+  } else {
+    return null;
+  }
+  return (
+    <div className="act-chip" role="status">
+      <span aria-hidden>{icon}</span> {text}
+    </div>
+  );
+}
+
+/* 执行计划卡片（T5）：planner 产物 + 完成勾——计划从"引擎内部状态"变成用户可见的进度 */
+function PlanCard({ plan }: { plan: PlanStep[] }) {
+  if (!plan.length) return null;
+  const done = plan.filter((p) => p.done).length;
+  return (
+    <div className="plan-card">
+      <div className="plan-head">📋 执行计划（{done}/{plan.length} 完成）</div>
+      {plan.map((p, i) => (
+        <div className={"plan-step" + (p.done ? " ok" : "")} key={i}>
+          <span className="plan-tick">{p.done ? "✓" : "○"}</span>
+          <span>
+            {p.goal}
+            {p.expect_tools?.length ? <em className="plan-tools"> · {p.expect_tools.join(", ")}</em> : null}
+          </span>
+        </div>
+      ))}
     </div>
   );
 }
@@ -370,6 +421,7 @@ export default memo(function MessageBubble({
       <div className="avatar">🌸</div>
       <div className="msg-col">
         <div className="bubble">
+          <PlanCard plan={Array.isArray(msg.plan) ? msg.plan : []} />
           <ThinkingBlock
             lines={Array.isArray(msg.thinking) ? msg.thinking : []}
             tools={msg.tools as { name: string; ok: boolean; dur?: number }[] | undefined}
@@ -378,6 +430,7 @@ export default memo(function MessageBubble({
             <>
               <Markdown text={text} />
               <span className="s-caret" />
+              <ActivityChip />
             </>
           ) : (
             <Markdown text={text} />

@@ -74,6 +74,7 @@ export default function Sidebar() {
   const sessions = useConsole((s) => s.sessions);
   const active = useConsole((s) => s.active);
   const model = useConsole((s) => s.settings.model);
+  const modelLabel = useConsole((s) => s.modelLabel);
   const xeState = useXiaoEState();
   const newSession = useConsole((s) => s.newSession);
   const switchSession = useConsole((s) => s.switchSession);
@@ -305,7 +306,7 @@ export default function Sidebar() {
                           <span>{s.messages.length} 条</span>
                           <span className="s-cost">{fmtCost(sessionCost(id))}</span>
                           <span className="s-model" title="当前模型">
-                            {model}
+                            {modelLabel || model}
                           </span>
                         </div>
                       </>

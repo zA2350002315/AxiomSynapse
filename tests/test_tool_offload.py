@@ -158,3 +158,93 @@ class TestToolOffload:
         from app import agent_engine
         # 2026-08-28 SYSTEM_PROMPT 升级 V2（docs/SYSTEM_PROMPT_V2.md），原 7.5 段已合并至第三章
         assert "〇、环境事实" in agent_engine.SYSTEM_PROMPT or "上下文" in agent_engine.SYSTEM_PROMPT
+
+
+# ---------------------------------------------------------------------------
+# 幽灵工具回归护栏（2026-09-05）：read_text_file 未注册却被系统提示/工具引导引用，
+# 模型照做吃 Unknown tool 错误白烧轮次。锁三点：提示词零引用、引导指向真实工具、
+# read_file_lines 与 read_tool_output 同享离线化豁免。
+# ---------------------------------------------------------------------------
+_GHOST_FILE_TOOLS = ("read_text_file", "list_directory", "read_media_file",
+                     "list_allowed_directories")
+
+
+def test_prompts_never_guide_to_unregistered_file_tools():
+    """系统提示与拒绝挽留文案不得教模型调用未注册的文件工具。
+
+    9/2 文件工具收编为内建（grep_code/read_file_lines/read_tool_output）后，
+    prompts 仍残留 MCP 时代工具名（read_text_file 等）——它们默认不注册，
+    模型照做只会吃到 Unknown tool 错误。默认注册面必须与提示词一致。
+    """
+    from app import prompts
+    for ghost in _GHOST_FILE_TOOLS:
+        assert ghost not in prompts.REFUSAL_NUDGE, f"REFUSAL_NUDGE 仍引导幽灵工具 {ghost}"
+    assert "read_file_lines" in prompts.REFUSAL_NUDGE  # 已改为真实工具
+
+
+def test_grep_code_guides_to_real_tool():
+    """grep_code 的返回头与 docstring 引导 read_file_lines（真实注册），而非幽灵。"""
+    import inspect
+    from app.tools_builtin import grep_code
+    doc = inspect.getdoc(grep_code) or ""
+    assert "read_file_lines" in doc
+    for ghost in _GHOST_FILE_TOOLS:
+        assert ghost not in doc, f"grep_code docstring 仍引导幽灵工具 {ghost}"
+
+
+def test_registered_tools_cover_all_prompt_referenced_readers():
+    """提示词引用的读类工具名 ⊆ 实际注册工具集（防新幽灵）。"""
+    from app.tools_builtin import register_builtin_tools
+    from app import agent_engine, prompts
+    from synapse_agent.tools import ToolRegistry
+    reg = ToolRegistry(name="selftest2")
+    names = set(register_builtin_tools(reg))
+    for n in ("grep_code", "read_file_lines", "read_tool_output", "glob_files"):
+        assert n in names, f"{n} 应注册但缺失——提示词却引用它"
+    assert "read_text_file" not in names  # 幽灵确认：注册表里根本没有
+
+
+def test_read_file_lines_default_limit_is_200():
+    """代码阅读轮次减半：默认一次读 200 行（原 50），且上限仍 200。"""
+    from app.tools_builtin import read_file_lines
+    import inspect
+    sig = inspect.signature(read_file_lines)
+    assert sig.parameters["limit"].default == 200
+
+
+def test_read_file_lines_output_not_offloaded_when_over_cap(tmp_path):
+    """read_file_lines 与 read_tool_output 同享离线化豁免：大窗口输出不落盘再回读。
+
+    修复前：read_file_lines 一次读 200 行 × 240 字符/行 ≈ 48k 超 16000 阈值 → 被离线化，
+    定点直读退化成"落盘再读"绕路。修复后豁免名单含 read_file_lines。
+    用真实工具 + 真实大文件验证（注册 mock 会被真实工具名占用）。
+    """
+    seen = []
+
+    def cap(msgs):
+        seen.append(list(msgs))
+
+    # 真实大文件：300 行 × 90 字符 → read_file_lines 默认返回 200 行 ≈ 20k+，
+    # 落在 16000（离线化阈值）与 25000（豁免兜底截断）之间——若被离线化必触发，
+    # 豁免后则应完整进上下文。
+    big = tmp_path / "big_file.py"
+    big.write_text("\n".join(f"line{i:04d}-" + ("x" * 78) for i in range(1, 301)),
+                   encoding="utf-8")
+    abs_path = str(big)  # 绝对路径（read_file_lines 相对路径基于项目根，非工作区）
+
+    agent = make_agent(tmp_path, [
+        tc("read_file_lines", {"path": abs_path}),  # 默认 limit 200
+        "完成",
+    ], on_messages=cap)
+    asyncio.run(agent.run("rfl1", "读大文件"))
+    tool_msgs = [m for batch in seen for m in batch if m.get("role") == "tool"]
+    assert tool_msgs
+    body = tool_msgs[0]["content"]
+    assert "离线保存" not in body, "read_file_lines 定点读不应被离线化"
+    assert "line0001-" in body and "line0200-" in body  # 完整 200 行进上下文
+    assert len(body) > 15000  # 全量而非 600 字符摘要
+
+    # 对照：非豁免工具超长仍离线化（证明豁免名单生效而非阈值失效）
+    _, msgs2 = _run_with_capture(tmp_path, 20000)
+    t2 = [m for m in msgs2 if m.get("role") == "tool"]
+    assert "离线保存" in t2[0]["content"]

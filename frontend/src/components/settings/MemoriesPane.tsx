@@ -116,18 +116,22 @@ export default function MemoriesPane() {
   };
   const doRegenBrief = async () => {
     setRegenBusy(true);
+    const before = briefMeta;          // 蒸馏前的更新时间，用于判断是否真有变化
     await regenBrief();
     // 后台蒸馏：轮询等结果落库
     let tries = 0;
     const t = setInterval(() => {
       tries += 1;
       void fetchBrief().then((d) => {
-        if ((d.content && d.content !== briefDoc) || tries > 8) {
+        const has = !!(d.content && d.content.trim());
+        const changed = has && (d.updated_at !== before || d.content !== briefDoc);
+        if (changed || tries > 10) {
           clearInterval(t);
           setBriefDoc(d.content);
           setBriefMeta(d.updated_at);
           setRegenBusy(false);
-          if (d.content) toast("摘要已重新蒸馏");
+          if (has) toast(d.updated_at !== before ? "摘要已重新蒸馏" : "摘要已更新");
+          else toast("蒸馏未产生内容（记忆可能为空）");
         }
       });
     }, 1500);

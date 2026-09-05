@@ -31,9 +31,9 @@ class TestShellTool:
 
     @_win
     def test_timeout_kills_tree(self):
-        out = powershell("Start-Sleep -Seconds 5", timeout=1)
-        assert "[超时]" in out
-        assert "已被终止" in out
+        """超时杀树：TimeoutError（错误契约——raise 带退出语义，进程树已清理）。"""
+        with pytest.raises(TimeoutError, match="已被终止"):
+            powershell("Start-Sleep -Seconds 5", timeout=1)
 
     @_win
     def test_empty_output(self):

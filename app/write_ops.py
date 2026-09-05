@@ -1,12 +1,10 @@
 """意图 / 写操作判定（单一真源）。
 
-引擎「写承诺门」与信用归因「写工具识别」共用同一套判定，避免两套不一致——
-旧版引擎用首 token 动词匹配、credit 用前缀匹配，导致 ``set_``/``post_``/``apply_``
-类写工具被 credit 误判为读，归因失真（写计数漏算 → confirm_no_execute 误触发等）。
+引擎「写承诺门」与图运行时的写工具识别共用同一套判定，避免多处启发式不一致。
 
 - ``is_write_action``：给定工具名，判定是否为写/状态变更类（零额外 token，不调 LLM）。
 - ``is_query_request``：给定用户文本，判定是否为查询类请求。
-- ``last_user_text``：从消息序列取最后一条用户消息正文（归因/门控复用）。
+- ``last_user_text``：从消息序列取最后一条用户消息正文（门控复用）。
 """
 from __future__ import annotations
 
@@ -18,7 +16,7 @@ from typing import Any, List, Optional
 # 与 sensitive 集互补（sensitive 偏"敏感"，此集偏"状态变更"）。
 # 注意：必须是工具名**首 token（动词）**才命中——只读工具 get_order/calculate_refund/
 # address_lookup 的动词是 get/calculate/address，不会误判；set_/post_/apply_ 这类
-# 旧版 credit 漏判的写工具因首 token 即动词而被正确命中。
+# 写工具因首 token 即动词而被正确命中。
 WRITE_ACTION_HINTS = (
     "create", "update", "cancel", "initiate", "exchange", "return",
     "refund", "delete", "modify", "add", "remove", "submit", "send",
@@ -35,7 +33,7 @@ QUERY_VERBS = (
 
 
 def is_write_action(action: str, sensitive: Optional[set] = None) -> bool:
-    """判定某工具调用是否为写/状态变更类（写承诺门 & 信用归因共用）。
+    """判定某工具调用是否为写/状态变更类（写承诺门 & 图运行时共用）。
 
     匹配策略（零额外 token）：
     1. sensitive 集精确匹配（本机写工具，如 write_file）；

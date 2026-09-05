@@ -54,6 +54,7 @@ except Exception:  # noqa: BLE001 - 版本探测失败不阻断启动
     pass
 
 from synapse_agent import SynapseError, ToolRegistry
+from synapse_agent.keys import TOOL_CALL_KEY
 
 # ============================================================================
 # 适配器层异常与结果包装
@@ -248,6 +249,11 @@ class MCPToolAdapter:
             await self.close()
             raise MCPRPCError(f"MCP request 'initialize' 超时（>{self.timeout}s）") from exc
         except BaseException as exc:  # noqa: BLE001 - 统一包装为可读错误
+            # 控制流信号不是 MCP 故障：必须原样穿透。否则 Ctrl+C 触发的
+            # KeyboardInterrupt（以及 SystemExit）会被包装成 MCPRPCError，
+            # 表现为「Ctrl+C 杀不掉进程」。CancelledError 仍按原逻辑归类为连接中断。
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
             await self.close()
             if isinstance(exc, MCPRPCError):
                 raise
@@ -444,7 +450,7 @@ if __name__ == "__main__":
 
             @app.node("tool_executor")
             async def tool_executor(state: SynapseState) -> SynapseState:
-                call = state.scratchpad.get("tool_call")
+                call = state.scratchpad.get(TOOL_CALL_KEY)
                 result = await registry.acall_with(call["action"], call["args"])
                 if result.ok:
                     state.scratchpad["tool_result"] = result.result

@@ -41,6 +41,13 @@ from .core import LLMError, NonRetryableError
 # 时补此占位，避免 DeepSeek / Kimi / GLM 等返回 400（真实 reasoning 优先，此仅为罕见兜底）。
 _REASONING_FALLBACK = "（思考过程已由引擎归档，此处为兼容回传占位）"
 
+# 推理模型关键词启发式（**兜底用**，权威来源应是 models.json 的 ``reasoning`` 字段）。
+# 仅当模型条目未显式声明 reasoning 时才生效——子串匹配必然有误判/漏判，
+# 新增真实推理模型请在 models.json 里显式标注，别指望这里猜中。
+_REASONING_MODEL_HINTS = (
+    "deepseek", "kimi", "glm", "qwq", "reasoning", "think", "o1", "o3", "r1",
+)
+
 
 def _ensure_tool_call_ids(tool_calls: List[Dict[str, Any]]) -> None:
     """就地保证每条 tool_call 都有非空且合法唯一的 id。
@@ -57,7 +64,16 @@ def _ensure_tool_call_ids(tool_calls: List[Dict[str, Any]]) -> None:
         if not tc.get("id"):
             tc["id"] = f"call_{_uuid.uuid4().hex[:24]}"
 def _dump_400(payload: Dict[str, Any], body: str) -> None:
-    """临时诊断：400 时把精简后的请求体落到 .sa_400_debug.json（仅覆盖，便于复现定位）。"""
+    """诊断：400 时把精简后的请求体落到 .sa_400_debug.json（仅覆盖，便于复现定位）。
+
+    **默认关闭**，需 ``SA_DEBUG_400=1`` 显式开启——无开关会让每次 400 都静默写盘，
+    多实例还会互相覆盖（都落 cwd 同名文件），且"临时诊断"没有过期机制。
+
+    ⚠️ 落盘内容含会话数据：完整消息序列的角色/工具调用摘要与报错原文。本地诊断
+    可接受，但**不要**在共享环境或生产部署上开启，也不要把生成的文件贴进公开渠道。
+    """
+    if os.environ.get("SA_DEBUG_400", "0") != "1":
+        return
     try:
         msgs = []
         for m in payload.get("messages", []):
@@ -202,6 +218,12 @@ class BaseLLMAdapter(ABC):
 
     model: str = "unknown"
 
+    # 是否要求回传 reasoning_content（推理模型）。
+    # 由配置层（models.json 的 ``reasoning`` 字段）在构造适配器时显式注入；
+    # 为 None 表示配置未声明，回退到下面的关键词启发式。
+    # 核心层不反向依赖 app / models.json，故只提供接收槽位、不自行读配置。
+    _reasoning: Optional[bool] = None
+
     @abstractmethod
     async def chat(self, messages: List[Dict[str, Any]], **kwargs: Any) -> LLMResult:
         """调用模型。messages 为 [{role, content}, ...] 规范格式，返回 LLMResult。"""
@@ -304,14 +326,21 @@ class BaseLLMAdapter(ABC):
                 cleaned.append(m)
         return cleaned
 
-    @staticmethod
-    def _is_reasoning_model(model: Optional[str]) -> bool:
-        """判断是否为需要 reasoning_content 回传的推理模型。"""
-        m = (model or "").lower()
-        return any(
-            k in m
-            for k in ("deepseek", "kimi", "glm", "qwq", "reasoning", "think", "o1", "o3", "r1")
-        )
+    def _is_reasoning_model(self, model: Optional[str] = None) -> bool:
+        """判断该模型是否要求回传 ``reasoning_content``（推理模型）。
+
+        判定优先级：
+        1. **配置显式声明**（``self._reasoning``）——来自 models.json 条目的
+           ``reasoning`` 字段，是唯一可靠的真相源；
+        2. **关键词启发式**——仅当配置未声明时的兜底。子串匹配本质很脆
+           （误判会给非推理模型塞占位字段、漏判则 DeepSeek 类直接 400），
+           所以新增模型**务必**在 models.json 里显式标 ``reasoning``，
+           不要依赖这里的猜测。
+        """
+        if self._reasoning is not None:
+            return bool(self._reasoning)
+        m = (model or self.model or "").lower()
+        return any(k in m for k in _REASONING_MODEL_HINTS)
 
     def parse_output(self, raw: Any) -> LLMResult:
         """解析供应商原始响应为 LLMResult（子类可覆写）。"""
@@ -340,6 +369,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         timeout: float = 60.0,
         temperature: float = 0.2,
         max_tokens: int = int(os.environ.get("SA_MAX_TOKENS", "8192")),
+        reasoning: Optional[bool] = None,
     ) -> None:
         self.api_key = api_key
         self.model = model
@@ -347,6 +377,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         self.timeout = timeout
         self.temperature = temperature
         self.max_tokens = max_tokens
+        self._reasoning = reasoning
 
     _PROVIDER_PREFIXES = (
         "openrouter/", "openai/", "anthropic/", "gemini/", "deepseek/", "groq/",
@@ -399,19 +430,37 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
                     _dump_400(payload, body)
                 except Exception:
                     pass
-            raise LLMError(f"LLM HTTP {status or '?'}: {body}") from exc
+            raise LLMError(f"LLM HTTP {status or '?'} (adapter model={self.model!r}): {body}") from exc
 
-    async def chat(self, messages: List[Dict[str, Any]], **kwargs: Any) -> LLMResult:
-        payload = {
-            "model": kwargs.get("model", self.model),
-            "messages": self.normalize_input(messages, kwargs.get("model", self.model)),
+    def _build_payload(
+        self,
+        messages: List[Dict[str, Any]],
+        kwargs: Dict[str, Any],
+        *,
+        stream: bool,
+    ) -> Dict[str, Any]:
+        """组装 litellm 出站 payload（chat / stream_chat 共用，仅 stream 位不同）。
+
+        两处原本逐字段重复，任何一侧漏改都会让流式与非流式行为分叉
+        （如漏带 stream_options 就拿不到 usage）。统一在此组装。
+        """
+        model = kwargs.get("model", self.model)
+        payload: Dict[str, Any] = {
+            "model": model,
+            "messages": self.normalize_input(messages, model),
             "temperature": kwargs.get("temperature", self.temperature),
             "max_tokens": kwargs.get("max_tokens", self.max_tokens),
-            "stream": False,
+            "stream": stream,
         }
+        if stream:
+            payload["stream_options"] = {"include_usage": True}
         tools = kwargs.get("tools")
         if tools:
             payload["tools"] = tools
+        return payload
+
+    async def chat(self, messages: List[Dict[str, Any]], **kwargs: Any) -> LLMResult:
+        payload = self._build_payload(messages, kwargs, stream=False)
         raw = await asyncio.to_thread(self._post, payload)
         return self.parse_output(raw)
 
@@ -489,7 +538,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
                     _dump_400(payload, body)
                 except Exception:
                     pass
-            raise LLMError(f"LLM HTTP {status or '?'}: {body}") from exc
+            raise LLMError(f"LLM HTTP {status or '?'} (adapter model={self.model!r}): {body}") from exc
 
     async def stream_chat(
         self,
@@ -497,17 +546,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         on_token: Optional[Callable[[str], None]] = None,
         **kwargs: Any,
     ) -> LLMResult:
-        payload = {
-            "model": kwargs.get("model", self.model),
-            "messages": self.normalize_input(messages, kwargs.get("model", self.model)),
-            "temperature": kwargs.get("temperature", self.temperature),
-            "max_tokens": kwargs.get("max_tokens", self.max_tokens),
-            "stream": True,
-            "stream_options": {"include_usage": True},
-        }
-        tools = kwargs.get("tools")
-        if tools:
-            payload["tools"] = tools
+        payload = self._build_payload(messages, kwargs, stream=True)
         agg = await asyncio.to_thread(self._stream_post, payload, on_token)
         message: Dict[str, Any] = {"content": agg["content"]}
         if agg["tool_calls"]:
@@ -564,7 +603,8 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         self,
         api_key: str,
         *,
-        model: str = "gpt-4o-mini",
+        # 与基类同律：默认模型不硬编码，由调用方从 models.json 显式传入。
+        model: Optional[str] = None,
         base_url: str = "https://api.openai.com/v1",
         **kwargs: Any,
     ) -> None:
@@ -578,7 +618,7 @@ class GLMAdapter(OpenAICompatibleAdapter):
         self,
         api_key: str,
         *,
-        model: str = "glm-4-flash",
+        model: Optional[str] = None,
         base_url: str = "https://open.bigmodel.cn/api/paas/v4",
         **kwargs: Any,
     ) -> None:
@@ -592,7 +632,7 @@ class QwenAdapter(OpenAICompatibleAdapter):
         self,
         api_key: str,
         *,
-        model: str = "qwen-plus",
+        model: Optional[str] = None,
         base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1",
         **kwargs: Any,
     ) -> None:
@@ -613,12 +653,14 @@ class ClaudeAdapter(BaseLLMAdapter):
         self,
         api_key: str,
         *,
-        model: str = "claude-sonnet-4-20250514",
+        # 与基类同律：默认模型不硬编码，由调用方从 models.json 显式传入。
+        model: Optional[str] = None,
         base_url: str = "https://api.anthropic.com",
         timeout: float = 60.0,
         temperature: float = 0.2,
         max_tokens: int = int(os.environ.get("SA_MAX_TOKENS", "8192")),
         anthropic_version: str = "2023-06-01",
+        reasoning: Optional[bool] = None,
     ) -> None:
         self.api_key = api_key
         self.model = model
@@ -627,6 +669,7 @@ class ClaudeAdapter(BaseLLMAdapter):
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.anthropic_version = anthropic_version
+        self._reasoning = reasoning
 
     # ---------- 协议互转 ----------
     def _to_anthropic(self, messages: List[Dict[str, Any]]):
@@ -667,18 +710,35 @@ class ClaudeAdapter(BaseLLMAdapter):
                 })
             else:  # user
                 conv.append({"role": "user", "content": content})
-        # Anthropic 不允许相邻同 role 消息：合并相邻的 user 文本块
+        # 空内容且无工具调用的 assistant 不携带任何信息——它是 normalize_input 剥掉
+        # 全畸形 tool_calls 后的退化产物（正文也为空）。Anthropic 拒收空文本块，
+        # 补占位反而污染上下文，直接剔除。必须在合并前剔除，否则会把两条 user
+        # 挤成相邻（合并随后会处理，但顺序上先剔更干净）。
+        conv = [
+            mm for mm in conv
+            if not (mm["role"] == "assistant" and not mm.get("content"))
+        ]
+
+        # Anthropic 要求 role 严格交替：**所有**相邻同 role 都要合并（原实现只合 user）。
+        # 相邻 assistant 是可达的：上面剔除空 assistant 后，前一条 assistant 可能与
+        # 后一条 assistant 直接相邻（外部注入 / 历史恢复的空 id 消息即可触发，
+        # 引擎自产消息已被 _ensure_tool_call_ids 兜底）。
+        def _as_blocks(c: Any) -> List[Dict[str, Any]]:
+            """content 归一为内容块列表（user 可能是裸字符串，assistant 已是块列表）。"""
+            if isinstance(c, list):
+                return c
+            if c:
+                return [{"type": "text", "text": c}]
+            return []
+
         merged: List[Dict[str, Any]] = []
         for mm in conv:
-            if merged and merged[-1]["role"] == mm["role"] == "user":
+            if merged and merged[-1]["role"] == mm["role"]:
                 prev = merged[-1]["content"]
-                cur = mm["content"]
-                if isinstance(prev, str):
-                    prev = [{"type": "text", "text": prev}]
+                if not isinstance(prev, list):
+                    prev = _as_blocks(prev)
                     merged[-1]["content"] = prev
-                if isinstance(cur, str):
-                    cur = [{"type": "text", "text": cur}]
-                merged[-1]["content"].extend(cur)
+                prev.extend(_as_blocks(mm["content"]))
             else:
                 merged.append(mm)
         system = "\n\n".join(system_parts) if system_parts else None
@@ -730,6 +790,12 @@ class ClaudeAdapter(BaseLLMAdapter):
             "messages": conv,
             "stream": False,
         }
+        # temperature 透传：此前本适配器完全忽略该参数，Anthropic 侧默认 1.0 会
+        # 盖掉全局配置的低温（如 0.2），导致 Claude 与 OpenAI 系适配器的输出随机性
+        # 不一致。未指定则不写入字段，仍沿用服务端默认。
+        _temp = kwargs.get("temperature", getattr(self, "temperature", None))
+        if _temp is not None:
+            payload["temperature"] = float(_temp)
         if system:
             payload["system"] = system
         tools = kwargs.get("tools")
@@ -890,9 +956,18 @@ class ClaudeAdapter(BaseLLMAdapter):
 # LLM 调用可靠性：指数退避重试（429 尊重 Retry-After / 5xx / 网络错误）
 # ============================================================================
 _RETRYABLE_HTTP = (429, 500, 502, 503, 504)
+# litellm 异常族中「瞬时可恢复」的类型名（网络断连 / 限流 / 服务端故障 / 超时）
+_RETRYABLE_EXC_NAMES = frozenset({
+    "APIConnectionError", "APITimeoutError", "RateLimitError",
+    "InternalServerError", "ServiceUnavailableError", "Timeout",
+    "ConnectionError", "TimeoutError",
+})
 _MAX_LLM_RETRIES = 3
 _BASE_RETRY_DELAY = 0.5
 _MAX_RETRY_DELAY = 8.0
+# Retry-After 是服务端**明确指令**，不能套用指数退避的 8s 封顶：provider 要求
+# 等 30s 时提前到 8s 重试只会再撞一次 429。封顶只防服务端给出荒谬值（如 3600）。
+_MAX_RETRY_AFTER_DELAY = 60.0
 
 
 def _parse_retry_after(msg: str) -> Optional[float]:
@@ -900,11 +975,40 @@ def _parse_retry_after(msg: str) -> Optional[float]:
     return float(m.group(1)) if m else None
 
 
+def _exc_signals(exc: BaseException) -> tuple:
+    """沿异常链收集结构化信号：``(状态码集合, 类型名集合)``。
+
+    适配器统一以 ``raise LLMError(...) from exc`` 抛出，litellm 原始异常挂在
+    ``__cause__`` 上并自带 ``status_code`` 与具体类型——直接读它，不依赖文案。
+    """
+    codes: set = set()
+    names: set = set()
+    cur: Optional[BaseException] = exc
+    seen = 0
+    while cur is not None and seen < 6:
+        code = getattr(cur, "status_code", None)
+        if isinstance(code, int):
+            codes.add(code)
+        names.add(type(cur).__name__)
+        cur = cur.__cause__ or cur.__context__
+        seen += 1
+    return codes, names
+
+
 def _is_retryable_llm_error(exc: LLMError) -> bool:
-    """429（限流）/5xx/网络错误 → 可重试；其余 4xx（参数/鉴权）不重试。"""
+    """429（限流）/5xx/网络错误 → 可重试；其余 4xx（参数/鉴权）不重试。
+
+    判定顺序：**结构化优先**（HTTP 状态码 → litellm 异常类型名），字符串只做兜底。
+    纯字符串匹配已咬过一次——"连接" 这类子串曾漏判瞬时网络抖动，导致本可恢复的
+    请求被判为 NonRetryableError 直接失败。
+    """
+    codes, names = _exc_signals(exc)
+    if codes:
+        return any(c in _RETRYABLE_HTTP for c in codes)
+    if names & _RETRYABLE_EXC_NAMES:
+        return True
+    # 兜底：provider 文案千奇百怪，仅在结构化信号完全缺失时匹配文本
     m = str(exc).lower()
-    # "connection error" 是 litellm/openai 网络断连的标准消息（曾漏判导致
-    # 瞬时网络抖动被判为 NonRetryableError 直接失败，不重试）
     if ("network error" in m or "connection error" in m or "连接" in m
             or "timeout" in m or "timed out" in m):
         return True
@@ -929,8 +1033,13 @@ async def _chat_with_retry(coro_factory, retries: int) -> Any:
             if attempt >= retries:
                 raise
             last_exc = exc
-            wait = _parse_retry_after(str(exc)) or delay
-            await asyncio.sleep(min(wait, _MAX_RETRY_DELAY))
+            ra = _parse_retry_after(str(exc))
+            if ra is not None:
+                # 服务端明确指令 → 单列上限（见 _MAX_RETRY_AFTER_DELAY 注释）
+                wait = min(ra, _MAX_RETRY_AFTER_DELAY)
+            else:
+                wait = min(delay, _MAX_RETRY_DELAY)
+            await asyncio.sleep(wait)
             delay = min(delay * 2, _MAX_RETRY_DELAY)
     raise last_exc  # 理论不可达（attempt 到 retries 时已 raise）
 

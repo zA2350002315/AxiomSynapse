@@ -8,10 +8,11 @@ import Toast from "./components/Toast";
 import ConfirmDialog from "./components/ConfirmDialog";
 import Lightbox from "./components/Lightbox";
 import ErrorBar from "./components/ErrorBar";
+import ErrorBoundary from "./components/ErrorBoundary";
 import DirPicker from "./components/DirPicker";
 import { useConsole } from "./store/console";
 import { useTrace } from "./store/trace";
-import { useUi } from "./store/ui";
+import { useUi, syncSettingsFromHash } from "./store/ui";
 
 /* ================= 根组件：三栏布局 + 全局浮层 =================
    首屏逻辑（等价于旧 app.js 的 init）：
@@ -26,6 +27,8 @@ export default function App() {
   useEffect(() => {
     // 首屏把聊天实际模型同步为配置里的 default_model（避免仍走硬编码 deepseek）
     void useConsole.getState().syncDefaultModel();
+    // 从 URL hash 恢复设置浮层（#settings/<tab>/<sub>）：刷新 / 深链 / 前进后退
+    syncSettingsFromHash();
     if (!active && Object.keys(sessions).length === 0) {
       newSession();
     } else if (active) {
@@ -65,6 +68,13 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // URL hash 变化（浏览器前进 / 后退）时同步设置浮层状态
+  useEffect(() => {
+    const onHash = () => syncSettingsFromHash();
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
   // 移动端键盘避让：visualViewport 高度写入 CSS 变量，#app 用它当高度，
   // 键盘弹起时应用自动收缩、输入区保持可见（桌面端该值≈窗口高，无副作用）。
   useEffect(() => {
@@ -88,7 +98,7 @@ export default function App() {
   const closeSb = useUi((s) => s.closeSb);
 
   return (
-    <>
+    <ErrorBoundary>
       <StarField />
       <div id="app">
         <Sidebar />
@@ -102,6 +112,6 @@ export default function App() {
       <ConfirmDialog />
       <Lightbox />
       <ErrorBar />
-    </>
+    </ErrorBoundary>
   );
 }

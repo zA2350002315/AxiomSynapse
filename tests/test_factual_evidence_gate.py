@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app import graph_runtime as _gr  # noqa: E402
 from app.graph_runtime import (  # noqa: E402
     _answer_quality_gate,
     _factual_evidence_issue,
@@ -81,20 +82,33 @@ def test_factual_declared_source_passes():
 # ---------- 统一守门：共享预算 ----------
 
 
-def test_gate_nudges_then_tags_on_exhaust():
-    """连续编造 → 共享预算内逐次 nudge，预算用尽后放行并标记 _unverified_answer。"""
+def test_gate_nudges_then_tags_on_exhaust(monkeypatch):
+    """连续编造 → 共享预算内逐次 nudge，预算用尽后放行并标记 _unverified_answer。
+
+    nudge 路径需要预算 > 0（默认 0=只打标，2026-09-03 拍板）——monkeypatch 重开。"""
+    monkeypatch.setattr(_gr, "_QUALITY_NUDGE_LIMIT", 2)
     st = _mk_query_state()
     results = []
-    for _ in range(_QUALITY_NUDGE_LIMIT + 1):
+    for _ in range(_gr._QUALITY_NUDGE_LIMIT + 1):
         results.append(_answer_quality_gate(st, FABRICATED))
     # 前 _QUALITY_NUDGE_LIMIT 次是 nudge（含 "factual" issue）
-    assert all("nudge" in r for r in results[:_QUALITY_NUDGE_LIMIT]), results
+    assert all("nudge" in r for r in results[:_gr._QUALITY_NUDGE_LIMIT]), results
     assert results[0]["issues"] == ["factual"]
     # 末次预算用尽：打标放行
     last = results[-1]
     assert last.get("exhausted") is True
     assert st.scratchpad["_unverified_answer"] is True
-    assert st.scratchpad["_quality_nudges"] == _QUALITY_NUDGE_LIMIT
+    assert st.scratchpad["_quality_nudges"] == _gr._QUALITY_NUDGE_LIMIT
+
+
+def test_gate_default_budget_zero_tags_only():
+    """默认预算 0（2026-09-03 拍板：nudge 反效）→ 检测即打标放行，绝不重试。"""
+    st = _mk_query_state()
+    r = _answer_quality_gate(st, FABRICATED)
+    assert r["exhausted"] is True and r["issues"] == ["factual"]
+    assert "nudge" not in r
+    assert st.scratchpad["_unverified_answer"] is True
+    assert "_quality_nudges" not in st.scratchpad
 
 
 def test_gate_cleans_text_passes():
@@ -116,8 +130,9 @@ def test_gate_plan_tag_on_exhaust():
     assert last["tags"]["plan_incomplete"] == ["读 README"]
 
 
-def test_gate_refusal_one_shot():
+def test_gate_refusal_one_shot(monkeypatch):
     """拒绝式收尾只纠正一次（_refusal_addressed），真实受限不反复骚扰。"""
+    monkeypatch.setattr(_gr, "_QUALITY_NUDGE_LIMIT", 2)
     st = _St("帮我处理下")
     # 第一次拒绝 → nudge，标记 _refusal_addressed
     r1 = _answer_quality_gate(st, "这个我做不到，没有工具能处理")
@@ -128,8 +143,9 @@ def test_gate_refusal_one_shot():
     assert r2 is None
 
 
-def test_gate_combined_issues_single_nudge():
+def test_gate_combined_issues_single_nudge(monkeypatch):
     """事实 + 计划同时未达标 → 一次 nudge 同时暴露两个问题（不再串行各占轮次）。"""
+    monkeypatch.setattr(_gr, "_QUALITY_NUDGE_LIMIT", 2)
     plan = [{"goal": "读 README", "expect_tools": ["read_text_file"], "done": False}]
     st = _St(QUERY, plan=plan)
     r = _answer_quality_gate(st, FABRICATED)

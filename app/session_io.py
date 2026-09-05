@@ -440,6 +440,16 @@ async def restore_session(agent, thread_id: str) -> SynapseState:
         snap = await agent.saver.load(thread_id)
         if snap is not None:
             snap.max_steps = agent.max_steps
+            # 剥离程序运行瞬态键（2026-09-05：#7 restore 复活旧线程状态——401 之谜
+            # 的触发器）。任何线程 ID 撞上历史持久化状态都会带着旧 scratchpad 复活：
+            # 残留的 _program_id 会让普通 loop 的 node_end 被 ledger 误归因到该程序、
+            # _program_budget/_program_tokens 会让后续误触发预算护栏。
+            # 这些键由 _exec_program 每次运行前重新注入（运行期瞬态，不属会话记忆），
+            # 恢复旧值纯属污染。审批挂起键（_pending_approval_node / tool_call /
+            # _interrupt）**不**在此列——resume 续跑仍需要它们。
+            sp = snap.scratchpad
+            for _pk in [k for k in sp if k.startswith("_program")]:
+                sp.pop(_pk, None)
             agent.sessions[thread_id] = snap
             prune_sessions(agent, thread_id)
             return snap

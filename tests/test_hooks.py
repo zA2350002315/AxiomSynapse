@@ -3,7 +3,14 @@ import asyncio
 
 import pytest
 
-from synapse_agent import EdgeConflictError, NodeNotFoundError, SynapseError, SynapseGraph, SynapseState
+from synapse_agent import (
+    EdgeConflictError,
+    InvalidNodeResultError,
+    NodeNotFoundError,
+    SynapseError,
+    SynapseGraph,
+    SynapseState,
+)
 
 
 def run(coro):
@@ -125,3 +132,61 @@ def test_run_without_entry_point_raises():
     app = SynapseGraph(state_schema=SynapseState)
     with pytest.raises(SynapseError):
         run(app.run(SynapseState(thread_id="no-entry")))
+
+
+def test_hook_exception_is_isolated_and_run_continues():
+    """观测钩子抛异常不得带崩业务 run（P2 审查加固）。
+
+    钩子（tracer/ledger 等可观测组件）属旁路；若其内部 bug 会穿出 app.run，
+    一次 trace 失败就把整个 Agent 干趴。修复后应记日志并继续执行。
+    """
+    app = SynapseGraph(state_schema=SynapseState)
+    calls = []
+
+    @app.node("a")
+    async def node_a(state):
+        state.scratchpad["x"] = 1
+        return state
+
+    @app.on_node_start
+    async def bad_hook(node, state):
+        calls.append(("start", node))
+        raise RuntimeError("观测组件炸了")
+
+    @app.on_node_end
+    async def good_hook(node, state):
+        calls.append(("end", node))
+
+    app.set_entry_point("a")
+    state = run(app.run(SynapseState(thread_id="hook-iso")))
+    assert state.scratchpad["x"] == 1  # 业务节点正常执行
+    assert state.error is None  # 钩子异常不污染 state.error
+    assert ("start", "a") in calls and ("end", "a") in calls  # 后钩子仍触发
+
+
+def test_router_returning_dict_raises_informative_error():
+    """router 返回非节点名类型 → 就地指名，而非 unhashable TypeError。
+
+    修复前：router 返回 dict 会在 ``nxt not in self._nodes`` 崩成
+    ``TypeError: unhashable type: 'dict'``，错误信息完全不指向违约的 router。
+    """
+    app = SynapseGraph(state_schema=SynapseState)
+
+    @app.node("a")
+    async def node_a(state):
+        return state
+
+    @app.node("b")
+    async def node_b(state):
+        state.final_output = "ok"
+        return state
+
+    @app.router("a")
+    async def bad_route(state):
+        return {"action": "b"}  # 契约违约：router 必须返回 str / None
+
+    app.set_entry_point("a")
+    with pytest.raises(InvalidNodeResultError) as ei:
+        run(app.run(SynapseState(thread_id="bad-route-type")))
+    assert "Router for node 'a'" in str(ei.value)
+    assert "dict" in str(ei.value)

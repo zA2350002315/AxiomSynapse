@@ -209,7 +209,7 @@ class ToolRegistry:
         )
         self._tools[tool_name] = spec
         if schema is not None:
-            self._param_models[tool_name] = self._model_from_schema(schema)
+            self._param_models[tool_name] = self._model_from_schema(tool_name, schema)
         else:
             self._param_models[tool_name] = self._build_param_model(spec)
         return fn
@@ -306,8 +306,14 @@ class ToolRegistry:
         return Any
 
     @classmethod
-    def _model_from_schema(cls, schema: Dict[str, Any]) -> Type[BaseModel]:
-        """由外部 JSON Schema（MCP inputSchema 等）构建 pydantic 参数校验模型。"""
+    def _model_from_schema(cls, tool_name: str, schema: Dict[str, Any]) -> Type[BaseModel]:
+        """由外部 JSON Schema（MCP inputSchema 等）构建 pydantic 参数校验模型。
+
+        模型名带上工具名：多工具校验失败时，pydantic 报错能区分是哪个工具的参数
+        （此前统一叫 ``ExternalToolParams``，字段相同的两个工具报错无法定位来源）。
+        工具名可能含连字符等非法标识符字符，统一替换为下划线。
+        """
+        safe_name = re.sub(r"\W", "_", tool_name) or "tool"
         properties = schema.get("properties", {})
         required = set(schema.get("required", []))
         fields: Dict[str, Any] = {}
@@ -317,7 +323,7 @@ class ToolRegistry:
                 fields[pname] = (py_type, ...)
             else:
                 fields[pname] = (py_type, prop.get("default"))
-        return create_model("ExternalToolParams", **fields)
+        return create_model(f"{safe_name}_params", **fields)
 
     @staticmethod
     def _fmt_validation_error(exc: ValidationError) -> str:
@@ -392,13 +398,39 @@ class ToolRegistry:
 
     @staticmethod
     def _fix_json_escapes(text: str) -> str:
-        """Windows 路径容错：把非法转义序列补为合法形式。
+        """Windows 路径容错：把**非法**转义序列补成合法形式，且不破坏合法转义。
 
-        ``{"path": "D:\\\\dir"}`` 中 ``\\\\d`` 合法；但 LLM 常输出单反斜杠
-        ``"D:\\dir"``（``\\d`` 非法，``\\"`` 会把字符串提前闭合）——
-        将 ``\\`` 后跟非转义白名单字符的序列补成 ``\\\\``。
+        LLM 常输出单反斜杠路径 ``"D:\\dir"``（``\\d`` 非法，``\\"`` 还会把字符串
+        提前闭合），需补成 ``"D:\\\\dir"``。
+
+        原实现 ``re.sub(r'\\(?![\\\\"/bfnrtu])', ...)`` 只做单字符前瞻，不判断该
+        反斜杠**本身是否已被转义**：对已经写对的 ``"D:\\\\dir"``，第一个 ``\\`` 因后
+        随 ``\\`` 被跳过，第二个 ``\\`` 后随 ``d`` 又被判非法 → 结果变成 ``\\\\\\d``，
+        **把正确输入改坏**。故改为逐字符扫描并跟踪转义状态：先成对消费合法转义
+        （含 ``\\\\`` 自身与 ``\\uXXXX`` 的 ``\\u`` 前缀），只在真遇到非法转义时才补。
         """
-        return re.sub(r'\\(?![\\"/bfnrtu])', r"\\\\", text)
+        out: list[str] = []
+        i = 0
+        n = len(text)
+        while i < n:
+            ch = text[i]
+            if ch != "\\":
+                out.append(ch)
+                i += 1
+                continue
+            if i + 1 >= n:
+                out.append("\\\\")  # 尾部孤立反斜杠：补成对
+                break
+            nxt = text[i + 1]
+            if nxt in '\\"/bfnrtu':
+                # 已是合法转义（含 \\ 自身、以及 \uXXXX 的 \u 前缀）：原样保留
+                out.append(ch + nxt)
+                i += 2
+                continue
+            # 非法转义（\d / \s / \w …）：补一个反斜杠，使其表示字面反斜杠
+            out.append("\\\\")
+            i += 1
+        return "".join(out)
 
     @staticmethod
     def _extract_json(text: str) -> Any:

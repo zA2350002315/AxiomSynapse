@@ -77,8 +77,9 @@ def test_save_sanitizes_invalid_groups(isolated_store):
 
 
 def test_default_groups_constant_matches_server_baseline():
-    """默认组 = 核心组 + comfyui（server.py 引用同源常量；comfyui 默认激活，避免生图退化为裸 HTTP）。"""
-    assert ss.DEFAULT_TOOL_GROUPS == ["filesystem", "tavily", "context7", "local", "comfyui"]
+    """默认组 = 核心四组（comfyui/browser/a2a 按需激活——README 与 mcp_servers 同源语义；
+    生图默认走 OpenAI Images 兼容通道，不强制依赖本地 ComfyUI）。"""
+    assert ss.DEFAULT_TOOL_GROUPS == ["filesystem", "tavily", "context7", "local"]
 
 
 def test_missing_field_means_default_but_explicit_null_means_all(isolated_store):

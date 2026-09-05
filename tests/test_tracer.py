@@ -3,6 +3,8 @@ import asyncio
 import io
 import json
 
+import pytest
+
 from synapse_agent import (
     BaseSpanExporter,
     GraphTracer,
@@ -278,3 +280,43 @@ def test_otlp_http_exporter_builds_valid_payload(monkeypatch):
     assert span["name"] == "llm_node"
     assert span["status"]["code"] == 1  # ok
 
+
+
+def test_attach_rejects_when_run_already_wrapped():
+    """同一张图禁止第二个 tracer 再包 run（P5 审查加固）。
+
+    修复前：tracer B 在 tracer A 未 detach 时 attach 同一张图，会把 A 的包装叠在
+    自己下面；随后 A.detach 按 ``__wrapped__`` 解包会把 B 的包装也一起摘掉
+    （或顺序颠倒时 B 摘到 A 的层）——多 tracer 同图是未定义行为，直接拒绝。
+    """
+    from synapse_agent import SynapseError
+
+    app = build_app()
+    tracer_a = GraphTracer(echo=False).attach(app)
+    try:
+        with pytest.raises(SynapseError):
+            GraphTracer(echo=False).attach(app)
+    finally:
+        tracer_a.detach()
+    # detach 后可再挂新 tracer（换图/重建场景不受影响）
+    tracer_b = GraphTracer(echo=False).attach(app)
+    state = run(app.run(SynapseState(thread_id="t-reattach")))
+    assert state.final_output is not None
+    tracer_b.detach()
+
+
+def test_detach_only_unwraps_own_layer():
+    """detach 只解自己包的那层；他人再包装时不得盲目 ``__wrapped__``（纵深防御）。
+
+    attach 拒绝叠加后此路径理论上不可达，此处锁定 detach 实现细节：仅当顶层
+    run 确系本 tracer 的包装时才解包，否则保持现状。
+    """
+    app = build_app()
+    tracer = GraphTracer(echo=False).attach(app)
+    assert tracer._wrapped_run is app.run  # 顶层是本 tracer 的包装
+    tracer.detach()
+    # detach 后 run 已还原为原始方法（无 __wrapped__ 链）
+    assert getattr(app.run, "__wrapped__", None) is None
+    # 已 detach 的 tracer 再 detach 是幂等空操作
+    tracer.detach()
+    assert tracer._app is None

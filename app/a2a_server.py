@@ -47,7 +47,10 @@ E_SERVER_ERROR = -32000
 
 _TASKS: Dict[str, Dict[str, Any]] = {}
 _CTX_INDEX: Dict[str, str] = {}  # contextId -> task_id（幂等：同 contextId 不重复执行）
-_LOCK = threading.Lock()
+# 可重入锁：_ensure_loaded() 既被裸调用、也在持锁段内被调用（send_message 的
+# contextId 幂等分支），用 RLock 让嵌套获取安全，同时保证 _LOADED 的读-改-写与
+# 任务表变更始终在同一把锁内，不会出现「读到加载了一半的任务表」。
+_LOCK = threading.RLock()
 # 任务变更通知：SSE 订阅用条件变量等待替代 sleep 轮询（唤醒及时且不丢变更）
 _TASKS_COND = threading.Condition()
 
@@ -61,15 +64,26 @@ _LOADED = False  # 任务表惰性加载标记（首次访问时从 a2a_tasks.js
 
 # ---------- 任务持久化（a2a_tasks.json，服务重启不丢） ----------
 def _ensure_loaded() -> None:
-    """首次访问任务表时从磁盘恢复（进程重启后任务仍可 GetTask/订阅）。"""
+    """首次访问任务表时从磁盘恢复（进程重启后任务仍可 GetTask/订阅）。
+
+    并发安全：``_LOADED`` 的读-改-写必须在锁内完成。原实现在锁外「先置 True、
+    再加载」，另一线程会看到 ``_LOADED=True`` 从而直接跳过等待、读到**尚未填充
+    完**的任务表（表现为重启后首次并发访问「查不到任务」）。改为双重检查 +
+    填充完成后才置位。
+    """
     global _LOADED
     if _LOADED:
         return
-    _LOADED = True
-    if not TASKS_FILE.exists():
-        return
-    try:
-        data = json.loads(TASKS_FILE.read_text(encoding="utf-8"))
+    with _LOCK:
+        if _LOADED:  # 双重检查：等锁期间可能已被其它线程加载完成
+            return
+        if not TASKS_FILE.exists():
+            _LOADED = True
+            return
+        try:
+            data = json.loads(TASKS_FILE.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - 损坏/权限问题则从空任务表开始
+            data = None
         if isinstance(data, dict):
             tasks = data.get("tasks") or {}
             if isinstance(tasks, dict):
@@ -77,8 +91,7 @@ def _ensure_loaded() -> None:
             idx = data.get("context_index") or {}
             if isinstance(idx, dict):
                 _CTX_INDEX.update({k: v for k, v in idx.items() if isinstance(v, str)})
-    except Exception:  # noqa: BLE001 - 损坏/权限问题则从空任务表开始
-        pass
+        _LOADED = True
 
 
 def _persist() -> None:
@@ -314,19 +327,21 @@ def message_send(
     with _LOCK:
         _save_task(task)
     # submitted -> working
-    task["status"]["state"] = S_WORKING
-    task["status"]["timestamp"] = time.time()
+    # 状态变更必须在锁内：读侧 read_task 深拷贝与订阅推送不得看到「state 已切、
+    # timestamp 仍是旧值」的中间态。
     with _LOCK:
+        task["status"]["state"] = S_WORKING
+        task["status"]["timestamp"] = time.time()
         _persist()
     if on_event:
         on_event(_task_event(task))
     try:
         result = executor(text) if callable(executor) else ""
     except Exception as exc:  # noqa: BLE001 - 执行失败映射为 Task failed
-        task["status"]["state"] = S_FAILED
-        task["status"]["message"] = text_part(f"executor error: {exc}")
-        task["status"]["timestamp"] = time.time()
         with _LOCK:
+            task["status"]["state"] = S_FAILED
+            task["status"]["message"] = text_part(f"executor error: {exc}")
+            task["status"]["timestamp"] = time.time()
             _persist()
         if on_event:
             on_event(_task_event(task))

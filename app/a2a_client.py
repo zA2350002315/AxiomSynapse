@@ -43,9 +43,15 @@ def _post_jsonrpc(url: str, method: str, params: Dict, *, timeout: int = DEFAULT
         raise RuntimeError(f"A2A 网络错误: {exc.reason}") from exc
 
 
-def fetch_agent_card(card_url: str) -> Dict:
-    """拉取远程 AgentCard（GET）。card_url 可为 ``/.well-known/agent-card.json`` 或 ``/a2a``。"""
-    req = urllib.request.Request(card_url, method="GET")
+def fetch_agent_card(card_url: str, token: str = "") -> Dict:
+    """拉取远程 AgentCard（GET）。card_url 可为 ``/.well-known/agent-card.json`` 或 ``/a2a``。
+
+    ``token``：对端开启鉴权时携带 ``Authorization: Bearer <token>``。此前本函数
+    一个 header 都不发，对端一旦要求鉴权，**发现阶段**（握手第一步）直接 401，
+    连任务都发不出去。
+    """
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    req = urllib.request.Request(card_url, method="GET", headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             return json.loads(resp.read().decode("utf-8"))

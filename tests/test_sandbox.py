@@ -28,22 +28,22 @@ def test_exec_runtime_error():
 
 
 def test_exec_blocked_import():
-    """STRICT 安全策略：危险 import 被拦截（友好文本）。"""
+    """STRICT 安全策略：危险 import 被拦截（错误契约：sandbox_denied 结构化返回）。"""
     r = code_exec("import subprocess; print(1)")
-    assert "沙箱拦截" in r
+    assert "sandbox_denied" in r
     assert "subprocess" in r
 
 
 def test_exec_infinite_loop_scan():
-    """预执行扫描：死循环被拦截。"""
+    """预执行扫描：死循环被拦截（错误契约：sandbox_denied）。"""
     r = code_exec("while True: pass")
-    assert "沙箱拦截" in r
+    assert "sandbox_denied" in r
 
 
 def test_exec_timeout():
-    """超时强杀：is_timeout 标记 + 超时提示。"""
-    r = code_exec("import time; time.sleep(5); print('late')", timeout=2)
-    assert "超时" in r
+    """超时强杀：TimeoutError（错误契约——超时不再走字符串返回，raise 带退出语义）。"""
+    with pytest.raises(TimeoutError, match="超时"):
+        code_exec("import time; time.sleep(5); print('late')", timeout=2)
 
 
 def test_exec_sensitive_triggers_approval(tmp_path):

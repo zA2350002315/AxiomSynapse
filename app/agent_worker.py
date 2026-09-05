@@ -42,6 +42,7 @@ from synapse_agent import (
     SynapseState,
     ToolRegistry,
 )
+from synapse_agent.keys import ENGINE_WARNS_KEY, LAST_INPUT_KEY, LAST_OUTPUT_KEY, LAST_TOOL_CALL_KEY, LAST_USAGE_KEY, TOOL_CALL_KEY
 from synapse_agent.llm import _REASONING_FALLBACK  # 工具轮 reasoning 回传占位（与 llm.normalize_input 同源）
 
 # 默认模型唯一来源（models.json）——与主引擎一致，不硬编码任何内置模型名
@@ -152,17 +153,17 @@ class AgentWorker:
 
         @app.node("llm_node", max_retries=1)
         async def llm_node(state: SynapseState) -> SynapseState:
-            state.scratchpad.pop("tool_call", None)
+            state.scratchpad.pop(TOOL_CALL_KEY, None)
             system_msg = {"role": "system", "content": self.system_prompt}
             result = await self.router.chat(
                 [system_msg, *state.messages], model=self.model, tools=self._build_tools()
             )
             if result.usage:
-                state.scratchpad["last_usage"] = result.usage
+                state.scratchpad[LAST_USAGE_KEY] = result.usage
                 # 可视化：详情抽屉「输入预览」（最近 user/tool 消息，有界截断）
                 _msgs = [system_msg, *state.messages]
                 _recent = [m for m in _msgs if m.get("role") in ("user", "tool")][-2:]
-                state.scratchpad["last_input"] = "\n".join(
+                state.scratchpad[LAST_INPUT_KEY] = "\n".join(
                     f"[{m.get('role', '?')}] {str(m.get('content', ''))[:400]}" for m in _recent
                 ) or "(无上下文)"
             cleaned, thoughts = self.cot.extract(result.content)
@@ -187,8 +188,8 @@ class AgentWorker:
                 # 保留调用让工具执行报错、模型下一轮自愈
                 _args, _warn = parse_tool_args(fn["arguments"], fn["name"])
                 if _warn:
-                    state.scratchpad.setdefault("_engine_warns", []).append(_warn)
-                state.scratchpad["tool_call"] = {
+                    state.scratchpad.setdefault(ENGINE_WARNS_KEY, []).append(_warn)
+                state.scratchpad[TOOL_CALL_KEY] = {
                     "action": fn["name"],
                     "args": _args,
                     "id": tc["id"],
@@ -199,23 +200,23 @@ class AgentWorker:
                 if cleaned:
                     _out.append(cleaned[:700])
                 _out.append("🔧 调用: " + fn["name"])
-                state.scratchpad["last_output"] = "\n".join(_out)
+                state.scratchpad[LAST_OUTPUT_KEY] = "\n".join(_out)
             else:
                 state.scratchpad["done"] = True
-                state.scratchpad["last_output"] = (cleaned[:700] if cleaned else "(空响应)") + "\n（决策：直接收尾，不调用工具）"
+                state.scratchpad[LAST_OUTPUT_KEY] = (cleaned[:700] if cleaned else "(空响应)") + "\n（决策：直接收尾，不调用工具）"
             state.messages.append(assistant_msg)
             return state
 
         @app.router("llm_node")
         async def route_llm(state: SynapseState) -> str:
-            call = state.scratchpad.get("tool_call")
+            call = state.scratchpad.get(TOOL_CALL_KEY)
             if call:
                 return "tool_node"
             return "final_node" if state.scratchpad.get("done") else "__END__"
 
         @app.node("tool_node")
         async def tool_node(state: SynapseState) -> SynapseState:
-            call = state.scratchpad.pop("tool_call", None)
+            call = state.scratchpad.pop(TOOL_CALL_KEY, None)
             if not call:
                 return state
             args = dict(call.get("args", {}))
@@ -223,7 +224,7 @@ class AgentWorker:
             if result.ok:
                 state.scratchpad.setdefault("generated_images", []).extend(
                     extract_image_urls(str(result.result)))
-            state.scratchpad["last_tool_call"] = {
+            state.scratchpad[LAST_TOOL_CALL_KEY] = {
                 "name": result.name, "args": args, "ok": result.ok,
                 "error": result.error if not result.ok else None,
             }
@@ -260,7 +261,7 @@ class AgentWorker:
         try:
             final = await self.app.run(state)
             reply = final.final_output or ""
-            usage = state.scratchpad.get("last_usage") or {}
+            usage = state.scratchpad.get(LAST_USAGE_KEY) or {}
             tokens = (usage.get("total_tokens") or
                       (usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)) or 0)
             return {

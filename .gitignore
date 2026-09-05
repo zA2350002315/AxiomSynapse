@@ -107,3 +107,9 @@ _*.json
 chat_history.tmp
 reset_out.txt
 reset_err.txt
+
+# ===== 运行时产物（2026-09-05 补充）=====
+mcp-runtime/
+.embed_server_pid
+maxim_article.txt
+scripts/acceptance_report.txt

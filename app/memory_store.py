@@ -42,6 +42,11 @@ _CAPACITY = 500          # 活跃记忆容量上限（LRU 淘汰最低衰减分�
 _TTL_DAYS = 90           # 低分 agent/tool 记忆休眠期上限
 _RETRACT_TTL_DAYS = 7    # 已撤回条目物理清理周期
 _DECAY_HALF_LIFE_DAYS = 30.0  # M1 衰减半衰期
+# 情景语义检索相关性下限（2026-09-05 T3 实测校准，4 样本：相关 0.761/0.641、
+# 无关 0.380/0.361 → gap(0.38, 0.64] 取 0.50 留余量）：sim≥此值才视为"相似任务"
+# 允许注入；低于它零注入（与 relevance<=0 不注入的注入纪律同源，防语义路放松成
+# 无差别召回——bge 对长 digest 相似度饱和偏高，无关也常达 0.35+，阈值不宜低于 0.45）。
+_SCENE_SIM_CUTOFF = 0.50
 
 
 def _now() -> float:
@@ -93,6 +98,12 @@ CREATE TABLE IF NOT EXISTS links(
 );
 CREATE TABLE IF NOT EXISTS fact_vec(
             fact_id INTEGER PRIMARY KEY,
+            dim INTEGER NOT NULL,
+            vec TEXT NOT NULL,
+            model TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS scene_vec(
+            scene_id INTEGER PRIMARY KEY,
             dim INTEGER NOT NULL,
             vec TEXT NOT NULL,
             model TEXT NOT NULL
@@ -313,7 +324,11 @@ class MemoryStore(BaseMemoryStore):
             return cur.rowcount
 
     def add_scene(self, thread_id: str, digest: str) -> int:
-        """情景层：会话快照（描述性；不含行为指令；零 LLM 成本）。"""
+        """情景层：会话快照（描述性；不含行为指令；零 LLM 成本）。
+
+        写入后 best-effort 补嵌（语义检索索引；Ollama/本地模型不在就静默跳过，
+        缺向量条目由 _ensure_scene_vecs 自愈补）。
+        """
         digest = (digest or "").strip()[:400]
         if not digest:
             return -1
@@ -321,7 +336,18 @@ class MemoryStore(BaseMemoryStore):
             cur = c.execute(
                 "INSERT INTO scenes(thread_id, digest, created_at) VALUES (?,?,?)",
                 (thread_id, digest, _now()))
-            return int(cur.lastrowid or -1)
+            new_id = int(cur.lastrowid or -1)
+        try:
+            fn = getattr(self, "_embed_fn", None)
+            if fn and new_id > 0:
+                vec = fn(digest)
+                if vec:
+                    with self._conn() as c:
+                        c.execute("INSERT OR REPLACE INTO scene_vec VALUES (?,?,?,?)",
+                                  (new_id, len(vec), json.dumps(vec), "embed"))
+        except Exception:  # noqa: BLE001 - 嵌入失败不影响情景落库
+            pass
+        return new_id
 
     def list_scenes(self, limit: int = 30) -> List[Dict[str, Any]]:
         with self._conn() as c:
@@ -331,12 +357,94 @@ class MemoryStore(BaseMemoryStore):
         return [{"id": r[0], "thread_id": r[1], "digest": r[2], "created_at": r[3]}
                 for r in rows]
 
+    def search_scenes(self, query: str, k: int = 2, min_sim: Optional[float] = None,
+                      limit: int = 60) -> List[Dict[str, Any]]:
+        """情景语义检索（P1 检索升级，2026-09-05）：query × 近期 scenes 相似度 topk。
+
+        - 语义路可用（embed_fn 注入 + 后端在）：最近 limit 条**已补嵌** digest 余弦降序；
+          sim ≥ 阈值才出——min_sim 未传时用 _SCENE_SIM_CUTOFF（T3 实测校准），杜绝
+          0 相关注入（注入纪律：relevance<=0 不注入，语义判据同样受此约束）。
+        - 语义路不可用/embed down：回落 2-gram 交集 ≥2（P1 scenes 回流原逻辑）。
+        - 返回 [{id, thread_id, digest, created_at, sim}]，sim=None 表示 2-gram 兜底命中。
+        """
+        q = (query or "").strip()
+        if len(q) < 2:
+            return []
+        cutoff = float(min_sim) if min_sim is not None else _SCENE_SIM_CUTOFF
+        if cutoff > 0.0:
+            hits = self._scene_vec_hits(q, k=k, min_sim=cutoff, limit=limit)
+            if hits:
+                return hits
+        # 语义不可用/无过线命中 → 2-gram 字面兜底（保留旧召回下限）
+        from app.retrieval import tokenize
+        q_toks = tokenize(q)
+        if len(q_toks) < 2:
+            return []
+        try:
+            scenes = self.list_scenes(limit=limit)
+        except Exception:  # noqa: BLE001 - 情景库异常零注入
+            return []
+        out: List[Dict[str, Any]] = []
+        for s in scenes:
+            d = s.get("digest") or ""
+            d_toks = tokenize(d)
+            if d_toks and len(q_toks & d_toks) >= 2:
+                s2 = dict(s)
+                s2["sim"] = None
+                out.append(s2)
+        return out[:max(1, int(k))]
+
+    def _scene_vec_hits(self, query: str, k: int, min_sim: float,
+                        limit: int) -> List[Dict[str, Any]]:
+        """语义路命中：scenes JOIN scene_vec 余弦 topk（静默失败回落调用方）。"""
+        fn = getattr(self, "_embed_fn", None)
+        if not fn:
+            return []
+        try:
+            self._ensure_scene_vecs(limit=10)
+            qv = fn(query)
+            if not qv:
+                return []
+            import math as _math
+            with self._conn() as c:
+                rows = c.execute(
+                    "SELECT s.id, s.thread_id, s.digest, s.created_at, v.vec"
+                    " FROM scenes s JOIN scene_vec v ON v.scene_id = s.id"
+                    " ORDER BY s.created_at DESC LIMIT ?", (int(limit),)).fetchall()
+            scored = []
+            for r in rows:
+                try:
+                    vec = json.loads(r["vec"])
+                except Exception:  # noqa: BLE001
+                    continue
+                if len(vec) != len(qv):
+                    continue
+                dot = sum(a * b for a, b in zip(qv, vec))
+                nq = _math.sqrt(sum(a * a for a in qv)) or 1.0
+                nv = _math.sqrt(sum(b * b for b in vec)) or 1.0
+                sim = dot / (nq * nv)
+                if sim >= min_sim:
+                    scored.append((sim, r))
+            scored.sort(key=lambda x: -x[0])
+            return [{"id": r["id"], "thread_id": r["thread_id"],
+                     "digest": r["digest"], "created_at": r["created_at"],
+                     "sim": round(sim, 3)} for sim, r in scored[:max(1, int(k))]]
+        except Exception:  # noqa: BLE001 - 语义失败回落 2-gram
+            return []
+
     # ---------- 读取 ----------
 
     @staticmethod
     def _decay(score: float, last_used: float) -> float:
         idle_days = max(0.0, (_now() - last_used) / 86400)
         return score * (0.5 ** (idle_days / _DECAY_HALF_LIFE_DAYS))
+
+    def effective_score(self, score: float, last_used: float) -> float:
+        """衰减后有效分（M1 时间衰减对外接口）——memory_tidy 等确定性整理工具消费。
+
+        （记忆四层升级中 _decay 更名导致 memory_tidy 抛 AttributeError——
+        每日记忆体检自动化实际失败，2026-09-05 补此公开入口修复。）"""
+        return self._decay(score, last_used)
 
     def set_embed_fn(self, fn) -> None:
         """注入嵌入函数（引擎装配时调用）：fn(text)->list[float]|None。"""
@@ -367,6 +475,67 @@ class MemoryStore(BaseMemoryStore):
         except Exception:  # noqa: BLE001 - 自愈失败不影响检索
             pass
 
+    def _ensure_scene_vecs(self, limit: int = 10) -> None:
+        """自愈：为缺向量的 scenes 补嵌（检索顺带 ≤limit 条；warmup 全量则传大数）。"""
+        fn = getattr(self, "_embed_fn", None)
+        if not fn:
+            return
+        try:
+            with self._conn() as c:
+                missing = c.execute(
+                    "SELECT s.id, s.digest FROM scenes s"
+                    " LEFT JOIN scene_vec v ON v.scene_id = s.id"
+                    " WHERE v.scene_id IS NULL ORDER BY s.created_at DESC LIMIT ?",
+                    (int(limit),)).fetchall()
+            for r in missing:
+                try:
+                    vec = fn(r["digest"])
+                    if vec:
+                        with self._conn() as c:
+                            c.execute(
+                                "INSERT OR REPLACE INTO scene_vec VALUES (?,?,?,?)",
+                                (r["id"], len(vec), json.dumps(vec), "embed"))
+                except Exception:  # noqa: BLE001 - 单条失败继续
+                    continue
+        except Exception:  # noqa: BLE001 - 自愈失败不影响检索
+            pass
+
+    def warmup_vectors(self) -> Dict[str, int]:
+        """存量向量预热（装配后台线程调）：facts + scenes 缺向量条目全量补嵌。
+
+        检索时 _ensure_vecs/_ensure_scene_vecs 每轮只补 ≤10 条，766 条 scenes 需
+        数十轮才补完——预热一次到位，返回 {facts, scenes} 各补条数。
+        """
+        fn = getattr(self, "_embed_fn", None)
+        if not fn:
+            return {"facts": 0, "scenes": 0}
+        out: Dict[str, int] = {}
+        # 每轮补 10 条直到无缺失；一轮无进展（embed 失败）即停，避免空转
+        for key, ensure, vt, st, fk in (
+                ("facts", self._ensure_vecs, "fact_vec", "facts", "fact_id"),
+                ("scenes", self._ensure_scene_vecs, "scene_vec", "scenes", "scene_id")):
+            initial = self._count_missing_vecs(vt, st, fk)
+            missing = initial
+            while missing > 0:
+                ensure(limit=10)
+                nxt = self._count_missing_vecs(vt, st, fk)
+                if nxt >= missing:  # embed 单批全失败，别死循环
+                    break
+                missing = nxt
+            out[key] = initial - missing  # 实际补成条数（embed down 时可能 < initial）
+
+    def _count_missing_vecs(self, vec_table: str, src_table: str, fk_col: str) -> int:
+        """缺向量条数统计（warmup 进度判据：补完即停）。"""
+        try:
+            with self._conn() as c:
+                n = c.execute(
+                    f"SELECT COUNT(*) FROM {src_table} s"
+                    f" LEFT JOIN {vec_table} v ON v.{fk_col} = s.id"
+                    f" WHERE v.{fk_col} IS NULL").fetchone()[0]
+                return int(n or 0)
+        except Exception:  # noqa: BLE001
+            return 0
+
     def brief(self, exclude: Sequence[int] = (), max_items: int = 4,
               max_chars: int = 400) -> str:
         """蒸馏速览（M5，2026-09-04，WorkBuddy MEMORY.md 同款思路）：
@@ -396,12 +565,18 @@ class MemoryStore(BaseMemoryStore):
     def top(self, k: int = 5, sources: Optional[tuple] = None,
             kinds: Optional[tuple] = None, min_score: float = 0.0,
             include_related: int = 0, related_depth: int = 1) -> List[Dict[str, Any]]:
-        """注入级读取：衰减排序 + 来源/类型过滤 + 邻接扩展。只回 active。"""
+        """注入级读取：衰减排序 + 来源/类型过滤 + 邻接扩展。只回 active。
+
+        信任阶梯缺省语义：sources 缺省 = 排除 agent 来源——agent 自述未经人工
+        确认不作为事实自动注入（test_agent_source_never_auto_injected 契约）；
+        需要含 agent 时显式传 sources。"""
         conds = ["status='active'"]
         args: List[Any] = []
         if sources:
             conds.append("source IN (%s)" % ",".join("?" * len(sources)))
             args.extend(sources)
+        else:
+            conds.append("source != 'agent'")
         if kinds:
             conds.append("kind IN (%s)" % ",".join("?" * len(kinds)))
             args.extend(kinds)
@@ -519,6 +694,21 @@ class MemoryStore(BaseMemoryStore):
             fused[fid] = fused.get(fid, 0.0) + 1.0 / (60 + rank)
         for fid, rank in sem_rank.items():
             fused[fid] = fused.get(fid, 0.0) + 1.0 / (60 + rank)
+        # 语义命中可落在最近 400 窗口外（老记忆）：回表补查，防"向量索引窗口 >
+        # 事实召回窗口 → 老记忆语义命中即丢"（2026-09-05 P3 机制修复；补查复用
+        # where → retracted/来源过滤一致，撤回记忆不会借语义路复活）。
+        missing = [fid for fid in fused if fid not in by_id]
+        if missing:
+            try:
+                ph = ",".join("?" * len(missing))
+                with self._conn() as c:
+                    extra = c.execute(
+                        f"SELECT * FROM facts WHERE id IN ({ph}) AND {where}",
+                        [*missing, *args]).fetchall()
+                for r in extra:
+                    by_id[r["id"]] = r
+            except sqlite3.Error:  # noqa: BLE001 - 补查失败按原窗口返回
+                pass
         scored2 = []
         for fid, s_ in fused.items():
             r = by_id.get(fid)

@@ -71,6 +71,31 @@ def load_models() -> Dict[str, Any]:
     return d
 
 
+def model_for_tier(tier: str) -> Optional[str]:
+    """tier 档位 → 模型 id（程序节点 tier 声明的消费端）。
+
+    解析顺序：环境变量 ``SA_TIER_<TIER>``（如 SA_TIER_CHEAP / SA_TIER_STRONG）优先；
+    其次 models.json 显式 ``tiers`` 表；再回退 purpose==tier 扫描；全空返回 None
+    （调用方维持线程当前模型）。解析结果/失败都会由调用方打日志——禁止静默回落。"""
+    t = (tier or "").strip().lower()
+    if not t:
+        return None
+    env = os.environ.get(f"SA_TIER_{t.upper()}", "").strip()
+    if env:
+        return env
+    try:
+        data = load_models()
+        tiers = data.get("tiers") or {}
+        if isinstance(tiers, dict) and tiers.get(t):
+            return str(tiers[t])
+        for m in data.get("models", []) or []:
+            if (m.get("purpose") or "").strip().lower() == t and m.get("id"):
+                return str(m["id"])
+    except Exception:  # noqa: BLE001 - 配置损坏不影响主流程（回退线程当前模型）
+        pass
+    return None
+
+
 def configured_default_model() -> str:
     """配置里的默认模型（models.json 的 ``default_model``）——默认模型的唯一来源。
 
@@ -188,6 +213,90 @@ def discover_models(base_url: str, api_key: str = "", timeout: int = 15) -> list
         if isinstance(mid, str) and mid not in ids:
             ids.append(mid)
     return ids
+
+
+def test_connection(base_url: str, api_key: str = "", model: str = "",
+                    wire_api: str = "chat", timeout: int = 15) -> Dict[str, Any]:
+    """保存连接/模型前的最小 chat 实测（fail-closed，2026-09-05 借鉴 OpenClaw 引导流程）。
+
+    对 OpenAI 兼容 / Responses / Anthropic 端点发一轮最小 chat（"ping"，max_tokens=1），
+    只有真实对话回路通才算可用——**/v1/models 能拉列表 ≠ 能 chat**：key 可能缺 chat 权限、
+    模型名可能错、plan/专用端点可能拒绝标准路径（方舟 plan/v3 用标准 /api/v3 即 401）。
+    任何异常返回 ``{"ok": False, "error": ...}`` 不抛错；成功返回
+    ``{"ok": True, "model": m, "latency_ms": n}``。
+
+    - ``model`` 为空 → 退化为 discover_models（仅验端点 + key，验不了具体模型）；
+    - ``api_key`` 为空 → 按 base_url 匹配已存 provider 补 key（编辑/留空复用场景）。
+    """
+    import time as _t
+    import urllib.error as _err
+    import urllib.request as _req
+
+    base = (base_url or "").strip().rstrip("/")
+    if not base:
+        return {"ok": False, "error": "base_url 为空"}
+    key = (api_key or "").strip()
+    if not key:
+        for p in (load_models().get("providers") or {}).values():
+            if (p.get("base_url") or "").rstrip("/") == base:
+                key = p.get("api_key") or ""
+                if not key and p.get("env_key"):
+                    key = os.environ.get(p["env_key"], "") or ""
+                if key:
+                    break
+    m = (model or "").strip()
+    if not m:
+        # 无具体模型：退化为端点/凭据验证（能拉 /models 即认为连通）
+        found = discover_models(base, key, timeout=timeout)
+        return {"ok": bool(found), "model": None,
+                "error": None if found else "端点无响应或无 /models 列表（可先「拉取模型列表」定位）"}
+
+    wire = wire_api if wire_api in WIRE_APIS else "chat"
+    if wire == "anthropic":
+        url = base + "/messages"
+        headers = {"x-api-key": key, "anthropic-version": "2023-06-01",
+                   "content-type": "application/json"}
+        payload = {"model": m, "max_tokens": 1,
+                   "messages": [{"role": "user", "content": "ping"}]}
+    elif wire == "responses":
+        url = base + "/responses"
+        headers = {"Authorization": "Bearer " + key, "content-type": "application/json"}
+        payload = {"model": m, "input": "ping", "max_output_tokens": 1}
+    else:  # chat
+        url = base + "/chat/completions"
+        headers = {"Authorization": "Bearer " + key, "content-type": "application/json"}
+        payload = {"model": m, "messages": [{"role": "user", "content": "ping"}],
+                   "max_tokens": 1}
+
+    def _err_detail(exc) -> str:
+        """HTTPError 优先读响应体里的 error.message/error/message；其余取原因。"""
+        if isinstance(exc, _err.HTTPError):
+            try:
+                import json as _json
+                b = _json.loads(exc.read().decode("utf-8", "replace"))
+                em = b.get("error") if isinstance(b, dict) else None
+                if isinstance(em, dict):
+                    msg = em.get("message") or em.get("msg") or ""
+                else:
+                    msg = em if isinstance(em, str) else ""
+                detail = str(msg)[:160] if msg else str(b)[:160]
+                if detail.strip():
+                    return f"HTTP {exc.code}: {detail}"
+            except Exception:  # noqa: BLE001 - 非 JSON 响应体退回状态码
+                pass
+            return f"HTTP {exc.code}"
+        return str(getattr(exc, "reason", exc))[:160]
+
+    t0 = _t.monotonic()
+    req = _req.Request(url, data=json.dumps(payload).encode("utf-8"),
+                       headers=headers, method="POST")
+    try:
+        with _req.urlopen(req, timeout=timeout) as r:
+            r.read()  # 只需 2xx 即证明对话回路通
+    except Exception as exc:  # noqa: BLE001 - fail-closed：任何失败都如实回传
+        return {"ok": False, "model": m, "latency_ms": int((_t.monotonic() - t0) * 1000),
+                "error": f"{_err_detail(exc)}（模型 {m}）"}
+    return {"ok": True, "model": m, "latency_ms": int((_t.monotonic() - t0) * 1000)}
 
 
 def upsert_connection(entry: Dict[str, Any]) -> Dict[str, Any]:

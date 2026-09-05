@@ -112,12 +112,21 @@ class SQLiteCheckpointSaver(BaseCheckpointSaver):
 
     @contextmanager
     def _conn(self):
-        """会话连接上下文：文件库用短生命周期连接（读-读并发），内存库复用长连接锚定。
+        """会话连接上下文：**一律**用短生命周期连接（读-读并发，线程间互不干扰）。
 
-        内存库：直接复用 `_anchor`，不随会话关闭，避免销毁共享内存库。
+        内存库特例：``:memory:`` 是每连接独立的，故用命名共享内存 URI
+        （``cache=shared``）让同实例的多个连接看到同一份数据；``_anchor`` 仅用于
+        **锚定**该内存库（连接全关即销毁），**不再作为工作连接复用**——单个连接被
+        多线程共用不安全（共享游标与事务状态），此前内存模式正是把同一个
+        ``_anchor`` 交给所有并发的 ``load()`` 与写路径，与本类「读-读并发」的设计
+        承诺不符。
         """
         if self._is_memory:
-            yield self._anchor
+            conn = sqlite3.connect(self._uri, uri=True, check_same_thread=False)
+            try:
+                yield conn
+            finally:
+                conn.close()
             return
         conn = sqlite3.connect(self._db_path, check_same_thread=False)
         conn.execute("PRAGMA busy_timeout=5000")

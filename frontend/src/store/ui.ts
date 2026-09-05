@@ -32,6 +32,9 @@ interface UiState {
   closeSettings: () => void;
   switchTab: (t: SettingsTab) => void;
   setFootHint: (s: string) => void;
+  /* 设置二级分段（原本地 state 提升为全局，便于 URL 同步） */
+  settingsSub: string;
+  setSettingsSub: (s: string) => void;
 
   /* 工作目录选择器 */
   dirPickerOpen: boolean;
@@ -48,14 +51,28 @@ interface UiState {
   showErr: (msg: string) => void;
   clearErr: () => void;
 
-  /* 右栏视图：轨迹 / 运行日志 / 突触图 / 产物 */
-  rightView: "trace" | "logs" | "artifacts";
-  setRightView: (v: "trace" | "logs" | "artifacts") => void;
+  /* 右栏视图：轨迹 / 运行日志 / 产物 / 程序 / 收件箱 */
+  rightView: "trace" | "logs" | "artifacts" | "programs" | "inbox";
+  setRightView: (v: "trace" | "logs" | "artifacts" | "programs" | "inbox") => void;
 
   /* 移动端会话抽屉（≤760px 时侧栏变抽屉，桌面端 CSS 忽略该状态） */
   sbOpen: boolean;
   toggleSb: () => void;
   closeSb: () => void;
+}
+
+// ---- URL 状态同步（hash，零依赖）：设置浮层可深链 / 刷新恢复 / 浏览器前进后退 ----
+function _settingsHash(open: boolean, tab: SettingsTab, sub: string): string {
+  const base = location.pathname + location.search;
+  return open ? `${base}#settings/${tab}/${sub}` : base;
+}
+function _writeSettingsHash() {
+  const s = useUi.getState();
+  try {
+    history.replaceState(null, "", _settingsHash(s.settingsOpen, s.tab, s.settingsSub));
+  } catch {
+    /* 无 history API 环境静默 */
+  }
 }
 
 export const useUi = create<UiState>((set, get) => ({
@@ -77,9 +94,23 @@ export const useUi = create<UiState>((set, get) => ({
   settingsOpen: false,
   tab: "model",
   footHint: "",
-  openSettings: () => set({ settingsOpen: true, tab: "model", footHint: "" }),
-  closeSettings: () => set({ settingsOpen: false }),
-  switchTab: (t) => set({ tab: t, footHint: "" }),
+  settingsSub: "",
+  openSettings: () => {
+    set({ settingsOpen: true, tab: "model", settingsSub: "", footHint: "" });
+    _writeSettingsHash();
+  },
+  closeSettings: () => {
+    set({ settingsOpen: false });
+    _writeSettingsHash();
+  },
+  switchTab: (t) => {
+    set({ tab: t, settingsSub: "", footHint: "" });
+    _writeSettingsHash();
+  },
+  setSettingsSub: (s) => {
+    set({ settingsSub: s });
+    _writeSettingsHash();
+  },
   setFootHint: (s) => set({ footHint: s }),
 
   dirPickerOpen: false,
@@ -108,3 +139,19 @@ export const toast = (msg: string) => useUi.getState().toast(msg);
 /** 非组件环境里唤起确认框 */
 export const askConfirm = (msg: string, onOk: () => void) =>
   useUi.getState().askConfirm(msg, onOk);
+
+/** 启动时 / 浏览器前进后退时，从 URL hash 恢复设置浮层状态（#settings/<tab>/<sub>） */
+export function syncSettingsFromHash() {
+  const m = location.hash.match(/^#settings\/([a-z]+)(?:\/([^/]+))?/i);
+  if (m) {
+    useUi.setState({
+      settingsOpen: true,
+      tab: m[1] as SettingsTab,
+      settingsSub: m[2] || "",
+      footHint: "",
+    });
+  } else if (useUi.getState().settingsOpen) {
+    // 后退到无设置态的 URL：关闭浮层（直接 setState 不写 hash，避免循环）
+    useUi.setState({ settingsOpen: false });
+  }
+}

@@ -10,6 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.agent_engine import _is_refusal, _session_used_tools, REFUSAL_NUDGE  # noqa: E402
+from app import graph_runtime as _gr  # noqa: E402
 from synapse_agent.core import SynapseState  # noqa: E402
 from tests.test_memory import make_agent  # noqa: E402
 
@@ -39,8 +40,11 @@ class TestIsRefusal:
 class TestRefusalCorrection:
     """llm_node 集成：拒绝 → 纠正重答；有工具尝试/子图/二次拒绝不纠正。"""
 
-    def test_refusal_triggers_retry(self, tmp_path):
-        """短句拒绝（无工具尝试）→ 自动纠正重答，最终回复为第二次内容。"""
+    def test_refusal_triggers_retry(self, tmp_path, monkeypatch):
+        """短句拒绝（无工具尝试）→ 自动纠正重答，最终回复为第二次内容。
+
+        nudge 预算需 > 0（默认 0=只打标放行，2026-09-03 拍板）——monkeypatch 重开。"""
+        monkeypatch.setattr(_gr, "_QUALITY_NUDGE_LIMIT", 2)
         seen = []
         agent = make_agent(tmp_path, ["这个我做不到，没有工具能处理", "好的，我来完成"],
                            on_messages=lambda m: seen.append(list(m)))
@@ -81,8 +85,9 @@ class TestRefusalCorrection:
                           for m in batch if m.get("role") == "system")
         assert "引擎提示" not in all_sys  # 有工具尝试 → 不纠正
 
-    def test_refusal_twice_not_looped(self, tmp_path):
+    def test_refusal_twice_not_looped(self, tmp_path, monkeypatch):
         """连续拒绝 → 只纠正一次后放行（防死循环）；第二次拒绝被尊重。"""
+        monkeypatch.setattr(_gr, "_QUALITY_NUDGE_LIMIT", 2)
         agent = make_agent(tmp_path, ["做不到", "还是做不到"])
         r = asyncio.run(agent.run("rf4", "任务"))
         assert "还是做不到" in r.get("reply", "")  # 二次拒绝放行，未第三次重试
@@ -117,8 +122,11 @@ class TestHallucinationNudge:
         for q in ["帮我查一下 D 盘剩余空间", "今天天气怎么样", "看看当前目录"]:
             assert _is_query_request(q), q
 
-    def test_nudge_triggered(self, tmp_path):
-        """查询类请求 + 模型直接断言数值（未调工具）→ 注入硬门拦截重答（v2 配额制）。"""
+    def test_nudge_triggered(self, tmp_path, monkeypatch):
+        """查询类请求 + 模型直接断言数值（未调工具）→ 注入硬门拦截重答（v2 配额制）。
+
+        nudge 预算需 > 0（默认 0=只打标放行）——monkeypatch 重开。"""
+        monkeypatch.setattr(_gr, "_QUALITY_NUDGE_LIMIT", 2)
         seen = []
         agent = make_agent(tmp_path, ["D 盘剩余空间 120GB，E 盘 200GB", "好的，我核实一下"],
                            on_messages=lambda m: seen.append(list(m)))

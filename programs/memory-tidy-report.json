@@ -1,0 +1,61 @@
+{
+  "schema": "synapse.program/v1",
+  "id": "memory-tidy-report",
+  "version": 1,
+  "task": {
+    "description": "每日记忆体检：跑 memory_tidy（观察模式）并用一句话汇报库内条数/近重复组数/陈旧条数，preference 或突触捷径条目提醒人工复核",
+    "intent": "记忆体检"
+  },
+  "budget": {
+    "max_tokens": 12000,
+    "max_steps": 6,
+    "deadline_s": 120
+  },
+  "nodes": [
+    {
+      "id": "tidy",
+      "kind": "tool",
+      "tool": "memory_tidy",
+      "args": {
+        "dry_run": true
+      }
+    },
+    {
+      "id": "gate",
+      "kind": "verify",
+      "condition": "{\"type\":\"non_empty\"}"
+    },
+    {
+      "id": "report",
+      "kind": "llm",
+      "tier": "cheap",
+      "prompt": "根据上游 memory_tidy 产出，用一句话向用户汇报：库内多少条记忆、多少组近重复、多少条陈旧（必须带具体数字，来自上游产出）。若上游产出中出现 preference 类条目或带 [突触捷径] 标签的条目，在句尾加一句明确提醒人工复核。"
+    }
+  ],
+  "edges": [
+    [
+      "tidy",
+      "gate"
+    ],
+    [
+      "gate",
+      "report"
+    ]
+  ],
+  "acceptance": {
+    "tests": [
+      "tests/acceptance/test_memory_tidy_smoke.py"
+    ],
+    "pass_n": 1
+  },
+  "provenance": {
+    "compiled_by": "manual",
+    "source_task": "调用 memory_tidy() 做记忆体检（当前为观察模式，只报告不改库），然后用一句话汇报结果：库内多少条、多少组近重复、多少条陈旧。如果报告里出现 preference 类或带 [突触捷径] 标签的条目，明确提醒我人工复核。"
+  },
+  "match": {
+    "keywords": [
+      "记忆体检"
+    ],
+    "priority": 1
+  }
+}

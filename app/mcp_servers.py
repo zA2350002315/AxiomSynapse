@@ -201,13 +201,18 @@ def build_adapters(env: Dict[str, str], which: str = "all") -> List[MCPToolAdapt
         ))
 
     if which in ("all", "fetch"):
-        # 网页正文提取（Fetch，官方 Python 版）：HTML → 干净 Markdown，走 uvx mcp-server-fetch
-        # （官方已从 npm 的 @modelcontextprotocol/server-fetch 迁移到 Python 包，npm 包 404）
-        uvx = shutil.which("uvx")
+        # 网页正文提取（Fetch，官方 Python 版）：HTML → 干净 Markdown。
+        # 走 uvx 隔离环境（uvx mcp-server-fetch），与主 venv 的 mcp 2.x 互不污染——
+        # 官方包 mcp-server-fetch 依赖 mcp<2，装进主 venv 会把 mcp 降回 1.x 拖垮项目
+        # （mcp_adapter 的 streamable_http_client、comfy-mcp 均要 mcp>=2）。
+        # uvx 解析优先绝对路径（_resolve_console_script 先找 .venv/Scripts/uvx.exe 再 PATH），
+        # 避免 server 子进程 PATH 不含 venv 时 shutil.which 找不到；timeout 加大防 uvx
+        # 首次拉包冷启动（下载 mcp-server-fetch 到隔离 env）握手超时。
+        uvx = _resolve_console_script("uvx")
         if uvx:
-            adapters.append(MCPToolAdapter([uvx, "mcp-server-fetch"], name="fetch"))
+            adapters.append(MCPToolAdapter([uvx, "mcp-server-fetch"], name="fetch", timeout=60.0))
         else:
-            adapters.append(MCPToolAdapter([sys.executable, "-m", "mcp_server_fetch"], name="fetch"))
+            print("[fetch] 未找到 uvx（建议 .venv/Scripts/pip install uv），跳过该 server")
 
     # 生图不再走独立 MCP server（2026-08-29 统一）：image_gen 收编为主代理内建工具
     #（tools_builtin.image_gen，async + to_thread 防阻塞事件循环），配置仍单一源自

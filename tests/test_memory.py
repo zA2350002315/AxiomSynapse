@@ -64,6 +64,8 @@ def test_imperative_agent_memory_goes_pending(tmp_path):
     rows = s.all()
     assert any(m["id"] == mid and m["status"] == "pending" for m in rows)
     assert s.confirm_pending(mid)
+    # confirm_pending 只做 UPDATE，不回改旧快照——重新读取断言转正
+    rows = s.all()
     assert any(m["id"] == mid and m["status"] == "active" for m in rows)
 
 
@@ -147,8 +149,15 @@ def test_remember_writes_via_tool_call(tmp_path):
         "好的，已记住你的偏好喵~",
     ])
     asyncio.run(agent.run("t1", "我喜欢简短的回答"))
-    assert agent._memory.count() == 1
-    assert agent._memory.top(1)[0]["content"] == "用户喜欢简短回复"
+    # 记忆四层语义：引擎自动捕获用户偏好原话（auto-capture）+ 模型 remember 各落一条
+    rows = agent._memory.all()
+    assert agent._memory.count() == 2, rows
+    assert any("用户喜欢简短回复" in m["content"] for m in rows), "remember 工具调用应落库"
+    assert any("我喜欢简短的回答" in m["content"] for m in rows), "用户偏好原话应被自动捕获"
+    assert all(m["source"] == "user" for m in rows)
+    # 排序不敏感：两条都应可被注入级读取召回（衰减分随时间/使用变化）
+    assert {m["content"] for m in agent._memory.top(2)} >= {
+        "用户喜欢简短回复", "我喜欢简短的回答"}
 
 
 def test_inject_user_memory_in_system(tmp_path):

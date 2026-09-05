@@ -191,6 +191,10 @@ def save_from_plan(thread_id: str, goal: str, plan: list, last_summary: str = ""
         return None
     now = time.time()
     with _conn() as c:
+        # 先取写锁再 SELECT（BEGIN IMMEDIATE）。默认 deferred 事务下，两个并发调用
+        # 会同时读到「无活跃任务」，随后各插一条 → **重复任务**。取写锁后，后到者
+        # 阻塞至前者提交，从而读到既有任务并走 UPDATE 分支。
+        c.execute("BEGIN IMMEDIATE")
         row = c.execute(
             "SELECT id FROM tasks WHERE thread_id = ? AND status IN ('active','paused') "
             "ORDER BY updated_at DESC LIMIT 1", (thread_id or "",)).fetchone()

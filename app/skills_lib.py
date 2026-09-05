@@ -522,7 +522,9 @@ def import_skill_from_git(
     try:
         try:
             proc = subprocess.run(
-                ["git", "clone", "--depth", "1", url, str(tmp / "repo")],
+                # `--` 终止选项解析：否则以 `-` 开头的 url 会被 git 当作**选项**
+                # 解析（参数注入），而不是仓库地址。
+                ["git", "clone", "--depth", "1", "--", url, str(tmp / "repo")],
                 capture_output=True, text=True, timeout=120,
             )
         except FileNotFoundError:
@@ -553,7 +555,7 @@ _DISTILLED_IDLE_DAYS = 30    # 蒸馏技能闲置天数（从未命中 -> 删除
 
 
 def _usage_path() -> Path:
-    """使用统计索引：<项目>/skills_usage.json（与 rules.json 同级）。"""
+    """使用统计索引：<项目>/skills_usage.json（与 models.json 同级）。"""
     pd = _project_skills_dir()
     return (pd.parent / "skills_usage.json") if pd is not None else Path("skills_usage.json")
 

@@ -140,3 +140,121 @@ def test_stream_chat_retry():
     result = asyncio.run(r.stream_chat([], model="fake"))
     assert result.content == "stream-ok"
     assert a.stream_calls == 2
+
+
+# ---------------------------------------------------------------------------
+# 重试加固（2026-09-05 审查）：结构化可重试判定 / Retry-After 独立上限 /
+# 400 诊断落盘需显式开启
+# ---------------------------------------------------------------------------
+def _raised_with_status(code: int, msg: str = "boom") -> LLMError:
+    """模拟适配器的真实抛出形态：``raise LLMError(...) from <litellm 异常>``。
+
+    litellm 异常自带结构化 status_code，判定应优先读它而非匹配文案。
+    """
+    class _LitellmError(Exception):
+        status_code = code
+
+    try:
+        raise _LitellmError(msg)
+    except _LitellmError as orig:
+        try:
+            raise LLMError(f"LLM HTTP {code}: {msg}") from orig
+        except LLMError as e:
+            return e
+
+
+def test_retryable_uses_structural_status_code():
+    """状态码优先于文案：异常链里有 status_code 时不再靠字符串猜。"""
+    assert _is_retryable_llm_error(_raised_with_status(429))
+    assert _is_retryable_llm_error(_raised_with_status(503))
+    # 4xx 鉴权/参数类不可重试——即使文案里恰好出现 "HTTP 429" 也不会误判为可重试
+    assert not _is_retryable_llm_error(_raised_with_status(401, "see HTTP 429 docs"))
+    assert not _is_retryable_llm_error(_raised_with_status(400))
+
+
+def test_retryable_falls_back_to_exception_type():
+    """无状态码时按 litellm 异常类型判定（网络断连 / 限流 / 超时）。"""
+    class APIConnectionError(Exception):
+        pass
+
+    class BadRequestError(Exception):
+        pass
+
+    def _wrap(exc: Exception) -> LLMError:
+        try:
+            raise exc
+        except Exception as orig:
+            try:
+                raise LLMError("llm failed") from orig
+            except LLMError as e:
+                return e
+
+    assert _is_retryable_llm_error(_wrap(APIConnectionError("peer closed")))
+    assert not _is_retryable_llm_error(_wrap(BadRequestError("bad")))
+
+
+def test_retry_after_honored_beyond_backoff_cap():
+    """Retry-After 是服务端明确指令，不能被指数退避的 8s 封顶压掉。
+
+    provider 要求等 30s 时若 8s 就重试，只会再撞一次 429。封顶仅防荒谬值（如 3600）。
+    """
+    sleeps = []
+
+    async def fake_sleep(s):
+        sleeps.append(s)
+
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setattr("synapse_agent.llm.asyncio.sleep", fake_sleep)
+        r = LLMRouter()
+        a = FakeAdapter(failures=["LLM HTTP 429 (Retry-After: 30): slow down"])
+        r.register("fake", a)
+        asyncio.run(r.chat([], model="fake"))
+    finally:
+        monkeypatch.undo()
+    assert sleeps == [30.0], f"Retry-After=30 被错误封顶为 {sleeps}"
+
+
+def test_retry_after_capped_at_sane_maximum():
+    """封顶仍需存在：服务端给出荒谬值（3600s）时不能真睡一小时。"""
+    from synapse_agent.llm import _MAX_RETRY_AFTER_DELAY
+
+    sleeps = []
+
+    async def fake_sleep(s):
+        sleeps.append(s)
+
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setattr("synapse_agent.llm.asyncio.sleep", fake_sleep)
+        r = LLMRouter()
+        a = FakeAdapter(failures=["LLM HTTP 429 (Retry-After: 3600): absurd"])
+        r.register("fake", a)
+        asyncio.run(r.chat([], model="fake"))
+    finally:
+        monkeypatch.undo()
+    assert sleeps == [_MAX_RETRY_AFTER_DELAY]
+
+
+def test_dump_400_requires_explicit_opt_in(tmp_path, monkeypatch):
+    """400 诊断落盘默认关闭——含会话数据，且无开关时多实例会互相覆盖。"""
+    from synapse_agent.llm import _dump_400
+
+    monkeypatch.chdir(tmp_path)
+    payload = {
+        "model": "m", "temperature": 0.2, "max_tokens": 10, "tools": [],
+        "messages": [{"role": "user", "content": "会话正文"},
+                     {"role": "assistant", "content": "回复"}],
+    }
+    # 默认不开 → 不落盘
+    monkeypatch.delenv("SA_DEBUG_400", raising=False)
+    _dump_400(payload, "LLM HTTP 400: bad")
+    assert not (tmp_path / ".sa_400_debug.json").exists(), "默认不应写诊断文件"
+
+    # 显式开启 → 落盘
+    monkeypatch.setenv("SA_DEBUG_400", "1")
+    _dump_400(payload, "LLM HTTP 400: bad")
+    f = tmp_path / ".sa_400_debug.json"
+    assert f.exists()
+    written = f.read_text(encoding="utf-8")
+    assert "会话正文" in written or "user" in written

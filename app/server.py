@@ -334,8 +334,14 @@ def _static_ctype(file: Path) -> str:
 # 运行时设置（环境变量 > 持久化文件 > 内置默认值）
 _RT_SETTINGS = load_runtime_settings()
 
+# 默认模型 = 纯配置驱动的唯一真相源（models.json 的 default_model）。
+# 必须在 ToolAgent 构造点就设进 self.model——不在 _active_model() 等取模型处加 `or` 兜底，
+# 那会掩盖「构造点没传 model」的 bug（曾导致节点回落到 deepseek 等无余额模型 → 402）。
+from app.models_config import configured_default_model as _configured_default_model  # noqa: E402
+
 AGENT = ToolAgent(
     which="all",
+    model=_configured_default_model(),  # 源头设对：self.model 指向配置默认模型
     echo=os.environ.get("SA_TRACE_ECHO") == "1",  # SA_TRACE_ECHO=1 打开节点级轨迹日志
     api_key=DEEPSEEK_API_KEY,
     # 工具组白名单：持久化于 runtime_settings.json（设置面板/POST /api/groups 改动落盘，
@@ -392,6 +398,12 @@ def ensure_agent() -> str:
                 print(f"[agent] 子 Agent 同步完成：{WORKERS.running()}", flush=True)
             except Exception as exc:  # noqa: BLE001 - 子 Agent 失败不影响主引擎
                 print(f"[agent] 子 Agent 同步失败: {exc}", flush=True)
+            # 启动扫描程序目录（重启不丢注册表：ProgramRegistry 内存态会因重启归零，
+            # 这里把 programs/*.json 重新逐个过验收门注册；fail-closed 语义不变）
+            try:
+                AGENT.scan_programs_dir()
+            except Exception as exc:  # noqa: BLE001 - 程序扫描失败不影响主引擎
+                print(f"[agent] 程序目录扫描失败: {exc}", flush=True)
             # 自注册到 A2A 生态（供本机其他实例通过 a2a_registry 发现本实例，同机用）
             # 引擎就绪后写入真实 AgentCard（含工具技能），避免伙伴目录里本机卡片技能为空
             # 本机 registry 自注册卡片 base 跟随 HOST：回环模式->127.0.0.1，真实IP模式->真实IP；
@@ -456,7 +468,20 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _json(self, code: int, data: dict):
-        self._send(code, json.dumps(data, ensure_ascii=False).encode("utf-8"))
+        # 兜底：响应对象若含不可 JSON 序列化字段，json.dumps 会抛错，
+        # 而 _send 已在抛错前发出 200 头 → 客户端收到 0 字节空响应（难诊断）。
+        # 此处先 try，失败则降级成 500 错误包并打日志，绝不发空 body。
+        try:
+            payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        except (TypeError, ValueError) as exc:
+            print(f"[server] _json 序列化失败（已降级 500）: {type(exc).__name__}: {exc} | "
+                  f"data_repr={repr(data)[:300]}", flush=True)
+            payload = json.dumps(
+                {"error": "响应序列化失败（已降级）",
+                 "detail": f"{type(exc).__name__}: {exc}"},
+                ensure_ascii=False).encode("utf-8")
+            code = 500
+        self._send(code, payload)
 
     def _read_body(self) -> dict:
         try:
@@ -551,7 +576,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
 
+        # 心跳间隔：空闲期（长工具调用 / 模型思考 / 规划）不写任何字节会被中间网络
+        # 设备按空闲超时切断。SSE 规范中 ":" 开头的行为注释，客户端忽略；前端
+        # sse.ts 只处理 "data:" 行，天然兼容，无需改动前端。
+        _HEARTBEAT_S = 10.0
+        last_write = time.monotonic()
+
         def emit(payload: dict) -> None:
+            nonlocal last_write
             try:
                 self.wfile.write(_sse_frame(payload))
                 self.wfile.flush()
@@ -559,6 +591,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 客户端提前断开：写入即失败。抛出 _ClientGone 让外层取消正在运行的
                 # agent 任务（否则无人接收仍继续跑完，空耗 LLM 配额，2026-09-02 架构修复）。
                 raise _ClientGone from e
+            last_write = time.monotonic()
 
         err = ensure_agent()
         if err:
@@ -612,6 +645,16 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         kind, text = q.get(timeout=0.2)
                     except queue.Empty:
+                        # 空闲心跳：本轮无 token 可发时，超过阈值补一行 SSE 注释，
+                        # 保持字节流动，避免被中间设备的空闲超时切断长任务流。
+                        if time.monotonic() - last_write > _HEARTBEAT_S:
+                            try:
+                                self.wfile.write(b": ping\n\n")
+                                self.wfile.flush()
+                            except (ConnectionAbortedError, BrokenPipeError,
+                                    ConnectionResetError) as e:
+                                raise _ClientGone from e
+                            last_write = time.monotonic()
                         continue
                     if kind == "token":
                         emit({"type": "token", "content": text})
@@ -636,8 +679,8 @@ class Handler(BaseHTTPRequestHandler):
                       "memories_used": result.get("memories_used", 0),
                       "thinking_logs": result.get("thinking_logs", []),  # 模型深度思考过程（前端折叠展示）
                       "skills_used": result.get("skills_used", []),  # 机制徽标：技能命中
-                      "rules_count": result.get("rules_count", 0),  # 机制徽标：注入规则条数
                       "engine_warns": result.get("engine_warns", []),  # 机制徽标：引擎提醒
+                      "plan": result.get("plan", []),  # T5 计划卡片（planner 产物 + 完成勾）
                       "a2a_delegations": result.get("a2a_delegations", [])})  # A2A 远程协作对话（前端内联展开）
         except _ClientGone:
             # 客户端提前断开：无人接收，等价于用户主动停止——取消正在运行的 agent 任务，
@@ -940,6 +983,8 @@ _GET_ROUTES = {
     "/api/market": api_market.handle_market_list,
     "/api/tasks": api_system.handle_tasks,
     "/api/tools": api_chat.handle_tools,
+    "/api/graph": api_chat.handle_graph,
+    "/api/rollback-points": api_chat.handle_rollback_points,
     "/api/models": api_models.handle_models,
     "/api/models-config": api_models.handle_models_config_get,
     "/api/automations": api_models.handle_automations,
@@ -955,6 +1000,7 @@ _GET_ROUTES = {
     "/api/metrics": api_chat.handle_metrics,
     "/api/artifacts": api_artifacts.handle_list,
     "/api/artifacts/categories": api_artifacts.handle_categories,
+    "/api/program": api_chat.handle_program,   # Agent 即编译器：程序注册表 + 路由状态/预览
     "/api/memories": api_system.handle_memories_get,
     "/api/search": api_system.handle_search,
     "/api/feedback": api_system.handle_feedback_get,
@@ -976,6 +1022,7 @@ _GET_PREFIX = [
 _POST_ROUTES = {
     "/api/chat": api_chat.handle_chat,
     "/api/resume": api_chat.handle_resume,
+    "/api/rollback": api_chat.handle_rollback,
     "/api/stop": api_chat.handle_stop,
     "/api/groups": api_chat.handle_groups,
     "/api/golden/draft": api_chat.handle_golden_draft,
@@ -994,6 +1041,7 @@ _POST_ROUTES = {
     "/api/sessions": api_sessions.handle_session_save,
     "/api/models-config": api_models.handle_models_config_post,
     "/api/models/discover": api_models.handle_models_discover,
+    "/api/models/test": api_models.handle_models_test,
     "/api/image-config": api_models.handle_image_config_post,
     "/api/automations": api_models.handle_automations_post,
     "/api/workers": api_models.handle_worker_save,
@@ -1005,6 +1053,7 @@ _POST_ROUTES = {
     "/api/plugins": api_skills.handle_plugin_import,
     "/api/mcp": api_mcp.handle_mcp_add,
     "/api/mcp/toggle": api_mcp.handle_mcp_toggle,
+    "/api/program": api_chat.handle_program_post,   # Agent 即编译器：register/set_routing/route/run
     "/api/market/install": api_market.handle_market_install,
 }
 _POST_PREFIX = [
@@ -1038,9 +1087,11 @@ _POST_ALLOWED = {
     "/api/memory/retract", "/api/memory/reinstate", "/api/memory/link",
     "/api/memory/rebuild-links",
     "/api/models/discover",
-    "/api/sessions", "/api/a2a", "/api/skills", "/api/upload", "/api/browse",
+    "/api/models/test",
+    "/api/sessions", "/api/a2a", "/api/skills", "/api/upload", "/api/browse", "/api/rollback",
     "/api/plugins", "/", "/a2a",
     "/api/mcp", "/api/mcp/toggle",
+    "/api/program",   # Agent 即编译器：register/set_routing/route/run（POST 门控白名单）
     "/api/market/install",
     "/api/feedback",
 }

@@ -83,3 +83,63 @@ def test_non_compress_node_skips_compressor():
 
     state = run(app.run(build_state(5)))
     assert state.scratchpad["seen_len"] == 11  # 未裁剪
+
+
+def test_compressor_keeps_tool_rounds_with_their_user_question():
+    """tool 消息不得稀释保留轮数，也不得与提问分离（P3 审查加固）。
+
+    修复前按 ``max_turns * 2`` 条尾部切片：当**最后一个轮**带 tool 往返时，会把
+    tool 结果留下、对应的 user 提问裁掉（上下文断裂）。修复后按 user 起点配对
+    裁剪——一个轮整体保留或整体归档。
+    """
+    comp = ContextCompressor(max_turns=1)
+    messages = [{"role": "system", "content": "sys"}]
+    # 第 1 轮：纯文本
+    messages.append({"role": "user", "content": "u0"})
+    messages.append({"role": "assistant", "content": "a0"})
+    # 第 2 轮（最新轮）：user → assistant(带 tool_calls) → tool → assistant
+    messages.append({"role": "user", "content": "u1"})
+    messages.append({"role": "assistant", "content": "",
+                     "tool_calls": [{"id": "c1", "type": "function",
+                                     "function": {"name": "get_weather", "arguments": "{}"}}]})
+    messages.append({"role": "tool", "tool_call_id": "c1", "content": "晴"})
+    messages.append({"role": "assistant", "content": "a1"})
+
+    state = SynapseState(thread_id="ctx-tool", messages=messages)
+    run(comp(state))
+
+    # max_turns=1 → 保留 u1 的完整轮（含 tool 往返），u0 整轮归档
+    kept = [m for m in state.messages if m["role"] != "system"]
+    assert kept[0]["role"] == "user" and kept[0]["content"] == "u1"
+    assert [m["role"] for m in kept] == ["user", "assistant", "tool", "assistant"]
+    archived = state.scratchpad["archived_messages"]
+    assert [m["role"] for m in archived] == ["user", "assistant"]
+
+
+def test_compressor_pairing_never_splits_tool_from_user():
+    """窗口内出现 tool 消息时，保留段必然从 user 消息开始（P3 关键不变式）。"""
+    comp = ContextCompressor(max_turns=2)
+    messages = [{"role": "system", "content": "sys"}]
+    for i in range(4):  # 4 个带 tool 往返的轮
+        messages.append({"role": "user", "content": f"u{i}"})
+        messages.append({"role": "assistant", "content": "",
+                         "tool_calls": [{"id": f"c{i}", "type": "function",
+                                         "function": {"name": "f", "arguments": "{}"}}]})
+        messages.append({"role": "tool", "tool_call_id": f"c{i}", "content": "r"})
+        messages.append({"role": "assistant", "content": f"a{i}"})
+
+    state = SynapseState(thread_id="ctx-pair", messages=messages)
+    run(comp(state))
+
+    # 保留最近 2 轮（u2 整轮 + u3 整轮），首条保留消息必须是 user
+    kept = [m for m in state.messages if m["role"] != "system"]
+    assert kept[0]["role"] == "user"
+    assert kept[0]["content"] == "u2"
+    # 无孤立 tool / assistant 在窗口开头
+    assert [m["role"] for m in kept if m["role"] in ("tool", "assistant")][0] == "assistant"
+    # 归档的也成轮：u0/u1 各带完整往返
+    archived = state.scratchpad["archived_messages"]
+    assert [m["role"] for m in archived] == [
+        "user", "assistant", "tool", "assistant",
+        "user", "assistant", "tool", "assistant",
+    ]

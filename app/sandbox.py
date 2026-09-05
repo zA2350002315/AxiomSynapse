@@ -312,6 +312,27 @@ def _run_argv(argv: List[str], cwd: Path, timeout: int) -> RunResult:
                          error=f"执行超过 {timeout}s 已被终止")
 
 
+def run_command(argv: List[str], workdir: Optional[Path] = None,
+                timeout: int = 15) -> RunResult:
+    """执行**预拆分**的命令 argv（不走 shell）。
+
+    复用 ``_run_argv`` 的安全核心：最小环境变量（不含 API key 等凭据）+ 超时强杀
+    进程树。供程序验收门（``ProgramRunner.accept``）等"运行确定性命令"场景，
+    替代危险的 ``subprocess.run(cmd, shell=True)``——彻底消除任意命令注入面。
+
+    - ``argv``：已拆分的参数列表，例如 ``["pytest", "tests/"]`` / ``[sys.executable, "-c", "..."]``；
+    - 调用方负责把字符串命令用 ``shlex.split`` 拆好再传入（本函数不再碰 shell）。
+    """
+    if not argv:
+        return RunResult(exit_code=2, error="空命令")
+    wd = workdir or _workdir()
+    try:
+        wd.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return _run_argv([str(a) for a in argv], wd, timeout)
+
+
 def run_code(code: str, workdir: Optional[Path] = None, timeout: int = 15) -> RunResult:
     """在工作目录中执行 Python 代码（AST 检查 + 超时杀进程树）。"""
     err = scan(code)

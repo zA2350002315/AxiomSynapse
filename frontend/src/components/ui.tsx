@@ -48,6 +48,23 @@ export function Chip({
   );
 }
 
+/** 状态徽标（T7/T8）：ok=通过 / warn=待办 / danger=失败 / active=进行中——程序状态灯、验收结果 */
+export function Badge({
+  tone = "muted",
+  children,
+  title,
+}: {
+  tone?: "ok" | "warn" | "danger" | "active" | "muted";
+  children: ReactNode;
+  title?: string;
+}) {
+  return (
+    <span className={`ui-badge ui-badge-${tone}`} title={title}>
+      {children}
+    </span>
+  );
+}
+
 /** 开关：统一交互与状态色（受控） */
 export function Switch({
   checked,
@@ -126,6 +143,82 @@ export function Segmented<T extends string>({
           onClick={() => onChange(o.id)}
         >
           {o.icon && <span>{o.icon} </span>}
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** 内联加载态（spinner + 可选文案），统一按钮 / 区块的加载反馈，替代各组件散写 spinner */
+export function Loading({ text, inline }: { text?: string; inline?: boolean }) {
+  return (
+    <span className={inline ? "ui-loading ui-loading-inline" : "ui-loading"}>
+      <span className="ui-spinner" aria-hidden="true" />
+      {text && <span className="ui-loading-text">{text}</span>}
+    </span>
+  );
+}
+
+/** 按钮（T1）：primary=品牌渐变 / ghost=轻 / danger=危险；sm/md 两档；loading 内置禁用。
+    消费令牌（--grad/--line/--red），不写魔法色。 */
+export function Button({
+  children,
+  onClick,
+  variant = "ghost",
+  size = "md",
+  disabled,
+  loading,
+  title,
+  type = "button",
+}: {
+  children: ReactNode;
+  onClick?: () => void;
+  variant?: "primary" | "ghost" | "danger";
+  size?: "sm" | "md";
+  disabled?: boolean;
+  loading?: boolean;
+  title?: string;
+  type?: "button" | "submit";
+}) {
+  return (
+    <button
+      type={type}
+      className={`ui-btn ui-btn-${variant} ui-btn-${size}${loading ? " ui-btn-loading" : ""}`}
+      onClick={onClick}
+      disabled={disabled || loading}
+      title={title}
+    >
+      {loading ? <span className="ui-spinner" aria-hidden="true" /> : null}
+      {children}
+    </button>
+  );
+}
+
+/** 标签页（T1）：收编 tp-tabs（右栏 pill）/ set-tabs（设置 line）——全仓唯一 tab 语义。
+    pill=轻量分段切换；line=域级导航（底部指示线）。 */
+export function Tabs<T extends string>({
+  value,
+  options,
+  onChange,
+  variant = "pill",
+}: {
+  value: T;
+  options: { id: T; label: string; icon?: string }[];
+  onChange: (v: T) => void;
+  variant?: "pill" | "line";
+}) {
+  return (
+    <div className={`ui-tabs ui-tabs-${variant}`} role="tablist">
+      {options.map((o) => (
+        <button
+          key={o.id}
+          role="tab"
+          aria-selected={value === o.id}
+          className={`ui-tab${value === o.id ? " on" : ""}`}
+          onClick={() => onChange(o.id)}
+        >
+          {o.icon && <span aria-hidden>{o.icon}</span>}
           {o.label}
         </button>
       ))}

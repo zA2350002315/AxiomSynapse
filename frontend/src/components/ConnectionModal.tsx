@@ -6,6 +6,7 @@ import {
   discoverModels,
   fetchModelsConfig,
   deleteModel,
+  testConnection,
 } from "../lib/api";
 import { toast, useUi } from "../store/ui";
 import type { ModelsConfig } from "../types";
@@ -45,6 +46,8 @@ export default function ConnectionModal({
   const [discovered, setDiscovered] = useState<string[]>([]);
   const [checked, setChecked] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [filter, setFilter] = useState("");
   // ---- 快速添加状态 ----
   const [qUrl, setQUrl] = useState("");
@@ -152,6 +155,27 @@ export default function ConnectionModal({
       wire_api: wireApi,
       models,
     };
+    // 保存前最小 chat 实测（fail-closed）：key 留空沿用旧值时（isEdit）跳过——无从验证
+    if (!isEdit || apiKey.trim()) {
+      setLoading(true);
+      try {
+        const t = await testConnection({
+          url: baseUrl.trim(),
+          key: apiKey.trim(),
+          model: models[0],
+          wire_api: wireApi,
+        });
+        if (!t.ok) {
+          toast("❌ 连接不可用，已阻断保存：" + (t.error || "最小 chat 测试失败"));
+          return;
+        }
+      } catch (e) {
+        toast("验证失败（未保存）：" + (e instanceof Error ? e.message : e));
+        return;
+      } finally {
+        setLoading(false);
+      }
+    }
     try {
       await saveConnection(payload);
       toast(`已保存：${name}（${models.length} 个模型）`);
@@ -169,6 +193,25 @@ export default function ConnectionModal({
     if (!qModel.trim()) {
       toast("请填写模型名");
       return;
+    }
+    // 保存前最小 chat 实测（fail-closed）：key 留空 = 沿用同地址已存 key，仍可验证
+    setLoading(true);
+    try {
+      const t = await testConnection({
+        url: qUrl.trim(),
+        key: qKey.trim(),
+        model: qModel.trim(),
+        wire_api: "chat",
+      });
+      if (!t.ok) {
+        toast("❌ 模型不可用，已阻断保存：" + (t.error || "最小 chat 测试失败"));
+        return;
+      }
+    } catch (e) {
+      toast("验证失败（未添加）：" + (e instanceof Error ? e.message : e));
+      return;
+    } finally {
+      setLoading(false);
     }
     const host = qUrl.trim().replace(/^https?:\/\//, "").split("/")[0];
     const id = `${slug(host)}/${qModel.trim()}`;
@@ -188,6 +231,49 @@ export default function ConnectionModal({
   };
 
   const currentPreset = findPreset(presetId);
+
+  /* 独立「测试连接」按钮：只验证不保存（保存时仍会自动实测，此处供保存前/编辑态先探路）。
+     - quick：URL+Key+模型名 完整实测；模型名留空退化为 discover（只验端点+Key）。
+     - batch：URL+Key+端点类型 + 首个勾选模型（未拉取/未勾选时退化为 discover）。 */
+  const testNow = async () => {
+    const isQuick = mode === "quick" && !isEdit;
+    const url = (isQuick ? qUrl : baseUrl).trim();
+    const key = (isQuick ? qKey : apiKey).trim();
+    if (!url) {
+      toast(isQuick ? "请先填接口地址" : "请先填 Base URL");
+      return;
+    }
+    if (isQuick && !url.startsWith("http")) {
+      toast("接口地址需以 http(s):// 开头");
+      return;
+    }
+    const model = isQuick ? qModel.trim() : selected[0];
+    const label = model || "连接";
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const t = await testConnection({
+        url,
+        key,
+        model: model || undefined,
+        wire_api: isQuick ? "chat" : wireApi,
+      });
+      setTestResult(
+        t.ok
+          ? { ok: true, text: `✅ ${label} 可用${t.latency_ms != null ? ` · ${t.latency_ms}ms` : ""}` }
+          : { ok: false, text: `❌ ${label} 不可用：${t.error || "最小 chat 测试失败"}` },
+      );
+    } catch (e) {
+      setTestResult({ ok: false, text: "❌ 测试失败：" + (e instanceof Error ? e.message : e) });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  /* 表单字段变化后旧测试结果失效 */
+  useEffect(() => {
+    setTestResult(null);
+  }, [baseUrl, apiKey, wireApi, qUrl, qKey, qModel, selected]);
 
   return (
     <div className="modal-mask center show">
@@ -262,6 +348,20 @@ export default function ConnectionModal({
                 onChange={(e) => setQModel(e.target.value)}
                 placeholder="deepseek-chat"
               />
+            </div>
+            <div
+              className="set-row"
+              style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
+            >
+              <button className="w-edit" onClick={() => void testNow()} disabled={loading || testing}>
+                {testing ? "测试中…" : "🧪 测试连接"}
+              </button>
+              {testResult && (
+                <span style={{ fontSize: 12, color: testResult.ok ? "#7bd88a" : "#ff7a85" }}>
+                  {testResult.text}
+                </span>
+              )}
+              <span className="foot-hint">只验证不保存</span>
             </div>
             <div className="set-row">
               <label>显示名（可选）</label>
@@ -390,6 +490,21 @@ export default function ConnectionModal({
               />
             </div>
 
+            <div
+              className="set-row"
+              style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
+            >
+              <button className="w-edit" onClick={() => void testNow()} disabled={loading || testing}>
+                {testing ? "测试中…" : "🧪 测试连接"}
+              </button>
+              {testResult && (
+                <span style={{ fontSize: 12, color: testResult.ok ? "#7bd88a" : "#ff7a85" }}>
+                  {testResult.text}
+                </span>
+              )}
+              <span className="foot-hint">只验证不保存（保存时仍会自动实测）</span>
+            </div>
+
             {/* 端点类型 99% 场景由预设自带（chat）——收进高级折叠，表单只留必填 */}
             <details style={{ margin: "2px 0 4px" }}>
               <summary
@@ -422,7 +537,7 @@ export default function ConnectionModal({
               className="set-row"
               style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
             >
-              <button className="w-edit" onClick={doDiscover} disabled={loading}>
+              <button className="w-edit" onClick={doDiscover} disabled={loading || testing}>
                 {loading ? "拉取中…" : "🔄 拉取模型列表"}
               </button>
               <span className="foot-hint">
@@ -480,9 +595,10 @@ export default function ConnectionModal({
           </span>
           <button
             className="modal-close"
+            disabled={loading || testing}
             onClick={mode === "quick" && !isEdit ? saveQuick : saveBatch}
           >
-            {mode === "quick" && !isEdit ? "添加模型" : "保存连接"}
+            {loading ? "验证中…" : mode === "quick" && !isEdit ? "添加模型" : "保存连接"}
           </button>
         </div>
       </div>

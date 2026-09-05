@@ -54,15 +54,14 @@ export interface ChatMessage {
   /** 机制徽标：本轮命中的技能名 */
   skills_used?: string[];
   /** 机制徽标：本轮注入的自我改进规则条数 */
-  rules_count?: number;
   /** 机制徽标：引擎提醒（拒绝纠正/行为核实等触发记录） */
   engine_warns?: string[];
-  /** 机制徽标：失败归因摘要（如 [premature_stop] ...） */
-  credit_note?: string;
   /** A2A 委派转录：本回合触发的远程 Agent 协作对话（内联展开块渲染） */
   a2a_delegations?: A2aDelegation[];
   /** 用户反馈：点赞/点踩（同值再点取消；随会话持久化，toWireMessages 不带上） */
   fb?: "up" | "down";
+  /** 执行计划（planner 产物，done 勾随轮次更新）——T5 计划卡片数据源 */
+  plan?: PlanStep[];
 }
 
 export interface Session {
@@ -96,9 +95,8 @@ export type SseEvent =
       stopped?: boolean;
       thinking_logs?: string[];
       skills_used?: string[];
-      rules_count?: number;
       engine_warns?: string[];
-      credit_note?: string;
+      plan?: PlanStep[];
       a2a_delegations?: A2aDelegation[];
     }
   | { type: "error"; error: string }
@@ -119,9 +117,8 @@ export interface ChatJsonResponse {
   images?: string[];
   thinking_logs?: string[];
   skills_used?: string[];
-  rules_count?: number;
   engine_warns?: string[];
-  credit_note?: string;
+  plan?: PlanStep[];
   a2a_delegations?: A2aDelegation[];
 }
 
@@ -344,6 +341,97 @@ export interface Automation {
 
 export interface AutomationList {
   automations: Automation[];
+}
+
+/* ===== Agent 即编译器：程序注册表 / 摊销曲线 ===== */
+
+export interface ProgramSummary {
+  id: string;
+  version: number;
+  nodes: number;
+  match_keywords: string[];
+  match_regex: string | null;
+  has_acceptance: boolean;
+  /** 是否参与自动路由（false = 已下线，保留注册仅 @program 显式直呼） */
+  routed: boolean;
+  /** 运行期真跑验证过的持久证据（auto-compile 通道） */
+  run_verified: boolean;
+  /** 工件是否已落盘 programs/<id>.json（重启后仍会恢复） */
+  persisted: boolean;
+  task_description: string;
+}
+
+/** get action：完整工件详情 */
+export interface ProgramDetail {
+  id: string;
+  artifact: {
+    schema_version?: string;
+    id: string;
+    version: number;
+    task?: { description?: string };
+    nodes: {
+      id: string;
+      kind: string;
+      tool?: string | null;
+      prompt?: string | null;
+      tier?: string | null;
+      retry?: number;
+    }[];
+    edges?: [string, string][];
+    acceptance?: { tests: string[]; pass_n?: number };
+    provenance?: {
+      compiled_by: string;
+      source_task?: string | null;
+      trace_ref?: string | null;
+      run_verified?: boolean;
+    };
+    match?: { keywords: string[]; regex?: string | null; priority?: number } | null;
+  };
+}
+
+export interface AmortizeCurve {
+  program_id: string;
+  compile_cost: number;
+  compile_ms: number | null;
+  loop_per_run_est: number;
+  baseline_estimated: boolean;
+  recorded_program_runs: number;
+  recorded_loop_runs: number;
+  program_cumulative: number[];
+  loop_cumulative: number[];
+  crossover_run: number | null;
+}
+
+/** 单次运行探针：loop baseline / program run 的同构返回（_run_impl 结果子集） */
+export interface RunProbeResult {
+  reply: string;
+  step_count: number;
+  total_tokens: number;
+  input_tokens: number;
+  cache_read_tokens?: number;
+  cache_hit_rate?: number;
+  tools_used: string[];
+  tool_calls: { name: string; ok: boolean; error: string | null }[];
+}
+
+/** A/B 演示台状态：同任务 loop vs 程序 并排跑 */
+export interface AbBenchState {
+  pid: string;
+  phase: "idle" | "baseline" | "run" | "curve" | "done" | "error";
+  loop: RunProbeResult | null;
+  prog: RunProbeResult | null;
+  curve: AmortizeCurve | null;
+  loopMs: number | null;
+  progMs: number | null;
+  err?: string;
+}
+
+/* ===== 执行计划（planner 产物，随 done 事件透出） ===== */
+
+export interface PlanStep {
+  goal: string;
+  expect_tools?: string[];
+  done?: boolean;
 }
 
 /* ---------- 长程任务 ---------- */

@@ -8,8 +8,8 @@
 
     {
       "name":     "my-fetch",                  # 唯一标识（adapter 名由此派生）
-      "command":  "D:/.../python.exe",          # stdio：可执行文件
-      "args":     ["-m", "mcp_server_fetch"],
+      "command":  "D:/.../uvx.exe",             # stdio：可执行文件（uvx 隔离，避免与主 venv mcp 2.x 互踩）
+      "args":     ["mcp-server-fetch"],
       "url":      null,                         # 或 http(s) Streamable HTTP
       "env":      {},                           # 注入子进程的额外环境变量
       "include_tools": [],                      # 工具白名单（空=全量）

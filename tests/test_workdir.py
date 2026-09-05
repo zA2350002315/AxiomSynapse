@@ -106,7 +106,7 @@ class TestCodeExecTool:
 
     def test_code_exec_blocks_escape(self):
         r = code_exec('open("../x.txt","w").write("x")', timeout=10)
-        assert "沙箱拦截" in r
+        assert "sandbox_denied" in r  # 错误契约：路径逃逸 → sandbox_denied 结构化返回
 
     def test_default_workdir_created(self):
         wd = sandbox._workdir()

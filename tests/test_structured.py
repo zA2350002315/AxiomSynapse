@@ -1,7 +1,8 @@
 """结构化输出校验 + 依赖注入测试 —— 离线，零 LLM。
 
-覆盖：extract_json 健壮性 / validate_json 漂移异常 / PlannerOutput·ReflectOutput 校验 /
-with_context 注入 / session_info 工具注册与调用 / 规划·反思节点漂移降级。
+覆盖：extract_json 健壮性 / validate_json 漂移异常 / PlannerOutput 校验 /
+with_context 注入 / session_info 工具注册与调用 / 规划节点漂移降级。
+（ReflectOutput 校验用例已随 Reflexion 下线一并删除——2026-09-04 裁决）
 """
 import asyncio
 import sys
@@ -87,15 +88,8 @@ class TestBusinessSchemas:
         from app.agent_engine import PlannerOutput
         p = validate_json('{}', PlannerOutput)  # 缺字段 → 默认 needed=false
         assert not p.needed
-
-    def test_reflect_output(self):
-        from app.agent_engine import ReflectOutput
-        r = validate_json('{"ok": false, "issues": ["数字算错了"]}', ReflectOutput)
-        assert not r.ok and r.issues == ["数字算错了"]
-
-    def test_reflect_default_ok(self):
-        from app.agent_engine import ReflectOutput
-        assert validate_json('{"ok": true}', ReflectOutput).ok
+    # test_reflect_output / test_reflect_default_ok 已删除：Reflexion 整体下线
+    # （2026-09-04 裁决"评估器误伤诚实回答"），ReflectOutput schema 不复存在。
 
 
 # ---------- 依赖注入 ----------

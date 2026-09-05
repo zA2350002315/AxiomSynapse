@@ -2,7 +2,7 @@
    /api/chat 与 /api/resume 在 Accept: text/event-stream 下按 `data: {...}\n\n`
    逐帧下发 token / pending / done / error；非 SSE 响应（旧端或降级）走 JSON 回退。 */
 
-import type { A2aDelegation, ChatJsonResponse, PendingToolCall, SseEvent, TraceEvent } from "../types";
+import type { A2aDelegation, ChatJsonResponse, PendingToolCall, PlanStep, SseEvent, TraceEvent } from "../types";
 
 export interface TurnDone {
   kind: "done";
@@ -15,9 +15,8 @@ export interface TurnDone {
   thinking?: string[];
   thinking_logs?: string[];  // 后端 done 事件的实际字段名（server.py）
   skills_used?: string[];
-  rules_count?: number;
   engine_warns?: string[];
-  credit_note?: string;
+  plan?: PlanStep[];
   a2a_delegations?: A2aDelegation[];
 }
 
@@ -72,9 +71,8 @@ export async function runTurn(
       stopped: false,
       thinking: data.thinking_logs || [],
       skills_used: data.skills_used || [],
-      rules_count: data.rules_count || 0,
       engine_warns: data.engine_warns || [],
-      credit_note: data.credit_note,
+      plan: data.plan || [],
       a2a_delegations: data.a2a_delegations || [],
     };
   }
@@ -139,9 +137,8 @@ export async function runTurn(
     stopped: !!doneEvt?.stopped,
     thinking: doneEvt?.thinking_logs || [],
     skills_used: doneEvt?.skills_used || [],
-    rules_count: doneEvt?.rules_count || 0,
     engine_warns: doneEvt?.engine_warns || [],
-    credit_note: doneEvt?.credit_note,
+    plan: doneEvt?.plan || [],
     a2a_delegations: doneEvt?.a2a_delegations || [],
   };
 }

@@ -12,7 +12,7 @@ import {
   uploadFile,
 } from "../lib/api";
 import { runTurn } from "../lib/sse";
-import type { ChatMessage, ContentPart, PendingUpload, PersistedState, Session, UploadedFile } from "../types";
+import type { ChatMessage, ContentPart, ModelsConfig, PendingUpload, PersistedState, Session, UploadedFile } from "../types";
 import { notify, requestNotifyPermission } from "../lib/notify";
 import { toast } from "./ui";
 import { useTrace } from "./trace";
@@ -21,6 +21,13 @@ const STORE_KEY = "synapse_console_v2";
 /** 前端不再硬编码默认模型：空 = 请求不带 model 字段，由后端按 models.json 的
  *  default_model 解析（后端唯一真源）。启动时 syncDefaultModel 会再把配置值写进来。 */
 const DEFAULT_MODEL = "";
+
+/** 把模型 id 解析为可读显示名（label → model → id），全 UI 统一口径，避免各组件显示不一致 */
+function resolveModelLabel(cfg: ModelsConfig | null, id: string): string {
+  if (!id) return "默认模型";
+  const m = cfg?.models?.find((x) => x.id === id);
+  return m?.label || m?.model || id;
+}
 
 /* 上传中占位：key 自增 + AbortController 映射（模块级，不进 store，避免 persist 序列化） */
 let _uploadKey = 0;
@@ -41,7 +48,9 @@ interface ConsoleState extends PersistedState {
   togglePin: (id: string) => void;
   batchDel: (ids: string[]) => void;
   clearThread: () => void;
-  setModel: (m: string) => void;
+  setModel: (m: string, label?: string) => void;
+  /** 当前模型的可读显示名（label || model || id），Sidebar / 输入区统一取这里 */
+  modelLabel: string;
   /** 把聊天实际发出的 model 同步为配置里的 default_model */
   syncDefaultModel: () => Promise<void>;
   /** 从服务端拉取历史（服务端为权威源；首次把 localStorage 上传做迁移） */
@@ -194,9 +203,8 @@ export const useConsole = create<ConsoleState>()(
               // 长任务陪伴感：页面在后台时完成 → 标题闪烁 + 桌面通知
 
               skills_used: result.skills_used,
-              rules_count: result.rules_count,
               engine_warns: result.engine_warns,
-              credit_note: result.credit_note,
+              plan: result.plan,
               a2a_delegations: result.a2a_delegations,
             });
             if (!result.stopped) notify("done", result.reply);
@@ -232,6 +240,7 @@ export const useConsole = create<ConsoleState>()(
         sessions: {},
         active: null,
         settings: { model: DEFAULT_MODEL, groups: [] },
+        modelLabel: "",
         busy: false,
         attachments: [],
         pendingUploads: [],
@@ -308,15 +317,23 @@ export const useConsole = create<ConsoleState>()(
           toast("已清空，开始新对话");
         },
 
-        setModel: (m) => set((st) => ({ settings: { ...st.settings, model: m } })),
+        setModel: (m, label) =>
+          set((st) => ({
+            settings: { ...st.settings, model: m },
+            modelLabel: label ?? (st.modelLabel || m),
+          })),
 
         // 启动时把聊天实际发出的 model 同步为配置里的 default_model，
         // 覆盖 localStorage 里可能残留的已失效模型 id（如已移除的裸 deepseek-v4-flash）。
         syncDefaultModel: async () => {
           try {
             const cfg = await fetchModelsConfig();
-            if (cfg?.default_model) {
-              set((st) => ({ settings: { ...st.settings, model: cfg.default_model! } }));
+            const dm = cfg?.default_model;
+            if (dm) {
+              set((st) => ({
+                settings: { ...st.settings, model: dm },
+                modelLabel: resolveModelLabel(cfg, dm),
+              }));
             }
           } catch {
             /* 后端不可达时静默降级，沿用已持久化/硬编码默认值 */
@@ -439,7 +456,7 @@ export const useConsole = create<ConsoleState>()(
             return { ...s, messages: msgs };
           });
           get().syncThread(t);
-          // 服务端落库 + 学习闭环（点踩触发信用归因/lesson）；取消反馈不打扰后端
+          // 服务端落库；取消反馈不打扰后端
           if (finalFb) {
             const m = get().sessions[t]?.messages[index];
             const content = typeof m?.content === "string" ? m.content : "";

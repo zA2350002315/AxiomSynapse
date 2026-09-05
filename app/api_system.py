@@ -4,10 +4,13 @@ handler 签名：``def handle_xxx(h)`` / ``def handle_xxx(h, body)``；``h`` 为
 共享状态经 ``h.svc`` 访问。GET /api/logs/stream 仍留在 Handler（SSE 长连，深度依赖 server 内部），
 经路由表 lambda 委托。
 """
+import logging
 import time
 from urllib.parse import urlparse, parse_qs
 
 from app.memory_store import TRUSTED_SOURCES
+
+logger = logging.getLogger("synapse_agent.api_system")
 
 
 def handle_tasks(h):
@@ -106,7 +109,15 @@ def handle_memory_brief_regen(h, body=None):
         return
     import asyncio as _aio
     from app.server import _LOOP
+    # 2026-09-05 修复：原先从不取 future 结果，LLM 抛错被静默吞掉（摘要空白且无反馈）。
+    # 现加 done-callback 记录异常，便于观测。
+    def _on_regen_done(fut):
+        try:
+            fut.result()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("记忆摘要蒸馏后台任务失败：%s", exc)
     fut = _aio.run_coroutine_threadsafe(h.svc.AGENT._regen_brief_doc(), _LOOP)
+    fut.add_done_callback(_on_regen_done)
     h._json(202, {"ok": True, "hint": "蒸馏已在后台执行，几秒后重新打开面板查看"})
 
 
@@ -364,7 +375,7 @@ def handle_synthesize_post(h, body):
 
 
 def handle_feedback_post(h, body):
-    """POST /api/feedback —— 消息点赞/点踩：落库 + 学习闭环（点踩触发信用归因）。
+    """POST /api/feedback —— 消息点赞/点踩：落库（learning 字段为响应兼容占位）。
 
     body: {thread_id, msg_index, verdict("up"|"down"), content?, model?}
     """

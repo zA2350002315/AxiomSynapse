@@ -28,6 +28,8 @@ from typing import (
 
 from pydantic import BaseModel, Field, ValidationError, create_model
 
+from .keys import HUMAN_DECISION_KEY, INTERRUPT_KEY
+
 logger = logging.getLogger("synapse_agent")
 
 END = "__END__"
@@ -53,6 +55,15 @@ class MaxStepsExceededError(SynapseError):
 
 class NodeNotFoundError(SynapseError):
     """引用了未注册的节点（入口、边、路由目标）。"""
+
+
+class InvalidNodeResultError(SynapseError):
+    """节点返回了非 ``SynapseState`` 的值（节点契约违约）。
+
+    节点函数约定返回 SynapseState；返回 dict / 字符串等会让主循环在
+    ``state.step_count += 1`` 处崩掉，崩点离真正出错的节点很远。故在此就地校验并
+    抛出，直接指名违约节点。属**编程错误**，不参与重试、不降级为 ``state.error``。
+    """
 
 
 class EdgeConflictError(SynapseError):
@@ -208,7 +219,12 @@ class SynapseGraph:
         return self
 
     def add_hook(self, kind: str, func: HookFunc) -> HookFunc:
-        """注册钩子，kind ∈ {on_node_start, on_node_end}，用于日志或 Checkpointing。"""
+        """注册钩子，kind ∈ {on_node_start, on_node_end}，用于日志或 Checkpointing。
+
+        契约：钩子属**可观测组件**，不得打断主流程——``run()`` 对钩子异常做隔离
+        （记日志后继续），因此钩子内失败不会带崩 Agent；相应地，钩子也不得承担
+        任何「必须成功」的业务逻辑（如审批），那类职责应放在节点里。
+        """
         if kind == "on_node_start":
             self._start_hooks.append(func)
         elif kind == "on_node_end":
@@ -224,6 +240,23 @@ class SynapseGraph:
     def on_node_end(self, func: HookFunc) -> HookFunc:
         """节点执行后钩子（装饰器）。"""
         return self.add_hook("on_node_end", func)
+
+    def remove_hook(self, kind: str, func: HookFunc) -> bool:
+        """移除已注册钩子（``add_hook`` 的逆操作），返回是否命中。
+
+        观察者（tracer / ledger 等）detach 时必须真正摘掉钩子：否则对**同一张图**
+        反复 attach/detach 会让同一钩子重复入列，每个节点被消费多次（重复记账、
+        重复输出）。按对象身份（``is``）比对移除，不影响其它观察者。
+        """
+        if kind == "on_node_start":
+            before = len(self._start_hooks)
+            self._start_hooks = [h for h in self._start_hooks if h is not func]
+            return len(self._start_hooks) != before
+        if kind == "on_node_end":
+            before = len(self._end_hooks)
+            self._end_hooks = [h for h in self._end_hooks if h is not func]
+            return len(self._end_hooks) != before
+        raise ValueError(f"Unknown hook kind: {kind!r}")
 
     # ---------- 主执行循环 ----------
 
@@ -249,12 +282,16 @@ class SynapseGraph:
                 raise MaxStepsExceededError(step_count=state.step_count, max_steps=state.max_steps)
             state.next_node = current
             for hook in self._start_hooks:
-                await self._maybe_await(hook(current, state))
+                try:
+                    await self._maybe_await(hook(current, state))
+                except Exception as exc:  # noqa: BLE001 - 观测钩子异常隔离：不得带崩业务 run
+                    logger.exception("on_node_start hook '%s' failed (isolated): %s",
+                                     getattr(hook, "__name__", hook), exc)
             try:
                 state = await self._execute_node(current, state)
             except InterruptSignal as sig:
                 # HITL 挂起：当前节点未完成，恢复点 = 当前节点（resume 后重跑）
-                state.scratchpad["_interrupt"] = {
+                state.scratchpad[INTERRUPT_KEY] = {
                     "task": sig.task,
                     "payload": sig.payload,
                     "node": current,
@@ -266,7 +303,11 @@ class SynapseGraph:
                 return state
             state.step_count += 1
             for hook in self._end_hooks:
-                await self._maybe_await(hook(current, state))
+                try:
+                    await self._maybe_await(hook(current, state))
+                except Exception as exc:  # noqa: BLE001 - 观测钩子异常隔离：不得带崩业务 run
+                    logger.exception("on_node_end hook '%s' failed (isolated): %s",
+                                     getattr(hook, "__name__", hook), exc)
             # 内置 Checkpoint：构造时传入 checkpoint_saver 则每节点结束自动落盘
             if self._checkpoint_saver is not None:
                 await self._checkpoint_saver.save(state.thread_id, state)
@@ -315,24 +356,30 @@ class SynapseGraph:
             if loaded is None:
                 raise SynapseError(f"thread '{state}' 无挂起 checkpoint")
             state = loaded
-        interrupt = state.scratchpad.get("_interrupt")
+        interrupt = state.scratchpad.get(INTERRUPT_KEY)
         if interrupt is None:
             raise SynapseError("该状态未挂起（scratchpad 无 _interrupt 标记）")
         resume_from = state.next_node or interrupt.get("node")
-        state.scratchpad["human_decision"] = {
+        state.scratchpad[HUMAN_DECISION_KEY] = {
             "action": decision,
             "note": note,
             "task": interrupt.get("task"),
             "decided_at": _now_iso(),
         }
-        state.scratchpad.pop("_interrupt", None)
+        state.scratchpad.pop(INTERRUPT_KEY, None)
         state.next_node = None
         return await self.run(state, resume_from=resume_from)
 
     # ---------- 内部实现 ----------
 
     async def _execute_node(self, name: str, state: SynapseState) -> SynapseState:
-        spec = self._nodes[name]
+        spec = self._nodes.get(name)
+        if spec is None:
+            # 入口 / 静态边 / 路由目标 / resume_from 都可能指向未注册节点：统一抛
+            # NodeNotFoundError（与 _route 一致），而非裸 KeyError 泄漏内部字典。
+            raise NodeNotFoundError(
+                f"Node '{name}' is not registered "
+                f"(registered: {sorted(self._nodes) or 'none'})")
         current = state
         if spec.compress and self._compressor is not None:
             current = await self._compressor(current)
@@ -341,9 +388,17 @@ class SynapseGraph:
                 result = spec.func(current)
                 if inspect.isawaitable(result):
                     result = await result
-                return result if result is not None else current
+                if result is None:
+                    return current
+                if not isinstance(result, SynapseState):
+                    raise InvalidNodeResultError(
+                        f"Node '{name}' returned {type(result).__name__}, "
+                        f"expected SynapseState (or None to keep current state)")
+                return result
             except InterruptSignal:
                 raise  # HITL 挂起信号穿透：不重试、不吞掉
+            except InvalidNodeResultError:
+                raise  # 契约违约是编程错误：不重试、不降级成 state.error
             except NonRetryableError as exc:
                 # 不可重试：直接落错误路径，不浪费重试次数
                 current.error = f"[{name}] {type(exc).__name__}: {exc}"
@@ -368,6 +423,13 @@ class SynapseGraph:
             nxt = router(state)
             if inspect.isawaitable(nxt):
                 nxt = await nxt
+            # 契约校验：router 必须返回节点名 / None / __END__。返回 dict 等会在
+            # 下方 ``nxt not in self._nodes`` 崩成 unhashable TypeError，崩点不指向
+            # 根因——就地指名违约的路由器。
+            if nxt is not None and not isinstance(nxt, str):
+                raise InvalidNodeResultError(
+                    f"Router for node '{name}' returned {type(nxt).__name__}, "
+                    f"expected node name (str), None, or '__END__'")
         else:
             nxt = self._edges.get(name)
         if nxt is not None and nxt != END and nxt not in self._nodes:

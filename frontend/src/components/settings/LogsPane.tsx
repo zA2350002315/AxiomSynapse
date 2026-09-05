@@ -4,7 +4,7 @@ import { fetchLogs, type LogEntry } from "../../lib/api";
 /* ================= 运行日志 =================
    实时：SSE /api/logs/stream 推送（秒级）+ 断线自动回退轮询兜底。
    详细：引擎关键事件（[llm] token/耗时 / [tool] 成败耗时 / [planner] 决策 /
-   [skill] 加载 / [memory] 注入 / [rules] 注入 / [credit] 归因）全部带标签入环，
+   [skill] 加载 / [memory] 注入）全部带标签入环，
    支持级别过滤 + 关键词搜索。 */
 
 const MAX_SHOWN = 2000;

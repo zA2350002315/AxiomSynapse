@@ -168,3 +168,57 @@ def test_error_contract_shape():
     r2 = asyncio.run(reg.acall_with("get_weather", {"city": 123}))
     p2 = json.loads(r2.error)
     assert p2["error_code"] == "invalid_params" and p2["retryable"] is True
+
+
+def test_external_schema_model_named_after_tool():
+    """外部 Schema 的 pydantic 校验模型名带工具名（P4b 审查加固）。
+
+    修复前统一叫 ``ExternalToolParams``：两个工具字段相同时，校验失败无法从
+    pydantic 报错区分是哪个工具的参数。修复后模型名 = ``<工具名>_params``
+    （非法标识符字符替换为下划线），错误可定位。
+    """
+    from synapse_agent import ToolRegistry
+
+    reg = ToolRegistry()
+    schema_a = {"type": "object", "required": ["x"],
+                "properties": {"x": {"type": "integer"}}}
+    schema_b = {"type": "object", "required": ["x"],
+                "properties": {"x": {"type": "integer"}}}
+
+    async def passthrough(**kwargs):
+        return kwargs
+
+    reg.register(passthrough, name="alpha-tool", schema=schema_a)
+    reg.register(passthrough, name="beta_tool", schema=schema_b)
+
+    ma = reg._param_models["alpha-tool"]
+    mb = reg._param_models["beta_tool"]
+    # 两个工具同名参数字段，但校验模型可区分
+    assert ma.__name__ != mb.__name__
+    assert "alpha" in ma.__name__
+    assert "beta" in mb.__name__
+    # 非法标识符（连字符）被替换，仍可创建
+    assert "_" in ma.__name__ and "-" not in ma.__name__
+
+
+def test_scratchpad_contract_keys_are_centralized():
+    """跨文件 scratchpad 契约键必须集中在 keys.py（P1 审查加固）。
+
+    核心包内读写 scratchpad 一律引用常量——散落的裸字符串键拼错零报错、
+    静默失效。此处锁定 keys.py 的存在与关键常量值，防止回归成内联字面量。
+    """
+    from synapse_agent import keys
+
+    # 常量值 = 历史字面量（向后兼容已落盘的 checkpoint / trace）
+    assert keys.INTERRUPT_KEY == "_interrupt"
+    assert keys.HUMAN_DECISION_KEY == "human_decision"
+    assert keys.TOOL_CALL_KEY == "tool_call"
+    assert keys.LAST_TOOL_CALL_KEY == "last_tool_call"
+    assert keys.LAST_USAGE_KEY == "last_usage"
+    assert keys.ARCHIVED_MESSAGES_KEY == "archived_messages"
+    assert keys.FIX_ATTEMPTS_KEY == "fix_attempts"
+    # 节点类默认参数指向常量（同一键只有一处定义）
+    from synapse_agent import ContextCompressor, JSONFixerNode
+    assert ContextCompressor().archive_key == keys.ARCHIVED_MESSAGES_KEY
+    assert JSONFixerNode().error_key == keys.LAST_ERROR_KEY
+    assert JSONFixerNode().attempts_key == keys.FIX_ATTEMPTS_KEY

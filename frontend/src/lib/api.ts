@@ -27,6 +27,7 @@ import type {
   WorkerDef,
   WorkersResponse,
   ArtifactsResponse,
+  ProgramSummary,
 } from "../types";
 
 /** 统一 JSON GET：失败时抛错，调用方决定降级策略 */
@@ -109,6 +110,18 @@ export const deleteModel = (id: string) =>
 /** 调 /v1/models 自动发现模型列表（body={url,key}） */
 export const discoverModels = (url: string, key: string) =>
   postJson<{ ok?: boolean; models: string[] }>("/api/models/discover", { url, key });
+
+/** 保存连接/模型前的最小 chat 实测（fail-closed：ok=false 时阻断保存） */
+export const testConnection = (p: {
+  url: string;
+  key?: string;
+  model?: string;
+  wire_api?: string;
+}) =>
+  postJson<{ ok: boolean; model?: string | null; latency_ms?: number; error?: string }>(
+    "/api/models/test",
+    p,
+  );
 
 /* ---------------- 运行时设置（步数 / HITL / 工作目录） ---------------- */
 
@@ -397,3 +410,17 @@ export const installMarket = (p: {
 
 export const uninstallMarket = (name: string) =>
   delJson<{ ok?: boolean }>("/api/market?name=" + encodeURIComponent(name));
+
+/* ---------- Agent 即编译器：程序注册表 / 路由 / 摊销 ---------- */
+
+export const fetchPrograms = () =>
+  safeGet<{
+    routing_enabled: boolean;
+    routing_env: string;
+    programs: ProgramSummary[];
+    count: number;
+    route_preview?: string | null;
+  }>("/api/program", { routing_enabled: false, routing_env: "0", programs: [], count: 0 });
+
+export const programPost = (body: Record<string, unknown>) =>
+  postJson<Record<string, unknown>>("/api/program", body);

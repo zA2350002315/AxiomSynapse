@@ -173,6 +173,32 @@ def handle_models_discover(h, body):
         h._json(500, {"error": str(exc)})
 
 
+def handle_models_test(h, body):
+    """POST /api/models/test —— 保存连接/模型前的最小 chat 实测（fail-closed）。
+
+    body: {url, key?, model?, wire_api?}。不落盘、不改配置——纯验证。
+    失败回 200 + {ok: false, error}（前端直接展示原因，HTTP 层无错）；
+    仅缺 url 参数才回 400。
+    """
+    try:
+        from app.models_config import test_connection
+        url = (body.get("url") or "").strip()
+        if not url:
+            h._json(400, {"error": "缺少 url 参数"})
+            return
+        result = test_connection(
+            url,
+            str(body.get("key") or "").strip(),
+            str(body.get("model") or "").strip(),
+            str(body.get("wire_api") or "chat").strip(),
+        )
+        h._json(200, result)
+    except ValueError as exc:
+        h._json(400, {"error": str(exc)})
+    except Exception as exc:  # noqa: BLE001 - 测试失败不应 500，如实回传由前端展示
+        h._json(200, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+
+
 def handle_models_config_delete(h):
     """DELETE /api/models-config?kind=&id= —— 删除模型 / 厂商（级联卸载）。"""
     qs = parse_qs(urlparse(h.path).query)

@@ -101,6 +101,12 @@ def _adapter_for_entry(entry: Dict[str, Any], providers: Dict[str, Any]):
         kwargs["max_tokens"] = entry["max_tokens"]
     if entry.get("temperature") is not None:
         kwargs["temperature"] = entry["temperature"]
+    # 推理模型标记：条目可显式声明 ``reasoning: true/false``，注入适配器后优先于
+    # llm.py 的关键词启发式。子串匹配（"glm"/"think" 等）必然有误判与漏判——
+    # 误判给非推理模型塞 reasoning_content 占位、漏判则 DeepSeek 类直接 400，
+    # 所以新增真实推理模型都要在 models.json 里显式标注。
+    if entry.get("reasoning") is not None:
+        kwargs["reasoning"] = bool(entry["reasoning"])
     # deepseek 走专用适配器：处理 reasoning_content 回传等 thinking 模式细节，
     # 不能套通用 OpenAI 兼容内核，否则 DeepSeek 会 403「reasoning_content 必须回传」。
     if pid == "deepseek" or (model and str(model).startswith("deepseek")):
@@ -158,8 +164,12 @@ def build_router_from_env(
         register_custom_models(router, load_models())
     except Exception as exc:  # noqa: BLE001
         print(f"[models] 加载自定义模型失败: {exc}", flush=True)
-    # 3) 兜底：默认模型仍不可用则按名建适配器
-    if default_model not in router.available_models():
+    # 3) 默认模型显式化（模型路由治理）：router._default_model 必须等于配置的
+    #    default_model，而非「第一个注册的模型」——注册顺序曾让 model=None 的调用
+    #    静默落到 openrouter image 模型（401 User not found，2026-09-05 实测）。
+    if default_model in router.available_models():
+        router.register(default_model, router.adapter_for(default_model), make_default=True)
+    else:
         adapter = _resolve_default_adapter(default_model, env)
         if adapter is not None:
-            router.register(default_model, adapter)
+            router.register(default_model, adapter, make_default=True)

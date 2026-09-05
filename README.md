@@ -1,18 +1,30 @@
 # SynapseAgent (synapse-agent)
 
+**每个重复任务，编译成带验收门的确定性程序。**
+
+实测（生产任务 memory-tidy，每日 04:00 automation，模型 ark/glm-5.3-flash）：loop 基线 **17.4k tok/次** → 程序 **5.2k tok/次**（**-70%**，方差 ±2.4%），交叉点第 1 次执行。
+
+![判决实验：程序 vs loop 累计成本摊销曲线](docs/judgment_curve.svg)
+
+> 复现：`python scripts/judgment_experiment.py --baseline 2 --runs 5` · 全量 631 用例零真实 LLM/key（625 通过 + 4 按需 skip，2 条历史基线失败待修）
+>
+> 对照系：AWM（CMU）/ ReasoningBank（Google）把轨迹经验蒸馏为**提示注入式**策略记忆——本项目把同样的经验编译为**带验收门的可执行程序**：不止注入，还能验收（pass^N）、能对账（账本摊销）、能证伪（fail-closed 注册）。
+
+---
+
 生产级、工程解耦、**纯异步**、自研内核的「状态-突触（State-Synapse）」图驱动多智能体 AI 应用平台（核心框架 `synapse_agent/` + 应用层 `app/`）。
 
 - **极简依赖**：运行时核心依赖仅 `pydantic>=2.0` + `mcp>=2`（官方 MCP SDK 2.x），LLM 传输内核为 **LiteLLM**（OpenAI 兼容 / Anthropic 双协议，统一重试与协议归一），核心为 `synapse_agent/` 分层包，各模块可独立复用
 - **四层解耦**：内核引擎 / 工具与接口抽象 / 功能节点 / 持久化适配器，层间只通过接口与 State 通信
-- **多模型路由**：`LLMRouter` 按模型名分发到 `BaseLLMAdapter` 实现；`models.json` 以 **provider 为头等概念**声明模型池（base_url + env_key，不存明文密钥），适配器按 provider 构建并即时重注册
+- **多模型路由**：`LLMRouter` 按模型名分发到 `BaseLLMAdapter` 实现；`models.json` 以 **provider 为头等概念**声明模型池（provider 定义 base_url 与 env_key；生效文件含本地 key，已 `.gitignore` 不入库，模板见 `models.json.example`），适配器按 provider 构建并即时重注册
 - **工具自描述**：`@tool` 由函数类型注解 + Docstring 自动提取 OpenAPI/JSON Schema
 - **自愈闭环**：思考流隔离（CoT）、JSON 语法/参数校验错误自动跳转 Fixer 纠错重试
-- **认知三件套**：规划（Plan-and-Execute）/ 记忆（记忆即决策 + 轨迹即经验学习飞轮）/ 反思（Reflexion）
+- **认知两件套**：规划（Plan-and-Execute）/ 记忆（记忆即决策）
 - **长期记忆库**：多层记忆架构——重要性评分 + **时间衰减**（`score × 0.5^(idle/30d)`）、**纠错生命周期**（retract/reinstate/supersede）、**记忆图谱**（无向双链 + Dice 共现自动建链 + 定期 consolidate）、情绪标注，检索时邻接记忆一并注入
 - **安全内置**：HITL 审批、输入通道分离（`<untrusted_data>` 注入防护 + 复述泄露门）、一键终止、异常序列检测、只读结果 TTL 缓存
 - **Checkpoint**：内存 / SQLite / Redis 状态快照，支持按 thread_id 恢复
-- **应用层组装**：`app/` 在核心框架上落地完整 Agent 服务——Web 控制台（React + SSE 流式 / 审批 / 实时轨迹 / 突触图可视化）、MCP 工具总线（stdio + Streamable HTTP 双传输）、A2A mesh 多智能体协作与子代理（sub-agents）委派、**定时任务调度器**（cron 语义守护线程，独立 thread_id 执行）、技能库（`.skills/` SKILL.md 契约加载）、生图（**无写死默认后端**：`image_gen` 内建直调 OpenAI Images 兼容通道 / 本地 ComfyUI，复杂需求由智能体经 comfyui-mcp 自行搭建并运行工作流）、90+ 内置/外部工具
-- **机制层护城河**：写承诺门（确定性写校验）/ **收尾质量门**（拒绝·事实·计划·引用·泄露 5 类检查合并单道统一守门，共享重试预算，预算用尽打标放行绝不静默）/ 信用归因（突触边奖惩）/ 规则库（硬约束注入）/ `<untrusted_data>` 输入隔离 / 上下文压缩（规划锚定）/ 验证熔断（客观校验失败降级），工程化而非纯提示词
+- **应用层组装**：`app/` 在核心框架上落地完整 Agent 服务——Web 控制台（React + SSE 流式 / 审批 / 实时轨迹）、MCP 工具总线（stdio + Streamable HTTP 双传输）、A2A mesh 多智能体协作与子代理（sub-agents）委派、**定时任务调度器**（cron 语义守护线程，独立 thread_id 执行）、技能库（`.skills/` SKILL.md 契约加载）、生图（**无写死默认后端**：`image_gen` 内建直调 OpenAI Images 兼容通道 / 本地 ComfyUI，复杂需求由智能体经 comfyui-mcp 自行搭建并运行工作流）、90+ 内置/外部工具
+- **机制层护城河**：写承诺门（确定性写校验）/ **收尾质量门**（拒绝·事实·计划·引用·泄露 5 类检查合并单道统一守门，共享重试预算，预算用尽打标放行绝不静默）/ `<untrusted_data>` 输入隔离 / 上下文压缩（规划锚定）/ 验证熔断（客观校验失败降级），工程化而非纯提示词
 
 ## 安装
 
@@ -85,7 +97,7 @@ print(state.final_output)
 
 ## 多模型路由与真实 LLM 接入
 
-应用层推荐用 `models.json` 声明模型池（provider 为头等概念，`env_key` 指向环境变量名、不落明文 key），适配器按 provider `base_url` + 环境变量构建，传输统一走 LiteLLM：
+应用层推荐用 `models.json` 声明模型池（provider 为头等概念，`env_key` 指向环境变量名；本地便捷部署也可直存 key——生效文件含本地 key 已 `.gitignore` 不入库，模板见 `models.json.example`），适配器按 provider `base_url` + 凭据构建，传输统一走 LiteLLM：
 
 ```json
 {
@@ -94,12 +106,14 @@ print(state.final_output)
     "openrouter": { "name": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "env_key": "OPENROUTER_API_KEY", "wire_api": "chat" }
   },
   "models": [
-    { "id": "deepseek-v4-flash", "label": "DeepSeek V4 Flash", "provider": "deepseek", "model": "deepseek-v4-flash" },
-    { "id": "nemotron-3-super-120b:free", "label": "Nemotron 3 Super", "provider": "openrouter", "model": "nemotron-3-super-120b:free" }
+    { "id": "deepseek/deepseek-v4-flash", "label": "DeepSeek V4 Flash", "provider": "deepseek", "model": "deepseek-v4-flash" },
+    { "id": "openrouter/nemotron-3-super-120b:free", "label": "Nemotron 3 Super", "provider": "openrouter", "model": "nemotron-3-super-120b:free" }
   ],
-  "default_model": "deepseek-v4-flash"
+  "default_model": "deepseek/deepseek-v4-flash"
 }
 ```
+
+模型 id 一律带 provider 前缀；当前默认模型见本仓 `models.json`（`ark/glm-5.3-flash`，Volcengine Ark Plan 端点）。
 
 框架层亦可直接注册适配器：
 
@@ -262,9 +276,9 @@ python -m app.mcp_servers all --call tavily-search --args '{"query": "深圳今�
 python -m pytest tests/ -v
 ```
 
-528 个用例：核心引擎（线性流 / 分支纠错 / 并发隔离 / 条件跳转 / 规划 / 反思 / 经验吸收 / max_steps 熔断 / 轨迹）+
+631 个用例（625 通过 + 4 按需 skip，2 条历史基线失败待修，全程零真实 key）：核心引擎（线性流 / 分支纠错 / 并发隔离 / 条件跳转 / 规划 / max_steps 熔断 / 轨迹）+
 工具与 MCP（内建 HTTP/SQLite / 沙箱 / 官方 SDK 适配 / 注入抵抗）+
-记忆 / 审批 / 定时任务 / 生产场景 + 前端 e2e（Playwright，服务未启动自动 skip）。
+记忆 / 审批 / 定时任务 / 生产场景 / 程序运行时（验收门 · 腐烂检测 · 摊销）+ 前端 e2e（Playwright，服务未启动自动 skip）。
 
 ## 目录结构
 
@@ -277,21 +291,19 @@ synapse-agent-portable/
 ├── workers.json            # 子 Agent 配置源（预置研究员/代码工）
 ├── app/                    # ★ 应用层：基于核心框架组装出的完整 Agent 服务
 │   ├── server.py           #   Web 控制台服务端（SSE 流式 / 审批 / 轨迹 / 工具管理）
-│   ├── agent_engine.py     #   真实工具 Agent 引擎（规划/执行/记忆/反思 + HITL 审批）
+│   ├── agent_engine.py     #   真实工具 Agent 引擎（规划/执行/记忆 + HITL 审批）
 │   ├── agent_worker.py     #   子 Agent（MCP server，mcp 2.x MCPServer，可被主 Agent 委派）
 │   ├── workers_mgr.py      #   子 Agent 动态管理（配置驱动 CRUD）
 │   ├── runtime.py          #   运行时装配与启动入口
-│   ├── graph_runtime.py    #   图拓扑构建（节点/路由/边）+ 机制层节点（写承诺门/信用归因/验证熔断）
-│   ├── session_io.py       #   会话/历史 IO（滑窗裁剪 / 上下文压缩 / 规划锚定）
-│   ├── synapses.py         #   突触图数据（边权重 / 信用）+ graph_config.json（U5 拓扑）
+│   ├── graph_runtime.py    #   图拓扑构建（节点/路由/边）+ 机制层节点（写承诺门/收尾质量门/验证熔断）
+│   ├── session_io.py       #   会话/历史 IO（滑窗裁剪 / 摘要压缩 / 会话恢复与落盘）
+│   ├── injection.py        #   动态注入统一收口（memory/plan/hist_summary 沉尾注入 + 相关性/生命周期门控）
 │   ├── graph_config.json   #   图拓扑配置（节点/边/router 由 JSON 定义）
 │   ├── memory_store.py     #   长期记忆库（衰减 / 纠错 retract-supersede / 图谱 link-related / 情绪）
 │   ├── scheduler.py        #   定时任务调度器（守护线程扫描 automation_store，独立 thread_id 执行）
 │   ├── settings_store.py   #   运行时设置持久化（最大步数 / 上下文预算，环境变量 > 文件 > 默认值）
 │   ├── tools_builtin.py    #   主 Agent 内建工具实现（从 agent_engine 解耦）
 │   ├── builtin_tools.py    #   兼容 shim（仅 re-export extract_image_urls）
-│   ├── credit.py           #   信用归因（突触边降权 / 衰减回弹）
-│   ├── rules.py            #   规则库（硬约束注入，截断压缩）
 │   ├── write_ops.py        #   写承诺门（确定性写校验）
 │   ├── models_config.py    #   模型配置（provider 驱动 + 即时重注册）
 │   ├── llm_registry.py     #   LLM 适配器注册（OpenAI 兼容 / 自定义）
@@ -314,7 +326,6 @@ synapse-agent-portable/
 │   ├── hitl_config.py      #   HITL 审批配置
 │   ├── sandbox.py          #   沙箱执行
 │   ├── file_ingest.py      #   文件摄取
-│   ├── distill.py          #   对话蒸馏（沉淀长期记忆）
 │   ├── structured.py       #   结构化输出辅助
 │   └── tasks.py            #   任务/会话管理
 ├── synapse_agent/          # ★ 核心分层包（四层架构，纯框架可独立复用）
@@ -331,8 +342,8 @@ synapse-agent-portable/
 │   ├── approval_demo.py    #   HITL 审批流演示
 │   └── tax_demo.py         #   税费计算闭环演示
 ├── web/                    # 前端构建产物（React SPA，index.html + assets/；源码在 frontend/）
-├── frontend/               # 前端源码（Vite + React18 + TypeScript + Zustand + react-markdown + @xyflow/react 突触图）
-├── tests/                  # 528 个用例（单测 + e2e，e2e 为 Playwright 脚本）
+├── frontend/               # 前端源码（Vite + React18 + TypeScript + Zustand + react-markdown）
+├── tests/                  # 631 个用例（单测 + e2e，e2e 为 Playwright 脚本）
 └── eval/                   # 评估体系（golden set + 评分器 + LLM-as-judge）
 ```
 

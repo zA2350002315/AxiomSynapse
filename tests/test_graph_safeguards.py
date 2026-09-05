@@ -39,13 +39,17 @@ class TestVerifyCircuitBreak:
         st = _St()
         assert _verify_circuit_break(_mk_agent(), st) == "llm_node"
 
-    def test_within_limit_returns_llm_with_warning(self):
-        """问题未超 max_verifications → 注入警告回炉修正（verify-then-fix）。"""
+    def test_within_limit_returns_llm_silently(self):
+        """问题未超 max_verifications → 回炉修正（verify-then-fix）。
+
+        2026-09-03 拍板：verify_warnings 注入通道已随杂音通道砍除——弹回 llm
+        不再带警告文本（模型看不到原因就不会盲目重试/表演性修订），仅保留
+        attempts 递增供熔断计数。键留空列表做响应兼容占位。"""
         st = _St()
         st.scratchpad["_verify_issue"] = "输出含执行失败标记"
         st.scratchpad["_verify_attempts"] = 1  # <= 2
         assert _verify_circuit_break(_mk_agent(), st) == "llm_node"
-        assert "输出含执行失败标记" in st.scratchpad.get("verify_warnings", [])
+        assert st.scratchpad.get("verify_warnings", []) == []
 
     def test_exhaust_triggers_fuse_to_final(self):
         """超过验证熔断阈值 → 不再回炉，降级 final_node 并附失败原因（防烧满全局步数）。"""
