@@ -72,51 +72,64 @@ def test_tool_result_wrapped_untrusted(tmp_path):
     assert "北京" in wrapped or "temp_c" in wrapped
 
 
-def test_anomaly_continuous_injects_warning(tmp_path):
-    """连续 4 次同一工具调用 → 注入换路警告。"""
-    seen = {"warned": False}
+def test_anomaly_duplicate_args_injects_redirect(tmp_path):
+    """完全相同参数连续调用 ≥3 次 → 引擎硬锁拒绝后续执行。
+
+    通道说明（2026-09-06）：软提示注入（anomaly_warning）09-03 已移除；ASI10
+    硬锁检测点已从 _exec_one（影子执行容器，tool_calls_log 每轮仅本条）修复移到
+    tool_node 主 state 合并后统一执行（_run_anomaly_locks）——同参锁/语义锁现在
+    基于完整跨轮累计历史判定。_dup_sig 改道提示（llm_node 注入）仍在，二者协同：
+    第 3 次同参后置锁，第 4 次起调用被引擎拒绝（秒返不空转）。
+    """
+    seen = {"rejected": False}
 
     def on_messages(msgs):
         for m in msgs:
-            if m.get("role") == "system" and "检测到连续" in m.get("content", ""):
-                seen["warned"] = True
+            if m.get("role") == "tool" and "已被引擎锁定" in m.get("content", ""):
+                seen["rejected"] = True
 
-    # 连续 4 次工具调用（每次 llm 都发起新调用，不总结），第 4 次触发检测
-    script = [tc("get_weather", {"city": "北京"}, cid=f"c{i}") for i in range(4)] + ["最终回答：换个方式。"]
+    # 预检消耗 1 个 tc：6 个 tc 实际执行 5 次，第 3 次后置锁 → 第 4/5 次被拒
+    script = [tc("get_weather", {"city": "北京"}, cid=f"c{i}") for i in range(6)] + ["最终回答：换个方式。"]
     agent = make_agent(tmp_path, script, on_messages)
+    agent._tool_cache_ttl = 0  # 隔离 TTL 缓存层，直测调用级硬锁
     out = run(agent.run("t2", "查北京天气，多试几次"))
     assert out.get("reply")
-    assert seen.get("warned"), "连续调用应触发 anomaly_warning 注入"
+    assert seen.get("rejected"), "同参重复 ≥3 后引擎应拒绝执行（硬锁，第 4 次起）"
+    state = agent.sessions["t2"]
+    assert state.scratchpad.get("_stop_lock") == "get_weather", "止损锁应指向该工具"
 
 
-def test_anomaly_resets_after_warning(tmp_path):
-    """警告注入后清除（不再持续占用上下文）。"""
+def test_anomaly_lock_released_after_switch(tmp_path):
+    """硬锁后换路（调用其它工具成功）→ 止损锁解除，不持续锁死会话。"""
     agent = make_agent(tmp_path, [
         tc("get_weather", {"city": "北京"}), "北京 26 度",
         tc("get_weather", {"city": "北京"}), "北京 26 度",
-        tc("get_weather", {"city": "北京"}), "北京 26 度",
-        tc("get_weather", {"city": "北京"}), "北京 26 度",
-        "好的，北京 20 度",  # 警告后模型收敛
+        tc("get_weather", {"city": "北京"}), "北京 26 度",   # 第 3 次同参 → 置锁
+        tc("get_time", {}), "现在是 10:00",                   # 换路成功 → 解锁
+        "好的，先这样",                                       # 模型收尾
     ])
+
+    @agent.registry.tool
+    def get_time() -> dict:
+        """获取当前时间。"""
+        return {"now": "10:00"}
+
+    agent._tool_cache_ttl = 0  # 隔离 TTL 缓存层，直测换路解锁
     out = run(agent.run("t3", "查北京天气"))
+    assert out.get("reply")
     state = agent.sessions["t3"]
-    assert "anomaly_warning" not in state.scratchpad, "警告应已被消费清除"
+    assert state.scratchpad.get("_stop_lock") is None, "换路成功后止损锁应已解除"
 
 
-def test_normal_sequence_no_warning(tmp_path):
-    """正常交替调用不触发警告。"""
-    seen = {}
-
-    def on_messages(msgs):
-        for m in msgs:
-            if m.get("role") == "system" and "检测到连续" in m.get("content", ""):
-                seen["warned"] = True
-
+def test_normal_sequence_no_lock(tmp_path):
+    """正常交替调用（不同参数）不触发硬锁。"""
     agent = make_agent(tmp_path, [
         tc("get_weather", {"city": "北京"}), "北京 26 度",
         tc("get_weather", {"city": "上海"}), "上海 25 度",
         tc("get_weather", {"city": "广州"}), "广州 30 度",
         "三城天气如上",
-    ], on_messages)
-    run(agent.run("t4", "查三城天气"))
-    assert not seen.get("warned"), "交替调用不应误报"
+    ])
+    out = run(agent.run("t4", "查三城天气"))
+    assert out.get("reply")
+    state = agent.sessions["t4"]
+    assert state.scratchpad.get("_stop_lock") is None, "交替调用不应触发硬锁"

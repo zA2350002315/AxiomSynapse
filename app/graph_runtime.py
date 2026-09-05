@@ -153,8 +153,8 @@ def _args_key(args: Any) -> str:
 # 的参数归一化后比对，命中达阈值即视为语义循环（软提示 + 达阈值硬锁）。
 _SEM_SIM_WINDOW = 6        # 回溯最近同工具调用条数
 _SEM_SIM_FLOOR = 0.62      # Jaccard 下限：≥ 此值视为语义相近（漏检 < 误伤优先）
-_SEM_HIT_MIN = 3           # 语义相近命中 ≥ 3 次才判定循环（避免两两误报）
-_SEM_LOCK_N = 5            # 语义相近累计达 N 次即硬锁工具
+_SEM_LOCK_N = 5            # 语义相近累计达 N 次即硬锁工具（软提示档 _SEM_HIT_MIN 随
+                           # 09-03 软提示通道移除而删除，直接累计到硬锁阈值）
 _SEM_LOCKED = "_semlocked"  # scratchpad 键：记录已因语义循环被硬锁的工具
 
 # 节点级超时（2026-09-04 新增）：包裹 LLM 调用（planner/llm_node），避免上游拥堵时
@@ -956,6 +956,8 @@ def build_graph(agent) -> None:
         tail_sizes.update(apply_injections(agent, state, msgs))
         # 2026-09-03：anomaly_warning / explore_nudge / verify_warnings 三条杂音注入
         # 通道已移除（用户拍板"引擎提醒画蛇添足"）——纠偏提醒放大表演性修订，实测反效果。
+        # 2026-09-06：_check_anomaly 的软提示字段写入与 _SEM_HIT_MIN 档同步清除（死代码），
+        # 只保留止损硬锁副作用（_stop_lock 拒绝执行）——见 agent_engine._check_anomaly。
         # ① 重复调用改道：同工具 + 同参数连打 ≥3 次 = 死循环（弱模型最常见的步数黑洞）。
         # 只在同一签名上触发一次，避免自己变成新的循环。
         _sigs = state.scratchpad.get("_recent_tool_sigs") or []
@@ -1388,6 +1390,20 @@ def build_graph(agent) -> None:
     async def tool_node(state: SynapseState) -> SynapseState:
         calls = state.scratchpad.pop("tool_calls", None)
         single = state.scratchpad.pop(TOOL_CALL_KEY, None)
+
+        # ASI10/11 异常序列硬锁检测（2026-09-06 修复）：判定必须对「完整累计历史」
+        # 执行——此前在 _exec_one 内对执行容器 state 检测，而真实链路恒走
+        # _exec_isolated 并行隔离（影子 scratchpad 的 tool_calls_log 被 _LIST_KEYS
+        # 清空只收集本条），同参锁/语义锁永远看不到跨轮记录 → 结构性失效（实测
+        # 5 次同参连打 _stop_lock 恒 None，仅 _dup_sig 提示生效；失败锁靠 _tool_seq
+        # 不被清空而幸存）。统一移到此处在主 state 上逐条判定，三类锁全部生效。
+        _anomaly_log_n = len(state.scratchpad.get("tool_calls_log") or [])
+
+        def _run_anomaly_locks() -> None:
+            _log = state.scratchpad.get("tool_calls_log") or []
+            for _e in _log[_anomaly_log_n:]:
+                agent._check_anomaly(state, _e["name"], ok=bool(_e.get("ok")),
+                                     args=_e.get("args_key"))
         # 审批串行队列：首个经审批放行后，剩余待执行调用在此逐个取队继续（2026-09-02 修复）。
         # 剩余不占 tool_calls/tool_call（llm_node 开场会 pop 清掉），改存 _deferred_calls
         # 逐单推进，避免 HITL 审批退化时整批剩余调用被静默丢弃。
@@ -1498,9 +1514,11 @@ def build_graph(agent) -> None:
                     continue
                 state.messages.extend(r["messages"])  # 保持消息顺序
                 _merge_scratch(r["scratch"])
+            _run_anomaly_locks()  # 全部合并完成后统一检测（主 state 完整历史）
             return state
         # 串行退化路径：执行单个工具调用，保留剩余的 tool_calls（如果有）
         await _exec_one(state, single)
+        _run_anomaly_locks()
         return state
 
     async def _exec_one(state: SynapseState, call: Dict[str, Any]) -> SynapseState:
@@ -1558,7 +1576,7 @@ def build_graph(agent) -> None:
             if lock and call["action"] == lock:
                 result = ToolResult(
                     ok=False, name=call["action"],
-                    error=(f"工具「{call['action']}」已连续失败 3 次被引擎锁定，本次调用未执行。"
+                    error=(f"工具「{call['action']}」已被引擎锁定（失败重试/重复调用/语义循环），本次调用未执行。"
                            "请立即停止调用该工具：换用其它工具/策略，或直接向用户说明无法完成。"))
             else:
                 # 工具调用级超时护栏（2026-09-02 修复）：某工具（网络/子代理/阻塞后端）挂起时
@@ -1758,9 +1776,9 @@ def build_graph(agent) -> None:
                             agent._global_group_failures.get(spec.source, 0) + 1
             # 错误也回填，由 LLM 读取后自愈（无需专门的 fixer 节点）
             text = f"[工具 {result.name} 报错] {result.error}"
-        # 异常序列检测：成功与失败调用都纳入——失败重试循环同样危险，必须检测。
-        # 传 args 供语义循环检测做换词相似度判定（_check_anomaly 内部按需消费）。
-        agent._check_anomaly(state, result.name, ok=result.ok, args=args)
+        # 异常序列检测已移至 tool_node（_run_anomaly_locks）：工具合并回主 state 后
+        # 统一执行。此处 state 是执行容器——并行隔离影子下 tool_calls_log 仅含本条，
+        # 在此检测同参/语义锁必然失效（2026-09-06 修复，见 tool_node 内注释）。
         # 探索收编计数：读/检索类成功调用达阈值 → 在下一轮 llm 注入"打包子代理"提示
         # （per-turn 计数，_explore_reads 已在 run 启动清理清单）
         if (result.ok and result.name in _EXPLORE_TOOLS

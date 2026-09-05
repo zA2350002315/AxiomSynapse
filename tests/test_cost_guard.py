@@ -47,7 +47,9 @@ class TestStopLock:
 
         st = asyncio.run(go())
         assert agent._tool_stop_locks["t1"] == "broken_tool"
-        assert "锁定" in (st.scratchpad.get("anomaly_warning") or "")
+        # 软提示通道（anomaly_warning）09-03 移除——硬锁只剩 _stop_lock 副作用
+        assert st.scratchpad.get("_stop_lock") == "broken_tool", "止损锁应指向该工具"
+        assert "anomaly_warning" not in st.scratchpad, "软提示字段应已随通道移除"
 
     def test_lock_blocks_same_tool_and_clears_on_switch(self):
         """锁定后：同一工具被拒执行；换工具成功后解锁。"""

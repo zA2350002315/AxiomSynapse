@@ -159,7 +159,7 @@ from app import session_io
 # 语义循环检测常量与辅助函数（graph_runtime 不反向依赖本模块 → 无循环导入）
 from app.graph_runtime import (
     build_graph,
-    _SEM_SIM_WINDOW, _SEM_SIM_FLOOR, _SEM_HIT_MIN, _SEM_LOCK_N, _SEM_LOCKED,
+    _SEM_SIM_WINDOW, _SEM_SIM_FLOOR, _SEM_LOCK_N, _SEM_LOCKED,
     _is_retrieval_tool as _is_retrieval_like_sem,
 )
 def _prompts_version() -> str:
@@ -885,7 +885,7 @@ class ToolAgent:
         for _turn_key in (
             "generated_images", "tools_used", "tool_calls_log", "thinking_logs",
             "skills_used", "_engine_warns",
-            "_truncated", "anomaly_warning", "_empty_yield_streak",
+            "_truncated", "_empty_yield_streak",
             # 注：无工具档位键需清理——lite/full 状态机已整体移除（2026-09-06 路径乙：
             # schema 出口瘦身替代降档，恒注入全量，tools_md5 单一恒定，前缀天然稳定）。
             "_a2a_delegations", "_tool_tokens", "_quality_nudges", "_refusal_addressed",
@@ -1130,41 +1130,25 @@ class ToolAgent:
 
     def _check_anomaly(self, state: SynapseState, tool_name: str, ok: bool = True,
                        args: Optional[dict] = None) -> None:
-        """异常序列检测（ASI10 防失控循环）：同一工具连续成功/失败调用无进展 → 注入
-        警告让模型换路或收尾；失败重试循环比成功循环更危险，连续 3 次失败即强警告。
+        """异常序列硬锁检测（ASI10 防失控循环）。
 
-        注意：本方法只负责注入 anomaly_warning 软提示，不直接操作 _force_replan。
-        重规划触发统一在 route_tool 中根据 _tool_fail_streak 阈值判断。
+        软提示注入通道已于 2026-09-03 整体移除（用户拍板"引擎提醒画蛇添足"），
+        本方法只保留止损硬锁副作用：同一工具连续失败 ≥3 或完全相同参数重复 ≥3
+        → _stop_lock 锁定该工具，后续调用由 route_tool 拒绝执行（秒返不空转）。
         """
         seq = state.scratchpad.setdefault("_tool_seq", [])
         seq.append((tool_name, ok))
-        warn = None
-        # 最近 4 次全为同一工具（多为成功调用）→ 无进展
-        last4 = seq[-4:]
-        if len(last4) >= 4 and all(t[0] == tool_name for t in last4):
-            total = sum(1 for t in seq if t[0] == tool_name)
-            warn = (f"检测到连续 {total} 次调用「{tool_name}」仍未取得进展。"
-                    "请立即停止当前做法：换一种策略、检查参数是否正确，"
-                    "或直接向用户说明无法完成，不要再重复调用该工具。")
-        # 同一工具连续失败 ≥3 次 → 强警告 + 引擎硬锁（下次调用直接拒绝执行）
-        elif not ok and len(seq) >= 3 and all(t[0] == tool_name and not t[1] for t in seq[-3:]):
-            fail_n = sum(1 for t in seq[-3:] if not t[1])
+        # 同一工具连续失败 ≥3 次 → 引擎硬锁（下次调用直接拒绝执行）
+        if not ok and len(seq) >= 3 and all(t[0] == tool_name and not t[1] for t in seq[-3:]):
             # 硬锁：后续该工具调用不再执行（per-state 优先隔离并发子图；同时维护 per-thread 隔离字段）
             state.scratchpad["_stop_lock"] = tool_name
             if not state.scratchpad.get("_subgraph"):  # 子图：只写 per-state 锁，不污染主图共享字段
                 self._tool_stop_locks[state.thread_id] = tool_name
-            warn = (f"工具「{tool_name}」已连续失败 {fail_n} 次，已被引擎锁定禁止再调用！"
-                    "本次之后你对该工具的任何调用都会被拒绝。"
-                    "请换用其它工具/策略（或检查参数后换思路），若确实无法完成请直接向用户说明。")
-        elif sum(1 for t in seq if t[0] == tool_name) >= 8:
-            total = sum(1 for t in seq if t[0] == tool_name)
-            warn = (f"「{tool_name}」累计调用已达 {total} 次。"
-                    "请收敛策略：改用其他工具/方式，或直接总结现状结束任务。")
         # 完全相同 (工具+参数) 重复调用 ≥3 次 → 死循环特征，硬锁该工具（与失败锁同机制）
         # 专治『连续成功但无进展』型空转（如反复 code_exec 同样代码却写不出正确文件），
-        # 既有 ASI10 只对『连续失败≥3』硬锁，此类只给软警告导致空转到步数上限。
-        # 用 if not warn 包裹，不覆盖更具体的失败锁警告；仅当软警告未触发（成功型空转）时进入。
-        if not warn:
+        # 既有 ASI10 只对『连续失败≥3』硬锁，此类若只软提示会空转到步数上限（09-03
+        # 软提示通道移除后由硬锁直接补位，见 graph_runtime 拒绝执行）。
+        else:
             _log = state.scratchpad.get("tool_calls_log") or []
             if len(_log) >= 3:
                 _last = _log[-1]
@@ -1174,26 +1158,21 @@ class ToolAgent:
                     state.scratchpad["_stop_lock"] = tool_name
                     if not state.scratchpad.get("_subgraph"):  # 子图只写 per-state 锁
                         self._tool_stop_locks[state.thread_id] = tool_name
-                    warn = (f"检测到对工具「{tool_name}」的完全相同参数重复调用已达 {len(_same)} 次"
-                            "（疑似死循环：同样的输入却期待不同输出）。该工具已被引擎锁定禁止再调用！"
-                            "请立即换用其它工具/策略，或直接向用户说明无法完成。")
-        if warn:
-            state.scratchpad["anomaly_warning"] = warn
         # 语义循环检测（ASI11）：识别『同工具 + 换近义词/等价改写』的重复调用——
         # 精确参数匹配只拦"完全一样"（上面），而弱模型常见"同一检索意图换 7 种说法、
         # 反复改同一文件不同措辞"（对齐 OpenHands StuckDetector / LoopGuard 的语义重复）。
         # 用字符级词袋 Jaccard 相似度（零依赖），工具相同且参数语义相近（非完全相同）→
-        # 累计达 _SEM_HIT_MIN 软提示、达 _SEM_LOCK_N 硬锁该工具。
-        if self._check_semantic_loop(state, tool_name, args, warn=warn):
-            # 达到硬锁阈值：_check_semantic_loop 内部已置位 _stop_lock + anomaly_warning
-            pass
+        # 累计达 _SEM_LOCK_N 硬锁该工具（软提示档随 09-03 通道移除）。
+        self._check_semantic_loop(state, tool_name, args)
 
-    def _check_semantic_loop(self, state, tool_name, args, warn=""):
-        """语义循环检查：同工具 + 参数语义相近（非完全相同）的重复调用 → 软提示/硬锁。
+    def _check_semantic_loop(self, state, tool_name, args):
+        """语义循环硬锁：同工具 + 参数语义相近（非完全相同）的重复调用 → 硬锁。
 
         返回 True 表示触发硬锁。以 tool_calls_log 历史记录为锚（该列表在调用本方法前已含
         当前这次），比对时剔除当前条避免『自比恒命中』；对同工具历史参数做词袋 Jaccard，
-        语义相近且与当前参数不完全相同则累计，达 _SEM_HIT_MIN 软提示 / _SEM_LOCK_N 硬锁。
+        累计达 _SEM_LOCK_N 即锁定该工具（_SEM_HIT_MIN 软提示档随 09-03 软提示通道移除，
+        无中间反馈，直接累计到硬锁阈值）。已有硬锁（失败/精确重复止损锁）时让位——
+        _stop_lock 为单值语义，避免顶掉更具体的止损锁。
         """
         import re as _re
 
@@ -1204,6 +1183,9 @@ class ToolAgent:
             u = a | b
             return (len(a & b) / len(u)) if u else 0.0
 
+        # 已有硬锁（失败止损/精确重复）优先，让位不覆盖
+        if state.scratchpad.get("_stop_lock") or self._tool_stop_locks.get(state.thread_id):
+            return False
         _log = state.scratchpad.get("tool_calls_log") or []
         if not _log or args is None:
             return False
@@ -1226,23 +1208,12 @@ class ToolAgent:
             return False
         tot = state.scratchpad.setdefault("_sem_hits_" + tool_name, 0) + 1
         state.scratchpad["_sem_hits_" + tool_name] = tot
-        if warn:
-            return False  # 已有更具体的警告（失败锁/精确重复），让已有的警告生效
         if tot >= _SEM_LOCK_N:
             state.scratchpad["_stop_lock"] = tool_name
             if not state.scratchpad.get("_subgraph"):
                 self._tool_stop_locks[state.thread_id] = tool_name
             state.scratchpad.setdefault(_SEM_LOCKED, []).append(tool_name)
-            state.scratchpad["anomaly_warning"] = (
-                f"检测到工具「{tool_name}」连续 {tot} 次参数语义相近的重复调用"
-                "（换措辞但不换目的，疑似语义死循环，前几次已提示）。该工具已被引擎锁定禁止再调用！"
-                "请换用其它工具/策略，或直接向用户说明无法完成。")
             return True
-        if tot >= _SEM_HIT_MIN:
-            state.scratchpad["anomaly_warning"] = (
-                f"工具「{tool_name}」已连续 {tot} 次用语义相近的参数重复调用（换词不改目的），"
-                "但仍未取得新进展。请立即收敛：基于已有结果直接下一步或换工具，"
-                "不要再换措辞重试同一目的。")
         return False
 
     async def _parallel_subrun(self, parent_id: str, task: str, budget: int = 12) -> str:
