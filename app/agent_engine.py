@@ -19,7 +19,7 @@ import os
 import re
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -246,6 +246,10 @@ class ToolAgent:
         self.max_tool_result_chars = max_tool_result_chars
         self.max_context_tokens = max_context_tokens  # LLM 调用前 token 预算（超限触发渐进压缩）
         self._tool_stop_locks: Dict[str, str] = {}  # 失败止损硬锁：per-thread 隔离（thread_id → 锁定的工具名）
+        # 命令熔断滑动窗口（per-thread → action → deque）：**运行时瞬态，不入 state**——
+        # deque 无法被 pydantic 序列化，曾存 scratchpad 致 checkpoint save 崩
+        # （PydanticSerializationError: collections.deque）；与 _tool_stop_locks 同构归实例。
+        self._cmd_fail_windows: Dict[str, Dict[str, deque]] = {}
         # 工具结果短 TTL 缓存：同工具+同参数的只读调用在 TTL 内直接回缓存（砍重复回读空转轮）。
         # TTL 默认 30s（SA_TOOL_CACHE_TTL 覆盖，0=关闭）；缓存逻辑在 graph_runtime.tool_node。
         # LRU 工具缓存（2026-09-02 审计修复：原为"满 400 一把梭 clear"——命中率脉冲式

@@ -415,11 +415,11 @@ def _cmd_circuit_fails(window) -> int:
     return sum(1 for _ok in window if not _ok)
 
 
-def _cmd_circuit_should_reject(state, action: str) -> bool:
+def _cmd_circuit_should_reject(agent, state, action: str) -> bool:
     """执行前判定：上一轮窗口已满 → 应拒绝执行（避免继续超时卡死）。"""
     if not _is_cmd_exec_tool(action):
         return False
-    _w = state.scratchpad.setdefault("_cmd_fail_window", {}).get(action)
+    _w = agent._cmd_fail_windows.get(state.thread_id, {}).get(action)
     return _w is not None and _cmd_circuit_fails(_w) >= _CMD_CIRCUIT_FAILS
 
 
@@ -433,7 +433,11 @@ def _cmd_circuit_update(state, agent, action: str, ok: bool) -> Optional[str]:
     """
     if not _is_cmd_exec_tool(action):
         return None
-    _wins = state.scratchpad.setdefault("_cmd_fail_window", {})
+    # 窗口是运行时瞬态：存 agent 实例（per-thread），不落 state.scratchpad——
+    # deque 无法被 checkpoint 序列化，曾致 model_dump_json 崩（PydanticSerializationError）。
+    # 熔断生效锁（_stop_lock 字符串）+ 窗口分离：锁可持久化，窗口每轮重积累即可。
+    state.scratchpad.pop("_cmd_fail_window", None)  # 清历史残留（旧版写入的空 dict）
+    _wins = agent._cmd_fail_windows.setdefault(state.thread_id, {})
     _dq = _wins.get(action) or deque(maxlen=_CMD_CIRCUIT_WINDOW)
     _dq.append(bool(ok))
     _wins[action] = _dq

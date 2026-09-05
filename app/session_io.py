@@ -489,7 +489,8 @@ def prune_sessions(agent, keep: str) -> None:
                     pass
             # 同步清理其余 per-thread 字典（2026-09-02 审计修复：这些此前只增不减，
             # 长跑多会话内存稳步上涨）——被淘汰 thread 的锁/硬锁/故障计数一并释放
-            for attr in ("_thread_locks", "_tool_stop_locks", "_group_failures"):
+            for attr in ("_thread_locks", "_tool_stop_locks", "_group_failures",
+                         "_cmd_fail_windows"):
                 d = getattr(agent, attr, None)
                 if isinstance(d, dict):
                     d.pop(tid, None)
