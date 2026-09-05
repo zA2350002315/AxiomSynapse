@@ -250,15 +250,16 @@ def _mark_simulated(state, tool_name, has_output=True):
     sigs = state.scratchpad.get("_recent_tool_sigs") or []
     same_streak = sum(1 for s in sigs[-4:]
                       if str(s).split("|", 1)[0] == tool_name)
-    if same_streak >= 3:
-        state.scratchpad["_plan_loop_watch"] = state.scratchpad.get("_plan_loop_watch", 0) + 1
+    if same_streak >= 3:  # 最近 4 次里同一工具 ≥3 次 → 疑似无进展循环，暂停打勾
+        # 注：原累计 _plan_loop_watch 计数已删（2026-09-06 审查——全项目无消费者=死字段），
+        # 保留"暂停打勾"行为本身。此复刻与 graph_runtime._mark_plan_step 保持一致。
         return
     s = pending[0]
     s["done"] = True
 
 
 def test_plan_step_loop_protection():
-    """兜位闸门②：同一工具连续多次都落到兜位 → 停止打勾并累计 _plan_loop_watch。"""
+    """兜位闸门②：同一工具连续多次都落到兜位 → 暂停打勾（不靠兜位把计划洗白）。"""
     from synapse_agent import SynapseState
 
     st = SynapseState(thread_id="p2", messages=[])
@@ -271,7 +272,8 @@ def test_plan_step_loop_protection():
     ]
     _mark_simulated(st, "search", has_output=True)
     assert st.scratchpad["plan"][0]["done"] is False, "循环保护不应打勾"
-    assert st.scratchpad.get("_plan_loop_watch") == 1, "应累计循环计数"
+    assert all(not s.get("done") for s in st.scratchpad["plan"]), \
+        "循环保护触发时应整体暂停打勾，等待模型换路"
 
 
 # ================= 8. 质量门引用归一化匹配 =================

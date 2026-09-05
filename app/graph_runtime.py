@@ -155,7 +155,9 @@ _SEM_SIM_WINDOW = 6        # 回溯最近同工具调用条数
 _SEM_SIM_FLOOR = 0.62      # Jaccard 下限：≥ 此值视为语义相近（漏检 < 误伤优先）
 _SEM_LOCK_N = 5            # 语义相近累计达 N 次即硬锁工具（软提示档 _SEM_HIT_MIN 随
                            # 09-03 软提示通道移除而删除，直接累计到硬锁阈值）
-_SEM_LOCKED = "_semlocked"  # scratchpad 键：记录已因语义循环被硬锁的工具
+# 注：语义锁的计数键是动态 `_sem_hits_<tool>`，run 级清理按前缀遍历清除（见
+# agent_engine._run_impl）；曾有一个 _SEM_LOCKED 记录列表键但全项目无消费者=死字段，
+# 2026-09-06 审查已删（_stop_lock 单值锁本身即记录，无需另存清单）。
 
 # 节点级超时（2026-09-04 新增）：包裹 LLM 调用（planner/llm_node），避免上游拥堵时
 # 卡死整图。单位秒，0/未设 = 关闭（沿用既有最长 max_steps / token 熔断兜底）。
@@ -659,7 +661,8 @@ def build_graph(agent) -> None:
         计划洗白（全勾完但任务没完成，收尾门失效）：
         ① **有效产出**：本次工具调用无实质输出 → 不打勾；
         ② **循环保护**：同一工具连续多次都落到兜位（疑似反复失败无进展）→
-           停止打勾并累计 `_plan_loop_watch`，供收尾门判定"疑似循环"而非放行。
+           停止打勾放行（原累计 `_plan_loop_watch` 供收尾门判定，但全项目无消费者=
+           死计数器，2026-09-06 审查删除累计、保留暂停打勾行为）。
         """
         plan = state.scratchpad.get("plan")
         if not isinstance(plan, list):
@@ -680,8 +683,7 @@ def build_graph(agent) -> None:
         sigs = state.scratchpad.get("_recent_tool_sigs") or []
         same_streak = sum(1 for s in sigs[-4:]
                           if str(s).split("|", 1)[0] == tool_name)
-        if same_streak >= 3:  # 最近 4 次里同一工具 ≥3 次 → 疑似无进展循环
-            state.scratchpad["_plan_loop_watch"] = state.scratchpad.get("_plan_loop_watch", 0) + 1
+        if same_streak >= 3:  # 最近 4 次里同一工具 ≥3 次 → 疑似无进展循环，暂停打勾
             print(f"[plan:{state.thread_id[-8:]}] ⊘ {tool_name} 连续 {same_streak} 次兜位，"
                   "疑似循环无进展，暂停打勾", flush=True)
             return
@@ -1401,9 +1403,13 @@ def build_graph(agent) -> None:
 
         def _run_anomaly_locks() -> None:
             _log = state.scratchpad.get("tool_calls_log") or []
-            for _e in _log[_anomaly_log_n:]:
+            # 锚点显式化（2026-09-06 审查）：逐条检测必须用"被检条目自身"做锚——
+            # 并行 merge 后本轮可能新增多条，_check_anomaly 若取 _log[-1]（末条）做锚，
+            # 非末条的同参/语义比对会错位到别的调用上。at=log 下标即当前条。
+            for _i in range(_anomaly_log_n, len(_log)):
+                _e = _log[_i]
                 agent._check_anomaly(state, _e["name"], ok=bool(_e.get("ok")),
-                                     args=_e.get("args_key"))
+                                     args=_e.get("args_key"), at=_i)
         # 审批串行队列：首个经审批放行后，剩余待执行调用在此逐个取队继续（2026-09-02 修复）。
         # 剩余不占 tool_calls/tool_call（llm_node 开场会 pop 清掉），改存 _deferred_calls
         # 逐单推进，避免 HITL 审批退化时整批剩余调用被静默丢弃。
@@ -1440,7 +1446,11 @@ def build_graph(agent) -> None:
             # 合并是实现正确性的关键：字段必须按「累加/覆盖」区分策略，否则并行分支互相覆盖
             # 会丢失数据——list/set 型累加器走累加，plan 走并集打勾，其余标量才覆盖。
             _LIST_KEYS = ("tools_used", "tool_calls_log", "generated_images",
-                          "skills_used")  # 列表累加
+                          "skills_used", "_recent_tool_sigs")  # 列表累加
+            # 注：_recent_tool_sigs 2026-09-06 审查加入——此前在 _exec_one（影子）内
+            # append 且不在 _LIST_KEYS → 并行分支 merge 时走标量后写覆盖，只留最后完成
+            # 分支的 append，其余分支丢失（与 tool_calls_log 同类"累加器在影子视图"模式，
+            # 影响 [dup] 3 连检测漏报）。加入后影子清空只收本条、merge extend 全量保留。
             _SET_KEYS = ("_tool_tokens",)  # 集合累加（引用校验 token 去重累积）
 
             async def _exec_isolated(call: Dict[str, Any]) -> Dict[str, Any]:

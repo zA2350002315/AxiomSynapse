@@ -159,7 +159,7 @@ from app import session_io
 # 语义循环检测常量与辅助函数（graph_runtime 不反向依赖本模块 → 无循环导入）
 from app.graph_runtime import (
     build_graph,
-    _SEM_SIM_WINDOW, _SEM_SIM_FLOOR, _SEM_LOCK_N, _SEM_LOCKED,
+    _SEM_SIM_WINDOW, _SEM_SIM_FLOOR, _SEM_LOCK_N,
     _is_retrieval_tool as _is_retrieval_like_sem,
 )
 def _prompts_version() -> str:
@@ -909,8 +909,19 @@ class ToolAgent:
             # verify 门只读 tool_node 本轮刚写的 last_tool_call，不受影响。
             # resume（_resume_impl → app.resume）不经过本清理区，挂起续跑状态保留。
             LAST_USAGE_KEY, LAST_MODEL_KEY, LAST_TOOL_CALL_KEY,
+            # 2026-09-06 审查新增：循环/重复检测的 thread 级残留键。_recent_tool_sigs
+            # （[dup] 3 连窗口）/_dup_sig（同签名只提示一次的去重标记）跨 run 不清 →
+            # 新任务首几条调用会拿上轮残留签名误判"连打"（误注入改道提示）；它们与
+            # _tool_seq/tool_calls_log 同为"本轮检测输入"，应每 run 从零累计。
+            "_recent_tool_sigs", "_dup_sig",
         ):
             state.scratchpad.pop(_turn_key, None)
+        # 动态前缀清理：_sem_hits_<tool> 是语义锁累计计数（键名含工具名无法在显式
+        # 清单列全）。跨 run 不清 → 上轮任务计数残留会把新任务推到锁阈值（例：任务 A
+        # 累计 4 次未锁，任务 B 同 thread 再调该工具 1 次即 tot=5 误锁）。与 _tool_seq
+        # 同为检测输入，每 run 归零。列表推导复制键集避免遍历中改 dict。
+        for _sk in [k for k in state.scratchpad if k.startswith("_sem_hits_")]:
+            state.scratchpad.pop(_sk, None)
         # Agent 即编译器：把本次运行的「程序身份」打进 scratchpad，供 ledger 按
         # program_id 归因（SynapseState 无 meta 字段，主路径靠 scratchpad）。
         # baseline 运行（默认 loop 跑同任务）打 "loop:<pid>" 标签，作摊销真分母。
@@ -1129,12 +1140,17 @@ class ToolAgent:
         return None
 
     def _check_anomaly(self, state: SynapseState, tool_name: str, ok: bool = True,
-                       args: Optional[dict] = None) -> None:
+                       args: Optional[dict] = None, at: Optional[int] = None) -> None:
         """异常序列硬锁检测（ASI10 防失控循环）。
 
         软提示注入通道已于 2026-09-03 整体移除（用户拍板"引擎提醒画蛇添足"），
         本方法只保留止损硬锁副作用：同一工具连续失败 ≥3 或完全相同参数重复 ≥3
         → _stop_lock 锁定该工具，后续调用由 route_tool 拒绝执行（秒返不空转）。
+
+        at=log 下标：被检条目在 tool_calls_log 中的位置（2026-09-06 审查新增锚点
+        显式化）。tool_node 的 _run_anomaly_locks 对并行 merge 后本轮新增的每条逐一
+        检测时传入，避免非末条拿 _log[-1]（别的调用）做同参/语义锚而错位。单测/直调
+        不传 → 回落 _log[-1]（兼容既有调用约定）。
         """
         seq = state.scratchpad.setdefault("_tool_seq", [])
         seq.append((tool_name, ok))
@@ -1151,7 +1167,7 @@ class ToolAgent:
         else:
             _log = state.scratchpad.get("tool_calls_log") or []
             if len(_log) >= 3:
-                _last = _log[-1]
+                _last = _log[at] if at is not None else _log[-1]
                 _lk = (_last.get("name"), _last.get("args_key"))
                 _same = [e for e in _log[-6:] if (e.get("name"), e.get("args_key")) == _lk]
                 if len(_same) >= 3:
@@ -1163,16 +1179,17 @@ class ToolAgent:
         # 反复改同一文件不同措辞"（对齐 OpenHands StuckDetector / LoopGuard 的语义重复）。
         # 用字符级词袋 Jaccard 相似度（零依赖），工具相同且参数语义相近（非完全相同）→
         # 累计达 _SEM_LOCK_N 硬锁该工具（软提示档随 09-03 通道移除）。
-        self._check_semantic_loop(state, tool_name, args)
+        self._check_semantic_loop(state, tool_name, args, at=at)
 
-    def _check_semantic_loop(self, state, tool_name, args):
+    def _check_semantic_loop(self, state, tool_name, args, at: Optional[int] = None):
         """语义循环硬锁：同工具 + 参数语义相近（非完全相同）的重复调用 → 硬锁。
 
         返回 True 表示触发硬锁。以 tool_calls_log 历史记录为锚（该列表在调用本方法前已含
-        当前这次），比对时剔除当前条避免『自比恒命中』；对同工具历史参数做词袋 Jaccard，
-        累计达 _SEM_LOCK_N 即锁定该工具（_SEM_HIT_MIN 软提示档随 09-03 软提示通道移除，
-        无中间反馈，直接累计到硬锁阈值）。已有硬锁（失败/精确重复止损锁）时让位——
-        _stop_lock 为单值语义，避免顶掉更具体的止损锁。
+        当前这次；at 为被检条目的 log 下标，None 回落 _log[-1]），比对时剔除当前条避免
+        『自比恒命中』；对同工具历史参数做词袋 Jaccard，累计达 _SEM_LOCK_N 即锁定该工具
+        （_SEM_HIT_MIN 软提示档随 09-03 软提示通道移除，无中间反馈，直接累计到硬锁阈值）。
+        已有硬锁（失败/精确重复止损锁）时让位——_stop_lock 为单值语义，避免顶掉更具体
+        的止损锁。
         """
         import re as _re
 
@@ -1189,7 +1206,7 @@ class ToolAgent:
         _log = state.scratchpad.get("tool_calls_log") or []
         if not _log or args is None:
             return False
-        cur = _log[-1]  # 当前刚完成的本次（调用点已 append）
+        cur = _log[at] if at is not None else _log[-1]  # 被检条目（当前刚完成的本次）
         cur_tok = _tok(cur.get("args_key") or "")
         if not cur_tok:
             return False
@@ -1212,7 +1229,6 @@ class ToolAgent:
             state.scratchpad["_stop_lock"] = tool_name
             if not state.scratchpad.get("_subgraph"):
                 self._tool_stop_locks[state.thread_id] = tool_name
-            state.scratchpad.setdefault(_SEM_LOCKED, []).append(tool_name)
             return True
         return False
 
