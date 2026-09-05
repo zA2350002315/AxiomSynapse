@@ -114,7 +114,7 @@ export default function ChatArea() {
           {cost.tok > 0 && (
             <span
               className="cost-pill"
-              title={`本轮 LLM 消耗：${cost.tok.toLocaleString()} tok · ${cost.rounds} 轮调用 · 缓存命中 ${cost.pct != null ? cost.pct + "%" : "—"}`}
+              title={`本对话累计消耗：${cost.tok.toLocaleString()} tok · ${cost.rounds} 轮 LLM 调用 · 缓存命中 ${cost.pct != null ? cost.pct + "%" : "—"}`}
             >
               ⚡ {fmtTok(cost.tok)} tok{cost.pct != null ? ` · 🗄 ${cost.pct}%` : ""}
             </span>

@@ -252,20 +252,7 @@ export default function TracePanel() {
             </div>
           )}
 
-          {view.summary && view.summary.tokens > 0 && (
-            <div className="tp-cost">
-              <div className="tp-cost-title">💰 本次对话成本</div>
-              <div className="tp-cost-head">
-                <span className={"tp-cost-amt" + (view.summary.costCny > COST_WARN ? " err" : "")}>
-                  {fmtCny(view.summary.costCny)}
-                  {!view.summary.priceKnown && <span className="tp-cost-est">估算</span>}
-                </span>
-                <span className="tp-cost-mid" title="缓存命中率（命中 / 输入总数）">
-                  🗄 平均命中 <b>{fmtPct(view.summary.cacheHitRate)}</b>
-                </span>
-              </div>
-            </div>
-          )}
+          {/* 命中率由顶栏 ⚡ tok · 🗄 % 水印承担（同 traceEvents 全量口径 = 本对话累计），此处不再重复出卡 */}
 
           {view.charts && (
             <div id="traceCharts">

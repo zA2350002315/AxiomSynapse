@@ -468,11 +468,13 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         self,
         payload: Dict[str, Any],
         on_token: Optional[Callable[[str], None]],
+        on_reasoning: Optional[Callable[[str], None]] = None,
     ) -> Dict[str, Any]:
         """litellm 流式内核：SSE 解析/归一交 litellm，这里只做增量聚合。
 
         ``on_token`` 在子线程中被调用（调用方保证线程安全）；content delta 回调、
-        reasoning_content 与 tool_calls 增量只聚合不回调（工具调用不流式上抛）。
+        reasoning_content 经 ``on_reasoning`` 逐段回调（实时思考通道，2026-09-06 新增）、
+        tool_calls 增量只聚合不回调（工具调用不流式上抛）。
         """
         litellm = _litellm_mod()
         params: Dict[str, Any] = dict(
@@ -510,6 +512,8 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
                 r = _objget(delta, "reasoning_content")
                 if r:
                     reasoning_parts.append(r)
+                    if on_reasoning:
+                        on_reasoning(r)
                 for tc in _objget(delta, "tool_calls") or []:
                     idx = _objget(tc, "index", 0) or 0
                     while len(tool_calls) <= idx:
@@ -544,10 +548,11 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         self,
         messages: List[Dict[str, Any]],
         on_token: Optional[Callable[[str], None]] = None,
+        on_reasoning: Optional[Callable[[str], None]] = None,
         **kwargs: Any,
     ) -> LLMResult:
         payload = self._build_payload(messages, kwargs, stream=True)
-        agg = await asyncio.to_thread(self._stream_post, payload, on_token)
+        agg = await asyncio.to_thread(self._stream_post, payload, on_token, on_reasoning)
         message: Dict[str, Any] = {"content": agg["content"]}
         if agg["tool_calls"]:
             message["tool_calls"] = agg["tool_calls"]
@@ -838,7 +843,12 @@ class ClaudeAdapter(BaseLLMAdapter):
             reasoning="".join(reasoning_parts) or None,
         )
 
-    def _stream_post(self, payload: Dict[str, Any], on_token: Optional[Callable[[str], None]]) -> Dict[str, Any]:
+    def _stream_post(
+        self,
+        payload: Dict[str, Any],
+        on_token: Optional[Callable[[str], None]],
+        on_reasoning: Optional[Callable[[str], None]] = None,
+    ) -> Dict[str, Any]:
         """同步流式 POST：逐行解析 Anthropic SSE 事件（data: JSON），聚合完整响应。"""
         url = f"{self.base_url}/v1/messages"
         req = urllib.request.Request(
@@ -874,7 +884,10 @@ class ClaudeAdapter(BaseLLMAdapter):
                             if on_token:
                                 on_token(t)
                         elif dt == "thinking_delta":
-                            reasoning_parts.append(delta.get("thinking", ""))
+                            _th = delta.get("thinking", "")
+                            reasoning_parts.append(_th)
+                            if on_reasoning:
+                                on_reasoning(_th)
                         elif dt == "input_json_delta":
                             partial = delta.get("partial_json", "")
                             if tool_calls:
@@ -911,6 +924,7 @@ class ClaudeAdapter(BaseLLMAdapter):
         self,
         messages: List[Dict[str, Any]],
         on_token: Optional[Callable[[str], None]] = None,
+        on_reasoning: Optional[Callable[[str], None]] = None,
         **kwargs: Any,
     ) -> LLMResult:
         system, conv = self._to_anthropic(messages)
@@ -925,7 +939,7 @@ class ClaudeAdapter(BaseLLMAdapter):
         tools = kwargs.get("tools")
         if tools:
             payload["tools"] = self._convert_tools(tools)
-        agg = await asyncio.to_thread(self._stream_post, payload, on_token)
+        agg = await asyncio.to_thread(self._stream_post, payload, on_token, on_reasoning)
         # 流式 tool 调用不得丢弃（2026-09-02 修复）：_stream_post 已把 tool_use 增量聚合成
         # agg["tool_calls"]，组装 raw 时必须还原为 Anthropic tool_use 内容块——否则
         # parse_output 解析不出 tool_calls，Claude 流式工具轮整轮丢失（回复为空/错失工具调用）。
@@ -1095,14 +1109,15 @@ class LLMRouter:
         messages: List[Dict[str, Any]],
         model: Optional[str] = None,
         on_token: Optional[Callable[[str], None]] = None,
+        on_reasoning: Optional[Callable[[str], None]] = None,
         retries: int = _MAX_LLM_RETRIES,
         **kwargs: Any,
     ) -> LLMResult:
-        """流式调用（透传 on_token 增量回调）+ 同样退避重试。
+        """流式调用（透传 on_token / on_reasoning 增量回调）+ 同样退避重试。
 
-        流式特殊约束：一旦有增量 token 已上抛，失败后**禁止重试**——重试会
-        从头重新流式输出，客户端收到整段重复文本。仅在尚未输出任何 token 时
-        （如首包前失败）才允许走退避重试。
+        流式特殊约束：一旦有增量已上抛（content 或 reasoning），失败后**禁止重试**——
+        重试会从头重新流式输出，客户端收到整段重复文本（思考亦复读）。仅在尚未输出
+        任何增量时（如首包前失败）才允许走退避重试。
         """
         adapter = self.adapter_for(model)
         emitted = {"v": False}
@@ -1111,12 +1126,19 @@ class LLMRouter:
             emitted["v"] = True
             on_token(tok)
 
+        def _guarded_r(tok: str) -> None:
+            emitted["v"] = True
+            on_reasoning(tok)
+
         async def _call():
             try:
                 return await adapter.stream_chat(
-                    messages, on_token=_guarded if on_token else None, **kwargs)
+                    messages,
+                    on_token=_guarded if on_token else None,
+                    on_reasoning=_guarded_r if on_reasoning else None,
+                    **kwargs)
             except LLMError:
-                if on_token and emitted["v"]:
+                if (on_token is not None or on_reasoning is not None) and emitted["v"]:
                     raise NonRetryableError(
                         "stream partially emitted; retry would duplicate output") from None
                 raise

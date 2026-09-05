@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { A2aDelegation, A2aTranscriptMsg, ChatMessage, MsgContent, PlanStep } from "../types";
 import { useConsole } from "../store/console";
 import { useTrace } from "../store/trace";
@@ -248,11 +248,30 @@ function UserContent({ content }: { content: MsgContent }) {
 function ThinkingBlock({
   lines,
   tools,
+  streaming,
 }: {
   lines: string[];
   tools?: { name: string; ok: boolean; dur?: number }[];
+  /** 实时思考中：首段内容从空长出时自动展开一次（看到字逐帧冒出），
+      之后用户手动收起不再打扰；历史消息/非流式不受影响 */
+  streaming?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const autoOpened = useRef(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (streaming && !autoOpened.current && lines.length > 0) {
+      autoOpened.current = true;
+      setOpen(true);
+    }
+  }, [streaming, lines.length]);
+  // 实时跟随：思考逐字增长时贴底滚动（streaming 期间打开即保持看最新字；
+  // 结束后停止，用户可自由回看历史段）
+  useEffect(() => {
+    if (open && streaming && bodyRef.current) {
+      bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
+    }
+  }, [open, streaming, lines]);
   /* 有思考段 → 深度思考；没有（非推理模型）但有工具调用 → 执行步骤兜底。
      两者都没有则不渲染——保证"💭/🔧 折叠条"出现即有内容。 */
   if (lines.length === 0 && (!tools || tools.length === 0)) return null;
@@ -265,7 +284,7 @@ function ThinkingBlock({
           : `🔧 ${open ? "收起步骤" : `执行步骤（${tools!.length} 步）`}`}
       </button>
       {open && (
-        <div className="think-body">
+        <div className="think-body" ref={bodyRef}>
           {isThought
             ? lines.map((t, i) => (
                 <div key={i} className="think-seg">
@@ -425,6 +444,7 @@ export default memo(function MessageBubble({
           <ThinkingBlock
             lines={Array.isArray(msg.thinking) ? msg.thinking : []}
             tools={msg.tools as { name: string; ok: boolean; dur?: number }[] | undefined}
+            streaming={!!msg.streaming}
           />
           {msg.streaming ? (
             <>

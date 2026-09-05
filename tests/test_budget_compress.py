@@ -94,3 +94,41 @@ class TestBudgetCompress:
         from app.agent_engine import ToolAgent
         src = inspect.getsource(ToolAgent.__init__)
         assert "max_context_tokens" in src
+
+    def test_frozen_summary_not_rewritten(self, tmp_path):
+        """P1-1 冻结摘要：可压区只剩冻结摘要 → 原样返回，不重压、不重写摘要。
+
+        旧实现每次超预算都把上次摘要吞进 frag 整体重摘要（LLM 非确定 → 文本
+        每轮变化 → 锚后缓存断点每轮移动 → 跨轮首调全损）。新实现摘要冻结：
+        无新滑出内容时不制造新断点。
+        """
+        agent = make_agent(tmp_path, ["第一份摘要。"] * 10, max_context_tokens=3000)
+        msgs = _mk_msgs(40)
+        out1 = asyncio.run(agent._maybe_compress_budget(None, msgs))
+        assert len(out1) < len(msgs), "首次应压缩"
+        frozen1 = [m for m in out1 if m.get("role") == "system"
+                   and "早期对话摘要" in m.get("content", "")]
+        assert len(frozen1) == 1
+        # 无新消息滑出 → 二次压缩原样返回，冻结摘要文本/位置不变
+        out2 = asyncio.run(agent._maybe_compress_budget(None, out1))
+        assert out2 == out1
+        frozen2 = [m for m in out2 if m.get("role") == "system"
+                   and "早期对话摘要" in m.get("content", "")]
+        assert len(frozen2) == 1 and frozen2[0] is frozen1[0]
+
+    def test_new_content_appends_frozen_summary(self, tmp_path):
+        """P1-1：新滑出内容 → 追加第二份冻结摘要，旧摘要文本不被重写。"""
+        agent = make_agent(tmp_path, ["摘要一。", "摘要二。"] * 10, max_context_tokens=3000)
+        msgs = _mk_msgs(40)
+        out1 = asyncio.run(agent._maybe_compress_budget(None, msgs))
+        f1 = [m for m in out1 if m.get("role") == "system"
+              and "早期对话摘要" in m.get("content", "")]
+        assert len(f1) == 1
+        # 追加 20 轮新消息 → keep 头部滑出 → 触发追加压缩（生成第二份冻结摘要）
+        msgs2 = list(out1) + _mk_msgs(20)
+        out2 = asyncio.run(agent._maybe_compress_budget(None, msgs2))
+        f2 = [m for m in out2 if m.get("role") == "system"
+              and "早期对话摘要" in m.get("content", "")]
+        assert len(f2) == 2, f"应有两份冻结摘要，实际 {len(f2)}"
+        # 旧摘要文本与位置未变（未把 S1 吞进 S2 重写）
+        assert f2[0] == f1[0], "旧冻结摘要被重写 = 缓存断点移动"

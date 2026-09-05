@@ -159,6 +159,16 @@ export const useConsole = create<ConsoleState>()(
             rafId = null;
           }
         };
+        // 实时思考（2026-09-06）：reasoning delta 独立通道 rAF 节流 patch msg.thinking，
+        // 与 content 通道同构——思考字逐帧长进折叠块，不必等整轮结束
+        let rafThinking: number | null = null;
+        let flushThinking: string[] | null = null;
+        const cancelThinking = () => {
+          if (rafThinking !== null) {
+            cancelAnimationFrame(rafThinking);
+            rafThinking = null;
+          }
+        };
 
         try {
           const result = await runTurn(url, body, {
@@ -171,10 +181,20 @@ export const useConsole = create<ConsoleState>()(
                 patchLast(threadId, { content: flushText });
               });
             },
+            // 思考实时：段数组直落 msg.thinking（ThinkingBlock 折叠块内展开跳动）
+            onThinking: (segs) => {
+              flushThinking = segs;
+              if (rafThinking !== null) return;
+              rafThinking = requestAnimationFrame(() => {
+                rafThinking = null;
+                patchLast(threadId, { thinking: flushThinking ?? [] });
+              });
+            },
             // 轨迹真·实时：SSE 推送的事件直接进 trace store（轮询降为兜底）
             onTrace: (evs) => useTrace.getState().ingestTrace(evs),
           }, controller.signal);
           cancelFlush();
+          cancelThinking();
 
           if (result.kind === "pending") {
             replaceLast(threadId, {
@@ -211,6 +231,7 @@ export const useConsole = create<ConsoleState>()(
           }
         } catch (err) {
           cancelFlush();
+          cancelThinking();
           if (err instanceof DOMException && err.name === "AbortError") {
             // 用户主动点击停止
             replaceLast(threadId, { role: "assistant", content: "⏹ 已停止生成", stopped: true });

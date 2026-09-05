@@ -230,6 +230,11 @@ class GraphTracer:
         self._wrapped_run: Optional[Any] = None  # attach 时创建的 traced_run，detach 只认这一层
         # (thread_id, key) -> 已发出过的值对象引用：_consume 的 emit-once 依据
         self._emitted: Dict[tuple, Any] = {}
+        # (thread_id, key) -> 已发出过的 usage 内容指纹：部分路径会把值对象替换成
+        # 同内容副本（引用变数据没变），引用判重失效 → 残留 usage 被后续 tool/verify
+        # 等程序节点重复发出（双记 prompt/hit，前端命中率被稀释）。usage 是纯数据，
+        # 改内容指纹判重：同一次 LLM 调用的数值不变则只发一次。
+        self._emitted_content: Dict[tuple, str] = {}
         self._trace_file_warned = False  # trace 写盘失败仅告警一次
 
     # ---------- 挂载 ----------
@@ -354,8 +359,10 @@ class GraphTracer:
             "thread_id": state.thread_id, "node": node,
             "step": state.step_count, "duration_ms": duration, "status": status,
         }
-        # 实时 Token 统计：读取 LLM 节点写入的 usage（非破坏，详见 _consume）
-        usage = self._consume(state, self.usage_key)
+        # 实时 Token 统计：读取 LLM 节点写入的 usage（非破坏，详见 _consume）。
+        # by_content=True：usage 若被同内容副本替换（引用判重失效的路径），
+        # tool/verify 等不发 LLM 的程序节点不得重复发出残留 usage（双记稀释命中率）
+        usage = self._consume(state, self.usage_key, by_content=True)
         if usage:
             rec["usage"] = usage
             self._accrue_tokens(state.thread_id, usage)
@@ -413,7 +420,7 @@ class GraphTracer:
                 "attributes": attrs,
             })
 
-    def _consume(self, state: SynapseState, key: str) -> Any:
+    def _consume(self, state: SynapseState, key: str, by_content: bool = False) -> Any:
         """非破坏性「消费一次」：仅当值对象发生变化时才视为本节点的新产出。
 
         历史实现用 ``scratchpad.pop(key)`` 销毁键，后果有二（调用序已按 core.py 实测）：
@@ -425,11 +432,31 @@ class GraphTracer:
         改为「读 + 记录已发对象引用」：值对象未变（说明本节点没有新产出）则跳过，
         既保留 emit-once 语义（避免后续节点把上一节点的 usage/tool 重复计入 token），
         又不再破坏共享状态。
+
+        ``by_content=True``（仅 usage）：引用判重假定「值对象不被替换」——但实测
+        （tmtopk9bh 线程）llm_node 落盘的 usage 会被同内容副本替换引用，导致紧随的
+        tool_node 把残留 usage 再发一次（trace 事件里 tool 节点带与上一 llm 逐字段
+        相同的 usage，前端 tok 双计 + 命中率被稀释）。usage 是纯数据，改用内容指纹
+        判重：同一次 LLM 调用的数值不变则只发一次；新调用数值必变（prompt 递增）
+        不受影响。
         """
         val = state.scratchpad.get(key)
         if val is None:
             return None
         marker = (state.thread_id, key)
+        if by_content:
+            try:
+                fp = json.dumps(val, sort_keys=True, ensure_ascii=False, default=str)
+            except Exception:  # noqa: BLE001 - 指纹失败降级引用判重
+                fp = repr(val)
+            if self._emitted_content.get(marker) == fp:
+                return None  # 同内容已发过 → 本节点无新产出（残留副本）
+            # 上限防长跑无界增长（策略同 _tokens）
+            if len(self._emitted_content) > 4096:
+                for _k in list(self._emitted_content)[:2048]:
+                    self._emitted_content.pop(_k, None)
+            self._emitted_content[marker] = fp
+            return val
         if self._emitted.get(marker) is val:
             return None  # 同一对象已发过 → 本节点无新产出
         # 上限防长跑无界增长（策略同 _tokens）

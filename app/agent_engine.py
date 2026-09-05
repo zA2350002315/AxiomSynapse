@@ -48,7 +48,10 @@ from synapse_agent import (
     ToolRegistry,
     ToolResult,
 )
-from synapse_agent.keys import ENGINE_WARNS_KEY, INTERRUPT_KEY, NODE_DETAIL_KEY, TOOL_CALL_KEY
+from synapse_agent.keys import (
+    ENGINE_WARNS_KEY, INTERRUPT_KEY, LAST_MODEL_KEY, LAST_TOOL_CALL_KEY,
+    LAST_USAGE_KEY, NODE_DETAIL_KEY, TOOL_CALL_KEY,
+)
 from app.mcp_adapter import MCPToolAdapter
 from app.mcp_servers import build_adapters, load_env
 from app.memory_store import MemoryStore, TRUSTED_SOURCES
@@ -460,6 +463,9 @@ class ToolAgent:
         # 用 ContextVar（非实例变量）：多会话并发请求互不覆盖（ContextVar 随 asyncio task 传播）
         self._run_model_ctx: ContextVar = ContextVar("run_model", default=None)
         self._stream_cb_ctx: ContextVar = ContextVar("stream_cb", default=None)
+        # 实时思考通道（2026-09-06）：reasoning_content delta 独立于 content 上抛，
+        # 与 _stream_cb_ctx 成对 set/clear，语义见 graph_runtime.llm_node。
+        self._reasoning_cb_ctx: ContextVar = ContextVar("reasoning_cb", default=None)
         self._thread_id_ctx: ContextVar = ContextVar("thread_id", default="")
         self._adapters: List[MCPToolAdapter] = []
         self._start_lock = asyncio.Lock()  # start() 并发防抖（多线程 HTTP server 下防重复注册）
@@ -735,27 +741,18 @@ class ToolAgent:
         low = e.lower()
         return any(h in low for h in ToolAgent._TRANSPORT_HINTS)
 
-    # 闲聊精简档工具集（planner 判定 needed=False 时启用）：记忆/HTTP/查库/会话信息，
-    # 约 2k token（全量 131 工具 ≈27-30k）。模型调用集外工具时 llm_node 自动升级全量重发。
-    _LITE_TOOL_NAMES = ("remember", "recall", "http_get", "http_post", "db_query",
-                        "read_tool_output", "session_info", "estimate_tokens")
+    # 2026-09-06 路径乙：lite/full 档位机制整体移除——全量 schema 瘦身（synapse_agent/tools.py
+    # _slim_json_schema：108k 字符 → ~30k）后每轮恒注入全量，档位降级已无存在价值。
+    # 历史动机（闲聊轮省 ~25k token）被瘦身替代；档位带来的「对话中段任务请求锁死 lite」
+    # 结构盲区（thread tmtounjmd 实证）随删除一并根治。
 
-    def _build_tools(self, thread_id: Optional[str] = None,
-                     lite: bool = False) -> List[Dict[str, Any]]:
+    def _build_tools(self, thread_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """本轮注入的工具列表：激活组完整 Schema + enable_tool_group 元工具。
 
-        lite=True（闲聊精简档）：只注入核心内建 8 工具——planner 判定本请求无需
-        规划/工具链时启用，纯闲聊轮省 ~25k token。模型若真需要集外工具，
-        llm_node 的升级兜底会全量重发本轮（不丢能力）。
-
-        重工具（SLOW_TOOL_HINT）默认剔除——模型看不到就不会误调，杜绝大目录
-        递归扫描卡死会话；需要深度扫描时可另行启用。
+        恒注入全量（schema 已在出口瘦身，~8k token/轮）。重工具（SLOW_TOOL_HINT）
+        默认剔除——模型看不到就不会误调，杜绝大目录递归扫描卡死会话。
+        未设 active_groups 时挂 enable_tool_group 元工具，模型按需自激活扩展组。
         """
-        if lite:
-            lite_set = set(self._LITE_TOOL_NAMES)
-            return [t for t in self.registry.to_openapi_functions(include=None)
-                    if t["function"]["name"] in lite_set
-                    and t["function"]["name"] not in self.SLOW_TOOL_HINT]
         include = self.active_groups
         if include is not None:
             include = set(include) - self._dead_groups(thread_id)  # 传输故障组自动下线
@@ -811,6 +808,7 @@ class ToolAgent:
         *,
         stream: bool = False,
         on_token: Optional[Callable[[str], None]] = None,
+        on_reasoning: Optional[Callable[[str], None]] = None,
         model: Optional[str] = None,
     ) -> Dict[str, Any]:
         """处理一轮用户消息。返回 {reply} / {pending} / {error}。
@@ -820,7 +818,7 @@ class ToolAgent:
         async with self._lock_for(thread_id):
             return await self._run_impl(
                 thread_id, user_message, stream=stream,
-                on_token=on_token, model=model,
+                on_token=on_token, on_reasoning=on_reasoning, model=model,
             )
 
     async def _run_impl(
@@ -830,12 +828,14 @@ class ToolAgent:
         *,
         stream: bool = False,
         on_token: Optional[Callable[[str], None]] = None,
+        on_reasoning: Optional[Callable[[str], None]] = None,
         model: Optional[str] = None,
     ) -> Dict[str, Any]:
         """处理一轮用户消息。返回 {reply} / {pending} / {error}。
 
-        ``stream=True`` 时 LLM 增量 token 经 ``on_token``（同步回调，工作线程执行）
-        实时上抛——只上抛最终回答轮的文本增量，工具调用轮不流式。
+        ``stream=True`` 时 LLM 增量经 ``on_token``（content，同步回调，工作线程执行）
+        与 ``on_reasoning``（思考通道）实时上抛——只上抛最终回答轮的文本增量，
+        工具调用轮不流式。空串语义：content 通道 = 轮次重置、reasoning 通道 = 思考段重置。
         """
         if self.app is None:
             return {"error": "引擎未初始化（start() 未调用）"}
@@ -852,6 +852,7 @@ class ToolAgent:
         session_io.sanitize_messages(state)
         dropped = session_io.trim_history(state)
         self._stream_cb_ctx.set(on_token if stream else None)
+        self._reasoning_cb_ctx.set(on_reasoning if stream else None)
         self._run_model_ctx.set(model or self.model)
         self._thread_id_ctx.set(thread_id)
         # 会话级依赖注入：session_info 等 ctx 工具经 ContextVar 读本线程状态
@@ -884,7 +885,9 @@ class ToolAgent:
         for _turn_key in (
             "generated_images", "tools_used", "tool_calls_log", "thinking_logs",
             "skills_used", "_engine_warns",
-            "_truncated", "anomaly_warning", "_lite_tools", "_empty_yield_streak",
+            "_truncated", "anomaly_warning", "_empty_yield_streak",
+            # 注：无工具档位键需清理——lite/full 状态机已整体移除（2026-09-06 路径乙：
+            # schema 出口瘦身替代降档，恒注入全量，tools_md5 单一恒定，前缀天然稳定）。
             "_a2a_delegations", "_tool_tokens", "_quality_nudges", "_refusal_addressed",
             "_tool_seq",
             "total_tokens", "input_tokens",
@@ -893,11 +896,19 @@ class ToolAgent:
             "_unverified_answer", "plan_incomplete",
             "_tool_cache_hits", "_explore_reads",
             "_budget_hit",
-            # #7（2026-09-05）：程序身份是**每轮瞬态**，由本函数下方按运行态重新注入
+            # 程序身份是**每轮瞬态**，由本函数下方按运行态重新注入
             # （_in_program_run → program_id；_baseline_pid → loop:pid）。若上一轮是
             # 程序运行、本轮是普通 loop 且 state 仍在内存（未走 restore 的剥离路径），
             # 残留的 _program_id 会让 ledger 把普通 loop 误归因到该程序名下。
             "_program_id",
+            # 2026-09-06：last_usage/_last_model/last_tool_call 是**上轮/上次进程**
+            # 的 LLM 账本残留。跨 run 不清 → 重启后 checkpoint 恢复的旧 usage 被
+            # 首个不发 LLM 的节点（如多轮短路 planner）的 node_end 读到并 emit 到
+            # trace/ledger → 幻影用量（实测 planner 事件带重启前 91198/77248）。
+            # 新 run 的 LLM 调用（llm_node/planner 真调分支）会重新写这些键；
+            # verify 门只读 tool_node 本轮刚写的 last_tool_call，不受影响。
+            # resume（_resume_impl → app.resume）不经过本清理区，挂起续跑状态保留。
+            LAST_USAGE_KEY, LAST_MODEL_KEY, LAST_TOOL_CALL_KEY,
         ):
             state.scratchpad.pop(_turn_key, None)
         # Agent 即编译器：把本次运行的「程序身份」打进 scratchpad，供 ledger 按
@@ -994,6 +1005,7 @@ class ToolAgent:
             return self._finalize(thread_id, state)
         finally:
             self._stream_cb_ctx.set(None)
+            self._reasoning_cb_ctx.set(None)
             self._run_model_ctx.set(None)
             self._thread_id_ctx.set("")  # 2026-09-02 审计修复：thread_id 此前漏清
 
@@ -1084,10 +1096,11 @@ class ToolAgent:
             final = await self.app.resume(state, decision=decision, note=note)
             return self._finalize(thread_id, final)
         finally:
-            # 三个 ContextVar 全部复位（此前只复位 model——thread/stream 残留会
+            # ContextVar 全部复位（此前只复位 model——thread/stream 残留会
             # 泄漏到同一 task 的后续代码）
             self._run_model_ctx.set(None)
             self._stream_cb_ctx.set(None)
+            self._reasoning_cb_ctx.set(None)
             self._thread_id_ctx.set("")
 
     def _objective_verify(self, tool_name: str, text: str) -> Optional[str]:

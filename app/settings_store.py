@@ -16,7 +16,12 @@ _ROOT = Path(__file__).resolve().parents[1]
 _CONFIG_PATH = _ROOT / "runtime_settings.json"
 
 DEFAULT_MAX_STEPS = 120
-DEFAULT_MAX_CONTEXT_TOKENS = 24000
+# 上下文预算 = 渐进压缩触发线（P1-1，2026-09-06：24000 → 60000）。
+# 依据：24000 远低于锚头 24 条 + 保留窗口的固有体积（长对话实测输入 31k→91k
+# token 全正常），导致压缩每轮必触发、压完仍超预算的空转——每轮烧 ~9.3s 摘要
+# LLM + 锚后断点每轮变化 → 跨轮首调缓存全损。60000 低于现代模型上下文
+# （全部 ≥64k，实测 91k 无恙）且远高于日常对话增速，压缩降为每 ~5 轮一次。
+DEFAULT_MAX_CONTEXT_TOKENS = 60000
 
 # 工具组默认白名单（单一真源；server.py ToolAgent 构造与 e2e_run.js 与此对齐）。
 # schema 是 input 大头，browser(~20 长schema 工具)/a2a(暂停)/fetch(http_get 可代) 默认不注入。

@@ -84,6 +84,10 @@ export interface PersistedState {
 export type SseEvent =
   | { type: "token"; content: string }
   | { type: "token_reset" }
+  /** 实时深度思考：reasoning delta 逐字帧（推理模型的 thinking 过程实时展开） */
+  | { type: "reasoning"; content: string }
+  /** 思考段重置：新一轮 LLM 生成的 reasoning 独立成段 */
+  | { type: "reasoning_reset" }
   | { type: "pending"; tool_call?: PendingToolCall }
   | {
       type: "done";

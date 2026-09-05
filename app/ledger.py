@@ -18,6 +18,7 @@ import os
 import sqlite3
 import threading
 import time
+import json
 from pathlib import Path
 from synapse_agent.keys import ENGINE_WARNS_KEY, LAST_MODEL_KEY, LAST_TOOL_CALL_KEY, LAST_USAGE_KEY
 from typing import Any, Dict, List, Optional, Tuple
@@ -61,6 +62,10 @@ class GraphLedger:
         # 视为本节点无新产出，token 记 0（对齐 tracer._consume 的 emit-once 语义）。
         self._seen_usage: Dict[str, object] = {}
         self._seen_tool: Dict[str, object] = {}
+        # (tid) -> usage 内容指纹：部分路径会把 last_usage 替换成同内容副本（引用
+        # 变数据没变），引用判重失效 → tool/final 节点把残留 usage 重复记账（双记，
+        # 与 tracer._consume 同根因，实测 trace 事件 tool 节点带上一 llm 的 usage）
+        self._seen_usage_fp: Dict[str, str] = {}
 
     # ---------- 挂载（与 GraphTracer.attach 同范式）----------
 
@@ -94,7 +99,9 @@ class GraphLedger:
         warns = len(sp.get(ENGINE_WARNS_KEY) or [])
         # emit-once：usage/tool 只在本节点「新写入」时才记入本行，否则记 0/None——
         # 防上一 llm 节点的 usage 在后续 tool/final 节点 end 被重复计入（双记 bug）。
-        usage = self._peek_new(self._seen_usage, tid, sp.get(LAST_USAGE_KEY)) or {}
+        # usage 走内容判重（by_content=True，副本替换防不住引用判重）；tool 走引用判重
+        usage = self._peek_new(self._seen_usage, tid, sp.get(LAST_USAGE_KEY),
+                               self._seen_usage_fp) or {}
         tool = self._peek_new(self._seen_tool, tid, sp.get(LAST_TOOL_CALL_KEY)) or {}
         # program_id 优先取运行期注入的 scratchpad 标记（Agent 即编译器物化运行 /
         # baseline 运行都会打），回落 meta / tid。SynapseState 无 meta 字段，故主路径靠 scratchpad。
@@ -161,16 +168,30 @@ class GraphLedger:
         except Exception as exc:  # noqa: BLE001 - 观测层故障绝不影响主流程
             logger.warning("[ledger] init failed (non-fatal): %s", exc)
 
-    def _peek_new(self, seen: Dict[str, object], tid: str, val: Any) -> Any:
+    def _peek_new(self, seen: Dict[str, object], tid: str, val: Any,
+                  seen_fp: Optional[Dict[str, str]] = None) -> Any:
         """emit-once 消费判定：值对象与 (tid) 上次已见相同 → 本节点无新产出，返回 None。
 
         只比较**对象引用**（对齐 tracer._consume）：节点写入的是每次 LLM 调用新建的
         usage/tool dict，引用变化即代表新产出；不销毁 scratchpad 键（路由/checkpoint
         在 end 钩子之后仍要读）。seen 表按 thread 有界增长（同 thread 只保留最新
         对象引用），无需额外清理。
+
+        传入 ``seen_fp``（usage 专用）时升级为**内容指纹**判重：last_usage 会被
+        替换成同内容副本的路径上，引用判重失效会让 tool/final 节点把残留 usage
+        重复记账（双记费用/命中分母），数值不变即视为同一次调用只记一次。
         """
         if val is None:
             return None
+        if seen_fp is not None:
+            try:
+                fp = json.dumps(val, sort_keys=True, ensure_ascii=False, default=str)
+            except Exception:  # noqa: BLE001 - 指纹失败降级引用判重
+                fp = repr(val)
+            if seen_fp.get(tid) == fp:
+                return None
+            seen_fp[tid] = fp
+            return val
         if seen.get(tid) is val:
             return None
         seen[tid] = val

@@ -30,6 +30,9 @@ export type TurnResult = TurnDone | TurnPending;
 export interface TurnHandlers {
   /** 每收到一个 token 片段回调一次，full 为累计文本 */
   onToken?: (chunk: string, full: string) => void;
+  /** 实时思考段增量：segments 为完整段落数组（每段=一轮 LLM 的 reasoning，
+      与 done 事件的 thinking_logs 同构；调用方直接 patch 到消息 thinking 即可） */
+  onThinking?: (segments: string[]) => void;
   /** 轨迹事件增量推送（节点起止实时到达，喂给 useTrace 立即可见） */
   onTrace?: (events: TraceEvent[]) => void;
 }
@@ -86,6 +89,15 @@ export async function runTurn(
   let doneEvt: Extract<SseEvent, { type: "done" }> | null = null;
   let errText: string | null = null;
 
+  // 实时思考段累积（2026-09-06）：reasoning delta 独立于 content 上抛。
+  // 惰性封段——reasoning_reset（新一轮 LLM 生成前）若当前段为空则不产生空段；
+  // 有内容的段才 push，保证与后端 thinking_logs（每轮一段）结构一致。
+  let rSegs: string[] = [];
+  let rCur = "";
+  const emitThinking = () => {
+    handlers.onThinking?.(rCur ? [...rSegs, rCur] : rSegs);
+  };
+
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -109,6 +121,16 @@ export async function runTurn(
           // 引擎声明新一轮 LLM 生成开始：清空累积（多轮 LLM 的增量不得叠加展示）
           full = "";
           handlers.onToken?.("", full);
+        } else if (ev.type === "reasoning") {
+          rCur += ev.content;
+          emitThinking();
+        } else if (ev.type === "reasoning_reset") {
+          // 新一轮 LLM 的思考段边界：封存旧段（惰性：空段不产生）
+          if (rCur) {
+            rSegs.push(rCur);
+            rCur = "";
+          }
+          emitThinking();
         } else if (ev.type === "pending") {
           pendingEvt = ev.tool_call || {};
         } else if (ev.type === "done") {

@@ -151,6 +151,37 @@ def tool_error(error_code: str, message: str, retryable: bool = False, **extra: 
     return json.dumps(payload, ensure_ascii=False)
 
 
+# —— schema 瘦身（2026-09-06 路径乙：全量恒注入替代 lite/full 档位）。
+# 背景：MCP 工具 description 曾膨胀（历史实测 28k→89k 字符/组），全量 131 工具
+# 序列化 108k 字符 ≈ 27k token/轮——而真实对话 98% 计费在输入。档位机制（lite/full）
+# 因此而生，但引入「对话中段任务请求锁死在 lite 档」的结构盲区；与其养判定器，
+# 不如把 schema 压到不值得降档。瘦身只改「注入呈现」：ToolSpec 原文与注册期
+# pydantic 校验模型不受影响——能力/参数校验零损失，仅模型看到的描述变精炼。
+_MAX_TOOL_DESC = 200    # 顶层工具说明上限（字符）
+_MAX_PROP_DESC = 120    # 参数 description 上限（字符）
+_SLIM_DROP_KEYS = ("title", "$schema", "$comment")  # 纯展示冗余键（examples/default 保留供模型参考）
+
+
+def _slim_json_schema(node: Any) -> Any:
+    """递归压缩 JSON Schema：截断全部 description、剔除纯展示键。
+
+    结构键（type/required/enum/items/properties/anyOf/oneOf/...）原样保留——
+    参数校验与工具调用契约不因呈现瘦身而改变。
+    """
+    if isinstance(node, dict):
+        out: Dict[str, Any] = {}
+        for k, v in node.items():
+            if k in _SLIM_DROP_KEYS:
+                continue
+            if k == "description" and isinstance(v, str):
+                v = v if len(v) <= _MAX_PROP_DESC else v[:_MAX_PROP_DESC - 1].rstrip() + "…"
+            out[k] = _slim_json_schema(v)
+        return out
+    if isinstance(node, list):
+        return [_slim_json_schema(i) for i in node]
+    return node
+
+
 class ToolRegistry:
     """工具注册器：``@tool`` 装饰器注册；自动提取 JSON Schema；异步 safe_call；tool_call 解析。
 
@@ -257,8 +288,12 @@ class ToolRegistry:
         for s in self._tools.values():
             if include is not None and s.source is not None and s.source not in include:
                 continue
+            desc = s.description or ""
+            if len(desc) > _MAX_TOOL_DESC:
+                desc = desc[:_MAX_TOOL_DESC - 1].rstrip() + "…"
             tools.append({"type": "function", "function": {
-                "name": s.name, "description": s.description, "parameters": s.parameters,
+                "name": s.name, "description": desc,
+                "parameters": _slim_json_schema(s.parameters),
             }})
         return tools
 

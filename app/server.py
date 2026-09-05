@@ -609,6 +609,14 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 q.put(("token", text))
 
+        def on_reasoning(text: str) -> None:
+            # 实时思考通道（2026-09-06）：reasoning delta 独立帧下发，前端逐字展开
+            # 深度思考折叠块。空串 = 思考段重置（新一轮 LLM 的 reasoning 独立成段）。
+            if text == "":
+                q.put(("reasoning_reset", ""))
+            else:
+                q.put(("reasoning", text))
+
         # 轨迹真·实时：随 SSE 流增量下发 tracer 事件（前端轮询降级为兜底通道）。
         # 快照必须在 run 启动前打——否则 run_start 可能在调度与快照之间溜掉。
         sent_keys: set = set()
@@ -631,7 +639,8 @@ class Handler(BaseHTTPRequestHandler):
         fut = None  # 断连/_ClientGone 分支可能引用，先占位
         try:
             fut = asyncio.run_coroutine_threadsafe(
-                AGENT.run(thread_id, user_msg, stream=True, on_token=on_token, model=model), _LOOP
+                AGENT.run(thread_id, user_msg, stream=True,
+                          on_token=on_token, on_reasoning=on_reasoning, model=model), _LOOP
             )
             _RUNNING[thread_id] = fut  # 注册到终止开关表
             try:
@@ -660,6 +669,10 @@ class Handler(BaseHTTPRequestHandler):
                         emit({"type": "token", "content": text})
                     elif kind == "token_reset":
                         emit({"type": "token_reset"})
+                    elif kind == "reasoning":
+                        emit({"type": "reasoning", "content": text})
+                    elif kind == "reasoning_reset":
+                        emit({"type": "reasoning_reset"})
                 drain_trace()  # 收尾补发（含 run_end），再发 done/pending
                 # 兜底：引擎契约要求返回 dict；None 会让下面 result.get 抛 NoneType
                 # （2026-09-04 事故：_finalize 被误截断返回 None，前端先看到流式答案再被错误覆盖）

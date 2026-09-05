@@ -162,6 +162,12 @@ _SEM_LOCKED = "_semlocked"  # scratchpad 键：记录已因语义循环被硬锁
 # 注意：工具调用已有独立的 SA_TOOL_TIMEOUT 护栏（见 _exec_one）；此处专补 LLM 调用空白。
 _NODE_TIMEOUT = float(os.environ.get("SA_NODE_TIMEOUT", "0") or 0)
 
+# 规划输出上限（2026-09-06 性能）：planner 只需产出结构化步骤清单（+ expect_tools），
+# 实测却常写出 1464+ tok 的长篇规划文本（perfprobe-1 planner 30s / 1464 tok，纯解码
+# 成本且无用户可见收益）。限长止损——规划 JSON 被截仍可解析（结构化校验兜底），
+# 模型在 llm_node 执行中本就会按需细化。
+_PLANNER_MAX_TOKENS = int(os.environ.get("SA_PLANNER_MAX_TOKENS", "800") or 800)
+
 
 def _token_sig(text: str) -> frozenset:
     """参数文本的词袋指纹：剥离 JSON 噪音/数字/单字，保留中英文语义词。"""
@@ -740,38 +746,60 @@ def build_graph(agent) -> None:
                 str(spec.name) for spec in agent.registry.list_tools()
                 if str(spec.name) and not str(spec.name).startswith("_")
             })
+            # —— 2026-09-06 前缀对齐（缓存预热）：planner 请求与 llm_node 共享稳定前缀
+            # （build_system_prompt + 技能目录 + 工具目录 + 历史），规划指令与用户请求
+            # 沉尾。原实现只发 [planner_prompt + 请求] 两条消息，前缀与 llm 完全分叉
+            # → planner 请求无法预热 llm 缓存，每轮 llm#1（~83k）必全损。
+            # 对齐锚点：llm_node 的 msgs 组装（本文件 llm_node：msgs[0..2] + state.messages），
+            # 任何改动必须两处同步，否则前缀字节级分叉、命中归零。
+            _pmsgs: list = []
+            from datetime import date as _date
+            _pmsgs.append({"role": "system", "content": build_system_prompt(
+                agent._active_model(), _date.today())})
+            _skdir = agent._skill_directory()
+            if _skdir:
+                _pmsgs.append({"role": "system", "content": _skdir})
+            _cat = agent._catalog_prompt(state.thread_id)
+            if _cat:
+                _pmsgs.append({"role": "system", "content": _cat})
+            _pmsgs.extend(state.messages)
+            _pmsgs.append({"role": "system", "content": build_planner_prompt(", ".join(_avail))})
+            _req_msg = f"用户请求：{req}"
+            if force:
+                _req_msg += (f"\n\n⚠ 重规划触发（前次执行连续失败或陷入循环，已强制回到规划）："
+                             f"{state.scratchpad.get('_replan_reason', '')}。"
+                             "请换一套明显不同的策略与工具，不要重复刚才失败的路径；"
+                             "优先参考上方『突触路径健康度』里成功率高的工具。")
+            _pmsgs.append({"role": "user", "content": _req_msg})
+            # 历史可能含半配对（重规划场景），发送前修复保证可发送
+            _pmsgs = session_io.repair_tool_pairs(_pmsgs)
             try:
                 if _NODE_TIMEOUT > 0:
                     async with asyncio.timeout(_NODE_TIMEOUT):
-                        r = await agent.router.chat(
-                            [{"role": "system", "content": build_planner_prompt(", ".join(_avail))},
-                             {"role": "user", "content": (
-                                 f"用户请求：{req}\n\n可用工具目录：\n{agent._catalog_prompt(state.thread_id)}"
-                                + (f"\n\n⚠ 重规划触发（前次执行连续失败或陷入循环，已强制回到规划）："
-                                   f"{state.scratchpad.get('_replan_reason','')}。"
-                                   "请换一套明显不同的策略与工具，不要重复刚才失败的路径；"
-                                   "优先参考上方『突触路径健康度』里成功率高的工具。" if force else "")
-                            )}],
-                            model=agent._active_model(),
-                        )
+                        r = await agent.router.chat(_pmsgs, model=agent._active_model(),
+                                                    max_tokens=_PLANNER_MAX_TOKENS)
                 else:
-                    r = await agent.router.chat(
-                        [{"role": "system", "content": build_planner_prompt(", ".join(_avail))},
-                         {"role": "user", "content": (
-                             f"用户请求：{req}\n\n可用工具目录：\n{agent._catalog_prompt(state.thread_id)}"
-                            + (f"\n\n⚠ 重规划触发（前次执行连续失败或陷入循环，已强制回到规划）："
-                               f"{state.scratchpad.get('_replan_reason','')}。"
-                               "请换一套明显不同的策略与工具，不要重复刚才失败的路径；"
-                               "优先参考上方『突触路径健康度』里成功率高的工具。" if force else "")
-                        )}],
-                        model=agent._active_model(),
-                    )
+                    r = await agent.router.chat(_pmsgs, model=agent._active_model(),
+                                                max_tokens=_PLANNER_MAX_TOKENS)
             except asyncio.TimeoutError:
                 # 规划 LLM 超时：跳过规划直接下放到 llm_node（闲聊/简单任务本就无需规划），
                 # 不阻塞整图；复杂任务若真需要规划，模型在 llm_node 会自然重触发规划。
                 print(f"[planner:{state.thread_id[-8:]}] 规划 LLM 超时，跳过规划", flush=True)
                 state.scratchpad["_planner_timeout"] = True
                 return state
+            # —— 2026-09-06 usage 落盘：planner 也是 LLM 调用，必须写 LAST_USAGE_KEY，
+            # 否则 node_end 钩子读到的是 checkpoint 恢复/上一 llm 的残留 usage（误发
+            # 到 trace/ledger：实测 planner 事件显示重启前 81487/65536 幻影用量）。
+            # 对齐 llm_node：写 LAST_MODEL_KEY + LAST_USAGE_KEY，真实用量入账。
+            state.scratchpad[LAST_MODEL_KEY] = agent._active_model()
+            if getattr(r, "usage", None):
+                state.scratchpad[LAST_USAGE_KEY] = r.usage
+                _u = r.usage
+                _cr = (_u.get("cache_read_tokens") or _u.get("prompt_cache_hit_tokens")
+                       or (_u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+                print(f"[planner:{state.thread_id[-8:]}] in={_u.get('prompt_tokens')} "
+                      f"out={_u.get('completion_tokens')} 命中={_cr} "
+                      f"单次命中率={round(100 * (_cr or 0) / max(1, (_u.get('prompt_tokens') or 1)), 1)}%", flush=True)
             # 结构化输出校验：模型 JSON 漂移 → StructuredOutputError → 可见降级（不再静默吞掉）
             data = validate_json(r.content or "", PlannerOutput)
             steps = []
@@ -823,10 +851,8 @@ def build_graph(agent) -> None:
                     (m.get("content", "") for m in reversed(state.messages)
                      if m.get("role") == "user"), "")
             print(f"[planner:{state.thread_id[-8:]}] needed={bool(steps)} 步骤={len(steps)}", flush=True)
-            # 闲聊精简档（P0 工具瘦身）：planner 判定无需规划 → 本轮只注入核心内建工具
-            # （省 ~25k token/轮）。模型真需要集外工具时 llm_node 升级兜底全量重发。
-            if not steps and not state.scratchpad.get("_subgraph"):
-                state.scratchpad["_lite_tools"] = True
+            # 2026-09-06 路径乙：档位机制（lite/full）整体移除——schema 出口瘦身
+            # 后恒注入全量，planner 无需再根据是否需要规划切换工具注入。
             # U4: 解析可并行子任务组（fan-out）；空/格式非法则忽略，退化串行
             pgs = getattr(data, "parallel_groups", None)
             if isinstance(pgs, list):
@@ -979,12 +1005,13 @@ def build_graph(agent) -> None:
         _prefix_blob = (msgs[0].get("content", "") if msgs else "") + (msgs[1].get("content", "") if len(msgs) > 1 else "") + (msgs[2].get("content", "") if len(msgs) > 2 else "")
         _hist_blob = _json.dumps(state.messages, ensure_ascii=False)
         _hist_head_blob = _json.dumps(state.messages[:24], ensure_ascii=False)  # 锚头（frozen anchor=12轮×2）
-        _tools_blob = _json.dumps(agent._build_tools(
-            state.thread_id, lite=bool(state.scratchpad.get("_lite_tools"))), ensure_ascii=False)
+        _tools_blob = _json.dumps(agent._build_tools(state.thread_id), ensure_ascii=False)
         print(f"[preq:{state.thread_id[-8:]}] prefix_md5={_md5(_prefix_blob)} hist_head_md5={_md5(_hist_head_blob)} hist_md5={_md5(_hist_blob)} hist_len={len(_hist_blob)} tools_md5={_md5(_tools_blob)} tools_len={len(_tools_blob)}", flush=True)
         cb = agent._stream_cb_ctx.get()
+        cb_r = agent._reasoning_cb_ctx.get()
         if state.scratchpad.get("_subgraph"):
             cb = None  # 子图运行：不向上层主图 SSE 抛 token（避免污染主对话流）
+            cb_r = None
         # token 预算监控：超限 → 渐进压缩旧历史（摘要替换），防止长链任务上下文膨胀
         if not state.scratchpad.get("_subgraph"):
             msgs = await session_io.maybe_compress_budget(agent, state, msgs)
@@ -1037,15 +1064,12 @@ def build_graph(agent) -> None:
             _t0 = time.time()
             if cb:
                 cb("")  # 轮次重置标记：前端清空上一轮的流式累积（每次生成都从零显示）
-            # 程序节点：工具已编译固定（llm 节点为纯写/思考节点，工具调用编译为
-            # 独立 tool 节点），用 lite 档避免全量 131 工具 schema（~108k 字符/~27k token）
-            # 膨胀——这是程序 re-run 比默认 loop 贵 6 倍的根因（实测 tools_len 108176
-            # vs baseline lite 2610）。默认 loop 保持原 lite/全量自适应逻辑。
-            if _is_program_node:
-                _tools_for_round = agent._build_tools(state.thread_id, lite=True)
-            else:
-                _tools_for_round = agent._build_tools(
-                    state.thread_id, lite=bool(state.scratchpad.get("_lite_tools")))
+                if cb_r:
+                    cb_r("")  # 思考段重置：新一轮 LLM 的 reasoning 独立成段（2026-09-06）
+            # 2026-09-06 路径乙：lite/full 档位移除，恒注入瘦身后全量 schema
+            # （synapse_agent/tools.py 出口 _slim_json_schema：~108k → ~30k 字符）。
+            # 程序节点同走全量——档位差异已不值得维护两套路径。
+            _tools_for_round = agent._build_tools(state.thread_id)
             # 检索收敛（第 2 档）：检索累计达上限 → 摘除全部检索工具，从机制层
             # 阻断“换词反复查询”；并注入一次收敛提示引导直接执行/结题。
             if _tools_for_round and state.scratchpad.get(_RETRIEVAL_COUNT, 0) >= _RETRIEVAL_MAX:
@@ -1072,7 +1096,8 @@ def build_graph(agent) -> None:
                 # 节点级超时护栏（2026-09-04）：包裹 LLM 调用，上游拥堵时不再无限挂起整图。
                 # 超时注入一次提示并重试；3 次全超时由循环结束后的 result is None 守卫优雅降级。
                 _call = agent.router.stream_chat
-                _call_kwargs = {"messages": msgs, "model": _m, "tools": _tools_for_round, "on_token": cb}
+                _call_kwargs = {"messages": msgs, "model": _m, "tools": _tools_for_round,
+                                "on_token": cb, "on_reasoning": cb_r}
             else:
                 _call = agent.router.chat
                 _call_kwargs = {"messages": msgs, "model": _m, "tools": _tools_for_round}
@@ -1162,15 +1187,6 @@ def build_graph(agent) -> None:
                         "args": _args,
                         "id": tc["id"],
                     })
-                # 闲聊精简档升级兜底：模型调用了精简集外工具 → 清标志、全量重发本轮
-                # （能力零损失：真需要工具链的请求自动升级，日志可见）。
-                if state.scratchpad.get("_lite_tools"):
-                    _lite_names = {t["function"]["name"] for t in _tools_for_round}
-                    _missing = [c["action"] for c in calls if c["action"] not in _lite_names]
-                    if _missing:
-                        state.scratchpad.pop("_lite_tools", None)
-                        print(f"[lite:{state.thread_id[-8:]}] 精简集不足（模型调用 {_missing}），升级全量工具重发", flush=True)
-                        continue
                 # 意图门槛（治本·调用层，2026-09-04 补强）：模型直接调用「动作型/外部副作用」
                 # 工具组（如 fetch 抓网页）时，不无条件执行——先校验最新用户消息是否含该组
                 # 意图信号（URL / 抓取类关键词）。无意图则剔除该调用、注入轻提示让模型直接
@@ -1252,6 +1268,16 @@ def build_graph(agent) -> None:
                     assistant_msg["reasoning_content"] = (
                         "".join(thoughts) if thoughts else _REASONING_FALLBACK
                     )
+                # 工具轮正文折叠（2026-09-06 性能）：带 tool_calls 的轮 content 是模型
+                # "先说后做"的半成品正文——UI 不流式展示（工具轮不抛 token）、却全文
+                # 进历史成为后续每轮输入（实测决策轮出 900-2500 tok 正文，perfprobe-1
+                # 六轮 7.7k tok 输出中 ~5.4k 属此类纯成本）。折叠为一行摘要保留可读性，
+                # 正文不再重复计入后续每轮上下文。推理回传（reasoning_content）保持
+                # 全文（协议义务），最终答复轮（无 tool_calls）不经过此分支、不受影响。
+                if cleaned and len(cleaned) > 120:
+                    assistant_msg["content"] = (
+                        f"[工具调用轮] {cleaned[:120].strip()}"
+                        + ("…" if len(cleaned) > 120 else ""))
                 break
             # 收尾质量统一守门（机制层，单道门）：拒绝 / 事实无证据 / 计划未完 / 未引用工具结果 /
             # 泄露工具输出 五类问题合并检查、合并一条 nudge、共享一个重试预算

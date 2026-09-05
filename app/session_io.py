@@ -308,6 +308,21 @@ def _append_transcript_fallback(agent, dropped: List[Dict[str, Any]], summary: s
         return summary
 
 
+_FROZEN_PREFIX = "以下为早期对话摘要（已压缩以节省上下文）"
+
+
+def _is_frozen_summary(m: Dict[str, Any]) -> bool:
+    """识别冻结摘要 system 消息（P1-1 尾部折叠：已生成摘要永不重写/重摘要）。
+
+    冻结摘要带（锚后、活跃窗口前）是缓存前缀的一部分——若每次压缩把它吞进
+    frag 重新摘要（LLM 非确定 → 文本每次不同），等于在锚后第 25 条位置制造
+    「每轮都在变的断点」，其后全部内容（实测占 prompt 90%+）缓存全损。
+    识别走内容前缀（不引入额外字段，避免泄漏给 LLM / 污染 repair_tool_pairs）。
+    """
+    return (m.get("role") == "system"
+            and str(m.get("content") or "").startswith(_FROZEN_PREFIX))
+
+
 async def maybe_compress_budget(agent, state: SynapseState,
                                  msgs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """token 预算监控 + 渐进压缩（LLM 调用前，第二道上下文防线）。
@@ -316,6 +331,13 @@ async def maybe_compress_budget(agent, state: SynapseState,
     含最新用户输入）压缩成摘要 system 消息插入头部。只影响本轮 msgs
     （持久裁剪仍由滑窗 trim_history 负责），摘要为尽力而为——失败原样返回，
     不阻塞主流程。压缩本身走 router.chat（不经过 llm_node，无递归风险）。
+
+    2026-09-06（P1-1 尾部折叠）：缓存断点最小化。历史压缩曾把上次摘要也吞进
+    frag 整体重摘要——LLM 摘要非确定，文本每轮变化 → 锚后断点每轮移动 →
+    跨轮首调（step2）缓存恒全损（tmtopk9bh 实测 9 轮 step2 全损、同轮后续
+    70-85%）。现在摘要生成即**冻结**（_is_frozen_summary）：永不重写、永不重摘要，
+    只在新滑出消息攒够时**追加**一段新冻结摘要；若可压区只有冻结摘要而无新
+    内容 → 宁带超预算体积继续（模型上限远高于预算线），也不制造新断点。
     """
     budget = agent.max_context_tokens
     total = estimate_tokens(json.dumps(msgs, ensure_ascii=False))
@@ -349,6 +371,10 @@ async def maybe_compress_budget(agent, state: SynapseState,
         return msgs  # rest 全在最近窗口内，无中间段可摘（放弃，避免破坏稳定前缀）
     keep = rest[-keep_recent:]
     droppable = rest[:-keep_recent]
+    # P1-1 尾部折叠：先隔离冻结摘要带（锚后已有摘要永不参与压缩/重写）。
+    # 它们留在锚后原位，作为稳定前缀；新摘要只追加在带尾（断点唯一且收敛）。
+    frozen = [m for m in droppable if _is_frozen_summary(m)]
+    droppable = [m for m in droppable if not _is_frozen_summary(m)]
     # 不可压缩锚点：执行计划（Plan-and-Execute）必须保留，避免压缩丢规划（架构评审 P1）。
     # 前缀为「执行计划（参考」的 system 消息从 droppable 移出、前置到 keep。
     anchored = [m for m in droppable
@@ -357,6 +383,11 @@ async def maybe_compress_budget(agent, state: SynapseState,
     if anchored:
         droppable = [m for m in droppable if m not in anchored]
         keep = anchored + keep
+    # 无新滑出可压内容（可压区只剩冻结摘要）→ 不重写冻结摘要制造缓存断点。
+    # 宁带超预算体积继续：预算线远低于模型上限（实测 91k token 正常），
+    # 压缩本身每次 ~9.3s LLM + 断全部后续前缀，比超预算更贵。
+    if not droppable:
+        return msgs
     # function calling 配对协议：清理孤立 assistant(tool_calls)/tool 消息
     cleaned: List[Dict[str, Any]] = []
     i = 0
@@ -395,9 +426,10 @@ async def maybe_compress_budget(agent, state: SynapseState,
     if not summary:
         return msgs
     summary_msg = {"role": "system",
-                   "content": f"以下为早期对话摘要（已压缩以节省上下文）：\n{summary}"}
-    # 摘要插在冻结锚之后、保留区之前——前缀（system+catalog+锚）字节级稳定，命中缓存。
-    new_body = anchor_body + [summary_msg] + keep
+                   "content": f"{_FROZEN_PREFIX}：\n{summary}"}
+    # 摘要插在冻结带尾（锚 + 已有冻结摘要之后）、保留区之前——冻结带内文本
+    # 永不重写，缓存断点只发生在新追加摘要处（每次压缩后收敛，跨轮 step2 命中）。
+    new_body = anchor_body + frozen + [summary_msg] + keep
     repaired = repair_tool_pairs(new_body)
     # 写回 state.messages（仅历史体，不含 3 条 system）以停止每轮重复压缩造成的缓存前缀抖动。
     if state is not None:

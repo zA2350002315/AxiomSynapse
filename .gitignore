@@ -22,6 +22,8 @@ models.json.bak*
 
 # ===== 运行时产物 =====
 *.db
+*.db-shm
+*.db-wal
 synapse_trace.jsonl
 synapses.json
 feedback.jsonl

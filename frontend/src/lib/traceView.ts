@@ -21,7 +21,7 @@ export interface TraceSummary {
   completionTokens: number;
   /** 缓存命中输入 token 数（累计） */
   cacheHitTokens: number;
-  /** 缓存命中率 0..1（命中 / 输入总数） */
+  /** 缓存命中率 0..1（命中 / 输入总数），本对话（thread）全量累计 */
   cacheHitRate: number;
   /** 是否按高峰档计费 */
   peak: boolean;
