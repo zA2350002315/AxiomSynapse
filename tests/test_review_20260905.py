@@ -319,6 +319,7 @@ def test_list_programs_includes_task_description():
 
     agent = object.__new__(ToolAgent)
     agent._programs = {"p-task": art}
+    agent._routable_programs = set()
 
     out = agent.list_programs()
     assert out[0]["task_description"] == "每日记忆体检并汇报"
@@ -333,6 +334,7 @@ def test_list_programs_task_description_falls_back_to_source():
 
     agent = object.__new__(ToolAgent)
     agent._programs = {"p-fb": art}
+    agent._routable_programs = set()
 
     out = agent.list_programs()
     assert out[0]["task_description"] == "作者化原话指令"
