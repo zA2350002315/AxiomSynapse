@@ -927,6 +927,9 @@ class ToolAgent:
                 _auto = await self._maybe_auto_compile(user_message, thread_id, model=model)
                 if _auto is not None:
                     return _auto
+            # 孤儿 user 收尾：上轮中断遗留的"无 assistant 回复 user"与新消息隔离，
+            # 防模型把旧请求当本轮待办一起处理（2026-09-06 C盘+加密货币实测）。
+            session_io.seal_orphan_user(state)
             state.messages.append({"role": "user", "content": user_message})
             # 用户指令/偏好确定性捕获（引擎级，不依赖模型自觉调 remember）：
             # 带行为范围的指令（以后/你应该/回答必须…）与显式偏好（我喜欢/我习惯）

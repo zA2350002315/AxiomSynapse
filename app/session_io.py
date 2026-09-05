@@ -128,6 +128,30 @@ def sanitize_messages(state: SynapseState) -> None:
 
 
 
+def seal_orphan_user(state: SynapseState) -> None:
+    """新轮次入队前收尾"孤儿 user"（2026-09-06 机制层防线）。
+
+    上一轮中断/崩溃（deque 序列化崩、服务商 400、手动停止等）可能让 user 消息
+    已落 checkpoint 而 assistant 回复未产出。此时直接 append 新 user 会让两条
+    user 消息相邻，模型把旧请求当本轮待办一起处理——实测：C盘清理 user 与
+    加密货币 user 相邻 → 模型"两件事我并行处理"，用户体感"发一次请求附带之前
+    请求的问题"。
+
+    处理：插入一条中断收尾占位把新旧请求语义隔离（旧请求非本轮待办）。绝不
+    删除孤儿 user——可能含重要指令且已被部分执行。
+    """
+    msgs = state.messages
+    # 跳过尾部 tool 消息（sanitize 已清孤立 tool，此处仅防御性跳过乱序残留）
+    i = len(msgs) - 1
+    while i >= 0 and msgs[i].get("role") == "tool":
+        i -= 1
+    if i < 0 or msgs[i].get("role") != "user":
+        return  # 尾部是 assistant（上轮已正常回复）或空历史 → 无需处理
+    msgs.append({"role": "assistant",
+                 "content": "[上一条请求在上轮执行中中断、未及生成回复；"
+                            "本消息起只处理你的最新请求。]"})
+
+
 _SLIM_MARK = "[工具输出已精简"
 _SLIM_KEEP = 120       # 占位符里保留的前缀字符数
 _SLIM_LIMIT = 400      # 超过此长度的历史工具输出才值得精简
