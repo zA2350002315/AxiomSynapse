@@ -861,6 +861,10 @@ class ToolAgent:
         # 跨轮/跨重启累积到 max_steps 导致该会话永久熔断（multi-day 持久化引入的回归）。
         # 挂起续跑（resume）不改 step_count，同一任务的续跑仍受总步数约束防死循环。
         state.step_count = 0
+        # 上一轮节点失败（state.error）不跨轮：新用户消息 = 新运行。此前不清会让
+        # 出错线程的下一次提问带着旧错误直接瞬杀（2026-09-06 diag-crypto-p3 实测，
+        # llm_node 400 后 error 残留在 checkpoint，续问必复现同错误）。
+        state.error = None
         # U1/U3: 新一轮重置重规划预算与连续失败计数（防跨轮累计锁死）
         state.scratchpad["_replan_count"] = 0
         state.scratchpad["_compress_count"] = 0  # 压缩/重置计数按单轮任务清零
@@ -1599,6 +1603,37 @@ class ToolAgent:
             _reg_code_artifacts(thread_id, state.final_output or "")
         except Exception as exc:  # noqa: BLE001 - 采集失败不影响主流程
             logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
+        # —— 节点失败兜底（机制层，2026-09-06）——
+        # llm_node 等 non-retryable 失败（服务商内容审核 400 / 网络中断 / 限流）在
+        # core._execute_node 被吞进 state.error 后，final_output 常为空（final_node 未
+        # 跑到）或残存原始工具输出——绝不把「空答复/工具转储」静默当回答甩给用户
+        # （diag-crypto-p3 实测：HTTP 400 sensitive → final_output=None → reply=None，
+        # 前端表现为"问了没回答"）。组装如实失败答复：错误 + 进展 + 可执行建议。
+        # 收窄条件：仅 final_output 缺失/工具转储时合成——HITL 用户拒绝（Human
+        # rejected）等已有正常回复的错误语义保留原样，不被通用话术覆盖。
+        _fo = state.final_output or ""
+        if state.error and (not _fo.strip() or _fo.lstrip().startswith(("<untrusted_data>", "{", "["))):
+            _err_short = str(state.error).split("]: ", 1)[-1] if "]:" in str(state.error) else str(state.error)
+            _took = " → ".join((state.scratchpad.get("tools_used") or [])[:6]) or "无"
+            _prev = ""
+            for _m in reversed(state.messages):
+                if _m.get("role") == "assistant" and _m.get("content") and not _m.get("tool_calls"):
+                    _prev = _m["content"]
+                    break
+            if "Human rejected" in str(state.error) or "rejected" in str(state.error).lower():
+                # HITL 用户拒绝 ≠ 引擎错误：如实确认"已拒绝"，不套通用失败话术。
+                # （此前该路径 reply=None → 前端空回复，同为"问了没答"）
+                state.final_output = (f"已按你的要求拒绝执行该操作"
+                                      f"{('（' + _err_short.split('rejected', 1)[-1].strip(' :()')[:120] + '）') if 'rejected' in _err_short else ''}。"
+                                      "如需重新执行请再次说明。")
+            else:
+                _lines = ["⚠️ 引擎中途出错，未能生成最终答复。",
+                          f"- 错误：{_err_short[:260]}",
+                          f"- 已执行 {state.step_count} 步，工具：{_took}"]
+                if _prev:
+                    _lines.append(f"- 出错前进展：{_prev[:180]}")
+                _lines.append("- 建议：重发一次；若持续失败可在「模型配置」切换模型，或把问题拆小后重试。")
+                state.final_output = "\n".join(_lines)
         return {
             "reply": state.final_output,
             "tools_used": state.scratchpad.get("tools_used", []),
