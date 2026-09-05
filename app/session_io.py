@@ -181,20 +181,32 @@ def _slim_stale_tools(anchor: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 def trim_history(state: SynapseState, anchor_turns: int = 12,
                  recent_turns: int = 8) -> List[Dict[str, Any]]:
-    """稳定锚裁剪：冻结最老 ``anchor_turns`` 轮作为缓存锚（byte 级永不动），
-    只压缩中间段（锚与最近窗口之间），丢掉的 middle 返回供摘要压缩。
+    """稳定锚裁剪：冻结最老 ``anchor_turns`` 轮作为缓存锚（头部分叉仅限陈旧
+    工具输出幂等精简，见下），只压缩中间段（锚与最近窗口之间），丢掉的
+    middle 返回供摘要压缩。
 
     这样 ``system + 目录 + 锚头`` 形成连续稳定前缀，prompt-cache 命中率大幅提升
     （头部不再因滑窗丢最老而前移、把前缀从最老处分叉）。锚与最近窗口之外的
     配对清理保证不出现孤立 ``assistant(tool_calls)`` / ``tool`` 消息（否则 DeepSeek 报 400）。
 
     返回被裁掉的中间消息（不含边界配对清理部分），供 compress_history 摘要。
+
+    2026-09-06（缓存命中率诊断）：未超裁剪阈值时不再裸返回——锚区陈旧工具
+    输出精简（``_slim_stale_tools``）与条数无关：巨型 tool 载荷下「条数少≠体积
+    小」（实测 34 条历史含 15 条 4~14k 字符 tool 输出，总 76k 字符 ≈ 预算 3 倍），
+    若精简随条数闸门一并休眠，体积将失去唯一约束、每步冷启动全损膨胀、命中率
+    被数学压死。折叠只缩 content、不动条数/配对/角色，幂等只分叉一次后重稳。
     """
     msgs = state.messages
     anchor_n = anchor_turns * 2
     recent_n = recent_turns * 2
     if len(msgs) <= anchor_n + recent_n:
-        return []  # 未超阈值：全量历史保留（头部稳定）→ 高命中，不裁剪
+        # 未超阈值：全量历史保留（头部稳定）→ 高命中，不裁中间段；
+        # 但对最近窗口之外的老历史仍做陈旧工具输出精简（体积防线，幂等）。
+        stale_zone = msgs[:max(0, len(msgs) - recent_n)]
+        if stale_zone:
+            _slim_stale_tools(stale_zone)  # 原地折叠（浅拷贝共享 dict 引用）
+        return []
     middle = list(msgs[anchor_n: len(msgs) - recent_n])
     anchor = list(msgs[:anchor_n])
     recent = list(msgs[-recent_n:])
@@ -326,11 +338,15 @@ async def maybe_compress_budget(agent, state: SynapseState,
     head_n = min(3, len(msgs))
     head = msgs[:head_n]
     body = msgs[head_n:]
-    # 可压缩区 = 锚之后的历史；不足则放弃压缩，避免破坏稳定前缀
-    if len(body) <= ANCHOR_MSGS + keep_recent + 4:
-        return msgs
+    # 可压缩区 = 锚之后的历史；判据 = 「存在可压中间段」，而非魔法条数。
+    # 巨型 tool 载荷下条数少≠体积小（2026-09-06 实测 34 条 / 76k 字符），
+    # 原 38 条硬闸门会把锚+keep 外只剩 1~4 条可压（体积极大）的场景一并挡死，
+    # 与 trim_history 的条数闸门组成"压缩后自锁死"（摘要裁条数 → 永不够闸门
+    # → 体积自由膨胀 → 命中率被冷启动全损压死）。
     anchor_body = body[:ANCHOR_MSGS]
     rest = body[ANCHOR_MSGS:]
+    if len(rest) <= keep_recent:
+        return msgs  # rest 全在最近窗口内，无中间段可摘（放弃，避免破坏稳定前缀）
     keep = rest[-keep_recent:]
     droppable = rest[:-keep_recent]
     # 不可压缩锚点：执行计划（Plan-and-Execute）必须保留，避免压缩丢规划（架构评审 P1）。
