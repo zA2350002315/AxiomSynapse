@@ -5,13 +5,11 @@
 ### 入门指南
 
 
-
 * [快速上手](./quickstart.md) - 5 分钟快速开始使用 AxiomSynapse
 
 * [架构详解](./architecture.md) - 深入了解系统架构和核心模块
 
 ### 最佳实践 (How-to)
-
 
 
 * [自定义工具](./how-to/custom-tools.md) - 学习如何创建和注册自定义工具
@@ -27,13 +25,11 @@
 ### API 参考
 
 
-
 * [API 参考](./api/README.md) - 完整的 RESTful API 文档
 
 ## 核心功能
 
 ### 1. 图执行引擎
-
 
 
 * 基于有向图的灵活执行流程
@@ -47,7 +43,6 @@
 ### 2. 工具系统
 
 
-
 * 内置工具集（文件操作、Shell、HTTP、数据库等）
 
 * MCP (Model Context Protocol) 外部工具支持
@@ -57,7 +52,6 @@
 * 工具缓存、熔断、安全审批
 
 ### 3. 记忆系统
-
 
 
 * 短期记忆（会话历史）
@@ -71,15 +65,13 @@
 ### 4. 人机协同 (HITL)
 
 
-
 * 敏感工具自动暂停审批
 
-* 多种审批模式（default/approve\_all/reject\_all）
+* 多种审批模式（default/approve_all/reject_all）
 
 * 可配置的敏感工具名单
 
 ### 5. 多智能体编排
-
 
 
 * 顺序编排（Sequential）
@@ -97,7 +89,6 @@
 ### 6. RAG 流水线
 
 
-
 * 多种分块策略（固定长度 / 递归 / Markdown / 语义）
 
 * 多种向量存储（Memory/Chroma/Qdrant）
@@ -111,7 +102,6 @@
 ### 7. 评估框架
 
 
-
 * 数据集管理（JSONL 格式、版本化）
 
 * 多维度指标（准确率 / 工具调用成功率 / 步数 / 延迟 / Token / 成本）
@@ -123,7 +113,6 @@
 * 报告生成和对比
 
 ### 8. 生产部署
-
 
 
 * Docker 多阶段构建
@@ -143,15 +132,14 @@
 ## 快速开始
 
 
-
 ```
-\# 1. 克隆项目
+# 1. 克隆项目
 
 git clone https://github.com/your-org/axiom-synapse.git
 
 cd axiom-synapse
 
-\# 2. 安装依赖
+# 2. 安装依赖
 
 python -m venv .venv
 
@@ -159,25 +147,24 @@ source .venv/bin/activate  # Windows: .venv\Scripts\activate
 
 pip install -r requirements.txt
 
-\# 3. 配置环境变量
+# 3. 配置环境变量
 
 cp .env.example .env
 
-\# 编辑 .env，配置 API 密钥
+# 编辑 .env，配置 API 密钥
 
-\# 4. 启动服务
+# 4. 启动服务
 
 python start_with_integrations.py
 
-\# 5. 访问 Web 界面
+# 5. 访问 Web 界面
 
-\# 打开 http://localhost:8765
+# 打开 http://localhost:8765
 ```
 
 ## 示例代码
 
 查看 [examples 目录](../examples/) 获取可运行的示例：
-
 
 
 * [简单对话](../examples/01_simple_chat.py)
@@ -191,17 +178,16 @@ python start_with_integrations.py
 ## 项目结构
 
 
-
 ```
 axiom-synapse/
 
 ├── app/
 
-│   ├── agent\_engine/      # Agent 引擎（Mixin 模式）
+│   ├── agent_engine/      # Agent 引擎（Mixin 模式）
 
-│   ├── graph\_runtime/     # 图执行引擎
+│   ├── graph_runtime/     # 图执行引擎
 
-│   ├── tools\_builtin/     # 内置工具集
+│   ├── tools_builtin/     # 内置工具集
 
 │   ├── orchestration/     # 多智能体编排
 
@@ -217,7 +203,7 @@ axiom-synapse/
 
 │   ├── metrics.py         # 指标监控
 
-│   ├── graceful\_shutdown.py  # 优雅停机
+│   ├── graceful_shutdown.py  # 优雅停机
 
 │   └── server.py          # Web 服务入口
 
@@ -239,7 +225,6 @@ axiom-synapse/
 ```
 
 ## 技术栈
-
 
 
 * **语言**: Python 3.10+
