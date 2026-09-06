@@ -1,13 +1,13 @@
-# A2A 1.0 互联指南
+# A2A 1.0.1 互联指南
 
 ## 我的服务（对外启用时）
 - **AgentCard**：`http://<我的IP>:8765/.well-known/agent-card.json`
 - **RPC 端点**：`POST http://<我的IP>:8765/`（根路径；方法 `SendMessage` / `GetTask` / `CancelTask` / `SubscribeToTask`）
 - **鉴权**：调用我的 `POST /` 必须带请求头 `Authorization: Bearer <共享密钥>`（密钥我单独给你，两侧同一值）
-- **状态**：A2A 1.0 协议层已就位，并按「双向契约」（见下）补齐——可对接：错误 envelope / message 约束 / contextId 幂等 / **SubscribeToTask SSE 长订阅** / **任务持久化（重启不丢）**。
+- **状态**：A2A 1.0.1 协议层已就位（向后兼容 1.0），并按「双向契约」（见下）补齐——可对接：错误 envelope / message 约束 / contextId 幂等 / **SubscribeToTask SSE 长订阅** / **任务持久化（重启不丢）**。
 
 ## 互联只需两步
-1. 让你的 agent 支持 **A2A 1.0**：端点 `POST /`、方法 `SendMessage`、消息 Part 用 `{"text":"..."}`、role 用 `ROLE_USER`、卡片挂 `/.well-known/agent-card.json`。
+1. 让你的 agent 支持 **A2A 1.0.1**（向后兼容 1.0）：端点 `POST /`、方法 `SendMessage`、消息 Part 用 `{"text":"..."}`、role 用 `ROLE_USER`、卡片挂 `/.well-known/agent-card.json`。
 2. 互填 AgentCard 地址：你把我的加进你的 peers 列表，我加你的——双向即可互相委派。
 
 ## 双向契约（本次实现的行为定义，对接前必读）
@@ -25,7 +25,7 @@
    | `-32001` | task 不存在（GetTask/CancelTask） |
    | `-32002` | task 已终态不可取消 |
 
-2. **`message` 约束**：必须含非空 `parts` 数组；**仅支持 `{"text":"..."}` part**——`file`/`data`/`url` part 返回 `-32602`（不静默丢弃）；多个 text part 拼接为任务文本；全部为空文本 → `-32602`。
+2. **`message` 约束**：必须含非空 `parts` 数组；**支持 Part 四类型**（text/file/data/url，1.0 用 JSON 成员名判别、无 type/kind 鉴别字段）；多个 text part 拼接为任务文本；全部为空文本 → `-32602`。
 3. **方法支持矩阵**：
    - `SendMessage` ✅ 同步执行（`executor` 驱动），返回 `{status, artifacts}`
    - `GetTask` / `CancelTask` ✅（终态不可取消 → `-32002`）
@@ -39,7 +39,8 @@
   1. `GET /.well-known/agent-card.json` 返回 AgentCard。`url` / `supportedInterfaces[].url` **必须填你的真实对外地址**（别写 `127.0.0.1`/`localhost`；最好从请求 `Host` 头动态取）。骨架：
      ```json
      {
-       "protocolVersion": "1.0",
+       "protocolVersion": "1.0.1",
+       "supportedVersions": ["1.0.1", "1.0"],
        "name": "你的Agent名",
        "description": "...",
        "url": "http://<你的真实对外IP>:<端口>/",
@@ -64,7 +65,7 @@
 |---|---|
 | 端点 | `POST /`（根路径） |
 | 方法 | `SendMessage` / `GetTask` / `CancelTask` / `SubscribeToTask`（SSE 长订阅；非 SSE 返回同步快照） |
-| 消息 Part | `{"text":"..."}`（无 `type`/`kind` 字段；仅 text） |
+| 消息 Part | `{"text":"..."}` / `{"file":...}` / `{"data":...}` / `{"url":...}`（四类型，无 type/kind 鉴别字段） |
 | role | `ROLE_USER`（大写） |
 | AgentCard | `GET /.well-known/agent-card.json` |
 | 鉴权 | `Authorization: Bearer <共享密钥>`（缺失/错误 → `-32000` envelope） |

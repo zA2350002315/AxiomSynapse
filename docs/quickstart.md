@@ -3,21 +3,20 @@
 ## 1. 安装
 
 
-
 ```
-\# 克隆项目
+# 克隆项目
 
-git clone https://github.com/your-org/axiom-synapse.git
+git clone https://github.com/zA2350002315/AxiomSynapse.git
 
-cd axiom-synapse
+cd AxiomSynapse
 
-\# 创建虚拟环境
+# 创建虚拟环境
 
 python -m venv .venv
 
 source .venv/bin/activate  # Windows: .venv\Scripts\activate
 
-\# 安装依赖
+# 安装依赖
 
 pip install -r requirements.txt
 ```
@@ -27,7 +26,6 @@ pip install -r requirements.txt
 复制环境变量示例文件：
 
 
-
 ```
 cp .env.example .env
 ```
@@ -35,19 +33,18 @@ cp .env.example .env
 编辑 `.env` 文件，配置你的 API 密钥：
 
 
-
 ```
-\# 默认模型
+# 默认模型
 
-SA_DEFAULT\_MODEL=deepseek-chat
+SA_DEFAULT_MODEL=ark/glm-5.3-flash
 
-\# API 密钥
+# API 密钥
 
-DEEPSEEK\_API\_KEY=your-deepseek-api-key
+DEEPSEEK_API_KEY=your-deepseek-api-key
 
-OPENAI\_API\_KEY=your-openai-api-key
+OPENAI_API_KEY=your-openai-api-key
 
-\# 服务配置
+# 服务配置
 
 SA_HOST=0.0.0.0
 
@@ -57,7 +54,6 @@ SA_LOG_LEVEL=info
 ```
 
 ## 3. 启动服务
-
 
 
 ```
@@ -78,69 +74,54 @@ docker-compose -f deploy/docker-compose.yml up -d
 ### 4.1 简单对话
 
 
-
 ```
 from app.agent_engine import ToolAgent
 
-\# 创建 Agent
+# 创建 Agent
 
 agent = ToolAgent()
 
-\# 运行对话
+# 运行对话
 
-result = await agent.run(
+result = await agent.run("test-session", "你好，请介绍一下你自己")
 
-&#x20;   thread\_id="test-session",
-
-&#x20;   message="你好，请介绍一下你自己",
-
-)
-
-print(result\["reply"])
+print(result["reply"])
 ```
 
 ### 4.2 工具调用
 
 
-
 ```
 from app.agent_engine import ToolAgent
 
 agent = ToolAgent()
 
-\# Agent 会自动调用工具
+# Agent 会自动调用工具
 
-result = await agent.run(
+result = await agent.run("test-session", "帮我搜索一下今天的天气")
 
-&#x20;   thread\_id="test-session",
+print("回复:", result["reply"])
 
-&#x20;   message="帮我搜索一下今天的天气",
-
-)
-
-print("回复:", result\["reply"])
-
-print("使用的工具:", result\["tools\_used"])
+print("使用的工具:", result["tools_used"])
 ```
 
 ### 4.3 多轮对话
 
 
-
 ```
 from app.agent_engine import ToolAgent
 
 agent = ToolAgent()
 
-\# 第一轮
+# 第一轮
 
 await agent.run("session-1", "我叫小明")
 
-\# 第二轮（Agent 会记住上下文）
+# 第二轮（Agent 会记住上下文）
 
 result = await agent.run("session-1", "我叫什么名字？")
 
-print(result\["reply"])  # 你叫小明
+print(result["reply"])  # 你叫小明
 ```
 
 ## 5. 核心概念
@@ -150,13 +131,11 @@ print(result\["reply"])  # 你叫小明
 AxiomSynapse 基于图执行引擎，核心流程：
 
 
-
 ```
-planner\_node → llm\_node → (敏感工具) approval\_node → tool\_node → llm\_node → final\_node
+planner_node → llm_node → (敏感工具) approval_node → tool_node → llm_node → final_node
 ```
 
 ### 5.2 工具系统
-
 
 
 * **内置工具**：文件操作、Shell 执行、HTTP 请求、数据库查询等
@@ -170,15 +149,13 @@ planner\_node → llm\_node → (敏感工具) approval\_node → tool\_node →
 敏感工具调用会自动暂停，等待人工审批：
 
 
-
 ```
-\# 审批模式：default / approve\_all / reject\_all
+# 审批模式：default / approve_all / reject_all
 
-agent.hitl\_mode = "default"
+agent.hitl_mode = "default"
 ```
 
 ## 6. 下一步
-
 
 
 * [架构详解](./architecture.md) - 深入了解系统架构

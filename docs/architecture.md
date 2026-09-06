@@ -5,7 +5,6 @@
 AxiomSynapse 采用分层架构，分为四层：
 
 
-
 ```
 ┌─────────────────────────────────────────────────────────┐
 
@@ -43,7 +42,6 @@ AxiomSynapse 采用分层架构，分为四层：
 **核心组件：**
 
 
-
 * `SynapseGraph`：图定义和执行
 
 * `NodeContext`：节点上下文（依赖注入）
@@ -53,17 +51,15 @@ AxiomSynapse 采用分层架构，分为四层：
 **默认执行流程：**
 
 
-
 ```
-planner\_node → llm\_node → (敏感工具) approval\_node → tool\_node → llm\_node → final\_node
+planner_node → llm_node → (敏感工具) approval_node → tool_node → llm_node → final_node
 
-&#x20;               ↑                                                          │
+                ↑                                                          │
 
-&#x20;               └────────────────── 循环调用 ────────────────────────────┘
+                └────────────────── 循环调用 ────────────────────────────┘
 ```
 
 **节点函数 (**`nodes.py`**)：**
-
 
 
 * `planner_node`：任务规划
@@ -83,7 +79,6 @@ planner\_node → llm\_node → (敏感工具) approval\_node → tool\_node →
 **辅助模块：**
 
 
-
 * `path_guard.py`：路径归一化、文件边界契约
 
 * `loop_guard.py`：循环防护、语义相似度锁
@@ -99,7 +94,6 @@ planner\_node → llm\_node → (敏感工具) approval\_node → tool\_node →
 ### 2.2 Agent 引擎 (`app/agent_engine/`)
 
 `ToolAgent` 主类，采用 Mixin 模式拆分：
-
 
 
 ```
@@ -119,8 +113,7 @@ ToolAgent
 **核心能力：**
 
 
-
-* 多轮会话管理（按 thread\_id 保存状态）
+* 多轮会话管理（按 thread_id 保存状态）
 
 * 工具注册和执行（内置工具 + MCP 外部工具）
 
@@ -137,11 +130,10 @@ ToolAgent
 内置工具集，采用模块化拆分：
 
 
-
 ```
-tools\_builtin/
+tools_builtin/
 
-├── \_\_init\_\_.py    (注册函数 + 辅助函数)
+├── __init__.py    (注册函数 + 辅助函数)
 
 ├── tasks.py       (任务管理)
 
@@ -161,21 +153,19 @@ tools\_builtin/
 **工具注册机制：**
 
 
-
 ```
-from app.tools\_builtin import register\_tool
+from app.tools_builtin import register_tool
 
-@register\_tool("my\_tool", description="我的自定义工具")
+@register_tool("my_tool", description="我的自定义工具")
 
-def my\_tool(param1: str, param2: int = 0) -> str:
+def my_tool(param1: str, param2: int = 0) -> str:
 
-&#x20;   return f"result: {param1} {param2}"
+    return f"result: {param1} {param2}"
 ```
 
 ### 2.4 记忆系统 (`app/memory_store.py`)
 
 支持多种记忆类型：
-
 
 
 * **短期记忆**：当前会话的消息历史
@@ -191,7 +181,6 @@ def my\_tool(param1: str, param2: int = 0) -> str:
 支持多种 LLM 后端：
 
 
-
 * OpenAI 兼容 API（DeepSeek、通义千问、智谱等）
 
 * Ollama（本地模型）
@@ -201,7 +190,6 @@ def my\_tool(param1: str, param2: int = 0) -> str:
 * llama.cpp（轻量级推理）
 
 **核心特性：**
-
 
 
 * 统一的聊天接口
@@ -219,67 +207,65 @@ def my\_tool(param1: str, param2: int = 0) -> str:
 ### 3.1 请求处理流程
 
 
-
 ```
 用户请求
 
-&#x20;   ↓
+    ↓
 
-API 层 (server.py / api\_chat.py)
+API 层 (server.py / api_chat.py)
 
-&#x20;   ↓
+    ↓
 
 Agent 引擎 (ToolAgent.run())
 
-&#x20;   ↓
+    ↓
 
-图执行引擎 (build\_graph → SynapseGraph.execute())
+图执行引擎 (build_graph → SynapseGraph.execute())
 
-&#x20;   ↓
+    ↓
 
 节点执行:
 
-&#x20; 1\. planner\_node: 任务规划
+  1\. planner_node: 任务规划
 
-&#x20; 2\. llm\_node: LLM 生成（可能返回 tool\_calls）
+  2\. llm_node: LLM 生成（可能返回 tool_calls）
 
-&#x20; 3\. approval\_node: 敏感工具审批（可选）
+  3\. approval_node: 敏感工具审批（可选）
 
-&#x20; 4\. tool\_node: 工具执行
+  4\. tool_node: 工具执行
 
-&#x20; 5\. llm\_node: LLM 继续生成（基于工具结果）
+  5\. llm_node: LLM 继续生成（基于工具结果）
 
-&#x20; 6\. final\_node: 最终答案生成
+  6\. final_node: 最终答案生成
 
-&#x20;   ↓
+    ↓
 
-结果返回 (reply / tools\_used / pending / error)
+结果返回 (reply / tools_used / pending / error)
 ```
 
 ### 3.2 工具调用流程
 
 
-
 ```
-LLM 返回 tool\_calls
+LLM 返回 tool_calls
 
-&#x20;   ↓
+    ↓
 
 工具参数校验 (Schema 验证)
 
-&#x20;   ↓
+    ↓
 
 敏感工具检查 (HITL 审批)
 
-&#x20;   ↓
+    ↓
 
 工具执行 (ToolRegistry.execute())
 
-&#x20;   ↓
+    ↓
 
-结果回填 (role=tool + tool\_call\_id)
+结果回填 (role=tool + tool_call_id)
 
-&#x20;   ↓
+    ↓
 
 LLM 继续生成
 ```
@@ -289,23 +275,22 @@ LLM 继续生成
 ### 4.1 自定义节点
 
 
-
 ```
-from app.graph\_runtime import SynapseGraph
+from app.graph_runtime import SynapseGraph
 
-def my\_node(state, ctx, deps):
+def my_node(state, ctx, deps):
 
-&#x20;   # 自定义节点逻辑
+    # 自定义节点逻辑
 
-&#x20;   return {"my\_output": "result"}
+    return {"my_output": "result"}
 
 graph = SynapseGraph()
 
-graph.add\_node("my\_node", my\_node)
+graph.add_node("my_node", my_node)
 
-graph.add\_edge("start", "my\_node")
+graph.add_edge("start", "my_node")
 
-graph.add\_edge("my\_node", "\_\_end\_\_")
+graph.add_edge("my_node", "__end__")
 ```
 
 ### 4.2 自定义工具
@@ -315,27 +300,25 @@ graph.add\_edge("my\_node", "\_\_end\_\_")
 ### 4.3 自定义模型
 
 
-
 ```
-from app.llm\_router import LLMRouter
+from app.llm_router import LLMRouter
 
 class MyLLM:
 
-&#x20;   async def chat(self, messages, \*\*kwargs):
+    async def chat(self, messages, \*\*kwargs):
 
-&#x20;       # 自定义 LLM 调用
+        # 自定义 LLM 调用
 
-&#x20;       return {"content": "response", "usage": {...}}
+        return {"content": "response", "usage": {...}}
 
 router = LLMRouter()
 
-router.register\_model("my-model", MyLLM())
+router.register_model("my-model", MyLLM())
 ```
 
 ## 5. 配置体系
 
 统一配置管理 (`app/config.py`)，支持：
-
 
 
 * 环境变量覆盖（前缀 `SA_`）
@@ -347,7 +330,6 @@ router.register\_model("my-model", MyLLM())
 * 运行时动态修改
 
 **主要配置项：**
-
 
 
 * `graph`：图拓扑、节点超时、Token 预算
@@ -365,19 +347,17 @@ router.register\_model("my-model", MyLLM())
 ## 6. 可观测性
 
 
-
 * **健康检查**：`/healthz`（存活）、`/readyz`（就绪）
 
 * **指标监控**：Prometheus 指标（请求量、延迟、错误率、Token、成本）
 
 * **分布式追踪**：OpenTelemetry 集成
 
-* **结构化日志**：JSON 格式日志，带 trace\_id/thread\_id/node\_name
+* **结构化日志**：JSON 格式日志，带 trace_id/thread_id/node_name
 
 * **会话回放**：完整记录每轮的输入 / 输出 / 工具调用 / 耗时
 
 ## 7. 相关文档
-
 
 
 * [快速上手](./quickstart.md)

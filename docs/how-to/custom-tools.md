@@ -9,101 +9,99 @@ AxiomSynapse 的工具系统基于 OpenAI Function Calling 协议，工具通过
 ### 2.1 使用装饰器注册
 
 
-
 ```
-from app.tools\_builtin import register\_tool
+from app.tools_builtin import register_tool
 
-@register\_tool(
+@register_tool(
 
-&#x20;   "calculate\_bmi",
+    "calculate_bmi",
 
-&#x20;   description="计算 BMI（身体质量指数）",
+    description="计算 BMI（身体质量指数）",
 
 )
 
-def calculate\_bmi(weight\_kg: float, height\_m: float) -> str:
+def calculate_bmi(weight_kg: float, height_m: float) -> str:
 
-&#x20;   """
+    """
 
-&#x20;   计算 BMI 指数。
+    计算 BMI 指数。
 
-&#x20;   Args:
+    Args:
 
-&#x20;       weight\_kg: 体重（千克）
+        weight_kg: 体重（千克）
 
-&#x20;       height\_m: 身高（米）
+        height_m: 身高（米）
 
-&#x20;   Returns:
+    Returns:
 
-&#x20;       BMI 计算结果和分类
+        BMI 计算结果和分类
 
-&#x20;   """
+    """
 
-&#x20;   if height\_m <= 0:
+    if height_m <= 0:
 
-&#x20;       return "错误：身高必须大于 0"
+        return "错误：身高必须大于 0"
 
-&#x20;   if weight\_kg <= 0:
+    if weight_kg <= 0:
 
-&#x20;       return "错误：体重必须大于 0"
+        return "错误：体重必须大于 0"
 
-&#x20;   bmi = weight\_kg / (height\_m \*\* 2)
+    bmi = weight_kg / (height_m \*\* 2)
 
-&#x20;   if bmi < 18.5:
+    if bmi < 18.5:
 
-&#x20;       category = "偏瘦"
+        category = "偏瘦"
 
-&#x20;   elif bmi < 24:
+    elif bmi < 24:
 
-&#x20;       category = "正常"
+        category = "正常"
 
-&#x20;   elif bmi < 28:
+    elif bmi < 28:
 
-&#x20;       category = "偏胖"
+        category = "偏胖"
 
-&#x20;   else:
+    else:
 
-&#x20;       category = "肥胖"
+        category = "肥胖"
 
-&#x20;   return f"BMI: {bmi:.1f}\n分类: {category}"
+    return f"BMI: {bmi:.1f}\n分类: {category}"
 ```
 
 ### 2.2 手动注册
 
 
-
 ```
-from app.tools\_builtin import ToolRegistry
+from app.tools_builtin import ToolRegistry
 
-def my\_tool(param1: str, param2: int = 0) -> str:
+def my_tool(param1: str, param2: int = 0) -> str:
 
-&#x20;   return f"result: {param1} {param2}"
+    return f"result: {param1} {param2}"
 
 registry = ToolRegistry()
 
 registry.register(
 
-&#x20;   name="my\_tool",
+    name="my_tool",
 
-&#x20;   func=my\_tool,
+    func=my_tool,
 
-&#x20;   description="我的自定义工具",
+    description="我的自定义工具",
 
-&#x20;   parameters={
+    parameters={
 
-&#x20;       "type": "object",
+        "type": "object",
 
-&#x20;       "properties": {
+        "properties": {
 
-&#x20;           "param1": {"type": "string", "description": "参数1"},
+            "param1": {"type": "string", "description": "参数1"},
 
-&#x20;           "param2": {"type": "integer", "description": "参数2", "default": 0},
+            "param2": {"type": "integer", "description": "参数2", "default": 0},
 
-&#x20;       },
+        },
 
-&#x20;       "required": \["param1"],
+        "required": ["param1"],
 
-&#x20;   },
+    },
 
 )
 ```
@@ -111,65 +109,63 @@ registry.register(
 ## 3. 异步工具
 
 
-
 ```
 import asyncio
 
-from app.tools\_builtin import register\_tool
+from app.tools_builtin import register_tool
 
-@register\_tool("fetch\_data", description="从远程 API 获取数据")
+@register_tool("fetch_data", description="从远程 API 获取数据")
 
-async def fetch\_data(url: str) -> str:
+async def fetch_data(url: str) -> str:
 
-&#x20;   """
+    """
 
-&#x20;   异步获取 URL 内容。
+    异步获取 URL 内容。
 
-&#x20;   Args:
+    Args:
 
-&#x20;       url: 目标 URL
+        url: 目标 URL
 
-&#x20;   Returns:
+    Returns:
 
-&#x20;       URL 内容
+        URL 内容
 
-&#x20;   """
+    """
 
-&#x20;   import aiohttp
+    import aiohttp
 
-&#x20;   async with aiohttp.ClientSession() as session:
+    async with aiohttp.ClientSession() as session:
 
-&#x20;       async with session.get(url) as response:
+        async with session.get(url) as response:
 
-&#x20;           return await response.text()
+            return await response.text()
 ```
 
 ## 4. 工具分类和分组
 
 
-
 ```
-from app.tools\_builtin import register\_tool
+from app.tools_builtin import register_tool
 
-\# 工具可以通过 tags 分类
+# 工具可以通过 tags 分类
 
-@register\_tool(
+@register_tool(
 
-&#x20;   "web\_search",
+    "web_search",
 
-&#x20;   description="搜索网页",
+    description="搜索网页",
 
-&#x20;   tags=\["web", "search"],
+    tags=["web", "search"],
 
-&#x20;   group="web\_tools",
+    group="web_tools",
 
 )
 
-def web\_search(query: str) -> str:
+def web_search(query: str) -> str:
 
-&#x20;   # 搜索逻辑
+    # 搜索逻辑
 
-&#x20;   return f"搜索结果: {query}"
+    return f"搜索结果: {query}"
 ```
 
 ## 5. 敏感工具和 HITL
@@ -177,51 +173,49 @@ def web\_search(query: str) -> str:
 标记为敏感的工具会触发人工审批：
 
 
-
 ```
-from app.tools\_builtin import register\_tool
+from app.tools_builtin import register_tool
 
-@register\_tool(
+@register_tool(
 
-&#x20;   "delete\_file",
+    "delete_file",
 
-&#x20;   description="删除文件（敏感操作）",
+    description="删除文件（敏感操作）",
 
-&#x20;   sensitive=True,  # 标记为敏感工具
+    sensitive=True,  # 标记为敏感工具
 
 )
 
-def delete\_file(filepath: str) -> str:
+def delete_file(filepath: str) -> str:
 
-&#x20;   import os
+    import os
 
-&#x20;   os.remove(filepath)
+    os.remove(filepath)
 
-&#x20;   return f"已删除: {filepath}"
+    return f"已删除: {filepath}"
 ```
 
 ## 6. 工具缓存
 
 
-
 ```
-from app.tools\_builtin import register\_tool
+from app.tools_builtin import register_tool
 
-@register\_tool(
+@register_tool(
 
-&#x20;   "get\_weather",
+    "get_weather",
 
-&#x20;   description="获取天气",
+    description="获取天气",
 
-&#x20;   cache\_ttl=300,  # 缓存 5 分钟
+    cache_ttl=300,  # 缓存 5 分钟
 
 )
 
-def get\_weather(city: str) -> str:
+def get_weather(city: str) -> str:
 
-&#x20;   # 调用天气 API
+    # 调用天气 API
 
-&#x20;   return f"{city} 天气: 晴 25°C"
+    return f"{city} 天气: 晴 25°C"
 ```
 
 ## 7. MCP 外部工具
@@ -229,29 +223,27 @@ def get\_weather(city: str) -> str:
 AxiomSynapse 支持 Model Context Protocol (MCP) 外部工具：
 
 
-
 ```
-from app.mcp\_client import MCPClient
+from app.mcp_client import MCPClient
 
-\# 连接 MCP 服务器
+# 连接 MCP 服务器
 
 mcp = MCPClient("http://localhost:3000/mcp")
 
-tools = await mcp.list\_tools()
+tools = await mcp.list_tools()
 
-\# 注册到 ToolAgent
+# 注册到 ToolAgent
 
 agent = ToolAgent()
 
 for tool in tools:
 
-&#x20;   agent.registry.register\_mcp\_tool(tool, mcp)
+    agent.registry.register_mcp_tool(tool, mcp)
 ```
 
 ## 8. 工具最佳实践
 
 ### 8.1 命名规范
-
 
 
 * 使用小写字母和下划线
@@ -263,7 +255,6 @@ for tool in tools:
 ### 8.2 描述规范
 
 
-
 * 清晰说明工具的用途
 
 * 说明何时应该使用此工具
@@ -271,7 +262,6 @@ for tool in tools:
 * 说明参数的含义和约束
 
 ### 8.3 参数规范
-
 
 
 * 使用类型注解
@@ -283,7 +273,6 @@ for tool in tools:
 ### 8.4 返回值规范
 
 
-
 * 返回字符串（LLM 更容易理解）
 
 * 包含关键信息
@@ -293,35 +282,33 @@ for tool in tools:
 ## 9. 调试工具
 
 
-
 ```
-from app.tools\_builtin import ToolRegistry
+from app.tools_builtin import ToolRegistry
 
 registry = ToolRegistry()
 
-\# 列出所有工具
+# 列出所有工具
 
-tools = registry.list\_tools()
+tools = registry.list_tools()
 
 for tool in tools:
 
-&#x20;   print(f"{tool.name}: {tool.description}")
+    print(f"{tool.name}: {tool.description}")
 
-\# 查看工具 Schema
+# 查看工具 Schema
 
-schema = registry.get\_schema("my\_tool")
+schema = registry.get_schema("my_tool")
 
 print(schema)
 
-\# 手动调用工具
+# 手动调用工具
 
-result = registry.execute("my\_tool", {"param1": "test"})
+result = registry.execute("my_tool", {"param1": "test"})
 
 print(result)
 ```
 
 ## 10. 相关文档
-
 
 
 * [架构详解](../architecture.md) - 了解工具系统在整体架构中的位置

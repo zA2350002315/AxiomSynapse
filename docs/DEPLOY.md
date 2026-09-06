@@ -5,13 +5,11 @@ dev server（`python start_with_integrations.py`，std 库 `ThreadingHTTPServer`
 ## 前置
 
 
-
 * 复制 `.env.example` 为 `.env`，填入 `DEEPSEEK_API_KEY`（必需）及其它可选 key。
 
 * 端口由 `SA_HOST` / `SA_PORT` 控制，默认 `127.0.0.1:8765`。
 
 ## 方式一：Docker（推荐，一键部署）
-
 
 
 ```
@@ -23,7 +21,6 @@ docker compose down               # 停止
 ```
 
 
-
 * 容器内固定 `SA_HOST=0.0.0.0`，对外暴露 8765。
 
 * 真实密钥经 `env_file: .env` 注入（`.env` 已被 `.dockerignore` 排除，切勿提交）。
@@ -31,7 +28,6 @@ docker compose down               # 停止
 * 存活探针：`curl -f /api/models`，异常自动重启。
 
 ## 方式二：裸机 / 虚拟机（supervisor）
-
 
 
 ```
@@ -43,11 +39,9 @@ supervisorctl status axiom-synapse
 ```
 
 
-
 * 等价 systemd 单元只需把 `command` 包进 `ExecStart=`，`Restart=always` 即可。
 
 ## 多模型
-
 
 
 * 聊天后端默认 DeepSeek（官方 key，直连）。
@@ -59,7 +53,6 @@ supervisorctl status axiom-synapse
   设 `OPENROUTER_CHAT_MODEL=<聊天模型>` 可把中转站当聊天中继接入。
 
 ## CI
-
 
 
 * `.github/workflows/ci.yml`：推送 / PR 自动跑 `pytest`（离线 mock，无需 key）。
