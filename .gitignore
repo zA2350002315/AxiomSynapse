@@ -117,3 +117,23 @@ mcp-runtime/
 .embed_server_pid
 maxim_article.txt
 scripts/acceptance_report.txt
+
+
+# ===== 运行时数据目录（2026-09-07 补充）=====
+# data/ 目录混合了示例插件（入库）和运行时数据（忽略）
+data/rag_docs/
+data/replays/
+data/eval_reports/
+data/eval_datasets/
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/*.jsonl
+# 保留 data/plugins/ 示例插件（不忽略）
+
+# 程序物化运行时产物
+programs/*.json
+!programs/README.md
+
+# 启动脚本运行时日志
+start_with_integrations.log

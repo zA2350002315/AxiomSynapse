@@ -37,7 +37,7 @@ Docker Compose 启动以下服务：
 
 | 服务 | 端口 | 说明 |
 |------|------|------|
-| app | 8000 | SynapseAgent 主应用 |
+| app | 8765 | SynapseAgent 主应用 |
 | redis | 6379 | 缓存和会话存储 |
 | chroma | 8001 | 向量数据库 |
 | otel-collector | 4317/4318 | OpenTelemetry 收集器 |
@@ -48,13 +48,13 @@ Docker Compose 启动以下服务：
 
 ```bash
 # 存活检查
-curl http://localhost:8000/healthz
+curl http://localhost:8765/healthz
 
 # 就绪检查
-curl http://localhost:8000/readyz
+curl http://localhost:8765/readyz
 
 # 指标端点
-curl http://localhost:8000/metrics
+curl http://localhost:8765/metrics
 ```
 
 ### 2.4 数据持久化
@@ -154,7 +154,7 @@ podDisruptionBudget:
 env:
   SA_LOG_LEVEL: info
   SA_HOST: 0.0.0.0
-  SA_PORT: "8000"
+  SA_PORT: "8765"
 
 # Secret（敏感配置）
 secret:
@@ -221,7 +221,7 @@ cp .env.example .env
 vim .env
 
 # 5. 启动服务
-python -m app.server
+python start_with_integrations.py
 ```
 
 ### 4.3 Systemd 服务（Linux）
@@ -239,7 +239,7 @@ User=synapse
 Group=synapse
 WorkingDirectory=/opt/synapse-agent
 Environment="PATH=/opt/synapse-agent/.venv/bin"
-ExecStart=/opt/synapse-agent/.venv/bin/python -m app.server
+ExecStart=/opt/synapse-agent/.venv/bin/python start_with_integrations.py
 Restart=always
 RestartSec=5
 StandardOutput=journal
@@ -278,7 +278,7 @@ server {
     server_name your-domain.com;
 
     location / {
-        proxy_pass http://127.0.0.1:8000;
+        proxy_pass http://127.0.0.1:8765;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;

@@ -61,16 +61,17 @@ SA\_LOG\_LEVEL=info
 
 
 ```
-\# 启动 Web 服务
+# 启动 Web 服务（推荐，默认启用 RAG/多智能体/插件/可观测性等全部集成）
+python start_with_integrations.py
 
+# 或使用基础启动（不启用集成模块）
 python -m app.server
 
-\# 或使用 Docker
-
+# 或使用 Docker
 docker-compose -f deploy/docker-compose.yml up -d
 ```
 
-服务启动后，访问 [http://localhost:8000](http://localhost:8000) 即可使用 Web 界面。
+服务启动后，访问 [http://localhost:8765](http://localhost:8765) 即可使用 Web 界面。
 
 ## 4. 快速使用
 
@@ -79,7 +80,7 @@ docker-compose -f deploy/docker-compose.yml up -d
 
 
 ```
-from app.agent\_engine import ToolAgent
+from app.agent_engine import ToolAgent
 
 \# 创建 Agent
 
@@ -103,7 +104,7 @@ print(result\["reply"])
 
 
 ```
-from app.agent\_engine import ToolAgent
+from app.agent_engine import ToolAgent
 
 agent = ToolAgent()
 
@@ -127,7 +128,7 @@ print("使用的工具:", result\["tools\_used"])
 
 
 ```
-from app.agent\_engine import ToolAgent
+from app.agent_engine import ToolAgent
 
 agent = ToolAgent()
 
@@ -208,4 +209,4 @@ A: 支持 Memory（内存）、Chroma、Qdrant，可通过 `SA_VECTOR_BACKEND` �
 
 **Q: 如何查看日志？**
 
-A: 访问 `http://localhost:8000/api/logs` 查看运行日志，或查看 `logs/` 目录下的日志文件。
+A: 访问 `http://localhost:8765/api/logs` 查看运行日志，或查看 `logs/` 目录下的日志文件。

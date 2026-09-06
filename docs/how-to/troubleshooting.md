@@ -17,7 +17,7 @@
    journalctl -u synapse-agent -n 100
 
    # 直接运行
-   python -m app.server
+   python start_with_integrations.py
    ```
 
 2. **检查环境变量**
@@ -31,11 +31,11 @@
 3. **检查端口占用**
    ```bash
    # Linux/macOS
-   lsof -i :8000
-   netstat -tlnp | grep 8000
+   lsof -i :8765
+   netstat -tlnp | grep 8765
 
    # Windows
-   netstat -ano | findstr :8000
+   netstat -ano | findstr :8765
    ```
 
 4. **检查依赖安装**
@@ -197,7 +197,7 @@ python -c "import sys; print(sys.path)"
 
 1. **通过 API 审批**
    ```bash
-   curl -X POST http://localhost:8000/api/approve \
+   curl -X POST http://localhost:8765/api/approve \
      -H "Content-Type: application/json" \
      -d '{"thread_id": "session-1", "approved": true}'
    ```
@@ -291,7 +291,7 @@ python -c "import sys; print(sys.path)"
 
 1. **查看指标**
    ```bash
-   curl http://localhost:8000/metrics | grep request_duration
+   curl http://localhost:8765/metrics | grep request_duration
    ```
 
 2. **分析瓶颈**
@@ -372,7 +372,7 @@ python -c "import sys; print(sys.path)"
 
 2. **检查远程 Agent 连通性**
    ```bash
-   curl http://remote-agent:8000/healthz
+   curl http://remote-agent:8765/healthz
    ```
 
 3. **查看详细错误**
@@ -431,7 +431,7 @@ python -c "import sys; print(sys.path)"
 4. **检查端口映射**
    ```yaml
    ports:
-     - "8000:8000"  # 确保主机端口未被占用
+     - "8765:8765"  # 确保主机端口未被占用
    ```
 
 ### 7.2 Kubernetes Pod 重启
@@ -466,7 +466,7 @@ python -c "import sys; print(sys.path)"
 4. **检查健康检查**
    ```bash
    # 手动测试健康检查端点
-   kubectl exec -it <pod-name> -n synapse -- curl http://localhost:8000/healthz
+   kubectl exec -it <pod-name> -n synapse -- curl http://localhost:8765/healthz
    ```
 
 ## 8. 日志和调试
@@ -482,7 +482,7 @@ SA_DEBUG=true
 
 ```bash
 # API 日志
-curl http://localhost:8000/api/logs?limit=100
+curl http://localhost:8765/api/logs?limit=100
 
 # 文件日志
 tail -f logs/synapse-agent.log

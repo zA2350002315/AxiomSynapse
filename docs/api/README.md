@@ -4,9 +4,38 @@
 
 SynapseAgent 提供 RESTful API，支持对话、工具调用、会话管理、多智能体编排、RAG 检索等功能。
 
-**基础 URL：** `http://localhost:8000`
+**基础 URL：** `http://localhost:8765`
 
 **内容类型：** `application/json`
+
+## 统一响应格式
+
+所有接口统一返回以下格式：
+
+**成功响应：**
+```json
+{
+  "ok": true,
+  "request_id": "req_abc123",
+  "data": { ... }
+}
+```
+
+**错误响应：**
+```json
+{
+  "ok": false,
+  "error": "错误描述",
+  "error_code": "INVALID_PARAM",
+  "message": "详细错误信息",
+  "request_id": "req_abc123"
+}
+```
+
+**流式响应（SSE）：**
+- `Accept: text/event-stream` 触发 SSE 流式输出
+- 事件类型：`token`（内容增量）、`token_reset`（新一轮重置）、`reasoning`（思考过程）、`trace`（轨迹事件）、`pending`（等待审批）、`done`（完成）、`error`（错误）
+- 心跳：每 10 秒发送 `: ping` 注释保持连接
 
 ## 1. 对话 API
 
@@ -20,10 +49,11 @@ SynapseAgent 提供 RESTful API，支持对话、工具调用、会话管理、�
 ```json
 {
   "thread_id": "session-1",
-  "message": "你好，请介绍一下你自己",
+  "messages": [
+    {"role": "user", "content": "你好，请介绍一下你自己"}
+  ],
   "model": "deepseek-chat",
-  "temperature": 0.7,
-  "stream": false
+  "message_id": "msg_001"
 }
 ```
 
@@ -31,21 +61,31 @@ SynapseAgent 提供 RESTful API，支持对话、工具调用、会话管理、�
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | thread_id | string | 是 | 会话 ID，用于多轮对话 |
-| message | string | 是 | 用户消息 |
+| messages | array | 是 | 消息数组，按 OpenAI 格式，取最后一条 user 消息 |
 | model | string | 否 | 使用的模型，默认使用配置的默认模型 |
-| temperature | float | 否 | 温度参数，0-1 |
-| stream | boolean | 否 | 是否流式输出，默认 false |
+| message_id | string | 否 | 消息唯一 ID，用于请求幂等性（重复消息直接返回缓存结果） |
 
-**响应：**
+**请求幂等性：** 同一 `thread_id` 下相同 `message_id`（或相同用户消息内容）的重复请求会直接返回缓存结果，不重复执行。
+
+**响应（非流式）：**
 ```json
 {
-  "reply": "你好！我是 SynapseAgent，一个多智能体编排框架...",
-  "tools_used": [],
-  "pending": null,
-  "error": null,
-  "steps": 1,
-  "tokens": 150,
-  "cost": 0.001
+  "ok": true,
+  "request_id": "req_abc123",
+  "data": {
+    "reply": "你好！我是 SynapseAgent...",
+    "tools_used": [],
+    "tool_calls": [],
+    "images": [],
+    "step_count": 3,
+    "degraded": false,
+    "memories_used": 0,
+    "thinking_logs": [],
+    "skills_used": [],
+    "engine_warns": [],
+    "plan": [],
+    "a2a_delegations": []
+  }
 }
 ```
 

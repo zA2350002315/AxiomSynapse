@@ -167,11 +167,11 @@ cp .env.example .env
 
 \# 4. 启动服务
 
-python -m app.server
+python start_with_integrations.py
 
 \# 5. 访问 Web 界面
 
-\# 打开 http://localhost:8000
+\# 打开 http://localhost:8765
 ```
 
 ## 示例代码

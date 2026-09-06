@@ -55,7 +55,7 @@ from app.orchestration import RoleAgent, AgentRole
 remote_role = AgentRole(name="remote_agent", description="远程智能体")
 remote_agent = RoleAgent(
     remote_role,
-    a2a_url="http://remote-agent:8000/a2a",
+    a2a_url="http://remote-agent:8765/a2a",
 )
 
 # 运行远程 Agent

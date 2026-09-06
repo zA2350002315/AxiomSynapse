@@ -1,6 +1,6 @@
 # 生产部署（SynapseAgent Portable）
 
-dev server（`python -m app.server`，std 库 `ThreadingHTTPServer`）升级为可部署服务。
+dev server（`python start_with_integrations.py`，std 库 `ThreadingHTTPServer`）升级为可部署服务。
 
 ## 前置
 
