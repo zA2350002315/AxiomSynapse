@@ -939,7 +939,11 @@ class ToolAgent:
                     logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
             # 路由前置（Agent 即编译器）：仅开启 + 未在程序运行中（防递归）+ 命中已注册程序时，
             # 接管流量走编译路径；否则维持默认 loop。默认关闭 → 零行为变化。
-            if self.enable_program_routing and not self._in_program_run:
+            # scene_hint=dialogue 整段豁免（自动路由 + 自动编译）：闲聊场景零程序化——
+            # keywords（"报告"/"数据库"）与判定闸词表在对话里都是高频误触源；
+            # 显式 @program 直呼在消息解析层、不受此影响。
+            if (self.enable_program_routing and not self._in_program_run
+                    and self.scene_hint != "dialogue"):
                 _pid = self._route_program(user_message)
                 if _pid:
                     return await self._exec_program(_pid, thread_id, user_message, model=model)
