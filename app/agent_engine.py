@@ -2409,7 +2409,7 @@ class ToolAgent:
             # 编译器无从知道必填参数，产出的程序会因 args 缺参在运行期 invalid_params
             # （实测 mcp-ecosystem-2026 的 tavily_extract 缺 urls）。用 _build_tools
             # 的输出（= 模型实际可见的工具集，含 SLOW 过滤），保证"编译即所见"。
-            tools = self._build_tools(run_thread_id) if self.registry else None
+            tools = self._build_tools(thread_id) if self.registry else None
             res = await self.produce_and_run(
                 message,
                 tools=tools, model=model,
