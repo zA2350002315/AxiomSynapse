@@ -1,0 +1,103 @@
+{
+  "schema_version": "synapse.program/v1",
+  "id": "db-knowledge-report",
+  "version": 1,
+  "task": {
+    "description": "整理数据库相关知识并生成一份简洁报告",
+    "intent": "知识整理 报告"
+  },
+  "budget": {
+    "max_tokens": 0,
+    "max_steps": 0,
+    "deadline_s": 0
+  },
+  "nodes": [
+    {
+      "id": "recall-knowledge",
+      "kind": "tool",
+      "tool": "recall",
+      "args": {
+        "query": "数据库",
+        "k": 10
+      },
+      "tier": null,
+      "prompt": null,
+      "retry": 0,
+      "on_fail": "retry",
+      "output_schema": null,
+      "condition": null
+    },
+    {
+      "id": "draft-report",
+      "kind": "llm",
+      "tool": null,
+      "args": {},
+      "tier": "strong",
+      "prompt": "基于召回的数据库相关记忆与自身知识，整理一份简洁的数据库知识报告：涵盖核心概念（关系型/非关系型、事务与ACID、索引、范式、常见数据库对比与选型建议），要点式呈现、结构清晰、控制在500字以内；若召回内容为空则基于通用知识撰写。",
+      "retry": 0,
+      "on_fail": "retry",
+      "output_schema": null,
+      "condition": null
+    },
+    {
+      "id": "check-report",
+      "kind": "verify",
+      "tool": null,
+      "args": {},
+      "tier": null,
+      "prompt": null,
+      "retry": 0,
+      "on_fail": "retry",
+      "output_schema": null,
+      "condition": "{\"type\":\"non_empty\"}"
+    },
+    {
+      "id": "save-report",
+      "kind": "tool",
+      "tool": "write_file",
+      "args": {
+        "path": "db-knowledge-report.md",
+        "content": "{{draft-report.output}}"
+      },
+      "tier": null,
+      "prompt": null,
+      "retry": 0,
+      "on_fail": "retry",
+      "output_schema": null,
+      "condition": null
+    }
+  ],
+  "edges": [
+    [
+      "recall-knowledge",
+      "draft-report"
+    ],
+    [
+      "draft-report",
+      "check-report"
+    ],
+    [
+      "check-report",
+      "save-report"
+    ]
+  ],
+  "acceptance": {
+    "tests": [],
+    "pass_n": 1
+  },
+  "provenance": {
+    "compiled_by": "llm",
+    "trace_ref": null,
+    "source_task": "帮我整理数据库相关的知识，给简洁的报告",
+    "run_verified": true
+  },
+  "match": {
+    "keywords": [
+      "数据库",
+      "知识整理",
+      "报告"
+    ],
+    "regex": null,
+    "priority": 1
+  }
+}
