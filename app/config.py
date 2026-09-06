@@ -40,7 +40,7 @@ class APIKeysConfig(BaseModel):
 class ServerConfig(BaseModel):
     """服务器配置。"""
     host: str = "0.0.0.0"
-    port: int = 8000
+    port: int = 8765
     io_workers: int = 4
     api_timeout: int = 120
     bg_timeout: int = 90

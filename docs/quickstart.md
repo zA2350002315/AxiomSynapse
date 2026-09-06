@@ -39,7 +39,7 @@ cp .env.example .env
 ```
 \# 默认模型
 
-SA\_DEFAULT\_MODEL=deepseek-chat
+SA_DEFAULT\_MODEL=deepseek-chat
 
 \# API 密钥
 
@@ -49,11 +49,11 @@ OPENAI\_API\_KEY=your-openai-api-key
 
 \# 服务配置
 
-SA\_HOST=0.0.0.0
+SA_HOST=0.0.0.0
 
-SA\_PORT=8000
+SA_PORT=8765
 
-SA\_LOG\_LEVEL=info
+SA_LOG_LEVEL=info
 ```
 
 ## 3. 启动服务
