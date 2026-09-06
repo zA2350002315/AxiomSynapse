@@ -170,7 +170,16 @@ class ProgramArtifact(BaseModel):
     def to_graph_spec(self) -> Dict[str, Any]:
         """把工件翻译成引擎 _load_graph_spec 同款拓扑 dict。
 
-        节点 handler/router 由 kind 固定映射（复用已注册 handler，零引擎改动）。
+        节点 handler 由 kind 固定映射（复用已注册 handler，零引擎改动）；
+        **router 一律不挂**——程序图是声明式拓扑，节点后继由工件的 edges 决定
+        （无出边即终结）。此前按 kind 复用默认 loop 的 router（route_llm 等），
+        而那些 router 返回的是**默认图的节点名**（tool_node / llm_node /
+        final_node），在程序拓扑里必然不存在 → NodeNotFoundError
+        （实测 memory-tidy-report：report(llm) 执行后 routed to unknown node
+        'tool_node'，整轮崩掉降级纯聊天）。
+
+        已知局限：verify 节点的"失败回退"路由语义随之上失效（失败也按边继续），
+        条件分支（on_fail → 指定回退节点）留待按工件声明实现后再启用。
         工件的 tier / tool / args / prompt 作为节点扩展属性（extensions）透传，
         运行期由对应 handler 读取（现有 llm_node 已支持按 tier 选模型）。
         """
@@ -179,7 +188,7 @@ class ProgramArtifact(BaseModel):
             spec_nodes.append({
                 "id": n.id,
                 "handler": _KIND_TO_HANDLER[n.kind],
-                "router": _KIND_TO_ROUTER[n.kind],
+                "router": None,
                 "max_retries": n.retry,
                 # 程序标记：build_graph 据此对节点做配置包裹（_node_cfg / 预算护栏），
                 # 默认（手工 graph_spec）节点不带此标记 → 运行期行为零变化。

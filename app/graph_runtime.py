@@ -2063,6 +2063,13 @@ def build_graph(agent) -> None:
     _node_ids = {n["id"] for n in agent.graph_spec.get("nodes", [])}
     if "final_node" not in _node_ids:
         app.add_node("final_node", final_node)
+        # 尽头节点（无出边）统一连到 final_node 收尾：程序节点 router 全 None、
+        # 走完工件的边即 __END__，会跳过 final_node 的 final_output 组装 →
+        # API reply 恒 None（实测 test_tool_entry_program reply=None）。
+        _has_out = {e["from"] for e in agent.graph_spec.get("edges", [])}
+        for _nid in sorted(_node_ids):
+            if _nid not in _has_out:
+                app.add_edge(_nid, "final_node")
     app.set_entry_point(
         agent.graph_spec.get("entry_default", "planner_node") if agent.enable_planning
         else agent.graph_spec.get("entry_no_plan", "llm_node"))
