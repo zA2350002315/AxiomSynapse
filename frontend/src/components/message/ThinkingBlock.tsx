@@ -37,7 +37,7 @@ export function ThinkingBlock({
     <div className="think-wrap">
       <button className="think-toggle" onClick={() => setOpen(!open)}>
         {isThought
-          ? <><Brain size={13} className={streaming ? "brain-icon" : undefined} /> {open ? "收起思考" : (streaming ? `思考中…（${lines.length} 段）` : `深度思考（${lines.length} 段）`)}</>
+          ? <><Brain size={13} className={streaming ? "brain-icon" : undefined} /> {open ? "收起思考" : `深度思考（${lines.length} 段）`}</>
           : <><Wrench size={13} /> {open ? "收起步骤" : `执行步骤（${tools!.length} 步）`}</>}
       </button>
       {open && (
@@ -60,5 +60,6 @@ export function ThinkingBlock({
     </div>
   );
 }
+
 
 
