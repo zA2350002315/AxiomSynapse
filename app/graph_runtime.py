@@ -2061,12 +2061,42 @@ def build_graph(agent) -> None:
     # （final_node 负责把 messages[-1] 组装成 final_output，直达 __END__ 会让 API reply 为 None）。
     # 默认图已含 final_node；程序图若缺则补一个无路由的终结节点。
     _node_ids = {n["id"] for n in agent.graph_spec.get("nodes", [])}
+    _edges_next = {e["from"]: e["to"] for e in agent.graph_spec.get("edges", [])}
+    _has_out = set(_edges_next)
+    # —— 程序 llm 节点的 tool_calls 分支（对齐默认 loop 能力面，2026-09-06）——
+    # 程序 llm 节点可能自发产出 tool_calls（模型自主决策），而声明式拓扑既没有
+    # tool_node 也没有路由器：tool_calls 无人执行，content 为空的 assistant 消息
+    # 直达 final_node → final_output 空 → reply 为空（实测 mcp-ecosystem-2026-brief，
+    # synthesize 产出 783 tok 的 tool_calls 后 reply=None）。为每个 llm 节点配专属
+    # 工具执行节点：tool_calls → 执行 → 回本 llm 节点重汇；完成后 done → final_node，
+    # 否则走工件边；无出边也收尾到 final_node。
+    for _n in agent.graph_spec["nodes"]:
+        # 只补**程序节点**（__program__ 标记）：手工 graph_spec 的 llm_node 自带
+        # route_llm 语义，重复 add_router 会 SynapseError（实测 falls_back 用例）。
+        if _n.get("handler") != "llm_node" or not _n.get("__program__"):
+            continue
+        _tn = f"_tools_of_{_n['id']}"
+        if _tn in _node_ids:
+            continue
+        app.add_node(_tn, tool_node)
+
+        def _prog_route_llm(state: SynapseState, _back: str = _n["id"],
+                            _tn: str = _tn,
+                            _next: Optional[str] = _edges_next.get(_n["id"])) -> str:
+            if state.scratchpad.get("tool_calls"):
+                return _tn                      # 有待执行工具调用 → 执行后回本节点
+            if state.scratchpad.get("done") or _next is None:
+                return "final_node"             # 收尾（含"无出边"的尽头 llm）
+            return _next                        # 正常前进：走工件声明的边
+
+        app.add_router(_n["id"], _prog_route_llm)
+        app.add_edge(_tn, _n["id"])
+        _node_ids.add(_tn)
+        _has_out.add(_tn)
     if "final_node" not in _node_ids:
         app.add_node("final_node", final_node)
-        # 尽头节点（无出边）统一连到 final_node 收尾：程序节点 router 全 None、
-        # 走完工件的边即 __END__，会跳过 final_node 的 final_output 组装 →
-        # API reply 恒 None（实测 test_tool_entry_program reply=None）。
-        _has_out = {e["from"] for e in agent.graph_spec.get("edges", [])}
+        # 尽头节点（无出边且无 router）统一连到 final_node 收尾：直达 __END__ 会
+        # 跳过 final_node 的 final_output 组装 → API reply 恒 None。
         for _nid in sorted(_node_ids):
             if _nid not in _has_out:
                 app.add_edge(_nid, "final_node")
