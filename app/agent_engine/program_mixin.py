@@ -510,12 +510,17 @@ class ProgramMixin:
         async def _call(messages, m=None):
             # 流式调用：程序编译是大请求（长 prompt + 长输出），
             # 流式的超时是"无数据间隔"而非总时长，避免被总时长超时掐断。
-            chunks: list = []
-            def on_token(tok: str) -> None:
-                chunks.append(tok)
-            r = await self.router.stream_chat(
-                messages, model=m or self._active_model(), on_token=on_token)
-            return r.content or "".join(chunks)
+            _model = m or self._active_model()
+            if hasattr(self.router, "stream_chat"):
+                chunks: list = []
+                def on_token(tok: str) -> None:
+                    chunks.append(tok)
+                r = await self.router.stream_chat(
+                    messages, model=_model, on_token=on_token)
+                return r.content or "".join(chunks)
+            # 兜底：router 没有 stream_chat（测试 mock / 旧适配器），走普通 chat
+            r = await self.router.chat(messages, model=_model)
+            return getattr(r, "content", None) or (r if isinstance(r, str) else "")
 
         producer = ProgramProducer(llm=_call, max_retries=max_retries)
         # ProduceError（重试耗尽 / 模型持续输出非法）直接上抛，由 API 层转成 502 带错误明细
@@ -632,12 +637,17 @@ class ProgramMixin:
         async def _call(messages, m=None):
             # 流式调用：程序编译是大请求（长 prompt + 长输出），
             # 流式的超时是"无数据间隔"而非总时长，避免被总时长超时掐断。
-            chunks: list = []
-            def on_token(tok: str) -> None:
-                chunks.append(tok)
-            r = await self.router.stream_chat(
-                messages, model=m or self._active_model(), on_token=on_token)
-            return r.content or "".join(chunks)
+            _model = m or self._active_model()
+            if hasattr(self.router, "stream_chat"):
+                chunks: list = []
+                def on_token(tok: str) -> None:
+                    chunks.append(tok)
+                r = await self.router.stream_chat(
+                    messages, model=_model, on_token=on_token)
+                return r.content or "".join(chunks)
+            # 兜底：router 没有 stream_chat（测试 mock / 旧适配器），走普通 chat
+            r = await self.router.chat(messages, model=_model)
+            return getattr(r, "content", None) or (r if isinstance(r, str) else "")
 
         async def _check(art):
             return await self._artifact_run_check(art, run_thread_id, run_user_message, model)

@@ -19,7 +19,21 @@ logger = logging.getLogger("synapse_agent.graph_runtime.nodes")
 
 async def final_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     """收尾节点：组装 final_output，追加各种守门提示。"""
-    state.final_output = state.messages[-1].get("content", "")
+    # 安全取最终回复：从后往前找最近的 assistant 消息（role=="assistant"）。
+    # 直接取 messages[-1] 有 bug：预算命中/程序路由/步数耗尽时最后一条可能是
+    # tool 消息，其 content 是工具返回值（如 "0"/"[]"/"{}"），会被误当 reply。
+    _final_text = ""
+    for _m in reversed(state.messages):
+        if _m.get("role") == "assistant" and _m.get("content"):
+            _final_text = _m["content"]
+            break
+    if not _final_text and state.messages:
+        # 兜底：没有 assistant 文本时，取最后一条非 tool 消息的 content
+        for _m in reversed(state.messages):
+            if _m.get("role") != "tool" and _m.get("content"):
+                _final_text = _m["content"]
+                break
+    state.final_output = _final_text
     # 计划未完成（拦截配额用尽后放行）→ 如实追加提示
     _inc = state.scratchpad.get("plan_incomplete")
     if _inc:

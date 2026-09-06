@@ -1,12 +1,12 @@
-import { useTrace } from "../../store/trace";
+﻿import { useTrace } from "../../store/trace";
 import { Brain, Wrench, AlertTriangle, Search, Settings, Check, X } from "../../lib/icons";
 
 /* 引擎活动 chip：流式期间显示引擎此刻在干什么——消费 trace 事件流的最后一拍。
    node_start → 进行时态（思考中/执行工具中/等待审批）；node_end 带工具 → 一拍完成
    回执（工具名 · 耗时）。数据经 SSE 实时推送（trace store），气泡不再"静默忙碌"。 */
-export function ActivityChip() {
+export function ActivityChip({ streaming }: { streaming?: boolean }) {
   const last = useTrace((s) => s.events[s.events.length - 1]);
-  if (!last) return null;
+  if (!last) { if (streaming) return <div className="act-chip" role="status"><Brain size={13} /> 思考中…</div>; return null; }
   let icon = <Settings size={13} />;
   let text = "";
   if (last.event === "node_start") {
@@ -29,3 +29,4 @@ export function ActivityChip() {
     </div>
   );
 }
+

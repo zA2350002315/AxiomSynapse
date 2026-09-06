@@ -116,8 +116,8 @@ def test_tool_error_then_llm_self_heal():
     assert all(m.get("tool_call_id") for m in msgs if m.get("role") == "tool")
 
 
-def test_slow_tools_excluded_from_injection():
-    """递归/全盘类重工具默认不注入 tools 参数（模型看不到就不会误调）。"""
+def test_slow_tools_visible_with_warning():
+    """递归/全盘类重工具现在是"可见但警告"模式：注入但描述前加警告，模型能看到但会谨慎选择。"""
     def _list_directory(path: str) -> str:
         """列目录。Args:\n        path: 路径。"""
         return "ok"
@@ -132,9 +132,13 @@ def test_slow_tools_excluded_from_injection():
     engine.registry.register(_list_directory, name="list_directory", source="filesystem", description="列目录")
     engine.registry.register(_directory_tree, name="directory_tree", source="filesystem", description="目录树")
     engine._build_graph()
-    names = {t["function"]["name"] for t in engine._build_tools()}
+    tools = engine._build_tools()
+    names = {t["function"]["name"] for t in tools}
     assert "list_directory" in names        # 轻量工具正常注入
-    assert "directory_tree" not in names    # 重工具被剔除
+    assert "directory_tree" in names        # 重工具现在也可见（不再被剔除）
+    # 重工具描述前应有警告标记
+    dt_desc = next(t["function"]["description"] for t in tools if t["function"]["name"] == "directory_tree")
+    assert "慢" in dt_desc or "警告" in dt_desc or "谨慎" in dt_desc
 
 
 def test_transport_failure_auto_offlines_group():

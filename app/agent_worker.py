@@ -245,7 +245,13 @@ class AgentWorker:
 
         @app.node("final_node")
         async def final_node(state: SynapseState) -> SynapseState:
-            state.final_output = state.messages[-1].get("content", "")
+            # 安全取最终回复：从后往前找最近的 assistant 消息
+            _final_text = ""
+            for _m in reversed(state.messages):
+                if _m.get("role") == "assistant" and _m.get("content"):
+                    _final_text = _m["content"]
+                    break
+            state.final_output = _final_text
             return state
 
         app.set_entry_point("llm_node")

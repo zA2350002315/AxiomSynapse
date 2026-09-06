@@ -122,7 +122,6 @@ export default memo(function MessageBubble({
   const text = typeof msg.content === "string" ? msg.content : "";
   const hasImages = Array.isArray(msg.images) && msg.images.length > 0;
   const hasTools = Array.isArray(msg.tools) && msg.tools.length > 0;
-  const hasThinking = Array.isArray(msg.thinking) && msg.thinking.length > 0;
   const hasDelegations = Array.isArray(msg.a2a_delegations) && msg.a2a_delegations.length > 0;
 
   return (
@@ -138,9 +137,9 @@ export default memo(function MessageBubble({
           />
           {msg.streaming ? (
             <>
-              {text ? <Markdown text={text} /> : (!hasThinking && !hasTools ? <span className="thinking-placeholder">思考中…</span> : null)}
+              <Markdown text={text} />
               {text && <span className="s-caret" />}
-              <ActivityChip />
+              <ActivityChip streaming={!!msg.streaming} />
             </>
           ) : (
             <Markdown text={text} />
@@ -193,3 +192,4 @@ export default memo(function MessageBubble({
     </div>
   );
 });
+
