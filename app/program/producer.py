@@ -68,7 +68,7 @@ _SCHEMA_HINT = """\
       缺必填参数的工具调用会在运行期被参数校验直接拒绝（invalid_params），
       导致程序验证不通过、整轮重编译。可选字段可省略；必填字段的值从任务描述
       里提取或给出合理占位。无参数的工具才可写 {}
-    - tier: kind=llm 时可选 "cheap" | "strong" | "code" | "deep-reason" | "fast-batch"
+    - prompt: kind=llm 时必填，本节点要模型做的具体事（程序不选模型，统一走项目配置）
       （cheap=日常/strong=通用强/code=代码/deep-reason=深度推理长上下文/fast-batch=批量预算档）
     - prompt: kind=llm 时的半结构化提示
     - condition: kind=verify 时的验证契约（JSON 字符串，如 {"type":"non_empty"}）
@@ -97,7 +97,7 @@ _FEWSHOT_ART = {
     "budget": {"max_tokens": 0, "max_steps": 0, "deadline_s": 0},
     "nodes": [
         {"id": "read", "kind": "tool", "tool": "filesystem_read", "args": {"path": "sales.csv"}},
-        {"id": "analyze", "kind": "llm", "tier": "strong", "prompt": "基于销售数据写周报要点"},
+        {"id": "analyze", "kind": "llm", "prompt": "基于销售数据写周报要点"},
         {"id": "save", "kind": "tool", "tool": "filesystem_write", "args": {"path": "report.md"}},
         {"id": "check", "kind": "verify", "condition": '{"type":"non_empty"}'},
     ],

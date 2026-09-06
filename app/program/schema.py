@@ -24,7 +24,9 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 SchemaVersion = Literal["synapse.program/v1"]
 NodeKind = Literal["tool", "llm", "verify", "hitl"]
-# kind=llm 节点可声明的模型档位（消费：model_for_tier → SA_TIER_<T> env > models.json tiers 表
+# kind=llm 的 tier 字段已废弃（2026-09-06 用户拍板：程序不自选模型，统一走
+# 项目配置链路 agent._active_model）——字段仅为旧工件 JSON 解析兼容保留，
+# to_graph_spec 不透传、运行期零消费。
 # > purpose 扫描）。预设为场景语义命名：cheap=日常对话/strong=通用强推理/code=代码、
 # deep-reason=深度推理与超长上下文、fast-batch=批量/自动化预算档。新增场景档需在此同步登记。
 Tier = Literal["cheap", "strong", "code", "deep-reason", "fast-batch"]
@@ -215,8 +217,10 @@ class ProgramArtifact(BaseModel):
                 # 程序标记：build_graph 据此对节点做配置包裹（_node_cfg / 预算护栏），
                 # 默认（手工 graph_spec）节点不带此标记 → 运行期行为零变化。
                 "__program__": True,
+                # tier 不透传（2026-09-06 用户拍板：程序不自选模型，统一走项目
+                # 配置链路 agent._active_model）。NodeSpec.tier 字段仅为旧工件
+                # JSON 解析兼容保留，运行期零消费。
                 # 扩展属性：编译期声明、运行期消费
-                "tier": n.tier,
                 "tool": n.tool,
                 "args": n.args,
                 "prompt": n.prompt,

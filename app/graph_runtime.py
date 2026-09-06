@@ -1052,19 +1052,11 @@ def build_graph(agent) -> None:
         # 生成（含拒绝检测纠正循环）：模型短句拒绝且未尝试工具 → 注入纠正提示重答一次
         # （机制层兜底 LLM 的"有工具却说做不到"默认行为；提示词只留通用原则）
         _m = agent._active_model()
-        # tier 档位消费（Gap 2 + 路由治理）：cheap/strong 声明映射到实际模型。解析顺序：
-        # SA_TIER_<TIER> env > models.json tiers 表 > purpose 扫描 > 线程当前模型。
-        # 解析结果/失败都必须打日志——禁止静默回落（401 排了半天的教训）。
-        if _is_program_node and isinstance(_nc, dict) and _nc.get("tier"):
-            from app.models_config import model_for_tier
-            _tier_model = model_for_tier(str(_nc["tier"]))
-            if _tier_model:
-                _m = _tier_model
-                print(f"[model:{state.thread_id[-8:]}] tier={_nc['tier']} → {_tier_model}",
-                      flush=True)
-            else:
-                print(f"[model:{state.thread_id[-8:]}] tier={_nc['tier']} 无映射，保持 {_m}",
-                      flush=True)
+        # 模型选择唯一来源 = 配置链路（agent._active_model：请求 model > 配置
+        # default_model）。程序工件曾支持 tier→模型档位映射（tier=strong →
+        # doubao-seed-2.0-pro），2026-09-06 按用户拍板移除：编译器/程序不该自选
+        # 模型（tier 档实测选中上游超时的模型且违背"模型全链路配置驱动"铁律），
+        # NodeSpec.tier 字段保留仅为旧工件 JSON 解析兼容，运行期零消费。
         result = None  # 初始化：3 次 LLM 调用全超时后仍为 None，据此优雅降级
         for _attempt in range(3):
             _t0 = time.time()
