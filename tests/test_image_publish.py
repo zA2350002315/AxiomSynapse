@@ -53,6 +53,7 @@ class TestPublishImageArtifacts:
         out, urls = _publish_image_artifacts(f"saved {img}")
         assert extract_image_urls(out) == urls  # 发布后立刻可被画廊收集
 
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows 反斜杠路径归一化，Linux 上 \\ 路径不存在")
     def test_backslashes_normalized(self, tmp_path, monkeypatch):
         img = tmp_path / "w.png"
         img.write_bytes(_PNG)
