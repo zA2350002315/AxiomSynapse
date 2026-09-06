@@ -737,6 +737,9 @@ class MemoryStore(BaseMemoryStore):
             c.execute("DELETE FROM facts")
             c.execute("DELETE FROM links")
             c.execute("DELETE FROM scenes")
+            # 向量表是 facts/scenes 的从表：不清会留下永不回收的孤儿行
+            c.execute("DELETE FROM fact_vec")
+            c.execute("DELETE FROM scene_vec")
 
     # ---------- 反馈 / 生命周期 ----------
 
@@ -777,18 +780,32 @@ class MemoryStore(BaseMemoryStore):
                             (key,)).fetchone()
         return row[0] if row else None
 
+    def _delete_fact_rows(self, c, ids: List[int]) -> int:
+        """删除事实行的唯一入口：主表与从表在同一事务内删净。
+
+        历史缺陷：consolidate 的 TTL/低分/LRU 清理与 clear() 只删 facts 主表，
+        fact_vec（向量）与 links（M3 双链）留下永不回收的孤儿行——LRU 持续换血
+        会让孤儿行单调累积；悬空 links 还会让 rebuild_links 误判"已建链"跳过。
+        所有删除路径都必须走这里（与 write_ops 同款"单一真源"约定）。
+        """
+        if not ids:
+            return 0
+        c.executemany("DELETE FROM fact_vec WHERE fact_id=?", [(i,) for i in ids])
+        c.executemany("DELETE FROM links WHERE from_id=? OR to_id=?",
+                      [(i, i) for i in ids])
+        c.executemany("DELETE FROM facts WHERE id=?", [(i,) for i in ids])
+        return len(ids)
+
     def hard_delete(self, mem_id: int) -> bool:
-        """物理删除（面板"删除"语义）：连同 M3 双链一起清理。
+        """物理删除（面板"删除"语义）：连同 M3 双链与向量一起清理。
 
         feedback(-1000) 只是软撤回（status=retracted），列表里仍可见"已撤回"——
         用户点删除预期是彻底消失，故面板走此通道。
         """
         with self._conn() as c:
-            c.execute("DELETE FROM links WHERE from_id=? OR to_id=?",
-                      (mem_id, mem_id))
-            c.execute("DELETE FROM fact_vec WHERE fact_id=?", (mem_id,))
-            cur = c.execute("DELETE FROM facts WHERE id=?", (mem_id,))
-            return cur.rowcount > 0
+            exists = c.execute("SELECT 1 FROM facts WHERE id=?", (mem_id,)).fetchone()
+            self._delete_fact_rows(c, [mem_id])
+            return bool(exists)
 
     def idle_user_facts(self, min_idle_days: float = 14.0,
                         kinds: tuple = ("fact",), limit: int = 40) -> List[dict]:
@@ -894,13 +911,17 @@ class MemoryStore(BaseMemoryStore):
         stats = {"purged": 0, "lru": 0}
         stats["purged_candidates"] = self.sweep_candidates()
         with self._conn() as c:
-            c.execute(
-                "DELETE FROM facts WHERE status='retracted' AND last_used < ?",
-                (now - _RETRACT_TTL_DAYS * 86400,))
-            c.execute(
-                "DELETE FROM facts WHERE source IN ('agent','tool') AND score < 2"
-                " AND last_used < ?", (now - max(max_idle_days, 30.0) * 86400,))
-            stats["purged"] = int(c.execute("SELECT changes()").fetchone()[0])
+            # TTL：撤回后长期未复活的事实
+            _ttl_ids = [r[0] for r in c.execute(
+                "SELECT id FROM facts WHERE status='retracted' AND last_used < ?",
+                (now - _RETRACT_TTL_DAYS * 86400,)).fetchall()]
+            stats["purged"] += self._delete_fact_rows(c, _ttl_ids)
+            # 低分推断事实（agent/tool 来源且久未命中）
+            _low_ids = [r[0] for r in c.execute(
+                "SELECT id FROM facts WHERE source IN ('agent','tool') AND score < 2"
+                " AND last_used < ?",
+                (now - max(max_idle_days, 30.0) * 86400,)).fetchall()]
+            stats["purged"] += self._delete_fact_rows(c, _low_ids)
             n = int(c.execute(
                 "SELECT COUNT(*) FROM facts WHERE status='active'").fetchone()[0])
             if n > _CAPACITY:
@@ -909,8 +930,12 @@ class MemoryStore(BaseMemoryStore):
                     " WHERE status='active'").fetchall()
                 ranked = sorted(rows, key=lambda r: self._decay(r[1], r[2]))
                 drop = [r[0] for r in ranked[: n - _CAPACITY]]
-                c.executemany("DELETE FROM facts WHERE id=?", [(i,) for i in drop])
+                self._delete_fact_rows(c, drop)
                 stats["lru"] = len(drop)
+            # 孤儿向量自愈：修复前"删主表不同步从表"留下的存量孤儿行（幂等、低成本）
+            c.execute("DELETE FROM fact_vec WHERE fact_id NOT IN (SELECT id FROM facts)")
+            c.execute(
+                "DELETE FROM scene_vec WHERE scene_id NOT IN (SELECT id FROM scenes)")
         self.rebuild_links()
         return stats
 
