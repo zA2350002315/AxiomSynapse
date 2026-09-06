@@ -163,6 +163,21 @@ class ProgramArtifact(BaseModel):
                 errs.append(f"edge 起点不存在: {e[0]}")
             if e[1] not in ids:
                 errs.append(f"edge 终点不存在: {e[1]}")
+        # 静态边单后继（内核 SynapseGraph._edges 是 {source: target} dict，同一
+        # 节点第二条出边抛 EdgeConflictError——实测编译器产出 fan-out 工件
+        # scan_project → search_github / search_other，运行期才炸）。把约束前移
+        # 到编译期，错误随 last_errors 喂回重编译；fan-in（多节点汇入同一节点）
+        # 合法，不受影响。
+        fan_out: Dict[str, List[str]] = {}
+        for e in self.edges:
+            if len(e) == 2 and e[0] in ids:
+                fan_out.setdefault(e[0], []).append(e[1])
+        for src, dsts in fan_out.items():
+            if len(dsts) > 1:
+                errs.append(
+                    f"node '{src}' 有 {len(dsts)} 条出边（{', '.join(dsts)}）——"
+                    f"每个节点最多一条出边；并行分支请改为多个工具节点各自独立、"
+                    f"共同汇入同一个后续节点（fan-in 合法）")
         return errs
 
     # ---------- 映射到引擎 graph_spec ----------
