@@ -24,10 +24,9 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          # 强制 setuptools 的 legacy「compat」editable 模式：把源码绝对路径写入
+          # setuptools legacy「compat」editable 模式：把源码绝对路径写入
           # .pth，使 synapse_agent/app 成为正规包（__file__ 真实路径），规避 PEP 660
-          # strict 模式在异常检出路径（仓库目录名以 - 开头）下把包注册成命名空间包、
-          # 导致 pytest 收集期 `cannot import name ... (unknown location)` 的故障。
+          # strict 模式下的命名空间包注册问题。
           pip install -e . --config-settings editable_mode=compat
 
       - name: Configure git identity (tests create repos)
