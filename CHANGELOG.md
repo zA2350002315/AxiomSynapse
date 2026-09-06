@@ -143,7 +143,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Removed
 
 - 删除 8 个废弃老接口（前端完全未使用）
-- 删除旧插件系统 `app/plugin_lib.py`（与新插件系统功能完全重复）
+- 旧插件系统 `app/plugin_lib.py` 保留（前端仍在使用 /api/plugins，与新插件系统并存）
 - 删除临时文件 24 个、缓存目录 2 个、无用目录 7 个、无关文档 17 个、临时脚本/测试 4 个、过时 JSON 5 个
 - 删除旧的超大文件：`app/agent_engine.py`、`app/graph_runtime.py`、`app/tools_builtin.py`
 

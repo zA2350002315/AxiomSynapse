@@ -251,7 +251,7 @@
 
 ## 6. 两个大文件的必答区域（不通读，能指认即可）
 
-### `app/graph_runtime.py`（2050 行）
+### `app/graph_runtime/ 包`（2050 行）
 
 
 
@@ -263,7 +263,7 @@
 | `_answer_quality_gate` | \~1990-2070 | 收尾质量门：预算 0 = 只打标（SA\_QUALITY\_NUDGE\_LIMIT 可开）                                |
 | tool\_node 程序分支        | \~1265      | **Gap 1 核心**：声明工具 / 参数合成调用，审批语义对齐默认 loop                                      |
 
-### `app/agent_engine.py`（1500+ 行）
+### `app/agent_engine/ 包`（1500+ 行）
 
 
 

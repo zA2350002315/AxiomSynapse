@@ -197,7 +197,7 @@ def search(self, query, k=5, sources=None) -> List\[Dict]:
 &#x20;   # 优先 ChromaDB 向量召回；失败/未索引回退原 LIKE
 ```
 
-### 3.2 `agent_engine.py` 注入点（P1/P2）
+### 3.2 `agent_engine/` 包 注入点（P1/P2）
 
 
 
@@ -269,7 +269,7 @@ POST /api/memory/synthesize  # 手动触发画像合成（调试用）
 
 * `app/memory_store.py`：`profiles` 表 + `upsert_profile` / `get_profile` / `get_profile_prompt` / `synthesize_profile`
 
-* `app/agent_engine.py`：任务开始注入 `get_profile_prompt()`；暴露 `profile` 只读工具
+* `app/agent_engine/ 包`：任务开始注入 `get_profile_prompt()`；暴露 `profile` 只读工具
 
 * `app/api_system.py`：`GET/PUT /api/profile` + `POST /api/memory/synthesize`
 
@@ -281,7 +281,7 @@ POST /api/memory/synthesize  # 手动触发画像合成（调试用）
 
 * `app/memory_store.py`：`episodes` 表 + `add_episode` / `search_episodes` / `recall_router`
 
-* `app/graph_runtime.py`：注入点调 `recall_router`（叠加现有 top/exps）
+* `app/graph_runtime/ 包`：注入点调 `recall_router`（叠加现有 top/exps）
 
 * `frontend`：episode 时间线 + 任务开始召回透明条
 
@@ -519,7 +519,7 @@ M0–M4 全部落地，实例 A（SA\_HOST=10.10.9.233）已重启加载，单�
 > `propose_ban`
 >
 >  与阈值常量（MIN_SAMPLES/BAD_RATE/GOOD_RATE）；
-> `app/graph_runtime.py`
+> `app/graph_runtime/ 包`
 >
 >  的 
 >
@@ -534,7 +534,7 @@ M0–M4 全部落地，实例 A（SA\_HOST=10.10.9.233）已重启加载，单�
 > `pop("_synapse_ban")`
 >
 > ；
-> `app/agent_engine.py`
+> `app/agent_engine/ 包`
 >
 >  的 
 >

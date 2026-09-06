@@ -1,7 +1,9 @@
 # 超级进化记忆（Super-Evolution Memory）需求文档
 
-> 项目：SynapseAgent（小 E） ｜ 版本：v1.0 ｜ 状态：待评审
+> ⚠️ **历史文档**：本文档为早期需求评审稿，其中"现状"部分的文件路径/行号/功能状态可能已过时。
+> 项目：SynapseAgent（小 E） ｜ 版本：v1.0 ｜ 状态：待评审（历史）
 > 目标：让记忆系统从「经验蒸馏」升级为「原文存档 + 全文检索 + 自动进化」的三层记忆架构
+> 注：原文存档（transcript_store）、全文检索（FTS5）等部分功能已在后续版本中实现。
 
 
 
@@ -17,10 +19,10 @@
 | ------ | ----------------------------------- | ------------------------------------ | ------ |
 | 经验记忆   | memories 表（score / 衰减 / 纠错 / 图关联）   | `memory_store.py`                    | ✅ 成熟   |
 | 用户画像   | profiles 表（facet + confidence）      | `memory_store.py`                    | ✅ 有    |
-| 记忆注入   | llm\_node 每轮 `top(3)` + 经验 `top(4)` | `graph_runtime.py:276,330`           | ✅ 有    |
+| 记忆注入   | llm\_node 每轮 `top(3)` + 经验 `top(4)` | `graph_runtime/ 包:276,330`           | ✅ 有    |
 | 原文存档   | chat\_history.json（**前端回写**，引擎不落盘）  | `chat_history.py`                    | ⚠️ 半残  |
 | 全文检索   | 仅 `LIKE %q%` 模糊匹配                   | `memory_store.py:search`             | ❌ 弱    |
-| 技能蒸馏   | distill.py 完整实现，**默认关闭**            | `distill.py` / `agent_engine.py:914` | ⚠️ 未启用 |
+| 技能蒸馏   | distill.py 完整实现，**默认关闭**            | `distill.py` / `agent_engine/ 包:914` | ⚠️ 未启用 |
 | A2A 对话 | 不写记忆、不进 sessions                    | `a2a_server.py`                      | ❌ 盲区   |
 
 ### 1.2 核心痛点
@@ -231,7 +233,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS transcripts\_fts USING fts5(
 | 文件                    | 改动                                                                                       |
 | --------------------- | ---------------------------------------------------------------------------------------- |
 | `app/memory_store.py` | + transcripts 建表（FTS5）；+ `log_message()`；+ `search_transcripts()`；+ `transcript_count()` |
-| `app/agent_engine.py` | `enable_distill` 默认 True；`_finalize` 末尾调 log\_message 落盘；蒸馏 model 固定 flash               |
+| `app/agent_engine/ 包` | `enable_distill` 默认 True；`_finalize` 末尾调 log\_message 落盘；蒸馏 model 固定 flash               |
 | `app/api_system.py`   | + `handle_search()`（统一检索 memories + transcripts）                                         |
 | `app/server.py`       | + GET `/api/search` 路由                                                                   |
 | 前端（assets）            | 可选：记忆面板加检索框（本期可后置）                                                                       |
