@@ -46,6 +46,9 @@ BLOCKED_CALLS = {
     # 对象逃逸链（Python 沙箱经典绕过面）
     "getattr", "setattr", "delattr", "vars", "globals", "locals", "dir",
     "breakpoint", "help", "mro", "Popen", "import_module", "load_module",
+    # cwd 篡改：改掉工作目录后，写白名单（_check_path 按"工作目录内相对路径"判定）
+    # 形同虚设——相对路径即可写到任意位置
+    "chdir", "fchdir",
 }
 
 # 危险属性访问（属性链逃逸：拿任意对象 → 找类/命名空间/执行体）
@@ -156,6 +159,26 @@ def _check_path(arg: ast.AST, lineno: int) -> Optional[str]:
     return None
 
 
+def _open_mode(node: ast.Call) -> str:
+    """取 open() 的 mode 实参：字面量直接取值；不可静态判定（变量/表达式）一律
+    按写模式从严——保守拒绝优于放行写逃逸。
+
+    覆盖两种绕过形态：①关键字传参 open(p, mode="w")（只看位置参数会漏判为只读）；
+    ②模式为变量 open(p, m)（无法证明只读，按写处理）。
+    """
+    if len(node.args) > 1:
+        a = node.args[1]
+        if isinstance(a, ast.Constant):
+            return str(a.value)
+        return "w"
+    for kw in node.keywords:
+        if kw.arg == "mode":
+            if isinstance(kw.value, ast.Constant):
+                return str(kw.value.value)
+            return "w"
+    return "r"
+
+
 def _check_calls(tree: ast.AST) -> Optional[str]:
     for node in ast.walk(tree):
         # 属性链逃逸：obj.__subclasses__() / obj.__globals__ / f_locals 等一律拒绝
@@ -172,9 +195,7 @@ def _check_calls(tree: ast.AST) -> Optional[str]:
                 arg = _path_from_call(node, WRITE_CALLS[name])
                 # open 只有写模式才限制；读模式（缺省 r / 'r' / 'rb'）放行
                 if name == "open":
-                    mode = "r"
-                    if len(node.args) > 1 and isinstance(node.args[1], ast.Constant):
-                        mode = str(node.args[1].value)
+                    mode = _open_mode(node)
                     if any(c in mode for c in "wax+"):
                         if arg is None:
                             return f"第 {getattr(node, 'lineno', '?')} 行：open 写模式缺少路径参数"

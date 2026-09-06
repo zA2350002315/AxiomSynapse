@@ -168,7 +168,9 @@ def ingest_file(data: bytes, name: str, thread_id: str = "default",
     if len(data) > MAX_BYTES:
         raise ValueError(f"文件超过 {MAX_BYTES // 1024 // 1024}MB 上限")
     wd = workdir or _upload_root()
-    sub = wd / "uploads" / (thread_id or "default")
+    # thread_id 直接来自 HTTP 入参（/api/upload 表单字段）：未净化会被 ../../ 穿越出
+    # 上传根目录，进而在任意位置 mkdir + 写文件
+    sub = wd / "uploads" / (_safe_name(thread_id or "default") or "default")
     sub.mkdir(parents=True, exist_ok=True)
 
     safe = _safe_name(name)

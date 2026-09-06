@@ -14,6 +14,8 @@ import time
 from typing import Any, Dict, List, Optional
 from collections import deque
 
+from app import retrieval  # 相关性计分（_mark_plan_by_text 子图打勾用）
+
 logger = logging.getLogger("synapse_agent.graph_runtime")
 
 # A2A 委派转录标记：``[a2a-dlg:<id>]`` 由 delegate_and_record 写进工具结果字符串，
@@ -1321,10 +1323,15 @@ def build_graph(agent) -> None:
     async def route_llm(state: SynapseState) -> str:
         calls = state.scratchpad.get("tool_calls")
         call = state.scratchpad.get(TOOL_CALL_KEY)
-        # 程序预算护栏命中：直接收尾（final_node 会附预算提示），不进入后续 LLM/工具轮。
-        # 仅程序运行期会置 _budget_hit，默认 loop 零影响。
+        # 程序预算护栏命中：置 done 后走 final_node 收尾（final_node 会附预算提示
+        # 并产出最终答复），不进入后续 LLM/工具轮。仅程序运行期会置 _budget_hit，
+        # 默认 loop 零影响。
+        # 2026-09-06 修复：原实现直接 return "__END__"，绕过 final_node → reply=None，
+        # 用户侧表现为「超预算后整轮答复凭空消失」。收尾契约对齐下方子图分支
+        # （done → final_node，否则 __END__）。
         if state.scratchpad.get("_budget_hit"):
-            return "__END__"
+            state.scratchpad["done"] = True
+            return "final_node"
         # 程序节点：沿显式边路由（覆盖默认 done→final_node 语义），无后继则 final_node 收尾。
         # 仅对「无工具调用」的程序节点生效；若节点产生了工具调用，仍走默认 tool_node 路径。
         # 默认 loop 节点无 _program_current 标记 → _program_route_or 返回 None，零影响。
@@ -1441,6 +1448,25 @@ def build_graph(agent) -> None:
             single = _syn  # 免审批：直接走既有单调用执行机器
         if not calls and not single:
             return state
+        async def _maybe_persist() -> None:
+            """中途落盘（崩溃容灾）：每 5 步持久化一次 SQLite——进程被杀最多丢最近
+            5 步，避免长轮任务（几十步工具调用）中途崩溃整轮丢失（此前只在
+            _finalize 落盘）。
+
+            只在主 state 完整时调用（并行分支合并后 / 串行执行后）：_exec_one 可能
+            跑在并行分支的 local_state 副本上，在那里落盘会把残缺副本写成主会话
+            checkpoint，覆盖完整状态——落盘点因此上移到本函数，两条路径共用。
+            """
+            if state.step_count and state.step_count % 5 == 0:
+                try:
+                    await agent.saver.save(state.thread_id, state)
+                except Exception:  # noqa: BLE001 - 落盘失败不阻塞执行（内存副本仍在）
+                    # 升级为 warning（2026-09-02 架构修复）：这是崩溃容灾 checkpoint，
+                    # 静默 debug 会掩盖「长任务/崩溃重启后丢状态」。
+                    logger.warning(
+                        "中途 SQLite 落盘失败：重启后将丢失最近进度（不影响本轮执行）",
+                        exc_info=True)
+
         if calls:
             # 并行工具调用：使用隔离容器避免并发写冲突，gather 后批量合并到 state。
             # 合并是实现正确性的关键：字段必须按「累加/覆盖」区分策略，否则并行分支互相覆盖
@@ -1452,6 +1478,10 @@ def build_graph(agent) -> None:
             # 分支的 append，其余分支丢失（与 tool_calls_log 同类"累加器在影子视图"模式，
             # 影响 [dup] 3 连检测漏报）。加入后影子清空只收本条、merge extend 全量保留。
             _SET_KEYS = ("_tool_tokens",)  # 集合累加（引用校验 token 去重累积）
+            # 熔断/收尾类标量：单向升级——并行分支持有的是进入批次时的过期快照
+            # （锁为 None、wrapup/done 为 False），后写覆盖会把先完成分支刚置位的
+            # 熔断抹掉，导致熔断失效与 done 丢失（走 __END__ 吞掉最终答复）。
+            _STICKY_KEYS = ("_stop_lock", "_forced_wrapup", "done")
 
             async def _exec_isolated(call: Dict[str, Any]) -> Dict[str, Any]:
                 """在隔离容器中执行单个工具调用，返回结果快照（整份 scratchpad + 新增消息）。"""
@@ -1501,6 +1531,15 @@ def build_graph(agent) -> None:
                                     main[i]["done"] = True
                         elif not main:
                             state.scratchpad["plan"] = _v
+                    elif _k in _STICKY_KEYS:
+                        # 单向升级：空值（锁 None / wrapup False / done False）不覆盖
+                        # 主 state 已有值；已置位的 _stop_lock 不被后到分支改锁
+                        # （解锁由串行检测路径负责，见 465/1718 行）。
+                        if not _v:
+                            continue
+                        if _k == "_stop_lock" and state.scratchpad.get("_stop_lock"):
+                            continue
+                        state.scratchpad[_k] = _v
                     else:
                         state.scratchpad[_k] = _v
 
@@ -1525,14 +1564,22 @@ def build_graph(agent) -> None:
                 state.messages.extend(r["messages"])  # 保持消息顺序
                 _merge_scratch(r["scratch"])
             _run_anomaly_locks()  # 全部合并完成后统一检测（主 state 完整历史）
+            await _maybe_persist()  # 状态已完整，可安全落盘
             return state
         # 串行退化路径：执行单个工具调用，保留剩余的 tool_calls（如果有）
         await _exec_one(state, single)
         _run_anomaly_locks()
+        await _maybe_persist()
         return state
 
     async def _exec_one(state: SynapseState, call: Dict[str, Any]) -> SynapseState:
-        """执行单个工具调用（并行批次与串行路径共用）。"""
+        """执行单个工具调用（并行批次与串行路径共用）。
+
+        注意：本函数可能跑在并行分支的 local_state 副本上（_LIST_KEYS 累加器已被
+        清空、messages 只含本分支增量），故**不得在此落盘**——会把这份残缺副本
+        写成主会话 checkpoint，覆盖完整状态。中途落盘统一由 tool_node 在所有分支
+        合并完成后执行（_maybe_persist）。
+        """
         # 元工具：激活工具组（动态加载——下一轮 llm 请求自动注入该组 Schema）
         if call["action"] == "enable_tool_group":
             group = str(call.get("args", {}).get("group", ""))
@@ -1815,15 +1862,6 @@ def build_graph(agent) -> None:
             "tool_call_id": call.get("id"),
             "content": text,
         })
-        # 中途落盘（崩溃容灾）：每 5 步持久化一次 SQLite——进程被杀最多丢最近 5 步，
-        # 避免长轮任务（几十步工具调用）中途崩溃整轮丢失（此前只在 _finalize 落盘）
-        if state.step_count and state.step_count % 5 == 0:
-            try:
-                await agent.saver.save(state.thread_id, state)
-            except Exception:  # noqa: BLE001 - 落盘失败不阻塞执行（内存副本仍在）
-                # 升级为 warning（2026-09-02 架构修复）：这是崩溃容灾 checkpoint，静默 debug
-                # 会掩盖「长任务/崩溃重启后丢状态」——暴露以提示持久化异常。
-                logger.warning("中途 SQLite 落盘失败：重启后将丢失最近进度（不影响本轮执行）", exc_info=True)
         return state
 
     async def route_tool(state: SynapseState) -> str:
@@ -1858,7 +1896,7 @@ def build_graph(agent) -> None:
                 state.scratchpad["_replan_reason"] = (
                     f"连续 {streak} 次工具调用失败（最后失败工具："
                     f"{state.scratchpad.get('_last_failed_tool','?')}），"
-                    f"原策略不可行，请回到规划换一套不同思路与工具。{htxt}")
+                    f"原策略不可行，请回到规划换一套不同思路与工具。")
                 return "planner_node"
         # U2: 成功工具产出 → 先过客观验证门（verify-then-commit），而非直接回 LLM
         if agent.enable_verification and state.scratchpad.get(LAST_TOOL_CALL_KEY, {}).get("ok"):

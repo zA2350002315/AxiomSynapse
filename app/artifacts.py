@@ -64,6 +64,7 @@ def add(thread_id, type, name, uri="", *, source="", agent="", meta=None) -> str
                     " AND uri=? LIMIT 1", (thread_id, uri)).fetchone()
                 if dup:
                     return dup[0]
+            aid = uuid.uuid4().hex
             c.execute(
                 "INSERT INTO artifacts VALUES (?,?,?,?,?,?,?,?,?)",
                 (

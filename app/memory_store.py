@@ -523,6 +523,7 @@ class MemoryStore(BaseMemoryStore):
                     break
                 missing = nxt
             out[key] = initial - missing  # 实际补成条数（embed down 时可能 < initial）
+        return out
 
     def _count_missing_vecs(self, vec_table: str, src_table: str, fk_col: str) -> int:
         """缺向量条数统计（warmup 进度判据：补完即停）。"""

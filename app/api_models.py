@@ -226,7 +226,7 @@ def handle_models_config_delete(h):
                     except Exception:  # noqa: BLE001
                         pass
                 register_custom_models(h.svc.AGENT.router, data)
-            h._json(200, {"ok": True, "providers": data.get("providers", {}),
+            h._json(200, {"ok": True, "providers": _sanitize_providers(data.get("providers", {})),
                          "models": data.get("models", [])})
         elif kind == "connection":
             # 只删 chat 模型，保留生图条目；provider 仍被生图引用则保留
@@ -253,9 +253,18 @@ def handle_models_config_delete(h):
 
 
 def handle_image_config_get(h):
-    """GET /api/image-config —— 生图 MCP 的 API 配置（key 不落盘）。"""
+    """GET /api/image-config —— 生图 MCP 的 API 配置（读取即脱敏）。
+
+    backend 记录里的 api_key 可能由直存值或环境变量解析而来，明文回传等于把
+    provider 凭据暴露给任何能访问本接口的人。统一走 _sanitize_providers 口径：
+    仅以 "***" 表示已配置（前端据此显示 🔑 已配置 / ⚠ 未配置）。
+    """
     from app.image_config import load_config
-    h._json(200, load_config())
+    data = load_config()
+    for _b in (data.get("backends") or {}).values():
+        if isinstance(_b, dict) and _b.get("api_key"):
+            _b["api_key"] = "***"
+    h._json(200, data)
 
 
 def handle_image_config_post(h, body):
