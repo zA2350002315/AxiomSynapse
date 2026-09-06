@@ -29,6 +29,8 @@ synapses.json
 feedback.jsonl
 nohup.out
 *.log
+# 服务生命周期产物（PID 文件 + 固定日志，见 scripts/serve.py）
+.run/
 
 # ===== 备份与临时 =====
 _backup/
