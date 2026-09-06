@@ -171,15 +171,22 @@ class ProgramArtifact(BaseModel):
         """把工件翻译成引擎 _load_graph_spec 同款拓扑 dict。
 
         节点 handler 由 kind 固定映射（复用已注册 handler，零引擎改动）；
-        **router 一律不挂**——程序图是声明式拓扑，节点后继由工件的 edges 决定
-        （无出边即终结）。此前按 kind 复用默认 loop 的 router（route_llm 等），
-        而那些 router 返回的是**默认图的节点名**（tool_node / llm_node /
-        final_node），在程序拓扑里必然不存在 → NodeNotFoundError
+        **llm/tool 节点 router 一律不挂**——程序图是声明式拓扑，后继由工件的
+        edges 决定（无出边即终结）。此前按 kind 复用默认 loop 的 router
+        （route_llm 等），而那些 router 返回的是**默认图的节点名**（tool_node /
+        llm_node / final_node），在程序拓扑里必然不存在 → NodeNotFoundError
         （实测 memory-tidy-report：report(llm) 执行后 routed to unknown node
         'tool_node'，整轮崩掉降级纯聊天）。
 
-        已知局限：verify 节点的"失败回退"路由语义随之上失效（失败也按边继续），
-        条件分支（on_fail → 指定回退节点）留待按工件声明实现后再启用。
+        **verify 例外（挂回 route_verify）**：route_verify 是双模路由器——有
+        `_program_current` 时走程序分支（通过→后继边 / 失败→回前驱重试 /
+        熔断→final_node 收尾，见 graph_runtime），返回的都是程序图节点；
+        无 `_program_current`（default loop）才走原语义。verify 是确定性门
+        （不产 tool_calls、不产文本），挂 router 无 NodeNotFoundError 风险，
+        却能让工件 on_fail 声明（retry/abort/recompile）真正生效——此前
+        router 全 None 导致「失败也按边继续」（实测 db-knowledge-report 的
+        check(verify) 校验不过仍会执行 save(write_file)）。
+
         工件的 tier / tool / args / prompt 作为节点扩展属性（extensions）透传，
         运行期由对应 handler 读取（现有 llm_node 已支持按 tier 选模型）。
         """
@@ -188,7 +195,7 @@ class ProgramArtifact(BaseModel):
             spec_nodes.append({
                 "id": n.id,
                 "handler": _KIND_TO_HANDLER[n.kind],
-                "router": None,
+                "router": "route_verify" if n.kind == "verify" else None,
                 "max_retries": n.retry,
                 # 程序标记：build_graph 据此对节点做配置包裹（_node_cfg / 预算护栏），
                 # 默认（手工 graph_spec）节点不带此标记 → 运行期行为零变化。

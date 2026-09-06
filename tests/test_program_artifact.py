@@ -77,10 +77,16 @@ def test_to_graph_spec_maps_handlers():
     assert spec["nodes"]
     for n in spec["nodes"]:
         assert n["handler"] in KNOWN, n["handler"]
-        # 2026-09-06 修复：程序节点一律不挂 router——默认 loop 的 router 返回
-        # 默认图节点名（tool_node/llm_node），在程序拓扑内必然 NodeNotFoundError。
-        # 程序图是声明式拓扑，节点后继只由工件 edges 决定。
-        assert n["router"] is None, n["router"]
+        # 2026-09-06 修复：llm/tool 程序节点一律不挂 router——默认 loop 的
+        # router 返回默认图节点名（tool_node/llm_node），在程序拓扑内必然
+        # NodeNotFoundError。程序图是声明式拓扑，后继只由工件 edges 决定。
+        # verify 例外：route_verify 是双模路由器（有 _program_current 走程序
+        # 分支：通过→后继 / 失败→前驱 / 熔断→final_node），工件 on_fail
+        # 声明（retry/abort）经它生效——否则 verify 失败也按边继续。
+        if n["handler"] == "verify_node":
+            assert n["router"] == "route_verify", n["router"]
+        else:
+            assert n["router"] is None, n["router"]
     ids = {n["id"] for n in spec["nodes"]}
     for e in spec["edges"]:
         assert e["from"] in ids and e["to"] in ids

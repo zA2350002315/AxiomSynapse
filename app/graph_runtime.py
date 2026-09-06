@@ -2132,6 +2132,18 @@ def _verify_circuit_break(agent, state: SynapseState) -> str:
       避免验证恒败时烧满全局步数上限（与 MaxStepsExceeded 降级收尾同构）。
     """
     issue = state.scratchpad.get("_verify_issue")
+
+    def _abort(attempts: int) -> str:
+        """降级收尾：明确告知失败原因（不烧满全局步数上限），程序/默认共用。"""
+        reason = (
+            f"⚠ 工具产出连续 {attempts} 次未通过客观验证（末次问题：{issue}），"
+            f"已在验证熔断阈值内降级结束。建议：换用其它工具/参数，或人工确认后重试。"
+        )
+        state.scratchpad["_verify_exhausted"] = issue
+        state.scratchpad["_truncated"] = True  # 任务级失败信号：验证熔断 = 未达预期
+        state.messages.append({"role": "assistant", "content": reason})
+        return "final_node"
+
     # 程序 verify 节点：沿显式拓扑路由（覆盖默认回 llm_node 语义）。
     # - 通过 → 沿后继边前进，无后继则 final_node 收尾；
     # - 未通过且未熔断 → 回炉前驱节点（重试其产出），而非默认 llm_node；
@@ -2140,10 +2152,19 @@ def _verify_circuit_break(agent, state: SynapseState) -> str:
     if cur is not None:
         if not issue:
             return _program_successor(agent, cur) or "final_node"
-        attempts = state.scratchpad.get("_verify_attempts", 0)
-        if attempts <= agent.max_verifications:
-            return _program_predecessor(agent, cur) or "final_node"
-        # 验证熔断：降级收尾（下方统一追加失败原因）
+        # 工件 on_fail 声明消费（to_graph_spec 已透传）：retry（默认）回前驱重试；
+        # abort 直接收尾；recompile 运行期不可做（编译在 agent 层），等同 abort——
+        # 校验不过绝不按边继续（否则 verify 门形同虚设：失败也会执行 write_file
+        # 之类收尾动作，实测 db-knowledge-report 的风险路径）。
+        # _node_cfg 在节点结束后已还原，路由窗口从 graph_spec 查声明。
+        _cfg = _program_node_cfg(agent, cur)
+        _on_fail = (_cfg or {}).get("on_fail") or "retry"
+        if _on_fail == "retry":
+            attempts = state.scratchpad.get("_verify_attempts", 0)
+            if attempts <= agent.max_verifications:
+                return _program_predecessor(agent, cur) or "final_node"
+        # 显式 abort / recompile / 熔断：降级收尾并附失败原因
+        return _abort(state.scratchpad.get("_verify_attempts", 0))
     if not issue:
         return "llm_node"  # 验证通过：继续（回到 llm 决定下一步或收尾）
     attempts = state.scratchpad.get("_verify_attempts", 0)
@@ -2152,15 +2173,8 @@ def _verify_circuit_break(agent, state: SynapseState) -> str:
         # （模型看不到原因就不会盲目重试）。保留 attempts 递增，超阈值熔断降级收尾。
         state.scratchpad["verify_warnings"] = []  # 兼容占位：无消费者
         return "llm_node"
-    # 超过验证熔断阈值：降级收尾，明确告知失败原因（不烧满全局步数上限）
-    reason = (
-        f"⚠ 工具产出连续 {attempts} 次未通过客观验证（末次问题：{issue}），"
-        f"已在验证熔断阈值内降级结束。建议：换用其它工具/参数，或人工确认后重试。"
-    )
-    state.scratchpad["_verify_exhausted"] = issue
-    state.scratchpad["_truncated"] = True  # 任务级失败信号：验证熔断 = 未达预期
-    state.messages.append({"role": "assistant", "content": reason})
-    return "final_node"
+    # 超过验证熔断阈值：降级收尾（与程序 abort 路径共用 _abort）
+    return _abort(attempts)
 
 
 # ---------------------------------------------------------------------------
