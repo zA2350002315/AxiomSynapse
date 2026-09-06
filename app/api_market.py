@@ -28,9 +28,11 @@ def handle_market_list(h):
         limit = int((q.get("limit") or ["24"])[0])
     except ValueError:
         limit = 24
-    items = market_lib.list_market(query=query, limit=max(1, min(limit, 60)))
+    res = market_lib.list_market(query=query, limit=max(1, min(limit, 60)))
+    items = (res.get("items") or []) if isinstance(res, dict) else (res or [])
+    degraded = res.get("degraded") if isinstance(res, dict) else None
     h._json(200, {"items": items, "count": len(items),
-                  "sources": ["curated", "registry"]})
+                  "sources": ["curated", "registry"], "degraded": degraded})
 
 
 def handle_market_install(h, body):
