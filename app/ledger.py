@@ -62,6 +62,10 @@ class GraphLedger:
         # 视为本节点无新产出，token 记 0（对齐 tracer._consume 的 emit-once 语义）。
         self._seen_usage: Dict[str, object] = {}
         self._seen_tool: Dict[str, object] = {}
+        # (tid) -> 已计入账本的 mechanism_warns 累计条数。ENGINE_WARNS_KEY 只在 run
+        # 开始清理、不在节点间清理，若每行裸记 len() 则同一批告警会在后续每个节点
+        # 被重复计一次（summarize 按行求和 → 3 条告警分布在多节点被加成 5、6 条）。
+        self._seen_warns: Dict[str, int] = {}
         # (tid) -> usage 内容指纹：部分路径会把 last_usage 替换成同内容副本（引用
         # 变数据没变），引用判重失效 → tool/final 节点把残留 usage 重复记账（双记，
         # 与 tracer._consume 同根因，实测 trace 事件 tool 节点带上一 llm 的 usage）
@@ -96,7 +100,15 @@ class GraphLedger:
         meta = getattr(state, "meta", {}) or {}
         status = "error" if getattr(state, "error", None) else "ok"
         model = sp.get(LAST_MODEL_KEY)
-        warns = len(sp.get(ENGINE_WARNS_KEY) or [])
+        # mechanism_warns 记**本节点增量**而非累计长度：ENGINE_WARNS_KEY 跨节点累积，
+        # 裸记 len() 会让同一批告警在后续每个节点被重复计一次（summarize 按行求和 →
+        # 3 条告警分布在多节点被加成 5、6 条）。与 usage/tool 同款 emit-once 语义；
+        # 累计值回退（run 开始清空列表）视为新一轮，此时全部计入。
+        _warns_total = len(sp.get(ENGINE_WARNS_KEY) or [])
+        _warns_prev = self._seen_warns.get(tid, 0)
+        warns = (_warns_total - _warns_prev if _warns_total >= _warns_prev
+                 else _warns_total)
+        self._seen_warns[tid] = _warns_total
         # emit-once：usage/tool 只在本节点「新写入」时才记入本行，否则记 0/None——
         # 防上一 llm 节点的 usage 在后续 tool/final 节点 end 被重复计入（双记 bug）。
         # usage 走内容判重（by_content=True，副本替换防不住引用判重）；tool 走引用判重
@@ -255,17 +267,43 @@ class GraphLedger:
         }
 
     def exec_costs(self, program_id: str) -> List[int]:
-        """某 program 每次运行（thread）的总 token 成本列表，供摊销曲线。"""
+        """某 program 每次**运行**的总 token 成本列表，供摊销曲线。
+
+        2026-09-06 修复：原实现 ``GROUP BY thread_id`` —— 同一 thread 先后跑同一
+        program 多次会被合并成一次，摊销曲线的「第 N 次执行成本」序列失真（多次
+        运行被摊成一次，曲线偏乐观、掩盖真实摊销速度）。改为按 run 切分：
+
+        判据 = 线程内 ``step_count`` 回退（step 单调递增，新一轮从 0/1 重启）。
+        选择分段而非新增 run_id 列：无需 schema 迁移，且历史数据（无 run_id）
+        同样可回溯切分；step 全为 NULL 时自然退化为按 thread 分段（等价旧行为）。
+        """
         try:
             with self._lock, sqlite3.connect(self._db) as c:
                 rows = c.execute(
-                    "SELECT thread_id, SUM(total_tokens) AS t FROM ledger_events "
-                    "WHERE program_id=? GROUP BY thread_id ORDER BY MIN(id)",
+                    "SELECT thread_id, step, total_tokens FROM ledger_events "
+                    "WHERE program_id=? ORDER BY id",
                     (program_id,),
                 ).fetchall()
-            return [int(r[1]) for r in rows]
         except Exception:  # noqa: BLE001
             return []
+        runs: List[int] = []
+        cur_tid: Optional[str] = None
+        cur_step: Optional[int] = None
+        cur_sum = 0
+        for tid, step, tok in rows:
+            step_val = int(step) if step is not None else None
+            new_run = (tid != cur_tid) or (
+                cur_step is not None and step_val is not None and step_val < cur_step)
+            if new_run:
+                if cur_tid is not None:
+                    runs.append(cur_sum)
+                cur_tid, cur_sum = tid, 0
+            cur_sum += int(tok or 0)
+            if step_val is not None:
+                cur_step = step_val
+        if cur_tid is not None:
+            runs.append(cur_sum)
+        return runs
 
     # ---------- 编译成本（物化一次的固定开销）----------
 
