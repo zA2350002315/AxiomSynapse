@@ -164,8 +164,8 @@ python -m app.server   # 起本地代理：http://127.0.0.1:8765
   结果写回 `last_status/next_run`），配合前端设置页可视化管理；
 - **历史滑窗**：每轮自动裁剪超出窗口的旧消息，且**保证不拆散 assistant(tool_calls)/tool
   配对**（reject/中断残留的孤立调用一并清理，防止下次请求 400）；工具结果默认截断 800 字符；
-- **慢工具默认禁用**：`directory_tree` / `search_files` 等递归/全盘类工具默认**不注入**
-  tools 参数（模型看不到就不会误调，杜绝大目录扫描卡死会话），system prompt 同步声明；
+- **慢工具可见但警告**：`directory_tree` / `search_files` 等递归/全盘类工具**仍注入**但描述前
+  加【慢工具警告】，模型能看到但会谨慎选择（兼顾工具完整性与避免大目录扫描卡死会话）；
   MCP 调用默认 20s 超时，传输层故障（子进程崩溃/管道断）连续 2 次自动下线该工具组；
   诊断：`GET /api/trace` 返回最近一次请求的节点级耗时（`SA_TRACE_ECHO=1` 直接打日志）；
 - **协议细节**：assistant 消息原样回传 `reasoning_content`（DeepSeek 推理模型要求）、
