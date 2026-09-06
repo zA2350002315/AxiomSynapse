@@ -76,7 +76,8 @@ class TestBrowseHttp:
         if not alive:
             pytest.skip("A 实例未运行")
         d = json.loads(urllib.request.urlopen(self.BASE + "/api/browse?path=", timeout=10).read())
-        assert d.get("is_root") and isinstance(d.get("dirs"), list)
+        data = d.get("data", {})
+        assert data.get("is_root") and isinstance(data.get("dirs"), list)
 
     def test_http_mkdir(self, alive, tmp_path):
         if not alive:
@@ -95,4 +96,5 @@ class TestBrowseHttp:
         (tmp_path / "subdir").mkdir()
         d = json.loads(urllib.request.urlopen(
             self.BASE + "/api/browse?path=" + urllib.request.quote(str(tmp_path)), timeout=10).read())
-        assert any("subdir" in x for x in d.get("dirs", []))
+        data = d.get("data", {})
+        assert any("subdir" in x for x in data.get("dirs", []))

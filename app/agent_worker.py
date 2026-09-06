@@ -245,11 +245,12 @@ class AgentWorker:
 
         @app.node("final_node")
         async def final_node(state: SynapseState) -> SynapseState:
-            # 安全取最终回复：从后往前找最近的 assistant 消息
+            # 安全取最终回复：从后往前找最近的 assistant 消息（只取 assistant，
+            # 绝不能取 user/tool 消息的 content）。
             _final_text = ""
             for _m in reversed(state.messages):
-                if _m.get("role") == "assistant" and _m.get("content"):
-                    _final_text = _m["content"]
+                if _m.get("role") == "assistant":
+                    _final_text = _m.get("content") or ""
                     break
             state.final_output = _final_text
             return state
