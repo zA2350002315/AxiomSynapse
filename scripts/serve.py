@@ -40,7 +40,8 @@ PID_FILE = RUN_DIR / "agent.pid"
 LOG_FILE = RUN_DIR / "server.log"
 PORT = int(os.environ.get("SA_PORT", "8765"))
 BASE_URL = f"http://127.0.0.1:{PORT}"
-HEALTH_PATH = "/api/models"          # 无专职 /api/health，用模型列表探测就绪
+HEALTH_PATH = "/api/health"          # 专职健康检查端点
+_LEGACY_HEALTH_PATH = "/api/models"  # 回落：旧版本服务还没有 /api/health
 START_TIMEOUT = float(os.environ.get("SA_START_TIMEOUT", "60"))
 
 # 预检目标：(相对路径, 必需?, 可解析为 JSON?, 需含的顶层键)
@@ -137,6 +138,12 @@ def _http_ok(url: str, timeout: float = 3.0) -> bool:
         return False
 
 
+def _healthy() -> bool:
+    """就绪探测：优先专职 /api/health，不可用时回落 /api/models（兼容旧服务）。"""
+    return (_http_ok(f"{BASE_URL}{HEALTH_PATH}")
+            or _http_ok(f"{BASE_URL}{_LEGACY_HEALTH_PATH}"))
+
+
 def _tail(path: Path, n: int = 12) -> str:
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -226,7 +233,7 @@ def cmd_start() -> int:
         return 1
 
     # 3) 端口被占且不是我们记录的实例 → 明确报错（否则新进程变僵尸）
-    if _http_ok(f"{BASE_URL}{HEALTH_PATH}"):
+    if _healthy():
         print(f"端口 {PORT} 已有服务在响应，但 PID 文件无记录。"
               f"请先手工确认（ netstat -ano | grep :{PORT} ）再启动。")
         return 1
@@ -253,7 +260,7 @@ def cmd_start() -> int:
     t0 = time.time()
     healthy = False
     while time.time() < deadline:
-        if _http_ok(f"{BASE_URL}{HEALTH_PATH}"):
+        if _healthy():
             healthy = True
             break
         if not _alive(proc.pid):
@@ -320,7 +327,7 @@ def cmd_run() -> int:
         for p in problems:
             print(f"  ✗ {p}")
         return 1
-    if _http_ok(f"{BASE_URL}{HEALTH_PATH}"):
+    if _healthy():
         print(f"端口 {PORT} 已有服务在响应——请先停止它再运行。")
         return 1
     RUN_DIR.mkdir(parents=True, exist_ok=True)
@@ -335,7 +342,7 @@ def cmd_run() -> int:
 def cmd_status() -> int:
     pid = _read_pid()
     alive = _alive(pid)
-    healthy = _http_ok(f"{BASE_URL}{HEALTH_PATH}")
+    healthy = _healthy()
     print(f"PID 文件 : {PID_FILE} → {pid or '(无)'}")
     print(f"进程存活 : {'是' if alive else '否'}")
     print(f"端口 {PORT} : {'健康检查通过' if healthy else '无响应'}")

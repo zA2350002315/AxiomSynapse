@@ -13,6 +13,33 @@ from app.memory_store import TRUSTED_SOURCES
 logger = logging.getLogger("synapse_agent.api_system")
 
 
+def handle_health(h):
+    """GET /api/health —— 存活 / 就绪探测（scripts/serve.py、容器探针、负载均衡用）。
+
+    与 /api/models 的区别：本端点**不触发引擎初始化**、不返回模型清单（不把配置
+    详情暴露给探测方），只回答"进程活着吗 / 引擎图物化了吗 / 默认模型配了吗"。
+
+    引擎是懒启动的（首次 /api/chat 才物化），故 ``engine="lazy"`` 是正常状态、
+    不代表服务异常——就绪以能否响应本请求为准（``ok=true``）。
+    """
+    agent = getattr(h.svc, "AGENT", None)
+    # AGENT 是 _Services 建实例时的快照引用，懒启动完成前为 None
+    engine = ("ready" if (agent is not None
+                          and getattr(agent, "app", None) is not None) else "lazy")
+    try:
+        from app.models_config import configured_default_model
+        has_model = bool(configured_default_model())
+    except Exception:  # noqa: BLE001 - 配置读不到不影响存活判定
+        has_model = False
+    h._json(200, {
+        "ok": True,
+        "engine": engine,
+        "has_default_model": has_model,
+        "port": getattr(h.svc, "PORT", None),
+        "ts": time.time(),
+    })
+
+
 def handle_tasks(h):
     """GET /api/tasks —— 长程任务列表（multi-day 编排）。"""
     from app import tasks as tasks_lib

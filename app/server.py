@@ -988,6 +988,7 @@ def serve_artifacts_static(handler, relpath: str):
 
 
 _GET_ROUTES = {
+    "/api/health": api_system.handle_health,
     "/api/logs": api_chat.handle_logs,
     "/api/logs/stream": lambda h: h._handle_logs_stream(),
     "/api/skills": api_skills.handle_skills_list,
