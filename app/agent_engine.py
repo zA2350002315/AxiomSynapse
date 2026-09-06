@@ -2261,6 +2261,18 @@ class ToolAgent:
         st = self.sessions.get(thread_id)
         if st is not None and getattr(st, "error", None):
             return f"程序执行出错：{st.error}"
+        # 确定性工具失败（invalid_params / 参数校验失败）= 程序的 args 声明错误：
+        # 必然复现、不可自愈，放行会让坏程序带着坏参数进自动路由池自我复用
+        # （实测 mcp-ecosystem-2026 的 tavily_extract 缺 urls 仍被影子验证放行）。
+        # 视为验证不通过，把失败喂回重编译（编译 prompt 已要求填全必填参数）。
+        if st is not None:
+            for _e in (st.scratchpad.get("tool_calls_log") or []):
+                if _e.get("ok") is False and _e.get("error"):
+                    _err = str(_e["error"])
+                    if "invalid_params" in _err or "参数校验失败" in _err:
+                        return (f"工具 {_e.get('name', '?')} 参数校验失败"
+                                f"（必填参数缺失或非法）——tool 节点的 args 必须填全"
+                                f"该工具 schema 的必填字段")
         if isinstance(res, dict):
             if res.get("error"):
                 return f"程序执行出错：{res['error']}"
@@ -2393,7 +2405,11 @@ class ToolAgent:
         self._ac_attempts[thread_id] = self._ac_attempts.get(thread_id, 0) + 1
         shadow = f"ac-{thread_id[-6:]}-{_uuid.uuid4().hex[:6]}"
         try:
-            tools = [t.name for t in self.registry.list_tools()] if self.registry else None
+            # 传完整 OpenAPI schema（含参数与必填标注），而非工具名列表：只给名字的话
+            # 编译器无从知道必填参数，产出的程序会因 args 缺参在运行期 invalid_params
+            # （实测 mcp-ecosystem-2026 的 tavily_extract 缺 urls）。用 _build_tools
+            # 的输出（= 模型实际可见的工具集，含 SLOW 过滤），保证"编译即所见"。
+            tools = self._build_tools(run_thread_id) if self.registry else None
             res = await self.produce_and_run(
                 message,
                 tools=tools, model=model,

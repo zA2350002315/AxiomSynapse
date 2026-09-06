@@ -64,7 +64,10 @@ _SCHEMA_HINT = """\
     - id: 唯一小写标识
     - kind: 只能是 "llm" | "tool" | "verify" | "hitl"
     - tool: kind=tool 必填，写**真实存在的工具名**（见下方可用工具清单；不要编造）
-    - args: 工具参数对象（可留 {}）
+    - args: 工具参数对象。**必须包含该工具在清单中标注「必填」的全部字段**——
+      缺必填参数的工具调用会在运行期被参数校验直接拒绝（invalid_params），
+      导致程序验证不通过、整轮重编译。可选字段可省略；必填字段的值从任务描述
+      里提取或给出合理占位。无参数的工具才可写 {}
     - tier: kind=llm 时可选 "cheap" | "strong" | "code" | "deep-reason" | "fast-batch"
       （cheap=日常/strong=通用强/code=代码/deep-reason=深度推理长上下文/fast-batch=批量预算档）
     - prompt: kind=llm 时的半结构化提示
@@ -79,8 +82,10 @@ _SCHEMA_HINT = """\
 
 约束铁律：
 1. tool 节点的 tool 必须是「可用工具清单」里的名字，否则编译会被拒。
-2. edges 里每个 id 都必须在 nodes 里真实存在。
-3. 只输出一个 JSON 对象，不要解释、不要 markdown 围栏。"""
+2. tool 节点的 args 必须含全清单标注「必填」的参数——缺必填参数 = 运行必失败
+   （invalid_params），验证不会通过。
+3. edges 里每个 id 都必须在 nodes 里真实存在。
+4. 只输出一个 JSON 对象，不要解释、不要 markdown 围栏。"""
 
 
 # 最小 few-shot：对齐输出形状（用 json.dumps 生成，保证转义正确）
@@ -107,12 +112,38 @@ _FEWSHOT_REPLY = json.dumps(_FEWSHOT_ART, ensure_ascii=False)
 
 
 def _tool_catalog(tools) -> str:
+    """工具清单（给编译器的唯一工具信息来源）。
+
+    兼容两种形态：纯名字（str）或 OpenAPI function dict（含 parameters schema）。
+    对后者输出**每个参数的名字/类型/是否必填/描述**——编译器必须据此填全
+    tool 节点的 args 必填字段，否则运行期 invalid_params、验证必不通过。
+    """
     if not tools:
         return ("（未提供工具清单——除非你确定工具存在，否则尽量不要用 tool 节点，"
                 "改用 llm 节点完成；若必须用 tool，请只写常见确定存在的工具名）")
-    names = [t if isinstance(t, str) else (t.get("name") or t.get("id") or str(t))
-             for t in tools]
-    return "可用工具：" + ", ".join(names)
+    lines = []
+    for t in tools:
+        if isinstance(t, str):
+            lines.append(f"- {t}")
+            continue
+        fn = t.get("function") or t
+        name = fn.get("name") or fn.get("id") or str(t)
+        params = fn.get("parameters") or {}
+        props = params.get("properties") or {}
+        req = params.get("required") or []
+        if not props:
+            lines.append(f"- {name}（无参数）")
+            continue
+        parts = []
+        for pname, meta in props.items():
+            meta = meta or {}
+            ptype = meta.get("type", "?")
+            mark = "必填" if pname in req else "可选"
+            desc = str(meta.get("description") or "")[:48]
+            parts.append(f"{pname}({ptype},{mark})" + (f"：{desc}" if desc else ""))
+        lines.append(f"- {name}：参数 {{ {'; '.join(parts)} }}")
+    return ("可用工具清单（tool 节点的 args **必须**包含全部标注「必填」的字段）：\n"
+            + "\n".join(lines))
 
 
 class ProgramProducer:
