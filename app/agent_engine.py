@@ -2361,11 +2361,23 @@ class ToolAgent:
         "翻译", "总结", "写份", "写一份", "生成一份", "跑一遍", "执行", "抽取",
         "提取", "归档", "分类", "合并", "拆分", "转换成", "可视化", "编译成程序",
     )
-    # 具体工具/系统名（提到 = 明确工具型任务，强信号）
-    _AC_TOOL_HINTS = (
+    # 具体工具/系统真名（snake_case 等，日常对话几乎不出现 → 单词即强信号）
+    _AC_TOOL_NAMES = (
         "memory_tidy", "tavily", "context7", "imagegen", "filesystem", "read_file",
-        "write_file", "subagent", "delegate", "sqlite", "查库", "搜一下", "搜索",
-        "读文件", "写文件", "生成图片", "画一张",
+        "write_file", "subagent", "delegate", "sqlite",
+    )
+    # 日常泛词（高频、咨询/闲聊也常说）：单词出现**不足以**触发，须与任务动词
+    # 同现（marks>=1）才算执行意图——实测「搜索和 tavily 有什么区别」「读文件的
+    # 时候注意编码问题」这类咨询/闲聊句全靠此层拦截（0 概念漂移、可解释）。
+    _AC_TOOL_GENERIC = (
+        "查库", "搜一下", "搜索", "读文件", "写文件", "生成图片", "画一张",
+        "读出来", "读取", "查一下", "跑一下",
+    )
+    # 咨询/确认句式（只否决工具信号路径，不否决 marks>=2 的强双动词路径——
+    # 「对比 X 和 Y 的区别并整理」是真任务，不能被"区别"一票否决）。
+    _AC_CONSULT = (
+        "区别", "吗", "是不是", "对不对", "好不好", "有没有", "怎么样",
+        "确认下", "确认一下", "什么意思",
     )
 
     def _looks_programmable(self, message: str) -> bool:
@@ -2382,8 +2394,18 @@ class ToolAgent:
         if any(s in msg for s in self._AC_STOP):
             return False
         marks = sum(1 for s in self._AC_TASK_MARKS if s in msg)
-        tool_hit = any(t in msg.lower() for t in self._AC_TOOL_HINTS)
-        return tool_hit or marks >= 2
+        if marks >= 2:
+            return True
+        # 工具信号路径（单词/泛词）：咨询与确认句式先否决——「搜索和 tavily 有
+        # 什么区别」「tavily 支持中文搜索吗」话题高度相关但意图是咨询，embedding
+        # 实测切不开（D:\Agent\_embed_gate_probe.py：区间重叠 -0.162），句式是
+        # 唯一可靠的反向信号；只否决此路径，不波及 marks>=2 的强执行信号。
+        if any(s in msg for s in self._AC_CONSULT):
+            return False
+        if any(t in msg.lower() for t in self._AC_TOOL_NAMES):
+            return True
+        generic = any(t in msg for t in self._AC_TOOL_GENERIC)
+        return bool(generic and marks >= 1)
 
     async def _maybe_auto_compile(self, message: str, thread_id: str,
                                   model: Optional[str] = None) -> Optional[Dict[str, Any]]:
