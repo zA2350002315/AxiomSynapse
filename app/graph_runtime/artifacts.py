@@ -21,7 +21,7 @@ logger = logging.getLogger("synapse_agent.graph_runtime.artifacts")
 # 统一在此把本地图片发布为同源 /generated/ URL 并原位改写文本——模型、前端画廊、
 # Markdown 内嵌三方全部可用。file:// 形式一并改写，防止模型把 file:// 抄进回复。
 IMG_FILE_RE = re.compile(
-    r"(?:file:///+)?([A-Za-z]:[\\/][^\"'\n<>\)\]]+?\.(?:png|jpe?g|webp|gif))", re.I)
+    r"(?:file:///+)?((?:[A-Za-z]:[\\/]|/)[^\"'\n<>\)\]]+?\.(?:png|jpe?g|webp|gif))", re.I)
 
 
 def publish_image_artifacts(text: str) -> Tuple[str, List[str]]:

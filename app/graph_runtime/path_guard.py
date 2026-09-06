@@ -10,7 +10,11 @@
 from __future__ import annotations
 
 import os
+import re
 from typing import Any, Dict, Optional
+
+# Windows 风格绝对路径（C:/ 或 C:\），跨平台识别——Linux 上 os.path.isabs 不认 C: 盘
+_WIN_ABS_RE = re.compile(r'^[A-Za-z]:[\\/]')
 
 _PATH_ARG_SUFFIXES = ("path", "paths", "file", "filename", "filepath",
                       "directory", "folder", "dir")
@@ -30,7 +34,7 @@ def normalize_path_args(action: str, args: Dict[str, Any]) -> Optional[str]:
         out = []
         for x in items:
             s = str(x or "").strip()
-            if (not s or "://" in s or os.path.isabs(s) or s.startswith("~")):
+            if (not s or "://" in s or os.path.isabs(s) or s.startswith("~") or _WIN_ABS_RE.match(s)):
                 out.append(x)
                 continue
             abs_p = os.path.abspath(s)  # 引擎 cwd == MCP 进程 cwd，解析语义不变
