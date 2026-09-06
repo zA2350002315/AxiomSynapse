@@ -1,252 +1,105 @@
 # AxiomSynapse 文档
 
+> 把重复任务编译成带验收门的确定性程序。
+
 ## 文档目录
 
 ### 入门指南
 
-
-* [快速上手](./quickstart.md) - 5 分钟快速开始使用 AxiomSynapse
-
-* [架构详解](./architecture.md) - 深入了解系统架构和核心模块
+- [快速上手](./quickstart.md) — 5 分钟快速开始
+- [架构详解](./architecture.md) — 系统架构与核心模块
+- [A2A 互联指南](./A2A-互联指南.md) — A2A 1.0.1 协议对接
 
 ### 最佳实践 (How-to)
 
-
-* [自定义工具](./how-to/custom-tools.md) - 学习如何创建和注册自定义工具
-
-* [多智能体编排](./how-to/multi-agent.md) - 使用多种编排模式组合智能体
-
-* [RAG 集成](./how-to/rag-integration.md) - 集成检索增强生成系统
-
-* [生产部署](./how-to/production-deployment.md) - Docker/Kubernetes/ 裸机部署指南
-
-* [故障排查](./how-to/troubleshooting.md) - 常见问题和解决方案
+- [自定义工具](./how-to/custom-tools.md) — 创建和注册自定义工具
+- [多智能体编排](./how-to/multi-agent.md) — 5 种编排模式组合智能体
+- [RAG 集成](./how-to/rag-integration.md) — 检索增强生成系统
+- [生产部署](./how-to/production-deployment.md) — Docker/Kubernetes/裸机部署
+- [故障排查](./how-to/troubleshooting.md) — 常见问题和解决方案
 
 ### API 参考
 
+- [API 参考](./api/README.md) — 完整的 RESTful API 文档
 
-* [API 参考](./api/README.md) - 完整的 RESTful API 文档
+### 部署
 
-## 核心功能
+- [DEPLOY.md](./DEPLOY.md) — 生产部署指南（Docker / supervisor / systemd）
 
-### 1. 图执行引擎
+---
 
+## 核心能力
 
-* 基于有向图的灵活执行流程
+### 程序物化（Program Materialization）
 
-* 支持节点注册、路由、条件分支、循环
+项目最核心的差异化能力。把 Agent 执行过的成功轨迹编译为确定性程序，下次同类任务直接运行程序而非重新推理。带验收门（pass^N）、账本摊销、腐烂检测。
 
-* Hooks、重试、检查点机制
+### 图执行引擎（四层架构）
 
-* 节点闭包解耦，支持独立测试
+自研内核，零业务逻辑硬编码，纯异步：
+- 内核引擎：SynapseState / SynapseGraph
+- 工具与接口：ToolRegistry / LLMRouter
+- 功能节点：CoTProcessor / JSONFixerNode / ContextCompressor
+- 持久化：BaseCheckpointSaver / SQLite / Redis
 
-### 2. 工具系统
+### 工具系统（163 个工具，按需加载）
 
+- 内建工具（21 个）：grep_code、read_file_lines、edit_file、powershell、code_exec 等
+- MCP 工具（137+ 个）：filesystem、tavily、github、weather、context7、comfyui
+- 按需加载：默认只注入核心组，其他通过元工具激活
+- 慢工具可见但警告：不硬过滤，描述前加警告
 
-* 内置工具集（文件操作、Shell、HTTP、数据库等）
+### 多智能体编排
 
-* MCP (Model Context Protocol) 外部工具支持
+5 种模式（Sequential/Parallel/Debate/Vote/Hierarchical）+ 5 个预置角色，clone_agent_for_role 共享核心资源但隔离状态。
 
-* 自定义工具注册（装饰器方式）
+### RAG 流水线
 
-* 工具缓存、熔断、安全审批
+4 种分块 + 3 种向量存储 + BM25 混合检索，支持 PDF/DOCX/TXT/MD 文件上传与管理。
 
-### 3. 记忆系统
+### Durable Execution
 
+长任务持久化执行，崩溃后从检查点恢复，后台异步执行不阻塞对话。
 
-* 短期记忆（会话历史）
+### 可观测性
 
-* 长期记忆（跨会话知识）
+GraphTracer（节点级耗时 + token 统计）+ OpenTelemetry + 结构化日志 + 会话回放 + Prometheus 指标。
 
-* 语义检索（嵌入相似度）
-
-* 记忆蒸馏（自动总结压缩）
-
-### 4. 人机协同 (HITL)
-
-
-* 敏感工具自动暂停审批
-
-* 多种审批模式（default/approve_all/reject_all）
-
-* 可配置的敏感工具名单
-
-### 5. 多智能体编排
-
-
-* 顺序编排（Sequential）
-
-* 并行编排（Parallel）
-
-* 辩论编排（Debate）
-
-* 投票编排（Vote）
-
-* 层级编排（Hierarchical）
-
-* A2A 协议兼容（跨进程编排）
-
-### 6. RAG 流水线
-
-
-* 多种分块策略（固定长度 / 递归 / Markdown / 语义）
-
-* 多种向量存储（Memory/Chroma/Qdrant）
-
-* 多种重排序策略（简单规则 / 交叉编码器 / LLM）
-
-* 混合检索（向量 + BM25）
-
-* 查询改写（原样 / 扩展 / LLM）
-
-### 7. 评估框架
-
-
-* 数据集管理（JSONL 格式、版本化）
-
-* 多维度指标（准确率 / 工具调用成功率 / 步数 / 延迟 / Token / 成本）
-
-* 多种评分器（规则 / LLM / 人工）
-
-* 并发评估运行
-
-* 报告生成和对比
-
-### 8. 生产部署
-
-
-* Docker 多阶段构建
-
-* Docker Compose 一键启动
-
-* Kubernetes Helm Chart
-
-* 健康检查（/healthz, /readyz）
-
-* Prometheus 指标监控
-
-* OpenTelemetry 分布式追踪
-
-* 优雅停机
+---
 
 ## 快速开始
 
-
-```
+```bash
 # 1. 克隆项目
-
-git clone https://github.com/your-org/axiom-synapse.git
-
-cd axiom-synapse
+git clone https://github.com/zA2350002315/AxiomSynapse.git
+cd AxiomSynapse
 
 # 2. 安装依赖
-
 python -m venv .venv
-
-source .venv/bin/activate  # Windows: .venv\Scripts\activate
-
+.venv\Scripts\activate  # Windows
 pip install -r requirements.txt
 
-# 3. 配置环境变量
+# 3. 配置
+cp .env.example .env  # 填入 API 密钥
 
-cp .env.example .env
-
-# 编辑 .env，配置 API 密钥
-
-# 4. 启动服务
-
+# 4. 启动（推荐：默认启用全部集成）
 python start_with_integrations.py
 
-# 5. 访问 Web 界面
-
-# 打开 http://localhost:8765
-```
-
-## 示例代码
-
-查看 [examples 目录](../examples/) 获取可运行的示例：
-
-
-* [简单对话](../examples/01_simple_chat.py)
-
-* [工具调用](../examples/02_tool_calling.py)
-
-* [多智能体编排](../examples/03_multi_agent.py)
-
-* [RAG 检索](../examples/04_rag.py)
-
-## 项目结构
-
-
-```
-axiom-synapse/
-
-├── app/
-
-│   ├── agent_engine/      # Agent 引擎（Mixin 模式）
-
-│   ├── graph_runtime/     # 图执行引擎
-
-│   ├── tools_builtin/     # 内置工具集
-
-│   ├── orchestration/     # 多智能体编排
-
-│   ├── rag/               # RAG 流水线
-
-│   ├── eval/              # 评估框架
-
-│   ├── config.py          # 统一配置管理
-
-│   ├── errors.py          # 统一错误处理
-
-│   ├── health.py          # 健康检查
-
-│   ├── metrics.py         # 指标监控
-
-│   ├── graceful_shutdown.py  # 优雅停机
-
-│   └── server.py          # Web 服务入口
-
-├── docs/                   # 文档
-
-├── examples/               # 示例代码
-
-├── deploy/                 # 部署配置
-
-│   ├── Dockerfile
-
-│   ├── docker-compose.yml
-
-│   └── k8s/               # Helm Chart
-
-├── tests/                  # 测试
-
-└── requirements.txt        # 依赖
+# 5. 访问 Web 控制台
+# http://127.0.0.1:8765
 ```
 
 ## 技术栈
 
-
-* **语言**: Python 3.10+
-
-* **Web 框架**: FastAPI / Uvicorn
-
-* **LLM**: OpenAI 兼容 API（DeepSeek、通义千问、智谱等）
-
-* **嵌入**: fastembed / Ollama / OpenAI 兼容
-
-* **向量存储**: Memory / Chroma / Qdrant
-
-* **配置**: Pydantic BaseSettings
-
-* **测试**: pytest
-
-* **部署**: Docker / Kubernetes
-
-## 贡献
-
-欢迎贡献代码、文档和示例！请查看 [贡献指南](./CONTRIBUTING.md) 了解详情。
+- **语言**：Python 3.10+
+- **核心依赖**：pydantic>=2.0 + mcp>=2（运行时核心仅这两个）
+- **LLM 传输**：LiteLLM（OpenAI 兼容 / Anthropic 双协议）
+- **Web 服务**：原生 http.server（零依赖，SSE 流式）
+- **前端**：React 18 + TypeScript + Zustand + Vite
+- **向量存储**：Memory / Chroma / Qdrant
+- **测试**：pytest + pytest-asyncio（783 用例）
+- **部署**：Docker / Kubernetes / Helm
 
 ## 许可证
 
-本项目采用 MIT 许可证。
+MIT

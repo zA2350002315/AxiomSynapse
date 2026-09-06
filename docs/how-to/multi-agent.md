@@ -21,8 +21,8 @@ researcher_role = AgentRole(
     name="researcher",
     description="研究专家：擅长信息检索、分析和总结",
     system_prompt="你是一个研究专家，擅长信息检索、分析和总结。",
-    tools=["web_fetch", "web_search", "http_get"],
-    model="deepseek-chat",
+    tools=["web_fetch", "tavily_search", "http_get"],
+    model="ark/glm-5.3-flash",
     temperature=0.3,
 )
 
@@ -55,7 +55,7 @@ from app.orchestration import RoleAgent, AgentRole
 remote_role = AgentRole(name="remote_agent", description="远程智能体")
 remote_agent = RoleAgent(
     remote_role,
-    a2a_url="http://remote-agent:8765/a2a",
+    a2a_url="http://remote-agent:8765/",
 )
 
 # 运行远程 Agent

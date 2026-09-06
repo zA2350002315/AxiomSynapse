@@ -52,7 +52,7 @@ AxiomSynapse 提供 RESTful API，支持对话、工具调用、会话管理、�
   "messages": [
     {"role": "user", "content": "你好，请介绍一下你自己"}
   ],
-  "model": "deepseek-chat",
+  "model": "ark/glm-5.3-flash",
   "message_id": "msg_001"
 }
 ```
