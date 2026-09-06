@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SynapseAgent 启动脚本
+# SynapseAxiom 启动脚本
 # 在 Git Bash 中运行:
 #   ./start.sh            # 默认: 本地回环 127.0.0.1 (安全, 本机免 token)
 #   ./start.sh local      # 同上

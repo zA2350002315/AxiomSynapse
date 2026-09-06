@@ -1,4 +1,4 @@
-# 生产部署（SynapseAgent Portable）
+# 生产部署（SynapseAxiom Portable）
 
 dev server（`python start_with_integrations.py`，std 库 `ThreadingHTTPServer`）升级为可部署服务。
 
@@ -39,7 +39,7 @@ pip install supervisor
 
 supervisord -c deploy/supervisord.conf     # autostart + autorestart 守护
 
-supervisorctl status synapse-agent
+supervisorctl status synapse-axiom
 ```
 
 

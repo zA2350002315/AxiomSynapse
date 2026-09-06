@@ -2,7 +2,7 @@
 
 ## 1. 基础概念
 
-SynapseAgent 的工具系统基于 OpenAI Function Calling 协议，工具通过 JSON Schema 描述参数，LLM 自动决定是否调用工具。
+SynapseAxiom 的工具系统基于 OpenAI Function Calling 协议，工具通过 JSON Schema 描述参数，LLM 自动决定是否调用工具。
 
 ## 2. 创建简单工具
 
@@ -226,7 +226,7 @@ def get\_weather(city: str) -> str:
 
 ## 7. MCP 外部工具
 
-SynapseAgent 支持 Model Context Protocol (MCP) 外部工具：
+SynapseAxiom 支持 Model Context Protocol (MCP) 外部工具：
 
 
 

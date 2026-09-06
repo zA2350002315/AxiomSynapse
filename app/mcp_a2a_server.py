@@ -21,7 +21,7 @@ def a2a_delegate(agent_ref: str, task: str) -> str:
 
     agent_ref: 目标 agent 的注册 id（在 a2a_registry.json 中，如 "colleague-ai"）或完整 URL（含 /a2a）。
     task: 要委派的自然语言任务描述。
-    返回目标 agent 的回复文本；若对端为同构 SynapseAgent，末尾附带 [a2a-dlg:<id>]
+    返回目标 agent 的回复文本；若对端为同构 SynapseAxiom，末尾附带 [a2a-dlg:<id>]
     标记，主代理 UI 会自动内联展开对方 Agent 的协作对话。
     """
     from app.a2a_client import delegate_and_record

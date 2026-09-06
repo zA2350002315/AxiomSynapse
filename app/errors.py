@@ -63,7 +63,7 @@ class ErrorCode(str, Enum):
 # ============================================================================
 
 class SynapseError(Exception):
-    """SynapseAgent 基础异常类。"""
+    """SynapseAxiom 基础异常类。"""
 
     def __init__(
         self,

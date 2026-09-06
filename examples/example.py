@@ -1,4 +1,4 @@
-"""SynapseAgent 完整演示：LLM 推理 → 检错 → 修复 → 成功 的循环纠错流程。
+"""SynapseAxiom 完整演示：LLM 推理 → 检错 → 修复 → 成功 的循环纠错流程。
 
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -18,7 +18,7 @@ def build_initial_state(thread_id: str) -> SynapseState:
         history.append({"role": "assistant", "content": f"历史回答 {i}"})
     return SynapseState(
         thread_id=thread_id,
-        messages=[{"role": "system", "content": "你是 SynapseAgent 演示助手"}] + history,
+        messages=[{"role": "system", "content": "你是 SynapseAxiom 演示助手"}] + history,
     )
 
 

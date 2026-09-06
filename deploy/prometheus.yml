@@ -1,13 +1,13 @@
 # ============================================================================
 # Prometheus 配置
-# 抓取 SynapseAgent 和 OpenTelemetry Collector 的指标
+# 抓取 SynapseAxiom 和 OpenTelemetry Collector 的指标
 # ============================================================================
 
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
   external_labels:
-    monitor: 'synapse-agent'
+    monitor: 'synapse-axiom'
 
 rule_files:
   - "/etc/prometheus/alerts.yml"
@@ -19,8 +19,8 @@ alerting:
           # - alertmanager:9093
 
 scrape_configs:
-  # SynapseAgent 应用指标
-  - job_name: 'synapse-agent'
+  # SynapseAxiom 应用指标
+  - job_name: 'synapse-axiom'
     static_configs:
       - targets: ['app:8000']
     metrics_path: '/metrics'

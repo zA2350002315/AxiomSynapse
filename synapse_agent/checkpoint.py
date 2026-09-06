@@ -1,4 +1,4 @@
-"""SynapseAgent · 持久化适配器：Memory / SQLite / Redis CheckpointSaver。
+"""SynapseAxiom · 持久化适配器：Memory / SQLite / Redis CheckpointSaver。
 """
 from __future__ import annotations
 

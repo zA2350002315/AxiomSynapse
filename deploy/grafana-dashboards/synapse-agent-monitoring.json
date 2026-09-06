@@ -12,7 +12,7 @@
       }
     ]
   },
-  "description": "SynapseAgent 服务监控面板",
+  "description": "SynapseAxiom 服务监控面板",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 0,
@@ -156,7 +156,7 @@
   "refresh": "30s",
   "schemaVersion": 38,
   "style": "dark",
-  "tags": ["synapse-agent", "monitoring"],
+  "tags": ["synapse-axiom", "monitoring"],
   "templating": {
     "list": []
   },
@@ -166,8 +166,8 @@
   },
   "timepicker": {},
   "timezone": "browser",
-  "title": "SynapseAgent 监控面板",
-  "uid": "synapse-agent-main",
+  "title": "SynapseAxiom 监控面板",
+  "uid": "synapse-axiom-main",
   "version": 1,
   "weekStart": ""
 }

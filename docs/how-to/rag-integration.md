@@ -2,7 +2,7 @@
 
 ## 1. 概述
 
-SynapseAgent 提供完整的 RAG (Retrieval-Augmented Generation) 流水线，支持：
+SynapseAxiom 提供完整的 RAG (Retrieval-Augmented Generation) 流水线，支持：
 
 
 

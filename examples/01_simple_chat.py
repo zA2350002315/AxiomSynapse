@@ -1,7 +1,7 @@
 """
 示例 1：简单对话
 
-演示如何使用 SynapseAgent 进行基本对话。
+演示如何使用 SynapseAxiom 进行基本对话。
 """
 import asyncio
 from app.agent_engine import ToolAgent

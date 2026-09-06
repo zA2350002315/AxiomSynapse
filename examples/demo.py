@@ -1,4 +1,4 @@
-"""SynapseAgent 完整闭环 Demo（独立运行）：定义工具 → 组装节点 → 挂载 Saver → 运行。"""
+"""SynapseAxiom 完整闭环 Demo（独立运行）：定义工具 → 组装节点 → 挂载 Saver → 运行。"""
 from __future__ import annotations
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -46,7 +46,7 @@ class ScriptedLLM(BaseLLMAdapter):
 
 async def main() -> None:
     print("=" * 64)
-    print("SynapseAgent 生产级闭环 Demo")
+    print("SynapseAxiom 生产级闭环 Demo")
     print("=" * 64)
 
     # ---- 1. 工具注册（业务层，显式注入） ----

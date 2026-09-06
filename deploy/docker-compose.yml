@@ -1,5 +1,5 @@
 # ============================================================================
-# SynapseAgent 生产部署 docker-compose.yml
+# SynapseAxiom 生产部署 docker-compose.yml
 # 一键启动：app + redis + 向量库(chroma) + otel-collector
 # ============================================================================
 
@@ -11,7 +11,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    container_name: synapse-agent
+    container_name: synapse-axiom
     restart: unless-stopped
     ports:
       - "${APP_PORT:-8000}:8000"
@@ -28,7 +28,7 @@ services:
       - SA_CHROMA_PORT=8000
       # OpenTelemetry 配置
       - SA_OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
-      - SA_OTEL_SERVICE_NAME=synapse-agent
+      - SA_OTEL_SERVICE_NAME=synapse-axiom
       # 模型配置（通过环境变量注入）
       - SA_DEFAULT_MODEL=${DEFAULT_MODEL:-}
       - SA_OPENAI_API_KEY=${OPENAI_API_KEY:-}

@@ -1,12 +1,12 @@
 # ============================================================================
-# SynapseAgent Helm Chart - configmap.yaml
+# SynapseAxiom Helm Chart - configmap.yaml
 # ============================================================================
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "synapse-agent.fullname" . }}
+  name: {{ include "synapse-axiom.fullname" . }}
   labels:
-    {{- include "synapse-agent.labels" . | nindent 4 }}
+    {{- include "synapse-axiom.labels" . | nindent 4 }}
 data:
   {{- range $key, $value := .Values.env }}
   {{ $key }}: {{ $value | quote }}

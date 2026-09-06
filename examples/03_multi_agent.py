@@ -1,7 +1,7 @@
 """
 示例 3：多智能体编排
 
-演示如何使用 SynapseAgent 的多智能体编排功能，包括顺序、并行、辩论、投票和层级编排。
+演示如何使用 SynapseAxiom 的多智能体编排功能，包括顺序、并行、辩论、投票和层级编排。
 """
 import asyncio
 from app.agent_engine import ToolAgent

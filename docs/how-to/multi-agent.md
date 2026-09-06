@@ -2,7 +2,7 @@
 
 ## 1. 概述
 
-SynapseAgent 提供强大的多智能体编排能力，支持多种编排模式：
+SynapseAxiom 提供强大的多智能体编排能力，支持多种编排模式：
 - **顺序编排**（Sequential）：A→B→C 顺序执行
 - **并行编排**（Parallel）：A/B/C 并行执行，结果汇聚
 - **辩论编排**（Debate）：A/B 辩论，裁判裁决
@@ -233,7 +233,7 @@ class OrchestrationResult:
 
 ## 6. A2A 协议集成
 
-SynapseAgent 的多智能体编排与 A2A (Agent-to-Agent) 协议兼容：
+SynapseAxiom 的多智能体编排与 A2A (Agent-to-Agent) 协议兼容：
 
 ```python
 from app.a2a_registry import A2ARegistry

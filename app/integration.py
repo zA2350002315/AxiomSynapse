@@ -31,7 +31,7 @@ def get_integration_state() -> Dict[str, Any]:
 # 可观测性集成
 # ============================================================================
 
-def init_observability(service_name: str = "synapse-agent") -> Dict[str, Any]:
+def init_observability(service_name: str = "synapse-axiom") -> Dict[str, Any]:
     """初始化可观测性模块（默认启用分布式追踪和会话回放）。
 
     可选环境变量（仅用于配置，不控制开关）：
@@ -417,7 +417,7 @@ def init_durable_execution(agent_getter: Optional[Any] = None) -> Dict[str, Any]
     }
 
 
-def init_all_integrations(registry: Any, service_name: str = "synapse-agent", agent_getter: Optional[Any] = None) -> Dict[str, Any]:
+def init_all_integrations(registry: Any, service_name: str = "synapse-axiom", agent_getter: Optional[Any] = None) -> Dict[str, Any]:
     """初始化所有集成模块（默认全部启用）。
 
     Args:

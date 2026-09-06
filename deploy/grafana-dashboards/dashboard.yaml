@@ -1,10 +1,10 @@
 apiVersion: 1
 
 providers:
-  - name: 'SynapseAgent'
+  - name: 'SynapseAxiom'
     orgId: 1
-    folder: 'SynapseAgent'
-    folderUid: 'synapse-agent'
+    folder: 'SynapseAxiom'
+    folderUid: 'synapse-axiom'
     type: file
     disableDeletion: false
     updateIntervalSeconds: 30

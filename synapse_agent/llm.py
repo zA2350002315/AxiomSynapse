@@ -1,4 +1,4 @@
-"""SynapseAgent · LLM 调用抽象：BaseLLMAdapter / DeepSeekAdapter（litellm 内核）/ LLMRouter 多模型路由。
+"""SynapseAxiom · LLM 调用抽象：BaseLLMAdapter / DeepSeekAdapter（litellm 内核）/ LLMRouter 多模型路由。
 """
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-/* SynapseAgent 前端 e2e 回归测试（Playwright + 已装 chromium）
+/* SynapseAxiom 前端 e2e 回归测试（Playwright + 已装 chromium）
  * 2026-08-28 重写：对齐 React 前端 DOM 契约（旧版选择器 .msg / #pane-x / window.xxx 全部过时）。
  *   A. 气泡非空回复          -> 发消息后断言 .dlg-assistant 有非空内容
  *   B. 设置 10 个 tab 渲染   -> switchTab 后 .set-pane 可见

@@ -1,4 +1,4 @@
-# SynapseAgent 文档
+# SynapseAxiom 文档
 
 ## 文档目录
 
@@ -6,7 +6,7 @@
 
 
 
-* [快速上手](./quickstart.md) - 5 分钟快速开始使用 SynapseAgent
+* [快速上手](./quickstart.md) - 5 分钟快速开始使用 SynapseAxiom
 
 * [架构详解](./architecture.md) - 深入了解系统架构和核心模块
 
@@ -147,9 +147,9 @@
 ```
 \# 1. 克隆项目
 
-git clone https://github.com/your-org/synapse-agent.git
+git clone https://github.com/your-org/synapse-axiom.git
 
-cd synapse-agent
+cd synapse-axiom
 
 \# 2. 安装依赖
 
@@ -193,7 +193,7 @@ python start_with_integrations.py
 
 
 ```
-synapse-agent/
+synapse-axiom/
 
 ├── app/
 

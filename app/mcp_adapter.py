@@ -1,4 +1,4 @@
-"""MCPToolAdapter — 官方 mcp SDK 客户端，将 stdio / Streamable HTTP MCP Server 的工具动态接入 SynapseAgent ToolRegistry。
+"""MCPToolAdapter — 官方 mcp SDK 客户端，将 stdio / Streamable HTTP MCP Server 的工具动态接入 SynapseAxiom ToolRegistry。
 
 实现基于官方 ``mcp`` SDK（ClientSession + stdio_client / streamablehttp_client），不再手写 JSON-RPC 协议。
 对外接口与旧版保持一致：``initialize()`` / ``close()`` / ``list_tools()`` /
@@ -341,7 +341,7 @@ class MCPToolAdapter:
             structured=getattr(result, "structuredContent", None),
         )
 
-    # ---------- 动态注册到 SynapseAgent ----------
+    # ---------- 动态注册到 SynapseAxiom ----------
 
     def register_to_synapse(self, registry: ToolRegistry) -> List[str]:
         """把拉取到的全部 MCP 工具注册进 ToolRegistry，返回注册的工具名列表。
@@ -417,7 +417,7 @@ def mock_stdio_server() -> None:
 
 
 # ============================================================================
-# Demo：启动 mock MCP Server → MCPToolAdapter 自动注册 → SynapseAgent tool_executor 调用
+# Demo：启动 mock MCP Server → MCPToolAdapter 自动注册 → SynapseAxiom tool_executor 调用
 # ============================================================================
 if __name__ == "__main__":
 
@@ -430,7 +430,7 @@ if __name__ == "__main__":
         )
 
         print("=" * 64)
-        print("MCPToolAdapter Demo（官方 mcp SDK）：stdio MCP Server 工具接入 SynapseAgent")
+        print("MCPToolAdapter Demo（官方 mcp SDK）：stdio MCP Server 工具接入 SynapseAxiom")
         print("=" * 64)
 
         async with adapter:
@@ -444,7 +444,7 @@ if __name__ == "__main__":
             for spec in registry.list_tools():
                 print(f"    - {spec.name}: {spec.description}")
 
-            # ---- SynapseAgent 图：tool_executor 节点调用 MCP 工具 ----
+            # ---- SynapseAxiom 图：tool_executor 节点调用 MCP 工具 ----
             from synapse_agent import SynapseGraph, SynapseState
 
             app = SynapseGraph(state_schema=SynapseState)
@@ -464,7 +464,7 @@ if __name__ == "__main__":
 
             print("\n[3] SynapseGraph tool_executor 节点异步调用 MCP 工具")
             for action, args in [
-                ("echo", {"message": "hello from SynapseAgent"}),
+                ("echo", {"message": "hello from SynapseAxiom"}),
                 ("add", {"a": 2, "b": 3}),
                 ("cat_image", {}),
             ]:

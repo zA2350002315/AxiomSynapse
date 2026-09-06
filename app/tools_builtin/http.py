@@ -28,7 +28,7 @@ def _http_request(
     elif not all(ord(c) < 128 for c in url):
         # URL 直含非 ASCII（如中文路径/query）→ 统一百分号编码，避免 urlopen 报错
         url = urllib.parse.quote(url, safe=";/?:@&=+$,#%")
-    req_headers = {"User-Agent": "synapse-agent/0.1"}
+    req_headers = {"User-Agent": "synapse-axiom/0.1"}
     if headers:
         req_headers.update(headers)
     data = None

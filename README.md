@@ -1,17 +1,12 @@
-# SynapseAgent (synapse-agent)
+# SynapseAxiom (synapse-axiom)
 
 **每个重复任务，编译成带验收门的确定性程序。**
 
-> 📋 
->
+> 📋
 > [变更日志 CHANGELOG.md](./CHANGELOG.md)
->
->  \| 📚 
->
+> \| 📚
 > [文档目录](./docs/README.md)
->
->  \| 🚀 
->
+> \| 🚀
 > [快速开始](./docs/quickstart.md)
 
 实测（生产任务 memory-tidy，每日 04:00 automation，模型 ark/glm-5.3-flash）：loop 基线 **17.4k tok / 次** → 程序 **5.2k tok / 次**（**-70%**，方差 ±2.4%），交叉点第 1 次执行。
@@ -21,18 +16,12 @@
 ![判决实验：程序 vs loop 累计成本摊销曲线](docs/judgment_curve.svg)
 
 > 复现：
->
 > `python scripts/judgment_experiment.py --baseline 2 --runs 5`
->
 > ・全量 631 用例零真实 LLM/key（625 通过 + 4 按需 skip，2 条历史基线失败待修）
 > 对照系：AWM（CMU）/ ReasoningBank（Google）把轨迹经验蒸馏为
->
 > **提示注入式**
->
 > 策略记忆 —— 本项目把同样的经验编译为
->
 > **带验收门的可执行程序**
->
 > ：不止注入，还能验收（pass^N）、能对账（账本摊销）、能证伪（fail-closed 注册）。
 
 
@@ -88,7 +77,7 @@ pip install -e .              # 运行时核心依赖：pydantic + mcp
 
 pip install -r requirements.txt   # 完整依赖（含 LiteLLM 传输内核、PDF 导出等）
 
-pip install -e ".\[dev]"       # 开发依赖追加 pytest
+pip install -e ".\\\[dev]"       # 开发依赖追加 pytest
 ```
 
 ## 四层架构
@@ -109,49 +98,49 @@ pip install -e ".\[dev]"       # 开发依赖追加 pytest
 ```
 import asyncio
 
-from synapse\_agent import ContextCompressor, SynapseGraph, SynapseState
+from synapse\\\_agent import ContextCompressor, SynapseGraph, SynapseState
 
 app = SynapseGraph(
 
-&#x20;   state\_schema=SynapseState,
+\&#x20;   state\\\_schema=SynapseState,
 
-&#x20;   compressor=ContextCompressor(max\_turns=3),   # 进 LLM 节点前自动裁上下文
+\&#x20;   compressor=ContextCompressor(max\\\_turns=3),   # 进 LLM 节点前自动裁上下文
 
 )
 
-@app.node("llm\_reason", compress=True, max\_retries=2)
+@app.node("llm\\\_reason", compress=True, max\\\_retries=2)
 
 async def reasoning(state: SynapseState) -> SynapseState:
 
-&#x20;   # ... 调用 LLM，把结果写进 state
+\&#x20;   # ... 调用 LLM，把结果写进 state
 
-&#x20;   return state
+\&#x20;   return state
 
-@app.router("llm\_reason")
+@app.router("llm\\\_reason")
 
-async def route\_after\_reason(state: SynapseState) -> str:
+async def route\\\_after\\\_reason(state: SynapseState) -> str:
 
-&#x20;   if state.final\_output:
+\&#x20;   if state.final\\\_output:
 
-&#x20;       return "\_\_END\_\_"
+\&#x20;       return "\\\_\\\_END\\\_\\\_"
 
-&#x20;   return "fix\_node"   # 识别到错误 → 跳转修复节点
+\&#x20;   return "fix\\\_node"   # 识别到错误 → 跳转修复节点
 
-@app.node("fix\_node")
+@app.node("fix\\\_node")
 
-async def fix\_node(state: SynapseState) -> SynapseState:
+async def fix\\\_node(state: SynapseState) -> SynapseState:
 
-&#x20;   # ... 修正上次输出
+\&#x20;   # ... 修正上次输出
 
-&#x20;   return state
+\&#x20;   return state
 
-app.set\_entry\_point("llm\_reason")
+app.set\\\_entry\\\_point("llm\\\_reason")
 
-app.add\_edge("fix\_node", "llm\_reason")
+app.add\\\_edge("fix\\\_node", "llm\\\_reason")
 
-state = asyncio.run(app.run(SynapseState(thread\_id="task-1")))
+state = asyncio.run(app.run(SynapseState(thread\\\_id="task-1")))
 
-print(state.final\_output)
+print(state.final\\\_output)
 ```
 
 ## 核心概念
@@ -188,23 +177,23 @@ print(state.final\_output)
 ```
 {
 
-&#x20; "providers": {
+\&#x20; "providers": {
 
-&#x20;   "deepseek": { "name": "DeepSeek", "base\_url": "https://api.deepseek.com/v1", "env\_key": "DEEPSEEK\_API\_KEY", "wire\_api": "chat" },
+\&#x20;   "deepseek": { "name": "DeepSeek", "base\\\_url": "https://api.deepseek.com/v1", "env\\\_key": "DEEPSEEK\\\_API\\\_KEY", "wire\\\_api": "chat" },
 
-&#x20;   "openrouter": { "name": "OpenRouter", "base\_url": "https://openrouter.ai/api/v1", "env\_key": "OPENROUTER\_API\_KEY", "wire\_api": "chat" }
+\&#x20;   "openrouter": { "name": "OpenRouter", "base\\\_url": "https://openrouter.ai/api/v1", "env\\\_key": "OPENROUTER\\\_API\\\_KEY", "wire\\\_api": "chat" }
 
-&#x20; },
+\&#x20; },
 
-&#x20; "models": \[
+\&#x20; "models": \\\[
 
-&#x20;   { "id": "deepseek/deepseek-v4-flash", "label": "DeepSeek V4 Flash", "provider": "deepseek", "model": "deepseek-v4-flash" },
+\&#x20;   { "id": "deepseek/deepseek-v4-flash", "label": "DeepSeek V4 Flash", "provider": "deepseek", "model": "deepseek-v4-flash" },
 
-&#x20;   { "id": "openrouter/nemotron-3-super-120b:free", "label": "Nemotron 3 Super", "provider": "openrouter", "model": "nemotron-3-super-120b:free" }
+\&#x20;   { "id": "openrouter/nemotron-3-super-120b:free", "label": "Nemotron 3 Super", "provider": "openrouter", "model": "nemotron-3-super-120b:free" }
 
-&#x20; ],
+\&#x20; ],
 
-&#x20; "default\_model": "deepseek/deepseek-v4-flash"
+\&#x20; "default\\\_model": "deepseek/deepseek-v4-flash"
 
 }
 ```
@@ -216,21 +205,21 @@ print(state.final\_output)
 
 
 ```
-from synapse\_agent import DeepSeekAdapter, LLMRouter
+from synapse\\\_agent import DeepSeekAdapter, LLMRouter
 
 router = LLMRouter()
 
 router.register("deepseek-v4-flash", DeepSeekAdapter(
 
-&#x20;   api\_key=os.environ\["DEEPSEEK\_API\_KEY"],   # 生产环境用环境变量注入
+\&#x20;   api\\\_key=os.environ\\\["DEEPSEEK\\\_API\\\_KEY"],   # 生产环境用环境变量注入
 
-&#x20;   model="deepseek-v4-flash",
+\&#x20;   model="deepseek-v4-flash",
 
-&#x20;   base\_url="https://api.deepseek.com/v1",
+\&#x20;   base\\\_url="https://api.deepseek.com/v1",
 
 ))
 
-result = await router.chat(\[{"role": "user", "content": "你好"}], model="deepseek-v4-flash")
+result = await router.chat(\\\[{"role": "user", "content": "你好"}], model="deepseek-v4-flash")
 ```
 
 ## 完整闭环 Demo
@@ -306,15 +295,15 @@ python -m app.server   # 起本地代理：http://127.0.0.1:8765
 
 
 ```
-from synapse\_agent import GraphTracer, OtlpHttpExporter
+from synapse\\\_agent import GraphTracer, OtlpHttpExporter
 
-tracer = GraphTracer(trace\_file="trace.jsonl")          # 色彩轨迹 + JSONL 双通道
+tracer = GraphTracer(trace\\\_file="trace.jsonl")          # 色彩轨迹 + JSONL 双通道
 
 tracer.attach(app)
 
 state = await app.run(...)
 
-print(tracer.to\_json())          # 完整 JSON trace
+print(tracer.to\\\_json())          # 完整 JSON trace
 ```
 
 
@@ -338,27 +327,27 @@ print(tracer.to\_json())          # 完整 JSON trace
 
 
 ```
-from synapse\_agent import HumanApprovalNode, SQLiteCheckpointSaver
+from synapse\\\_agent import HumanApprovalNode, SQLiteCheckpointSaver
 
-app = SynapseGraph(state\_schema=SynapseState, checkpoint\_saver=SQLiteCheckpointSaver("ckpt.db"))
+app = SynapseGraph(state\\\_schema=SynapseState, checkpoint\\\_saver=SQLiteCheckpointSaver("ckpt.db"))
 
-app.add\_node("approval\_node", HumanApprovalNode(task="tool\_approval"))
+app.add\\\_node("approval\\\_node", HumanApprovalNode(task="tool\\\_approval"))
 
-@app.router("llm\_node")
+@app.router("llm\\\_node")
 
 async def route(state):
 
-&#x20;   if state.scratchpad.get("tool\_call", {}).get("action") in SENSITIVE\_TOOLS:
+\&#x20;   if state.scratchpad.get("tool\\\_call", {}).get("action") in SENSITIVE\\\_TOOLS:
 
-&#x20;       return "approval\_node"   # 路由检测到敏感工具 → 先审批
+\&#x20;       return "approval\\\_node"   # 路由检测到敏感工具 → 先审批
 
-&#x20;   return "tool\_node"
+\&#x20;   return "tool\\\_node"
 
-state = await app.run(thread)                  # 返回挂起态（\_interrupt 已落盘）
+state = await app.run(thread)                  # 返回挂起态（\\\_interrupt 已落盘）
 
 decision = input("approve / 修正意见 / reject: ")
 
-final = await app.resume(state, decision=decision, note=note)   # 或传 thread\_id 从 checkpoint 恢复
+final = await app.resume(state, decision=decision, note=note)   # 或传 thread\\\_id 从 checkpoint 恢复
 ```
 
 
@@ -380,21 +369,21 @@ final = await app.resume(state, decision=decision, note=note)   # 或传 thread\
 
 
 ```
-from app.mcp\_adapter import MCPToolAdapter
+from app.mcp\\\_adapter import MCPToolAdapter
 
-\# stdio：拉起子进程
+\\# stdio：拉起子进程
 
-async with MCPToolAdapter(command=\["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"]) as adapter:
+async with MCPToolAdapter(command=\\\["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"]) as adapter:
 
-&#x20;   adapter.register\_to\_synapse(registry)          # 自动 tools/list + 注册全部工具
+\&#x20;   adapter.register\\\_to\\\_synapse(registry)          # 自动 tools/list + 注册全部工具
 
-&#x20;   res = await registry.acall("read\_file", path="/tmp/x.txt")   # Agent 节点无缝调用
+\&#x20;   res = await registry.acall("read\\\_file", path="/tmp/x.txt")   # Agent 节点无缝调用
 
-\# Streamable HTTP：直连常驻 HTTP MCP server
+\\# Streamable HTTP：直连常驻 HTTP MCP server
 
 async with MCPToolAdapter(url="http://host:port/mcp") as adapter:
 
-&#x20;   adapter.register\_to\_synapse(registry)
+\&#x20;   adapter.register\\\_to\\\_synapse(registry)
 ```
 
 
@@ -414,13 +403,13 @@ async with MCPToolAdapter(url="http://host:port/mcp") as adapter:
 
 
 ```
-cp .env.example .env        # 填入你的 key（TAVILY / OPENWEATHERMAP / GITHUB / FILESYSTEM\_ALLOW\_LIST）
+cp .env.example .env        # 填入你的 key（TAVILY / OPENWEATHERMAP / GITHUB / FILESYSTEM\\\_ALLOW\\\_LIST）
 
-python -m app.mcp\_servers                       # 全部 server：连接 + 自动注册 + 列出工具
+python -m app.mcp\\\_servers                       # 全部 server：连接 + 自动注册 + 列出工具
 
-python -m app.mcp\_servers filesystem            # 指定 server
+python -m app.mcp\\\_servers filesystem            # 指定 server
 
-python -m app.mcp\_servers all --call tavily-search --args '{"query": "深圳今天天气"}'
+python -m app.mcp\\\_servers all --call tavily-search --args '{"query": "深圳今天天气"}'
 ```
 
 
@@ -468,79 +457,147 @@ python -m pytest tests/ -v
 
 ## 目录结构
 
+
+
 ```
-synapse-agent/
+synapse-axiom/
+
 ├── pyproject.toml          # 打包配置（依赖：pydantic + mcp）
+
 ├── README.md
+
 ├── CHANGELOG.md            # 变更日志
+
 ├── requirements.txt        # pip 依赖清单
+
 ├── .env.example            # 环境变量模板（复制为 .env 填 key）
+
 ├── .gitignore              # Git 忽略规则
+
 ├── docker-compose.yml      # Docker 一键启动（简化版）
-├── start_with_integrations.py  # 推荐启动入口（默认启用全部集成）
+
+├── start\_with\_integrations.py  # 推荐启动入口（默认启用全部集成）
+
 ├── workers.json            # 子 Agent 配置源（预置研究员/代码工）
+
 ├── app/                    # ★ 应用层：基于核心框架组装出的完整 Agent 服务
+
 │   ├── server.py           #   Web 控制台服务端（SSE 流式 / 统一响应 / 审批 / 轨迹）
-│   ├── config.py           #   统一配置（pydantic-settings，SA_ 前缀环境变量）
+
+│   ├── config.py           #   统一配置（pydantic-settings，SA\_ 前缀环境变量）
+
 │   ├── errors.py           #   结构化错误体系（Transient/Permanent/StateError）
+
 │   ├── prompts.py          #   系统提示词 V3（借鉴 Claude Code 设计）
+
 │   ├── integration.py      #   新模块统一集成入口（RAG/多智能体/插件/可观测性/Durable）
+
 │   ├── runtime.py          #   运行时装配与启动入口
-│   ├── agent_engine/       #   真实工具 Agent 引擎包（P0-1 拆分）
-│   ├── graph_runtime/      #   图运行时包（P0-1 拆分）
-│   ├── tools_builtin/      #   内建工具包（P0-1 拆分）
-│   ├── tools_extra/        #   预构建工具集（web/database/email/calendar/file/git/api）
-│   ├── orchestration/      #   多智能体编排（5 模式 + 5 角色 + clone_agent_for_role）
+
+│   ├── agent\_engine/       #   真实工具 Agent 引擎包（P0-1 拆分）
+
+│   ├── graph\_runtime/      #   图运行时包（P0-1 拆分）
+
+│   ├── tools\_builtin/      #   内建工具包（P0-1 拆分）
+
+│   ├── tools\_extra/        #   预构建工具集（web/database/email/calendar/file/git/api）
+
+│   ├── orchestration/      #   多智能体编排（5 模式 + 5 角色 + clone\_agent\_for\_role）
+
 │   ├── rag/                #   RAG 流水线（4 分块 + 3 向量存储 + BM25 混合检索）
+
 │   ├── eval/               #   评估框架（数据集/运行器/指标/评分器/报告）
-│   ├── durable_execution/  #   Durable Execution（长任务持久化 + 恢复）
+
+│   ├── durable\_execution/  #   Durable Execution（长任务持久化 + 恢复）
+
 │   ├── plugins/            #   新插件系统（manifest/manager/sandbox）
+
 │   ├── security/           #   安全合规（RBAC/APIKey/内容安全/审计日志）
+
 │   ├── performance/        #   性能优化（Batch/ConnectionPool/LRU/RequestMerger）
+
 │   ├── schema/             #   类型安全与 Schema 演化
+
 │   ├── program/            #   程序物化（producer/verifier/router/registry）
-│   ├── agent_worker.py     #   子 Agent（MCP server，可被主 Agent 委派）
-│   ├── session_io.py       #   会话/历史 IO（滑窗裁剪 / 摘要压缩 / 会话恢复）
+
+│   ├── agent\_worker.py     #   子 Agent（MCP server，可被主 Agent 委派）
+
+│   ├── session\_io.py       #   会话/历史 IO（滑窗裁剪 / 摘要压缩 / 会话恢复）
+
 │   ├── injection.py        #   动态注入统一收口（续跑提示隔离）
-│   ├── memory_store.py     #   长期记忆库（衰减 / 纠错 / 图谱 / 情绪）
+
+│   ├── memory\_store.py     #   长期记忆库（衰减 / 纠错 / 图谱 / 情绪）
+
 │   ├── scheduler.py        #   定时任务调度器
-│   ├── models_config.py    #   模型配置（provider 驱动 + 即时重注册）
-│   ├── mcp_adapter.py      #   MCP 客户端（stdio + Streamable HTTP，工具常驻）
-│   ├── mcp_servers.py      #   MCP server 装配
-│   ├── a2a_client.py       #   A2A mesh 客户端（跨实例委派）
-│   ├── a2a_server.py       #   A2A mesh 服务端
-│   ├── api_chat.py         #   REST：对话（SSE + 请求幂等性）
-│   ├── api_system.py       #   REST：系统/状态/评估/安全/Durable
-│   ├── skills_lib.py       #   技能库加载/管理
-│   ├── plugin_lib.py       #   老插件库（兼容前端 /api/plugins）
+
+│   ├── models\_config.py    #   模型配置（provider 驱动 + 即时重注册）
+
+│   ├── mcp\_adapter.py      #   MCP 客户端（stdio + Streamable HTTP，工具常驻）
+
+│   ├── mcp\_servers.py      #   MCP server 装配
+
+│   ├── a2a\_client.py       #   A2A mesh 客户端（跨实例委派）
+
+│   ├── a2a\_server.py       #   A2A mesh 服务端
+
+│   ├── api\_chat.py         #   REST：对话（SSE + 请求幂等性）
+
+│   ├── api\_system.py       #   REST：系统/状态/评估/安全/Durable
+
+│   ├── skills\_lib.py       #   技能库加载/管理
+
+│   ├── plugin\_lib.py       #   老插件库（兼容前端 /api/plugins）
+
 │   ├── health.py           #   健康检查端点（/healthz /readyz）
+
 │   ├── metrics.py          #   Prometheus 指标
-│   ├── graceful_shutdown.py#   优雅停机
+
+│   ├── graceful\_shutdown.py#   优雅停机
+
 │   ├── tracing.py          #   分布式追踪（OpenTelemetry）
-│   ├── structured_logging.py # 结构化日志
-│   ├── session_replay.py   #   会话回放
+
+│   ├── structured\_logging.py # 结构化日志
+
+│   ├── session\_replay.py   #   会话回放
+
 │   └── ...                 #   其他模块
-├── synapse_agent/          # ★ 核心分层包（四层架构，纯框架可独立复用）
+
+├── synapse\_agent/          # ★ 核心分层包（四层架构，纯框架可独立复用）
+
 │   ├── core.py             #   第 1 层 内核引擎：SynapseState / SynapseGraph / 异常体系
-│   ├── tools.py            #   第 2 层 ToolRegistry：@tool 注册 + Schema 提取 + safe_call
+
+│   ├── tools.py            #   第 2 层 ToolRegistry：@tool 注册 + Schema 提取 + safe\_call
+
 │   ├── llm.py              #   第 2 层 LLM 抽象：BaseLLMAdapter / LLMRouter（timeout 180s）
+
 │   ├── nodes.py            #   第 3 层 功能节点
+
 │   ├── checkpoint.py       #   第 4 层 持久化
+
 │   └── tracer.py           #   可观测性
-├── examples/               # 可运行演示（01_simple_chat / 02_tool_calling / 03_multi_agent / 04_rag）
+
+├── examples/               # 可运行演示（01\_simple\_chat / 02\_tool\_calling / 03\_multi\_agent / 04\_rag）
+
 ├── docs/                   # 文档（quickstart / architecture / DEPLOY / api / how-to）
+
 ├── deploy/                 # 生产部署套件（docker-compose / Dockerfile / k8s Helm）
+
 ├── data/                   # 运行时数据（gitignore，含预装插件 data/plugins/）
+
 ├── programs/               # 物化程序存储（gitignore）
+
 ├── web/                    # 前端构建产物（源码在 frontend/）
+
 ├── frontend/               # 前端源码（Vite + React18 + TypeScript + Zustand）
+
 ├── mcp-runtime/            # MCP 运行时（Node.js）
+
 └── tests/                  # 783 个用例（单测 + e2e）
 ```
 
 ## 评估基准
 
-# SynapseAgent 评估基准（eval）
+# SynapseAxiom 评估基准（eval）
 
 > 跑分时间：2026-08-25 16:24・模型：deepseek-v4-flash・任务数：20
 > 判定：自动 grader（关键词 / 正则）・成本估算按 DeepSeek deepseek-chat 官方价

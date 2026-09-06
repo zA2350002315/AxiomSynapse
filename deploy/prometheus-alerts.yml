@@ -1,9 +1,9 @@
 # ============================================================================
-# SynapseAgent Prometheus 告警规则
+# SynapseAxiom Prometheus 告警规则
 # ============================================================================
 
 groups:
-  - name: synapse-agent-alerts
+  - name: synapse-axiom-alerts
     rules:
       # ---------- 错误率告警 ----------
       - alert: HighErrorRate
@@ -18,7 +18,7 @@ groups:
         annotations:
           summary: "高错误率"
           description: "错误率超过 5%，持续 2 分钟。当前值: {{ $value | humanizePercentage }}"
-          runbook_url: "https://github.com/your-org/synapse-agent/docs/how-to/troubleshooting.md"
+          runbook_url: "https://github.com/your-org/synapse-axiom/docs/how-to/troubleshooting.md"
 
       - alert: ErrorRateSpike
         expr: |
@@ -120,13 +120,13 @@ groups:
 
       # ---------- 服务可用性告警 ----------
       - alert: ServiceDown
-        expr: up{job="synapse-agent"} == 0
+        expr: up{job="synapse-axiom"} == 0
         for: 1m
         labels:
           severity: critical
         annotations:
           summary: "服务不可用"
-          description: "SynapseAgent 服务已下线超过 1 分钟"
+          description: "SynapseAxiom 服务已下线超过 1 分钟"
 
       - alert: HighMemoryUsage
         expr: |

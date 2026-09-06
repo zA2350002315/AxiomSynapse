@@ -23,7 +23,7 @@ class JSONFormatter(logging.Formatter):
     输出结构化 JSON 日志，包含时间、级别、消息、trace_id 等字段。
     """
 
-    def __init__(self, service_name: str = "synapse-agent"):
+    def __init__(self, service_name: str = "synapse-axiom"):
         super().__init__()
         self.service_name = service_name
 
@@ -128,7 +128,7 @@ class ContextLogger:
 def setup_logging(
     level: str = "INFO",
     json_format: bool = True,
-    service_name: str = "synapse-agent",
+    service_name: str = "synapse-axiom",
     log_file: Optional[str] = None,
 ) -> logging.Logger:
     """配置日志系统。

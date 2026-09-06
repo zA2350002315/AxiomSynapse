@@ -16,8 +16,8 @@ SA_SYNAPSE_DB=guest_synapses.json \
 SA_HITL_MODE=default \
 SA_DISABLE_TOOLS="powershell,code_exec,delete_file,db_execute,edit_file,write_file,move_file,rename_file,copy_file,create_directory,run_skill_script,parallel_delegate,a2a_delegate,task_create,task_done,task_progress,task_resume,image_gen" \
 SA_READ_JAIL=1 \
-SA_WORKDIR="D:/Agent/synapse-agent/workspace-guest" \
-SA_HISTORY_FILE="D:/Agent/synapse-agent/guest_chat_history.json" \
-SA_ARTIFACTS_DB="D:/Agent/synapse-agent/guest_artifacts.db" \
-SA_TRANSCRIPTS_DB="D:/Agent/synapse-agent/guest_transcripts.db" \
+SA_WORKDIR="D:/Agent/synapse-axiom/workspace-guest" \
+SA_HISTORY_FILE="D:/Agent/synapse-axiom/guest_chat_history.json" \
+SA_ARTIFACTS_DB="D:/Agent/synapse-axiom/guest_artifacts.db" \
+SA_TRANSCRIPTS_DB="D:/Agent/synapse-axiom/guest_transcripts.db" \
 .venv/Scripts/python.exe -m app.server

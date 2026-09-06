@@ -1,4 +1,4 @@
-"""SynapseAgent 一键开发环境恢复脚本（新机器 / 公司电脑用）。
+"""SynapseAxiom 一键开发环境恢复脚本（新机器 / 公司电脑用）。
 
 用法：
     python setup_dev.py

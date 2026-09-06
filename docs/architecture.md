@@ -1,8 +1,8 @@
-# SynapseAgent 架构详解
+# SynapseAxiom 架构详解
 
 ## 1. 整体架构
 
-SynapseAgent 采用分层架构，分为四层：
+SynapseAxiom 采用分层架构，分为四层：
 
 
 

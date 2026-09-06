@@ -1,5 +1,5 @@
 # ============================================================================
-# SynapseAgent Helm Chart - values.yaml
+# SynapseAxiom Helm Chart - values.yaml
 # ============================================================================
 
 # 副本数
@@ -7,7 +7,7 @@ replicaCount: 2
 
 # 镜像配置
 image:
-  repository: synapse-agent
+  repository: synapse-axiom
   tag: latest
   pullPolicy: IfNotPresent
 

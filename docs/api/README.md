@@ -2,7 +2,7 @@
 
 ## 概述
 
-SynapseAgent 提供 RESTful API，支持对话、工具调用、会话管理、多智能体编排、RAG 检索等功能。
+SynapseAxiom 提供 RESTful API，支持对话、工具调用、会话管理、多智能体编排、RAG 检索等功能。
 
 **基础 URL：** `http://localhost:8765`
 
@@ -73,7 +73,7 @@ SynapseAgent 提供 RESTful API，支持对话、工具调用、会话管理、�
   "ok": true,
   "request_id": "req_abc123",
   "data": {
-    "reply": "你好！我是 SynapseAgent...",
+    "reply": "你好！我是 SynapseAxiom...",
     "tools_used": [],
     "tool_calls": [],
     "images": [],

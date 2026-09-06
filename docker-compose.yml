@@ -1,8 +1,8 @@
 services:
-  synapse-agent:
+  synapse-axiom:
     build: .
-    image: synapse-agent:latest
-    container_name: synapse-agent
+    image: synapse-axiom:latest
+    container_name: synapse-axiom
     ports:
       - "8765:8765"
     # 真实密钥放 .env（已被 .dockerignore 排除，勿提交）；compose 仅注入绑地址

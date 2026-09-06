@@ -23,7 +23,7 @@ else:
     print(f"[startup] 集成工具: {new_tools}", flush=True)
 
 # 启动横幅
-print(f"\n✦ SynapseAgent Console → http://{HOST}:{PORT}")
+print(f"\n✦ SynapseAxiom Console → http://{HOST}:{PORT}")
 model_line = configured_default_model() or "(未配置 default_model)"
 base_line = configured_default_base_url() or "-"
 print(f"  model = {model_line} · base = {base_line}")

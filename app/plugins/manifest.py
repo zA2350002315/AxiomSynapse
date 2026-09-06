@@ -40,7 +40,7 @@ class PluginManifest:
     tags: List[str] = field(default_factory=list)
     homepage: str = ""
     repository: str = ""
-    min_version: str = ""  # 最低 SynapseAgent 版本
+    min_version: str = ""  # 最低 SynapseAxiom 版本
 
     # 状态
     enabled: bool = True
