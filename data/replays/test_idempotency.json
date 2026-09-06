@@ -1,0 +1,26 @@
+{
+  "session_id": "test_idempotency",
+  "turns": [
+    {
+      "turn_id": "test_idempotency_1",
+      "user_input": "你好，简单介绍一下你自己",
+      "assistant_output": "⚠️ 引擎中途出错，未能生成最终答复。\n- 错误：[llm_node] LLMError: No adapter registered for model 'deepseek-chat'\n- 已执行 2 步，工具：无\n- 建议：重发一次；若持续失败可在「模型配置」切换模型，或把问题拆小后重试。",
+      "error": null,
+      "tool_calls": [],
+      "llm_calls": [],
+      "start_time": 1788719861.2369943,
+      "end_time": 1788719861.2369971,
+      "duration": 2.86102294921875e-06,
+      "total_tokens": 0,
+      "total_cost": 0,
+      "status": "success"
+    }
+  ],
+  "metadata": {},
+  "created_at": 1788719861.2369878,
+  "updated_at": 1788719861.2369976,
+  "turn_count": 1,
+  "total_duration": 2.86102294921875e-06,
+  "total_tokens": 0,
+  "total_cost": 0
+}

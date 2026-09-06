@@ -1,0 +1,11 @@
+{
+  "name": "time-tools",
+  "version": "1.0.0",
+  "description": "示例插件：提供时间和日期相关工具",
+  "author": "synapse-agent",
+  "entry_point": "time_tools",
+  "enabled": true,
+  "permissions": [],
+  "dependencies": [],
+  "config": {}
+}

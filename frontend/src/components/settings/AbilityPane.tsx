@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+﻿import { useEffect, useState } from "react";
 import {
   addMcpServer,
   deleteMcpServer,
@@ -26,7 +26,7 @@ const KIND_LABEL: Record<string, string> = {
    把「连接器（装/卸）」与「工具组（亮/暗）」合并到同一张卡片——二者本是同一批
    实体（工具组 = 已注册工具的 source 集合，source 即连接器名）的两个视角。
    用户心智：一个地方看见并管理"我能做什么"。技能作为二级分段并列。 */
-export default function AbilityPane() {
+export default function AbilityPane({ view = "installed" }: { view?: "installed" | "market" | "custom" }) {
   const [tab, setTab] = useState<"connectors" | "skills">("connectors");
   const [list, setList] = useState<McpServerInfo[]>([]);
   const [activeGroups, setActiveGroups] = useState<string[] | null>(null);
@@ -179,6 +179,7 @@ export default function AbilityPane() {
 
       {tab === "connectors" && (
         <>
+          {view === "installed" && (<>
           <Card
             title="已接入连接器"
             desc="挂载开关＝装/卸（影响工具是否存在）；可见开关＝亮/暗（影响上下文与模型选择质量）"
@@ -276,7 +277,9 @@ export default function AbilityPane() {
               ))
             )}
           </Card>
+          </>)}
 
+          {view === "market" && (<>
           <Card
             title="连接器市场"
             desc="精选榜（人工策展）＋ MCP 官方 Registry 全量源；一键安装，无需手填命令"
@@ -348,8 +351,11 @@ export default function AbilityPane() {
               })
             )}
           </Card>
+          </>)}
         </>
       )}
     </div>
   );
 }
+
+

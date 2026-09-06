@@ -12,13 +12,13 @@ def handle_a2a_rpc(h, body):
     if not h._check_a2a_bearer():
         # 契约①：JSON-RPC 层错误一律走 envelope（HTTP 200 + error.code），不裸返回 HTTP 401
         rpc_id = body.get("id", "1") if isinstance(body, dict) else None
-        h._json(200, {"jsonrpc": "2.0", "id": rpc_id,
+        h._success({"jsonrpc": "2.0", "id": rpc_id,
                      "error": {"code": -32000,
                                "message": "未授权：缺少或错误的 A2A Token（需 Authorization: Bearer <SA_A2A_TOKEN>）"}})
         return
     err = h.svc.ensure_agent()
     if err:
-        h._json(503, {"error": "agent 未就绪", "detail": err})
+        h._error(503, "agent 未就绪", "SERVICE_UNAVAILABLE", details={"detail": err})
         return
     rpc_id = body.get("id", "1")
     method = body.get("method")
@@ -82,9 +82,7 @@ def handle_a2a_rpc(h, body):
     if method == "SubscribeToTask" and want_sse:
         h._sse_subscribe(body)
         return
-    h._json(200, h.svc.dispatch(method, params, executor=executor, id_=rpc_id))
-
-
+    h._success(h.svc.dispatch(method, params, executor=executor, id_=rpc_id))
 def handle_a2a_directory_get(h):
     """GET /api/a2a —— 生态伙伴目录列表（注册中心）+ 本机 A2A 实例自描述。
 
@@ -96,7 +94,7 @@ def handle_a2a_directory_get(h):
 
         agents = h.svc.A2ARegistry().list()
         base = f"http://{h.svc.HOST}:{h.svc.PORT}"
-        h._json(200, {
+        h._success({
             "agents": agents,
             "count": len(agents),
             "self_id": f"{h.svc.HOST}:{h.svc.PORT}",
@@ -108,20 +106,20 @@ def handle_a2a_directory_get(h):
             "token_configured": bool(os.environ.get("SA_A2A_TOKEN")),
         })
     except Exception as exc:  # noqa: BLE001
-        h._json(500, {"error": str(exc)})
+        h._error(500, str(exc), "INTERNAL_ERROR")
 
 
 def handle_a2a_directory_post(h, body):
     """POST /api/a2a —— 拉取远程 AgentCard 并登记进注册中心。"""
     if not h._is_local():
-        h._json(403, {"error": "伙伴目录为管理面，仅限本机访问"})
+        h._error(403, "伙伴目录为管理面，仅限本机访问", "FORBIDDEN")
         return
     card_url = str(body.get("card_url") or "").strip()
     if not card_url:
-        h._json(400, {"error": "card_url 不能为空"})
+        h._error(400, "card_url 不能为空", "INVALID_PARAM")
         return
     if not card_url.lower().startswith("http"):
-        h._json(400, {"error": "card_url 必须是 http(s) 地址，如 http://host:port/.well-known/agent-card.json"})
+        h._error(400, "card_url 必须是 http(s) 地址，如 http://host:port/.well-known/agent-card.json", "INVALID_PARAM")
         return
     try:
         from urllib.parse import urlparse as _up
@@ -144,7 +142,7 @@ def handle_a2a_directory_post(h, body):
             agent_id = host or card_url
         name = card.get("name") or agent_id
         entry = registry.register(agent_id, card_url, card=card, name=name)
-        h._json(200, {"ok": True, "agent": entry, "agents": registry.list()})
+        h._success({"ok": True, "agent": entry, "agents": registry.list()})
     except Exception as exc:  # noqa: BLE001
         h._json(502, {"error": f"拉取 AgentCard 失败：{exc}"})
 
@@ -154,24 +152,20 @@ def handle_a2a_delete(h):
     qs = parse_qs(urlparse(h.path).query)
     aid = (qs.get("id") or [""])[0]
     if not aid:
-        h._json(400, {"error": "缺少 id 参数"})
+        h._error(400, "缺少 id 参数", "INVALID_PARAM")
         return
     ok = h.svc.A2ARegistry().unregister(aid)
-    h._json(200, {"ok": ok, "agents": h.svc.A2ARegistry().list()})
-
-
+    h._success({"ok": ok, "agents": h.svc.A2ARegistry().list()})
 def handle_agent_card(h):
     """GET /.well-known/agent-card.json —— A2A AgentCard（生态自动发现用，base 动态取 Host 头）。"""
     host_hdr = h.headers.get("Host") or f"{h.svc.HOST}:{h.svc.PORT}"
     base = f"http://{host_hdr}"
     err = h.svc.ensure_agent()
     card = h.svc.build_agent_card(h.svc.AGENT if not err else None, base)
-    h._json(200, card)
-
-
+    h._success(card)
 def handle_a2a_method_not_allowed(h):
     """GET /a2a —— JSON-RPC 端点只接受 POST；GET 返回 405。"""
-    h._json(405, {"error": "Method Not Allowed", "hint": "POST JSON-RPC to /a2a"})
+    h._error(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", details={"hint": "POST JSON-RPC to /a2a"})
 
 
 def handle_a2a_inbox_get(h):
@@ -180,34 +174,32 @@ def handle_a2a_inbox_get(h):
         from app.a2a_inbox import list_inbound, unread_count
 
         items = list_inbound()
-        h._json(200, {"items": items, "unread": unread_count(), "count": len(items)})
+        h._success({"items": items, "unread": unread_count(), "count": len(items)})
     except Exception as exc:  # noqa: BLE001
-        h._json(500, {"error": str(exc)})
+        h._error(500, str(exc), "INTERNAL_ERROR")
 
 
 def handle_a2a_inbox_post(h, body, rest):
     """POST /api/a2a/inbox/<id>/read —— 标记一条入站消息为已读（管理面，仅本机）。"""
     if not h._is_local():
-        h._json(403, {"error": "收件箱为管理面，仅限本机访问"})
+        h._error(403, "收件箱为管理面，仅限本机访问", "FORBIDDEN")
         return
     iid = rest.strip("/").split("/")[0]
     if not iid:
-        h._json(400, {"error": "缺少 id"})
+        h._error(400, "缺少 id", "INVALID_PARAM")
         return
     from app.a2a_inbox import mark_read
 
-    h._json(200, {"ok": mark_read(iid)})
-
-
+    h._success({"ok": mark_read(iid)})
 def handle_a2a_inbox_delete(h, rest):
     """DELETE /api/a2a/inbox/<id> —— 删除一条入站消息（管理面，仅本机）。"""
     if not h._is_local():
-        h._json(403, {"error": "收件箱为管理面，仅限本机访问"})
+        h._error(403, "收件箱为管理面，仅限本机访问", "FORBIDDEN")
         return
     iid = rest.strip("/")
     if not iid:
-        h._json(400, {"error": "缺少 id"})
+        h._error(400, "缺少 id", "INVALID_PARAM")
         return
     from app.a2a_inbox import delete_inbound
 
-    h._json(200, {"ok": delete_inbound(iid)})
+    h._success({"ok": delete_inbound(iid)})

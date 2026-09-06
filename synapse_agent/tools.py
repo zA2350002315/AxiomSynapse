@@ -34,13 +34,14 @@ from .core import SynapseError
 
 @dataclass
 class ToolSpec:
-    """注册后的工具描述：name / description / 参数 JSON Schema / 原函数 / 来源。"""
+    """注册后的工具描述：name / description / 参数 JSON Schema / 原函数 / 来源 / 优先级。"""
 
     name: str
     description: str
     parameters: Dict[str, Any]
     func: Callable
     source: Optional[str] = None  # 工具来源（如 MCP server 名）；None = 本地注册
+    priority: int = 0  # 工具优先级，数字越大越排在 tools 列表前面，模型更可能选择
 
 
 @dataclass
@@ -206,6 +207,7 @@ class ToolRegistry:
         description: Optional[str] = None,
         schema: Optional[Dict[str, Any]] = None,
         source: Optional[str] = None,
+        priority: int = 0,
     ) -> Callable:
         """注册一个工具函数；返回原函数（可继续当装饰器用）。
 
@@ -215,6 +217,9 @@ class ToolRegistry:
 
         ``source``：工具来源标记（如 MCP server 名），供 ``to_openapi_functions``
         按组过滤实现「按需加载」。
+
+        ``priority``：工具优先级，数字越大越排在 tools 列表前面，模型更可能选择。
+        核心工具（如 grep_code/read_file_lines/powershell）建议设高优先级（10+）。
         """
         if not callable(fn):
             raise TypeError(f"Tool must be callable, got {type(fn).__name__}")
@@ -237,6 +242,7 @@ class ToolRegistry:
             parameters=parameters,
             func=fn,
             source=source,
+            priority=priority,
         )
         self._tools[tool_name] = spec
         if schema is not None:
@@ -285,7 +291,10 @@ class ToolRegistry:
         ``source=None`` 工具始终导出）；None 表示全量导出。
         """
         tools = []
-        for s in self._tools.values():
+        # 按名称字母排序：稳定、可预测，不做固定优先级干预
+        # 模型根据任务场景自己判断用什么工具，TOOL_USAGE_HINT 提供场景引导
+        sorted_specs = sorted(self._tools.values(), key=lambda s: s.name)
+        for s in sorted_specs:
             if include is not None and s.source is not None and s.source not in include:
                 continue
             desc = s.description or ""

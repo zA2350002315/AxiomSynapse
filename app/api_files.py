@@ -21,23 +21,23 @@ def handle_browse(h):
                 roots = [f"{d}:\\" for d in "CDEFGH" if Path(f"{d}:\\").exists()]
             else:
                 roots = ["/"]
-            h._json(200, {"path": "", "parent": None, "dirs": roots, "is_root": True})
+            h._success({"path": "", "parent": None, "dirs": roots, "is_root": True})
             return
         p = Path(raw).expanduser()
         if not p.is_dir():
-            h._json(404, {"error": f"目录不存在或不可访问：{raw}"})
+            h._error(404, f"目录不存在或不可访问：{raw}", "NOT_FOUND")
             return
         dirs = sorted(
             (str(d) for d in p.iterdir() if d.is_dir() and not d.name.startswith("$")),
             key=lambda s: s.lower(),
         )
         parent = str(p.parent) if p.parent != p else None
-        h._json(200, {"path": str(p), "parent": parent, "dirs": dirs[:300],
+        h._success({"path": str(p), "parent": parent, "dirs": dirs[:300],
                      "is_root": False})
     except PermissionError:
-        h._json(403, {"error": "无权限访问该目录"})
+        h._error(403, "无权限访问该目录", "FORBIDDEN")
     except OSError as exc:
-        h._json(500, {"error": f"读取目录失败：{exc}"})
+        h._error(500, f"读取目录失败：{exc}", "INTERNAL_ERROR")
 
 
 def handle_browse_post(h, body):
@@ -46,16 +46,16 @@ def handle_browse_post(h, body):
     if act == "mkdir":
         target = str((body or {}).get("path") or "").strip()
         if not target:
-            h._json(400, {"error": "缺少 path"})
+            h._error(400, "缺少 path", "INVALID_PARAM")
             return
         try:
             p = Path(target).expanduser()
             p.mkdir(parents=True, exist_ok=True)
-            h._json(200, {"ok": True, "path": str(p)})
+            h._success({"ok": True, "path": str(p)})
         except OSError as exc:
-            h._json(500, {"error": f"创建失败：{exc}"})
+            h._error(500, f"创建失败：{exc}", "INTERNAL_ERROR")
         return
-    h._json(400, {"error": "未知操作（仅支持 mkdir）"})
+    h._error(400, "未知操作（仅支持 mkdir）", "INVALID_PARAM")
     return
 
 
@@ -65,7 +65,7 @@ def handle_upload(h):
     try:
         length = int(h.headers.get("Content-Length", 0))
         if length <= 0 or length > file_ingest.MAX_BYTES + 1024 * 1024:
-            h._json(400, {"error": f"请求体为空或超过 {file_ingest.MAX_BYTES // 1024 // 1024}MB 上限"})
+            h._error(400, f"请求体为空或超过 {file_ingest.MAX_BYTES // 1024 // 1024}MB 上限", "INVALID_PARAM")
             return
         raw = h.rfile.read(length)
         ctype = h.headers.get("Content-Type", "")
@@ -86,7 +86,7 @@ def handle_upload(h):
             if data:
                 files.append((filename, data))
         if not files:
-            h._json(400, {"error": "未收到文件（multipart 字段 file）"})
+            h._error(400, "未收到文件（multipart 字段 file）", "INVALID_PARAM")
             return
         out = []
         for filename, data in files:
@@ -94,8 +94,8 @@ def handle_upload(h):
             out.append({"id": ing.id, "name": ing.name, "size": ing.size,
                         "kind": ing.kind, "mime": ing.mime, "path": ing.path,
                         "preview": ing.preview, "note": ing.note})
-        h._json(200, {"ok": True, "files": out})
+        h._success({"ok": True, "files": out})
     except ValueError as exc:
-        h._json(400, {"error": str(exc)})
+        h._error(400, str(exc), "INVALID_PARAM")
     except Exception as exc:  # noqa: BLE001
-        h._json(500, {"error": f"上传失败：{exc}"})
+        h._error(500, f"上传失败：{exc}", "INTERNAL_ERROR")

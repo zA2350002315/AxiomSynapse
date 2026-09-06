@@ -5,26 +5,21 @@ import {
   fetchMemories,
   memFeedback,
 } from "../../lib/api";
-
-/** 记忆摘要文档（MEMORY.md 层）：LLM 蒸馏生成、可编辑、注入优先使用。 */
-async function fetchBrief(): Promise<{ content: string; updated_at: string }> {
-  try {
-    const r = await fetch("/api/memory/brief");
-    const d = await r.json();
-    return { content: d?.content || "", updated_at: d?.updated_at || "" };
-  } catch { return { content: "", updated_at: "" }; }
-}
-const saveBrief = (content: string) =>
-  fetch("/api/memory/brief", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ content }),
-  });
-const regenBrief = () =>
-  fetch("/api/memory/brief/regen", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
 import type { MemoryItem } from "../../types";
 import { toast, askConfirm } from "../../store/ui";
+import { Segmented, Skeleton, EmptyGuide, ErrorState } from "../ui";
 
-/* 记忆类型 → 中文标签 + 图标 + 主题色（不再暴露 preference/fact 等英文术语） */
+/* ===== 后端操作 ===== */
+const retractMemory = (id: number) =>
+  fetch("/api/memory/retract", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+const reinstateMemory = (id: number) =>
+  fetch("/api/memory/reinstate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+const rebuildLinks = () =>
+  fetch("/api/memory/rebuild-links", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+const synthesize = () =>
+  fetch("/api/memory/synthesize", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+
+/* ===== 元数据映射 ===== */
 const KIND_META: Record<string, { label: string; icon: string; color: string }> = {
   preference: { label: "偏好", icon: "💖", color: "#ff5c9e" },
   fact:       { label: "事实", icon: "📌", color: "#4a9bff" },
@@ -32,282 +27,275 @@ const KIND_META: Record<string, { label: string; icon: string; color: string }> 
   todo:       { label: "待办", icon: "✅", color: "#1f9d61" },
   lesson:     { label: "经验", icon: "💡", color: "#ff9f43" },
 };
-function kindMeta(k: string) {
-  return KIND_META[k] || { label: k || "其他", icon: "📝", color: "#9b8a92" };
-}
+const kindMeta = (k: string) => KIND_META[k] || { label: k || "其他", icon: "📝", color: "#9b8a92" };
 
-/* 来源 → 人话 */
-const SRC_LABEL: Record<string, string> = {
-  user: "你记的",
-  agent: "AI 自动记",
-  tool: "外部导入·不自动用",
+const STATUS_LABEL: Record<string, string> = {
+  active: "生效中", pending: "待确认", conflict: "冲突", retracted: "已撤回",
 };
 
-/* score(0~10) → 重要度等级 */
-function importance(score: number) {
-  if (score >= 7) return { t: "高", c: "#1f9d61" };
-  if (score >= 4) return { t: "中", c: "#ff9f43" };
-  return { t: "低", c: "#9b8a92" };
+const CLAMP_LEN = 100;
+
+/* ================= 记忆面板（按 view 拆分） ================= */
+export default function MemoriesPane({ view = "memories" }: { view?: "memories" | "brief" | "advanced" }) {
+  if (view === "brief") return <MemoryBrief />;
+  if (view === "advanced") return <MemoryAdvanced />;
+  return <MemoryList />;
 }
 
-const CLAMP_LEN = 90; // 内容超过此字数才需要「展开全文」
-
-/* ================= 长期记忆 ================= */
-export default function MemoriesPane() {
-  const [data, setData] = useState<{ memories: MemoryItem[] } | null>(null);
+/* ================= 长期记忆列表 ================= */
+function MemoryList() {
+  const [data, setData] = useState<{ memories: MemoryItem[]; link_count?: number } | null>(null);
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [kindFilter, setKindFilter] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<"active" | "pending" | "retracted">("active");
   const [open, setOpen] = useState<Set<number>>(new Set());
 
-  const load = () =>
-    fetchMemories().then(setData).catch(() => setData({ memories: [] }));
-  useEffect(() => { void load();
-    loadBrief();
-    loadScenes(); }, []);
+  const load = () => {
+    setError(null);
+    return fetchMemories().then(setData).catch((e) => setError((e as Error)?.message || "加载失败"));
+  };
+  useEffect(() => { void load(); }, []);
 
   const mems = data?.memories ?? [];
 
-  // 各类型计数，用于顶部筛选 chip
-  const counts = useMemo(() => {
+  const kindCounts = useMemo(() => {
     const c: Record<string, number> = {};
-    for (const m of mems) c[m.kind] = (c[m.kind] || 0) + 1;
+    for (const m of mems) {
+      if ((m.status || "active") !== "active") continue;
+      c[m.kind] = (c[m.kind] || 0) + 1;
+    }
     return c;
   }, [mems]);
 
-  // 搜索 + 类型筛选
+  const statusCounts = useMemo(() => {
+    const c: Record<string, number> = { active: 0, pending: 0, retracted: 0 };
+    for (const m of mems) c[m.status || "active"] = (c[m.status || "active"] || 0) + 1;
+    return c;
+  }, [mems]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return mems.filter((m) => {
-      if (filter && m.kind !== filter) return false;
+      if ((m.status || "active") !== statusFilter) return false;
+      if (kindFilter && m.kind !== kindFilter) return false;
       if (q && !m.content.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [mems, filter, query]);
+  }, [mems, query, kindFilter, statusFilter]);
 
-  const toggle = (id: number) =>
-    setOpen((s) => {
-      const n = new Set(s);
-      n.has(id) ? n.delete(id) : n.add(id);
-      return n;
-    });
+  const toggle = (id: number) => setOpen((s) => {
+    const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n;
+  });
 
-  const fb = async (id: number, d: number) => { await memFeedback(id, d); load(); };
-  const [briefDoc, setBriefDoc] = useState("");
-  const [briefMeta, setBriefMeta] = useState("");
-  const [briefCopied, setBriefCopied] = useState(false);
-  const [regenBusy, setRegenBusy] = useState(false);
-  const loadBrief = () => {
-    void fetchBrief().then((d) => {
-      setBriefDoc(d.content);
-      setBriefMeta(d.updated_at);
-    });
+  const fb = async (id: number, d: number) => {
+    try { await memFeedback(id, d); toast(d > 0 ? "已标记有用" : "已标记无用"); load(); }
+    catch { toast("反馈失败"); }
   };
-  const copyBrief = async () => {
-    try {
-      await navigator.clipboard.writeText(briefDoc);
-      setBriefCopied(true);
-      setTimeout(() => setBriefCopied(false), 2000);
-    } catch { /* 忽略 */ }
-  };
-  const doSaveBrief = async () => {
-    await saveBrief(briefDoc);
-    toast("摘要已保存");
-    loadBrief();
-  };
-  const doRegenBrief = async () => {
-    setRegenBusy(true);
-    const before = briefMeta;          // 蒸馏前的更新时间，用于判断是否真有变化
-    await regenBrief();
-    // 后台蒸馏：轮询等结果落库
-    let tries = 0;
-    const t = setInterval(() => {
-      tries += 1;
-      void fetchBrief().then((d) => {
-        const has = !!(d.content && d.content.trim());
-        const changed = has && (d.updated_at !== before || d.content !== briefDoc);
-        if (changed || tries > 10) {
-          clearInterval(t);
-          setBriefDoc(d.content);
-          setBriefMeta(d.updated_at);
-          setRegenBusy(false);
-          if (has) toast(d.updated_at !== before ? "摘要已重新蒸馏" : "摘要已更新");
-          else toast("蒸馏未产生内容（记忆可能为空）");
-        }
-      });
-    }, 1500);
-  };
-  const del = async (id: number) => { await deleteMemory(id); load(); loadBrief(); };
 
-  /* 会话流水（scenes）：只读审计时间线 */
-  type SceneRow = { id: number; thread_id: string; digest: string; when: string };
-  const [scenes, setScenes] = useState<SceneRow[]>([]);
-  const [showScenes, setShowScenes] = useState(false);
-  const loadScenes = () => {
-    fetch("/api/memory/scenes")
-      .then((r) => r.json())
-      .then((d) => setScenes(d?.scenes || []))
-      .catch(() => {});
-  };
-  const toggleScenes = () => {
-    const next = !showScenes;
-    setShowScenes(next);
-    if (next) loadScenes();
-  };
-  const sceneDot = (digest: string) =>
-    digest.includes("结果：完成") ? "#1f9d61"
-      : digest.includes("中断") || digest.includes("无产出") ? "#e24b4a"
-      : "#9b8a92";
-  const clear = () => askConfirm(
-    "确定清空全部长期记忆吗？此操作不可恢复。",
-    async () => { await clearMemories(); toast("已清空记忆"); load(); },
-  );
+  const doRetract = (id: number) => askConfirm("撤回这条记忆？不再注入模型，可恢复。", async () => {
+    await retractMemory(id); toast("已撤回"); load();
+  });
 
-  if (!data) return <div className="set-pane"><div className="tp-empty">加载中…</div></div>;
+  const doReinstate = (id: number) => { reinstateMemory(id).then(() => { toast("已恢复"); load(); }); };
+
+  const del = (id: number) => askConfirm("删除这条记忆？不可恢复。", async () => {
+    await deleteMemory(id); load();
+  });
+
+  const clear = () => askConfirm("清空全部记忆？不可恢复。", async () => {
+    await clearMemories(); toast("已清空"); load();
+  });
+
+  if (!data && !error) return <div className="set-pane"><Skeleton variant="list" rows={4} /></div>;
+  if (error) return <div className="set-pane"><ErrorState message={error} onRetry={() => void load()} /></div>;
+  if (!data) return null;
 
   return (
     <div className="set-pane">
-      <div className="mem-brief">
-        <div className="mem-brief-head">
-          <b>📋 记忆摘要</b>
-          <span>{briefMeta ? `蒸馏于 ${briefMeta} · 注入模型优先使用这份` : "尚未生成——点「AI 蒸馏」从你的记忆里提炼，或直接手写"}</span>
-        </div>
-        <textarea
-          className="mem-brief-edit"
-          value={briefDoc}
-          placeholder="主题化的长期记忆档案，例如：\n## 项目与环境\n在 D:/AI/Agent 开发 synapse-agent（本机 8765 回环部署）…\n## 偏好\n回复用表格，称呼 AN。"
-          onChange={(e) => setBriefDoc(e.target.value)}
-          rows={6}
-        />
-        <div className="mem-brief-ops">
-          <button className="w-edit" onClick={() => void doRegenBrief()} disabled={regenBusy}>
-            {regenBusy ? "⏳ 蒸馏中…" : "✨ AI 蒸馏"}
-          </button>
-          <button className="w-edit" onClick={() => void doSaveBrief()}>💾 保存</button>
-          <button className="w-edit" onClick={() => void copyBrief()}>
-            {briefCopied ? "✓ 已复制" : "📋 复制"}
-          </button>
-        </div>
-        <div className="mem-brief-tip">这份摘要是注入模型的长期记忆正文；编辑后立即生效，AI 蒸馏会用你的记忆列表重建它</div>
-      </div>
-      <div className="mem-scenes">
-        <button className="mem-scenes-toggle" onClick={toggleScenes}>
-          {showScenes ? "▾" : "▸"} 📅 会话流水（{scenes.length}）
-          <span className="mem-scenes-hint">每次任务的执行摘要，只读审计</span>
-        </button>
-        {showScenes && (
-          <div className="mem-scenes-list">
-            {scenes.length === 0 && <div className="mem-scenes-empty">暂无流水</div>}
-            {scenes.map((sc) => (
-              <div key={sc.id} className="scene-row">
-                <span className="scene-dot" style={{ background: sceneDot(sc.digest) }} />
-                <span className="scene-when">{sc.when}</span>
-                <span className="scene-digest" title={sc.thread_id}>{sc.digest}</span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      <div className="mem-toolbar">
-        <input
-          className="mem-search"
-          placeholder="🔍 搜索记忆内容…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
+      {/* 搜索 + 状态筛选 */}
+      <div className="mem-toolbar-row">
+        <input className="mem-search" placeholder="🔍 搜索记忆…" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <Segmented
+          value={statusFilter}
+          options={[
+            { id: "active", label: `生效 ${statusCounts.active || 0}` },
+            { id: "pending", label: `待确认 ${statusCounts.pending || 0}` },
+            { id: "retracted", label: `已撤回 ${statusCounts.retracted || 0}` },
+          ]}
+          onChange={(v) => setStatusFilter(v)}
         />
       </div>
 
-      <div className="mem-filters">
-        <button
-          className={"mem-fchip" + (filter === null ? " on" : "")}
-          onClick={() => setFilter(null)}
-        >全部 {mems.length}</button>
-        {Object.keys(counts).map((k) => {
-          const km = kindMeta(k);
-          return (
-            <button
-              key={k}
-              className={"mem-fchip" + (filter === k ? " on" : "")}
-              onClick={() => setFilter(k)}
-            >{km.icon} {km.label} {counts[k]}</button>
-          );
-        })}
-      </div>
-
-      <div className="set-head">
-        <span>长期记忆 · 共 {filtered.length} 条</span>
-        {mems.length > 0 && (
-          <button className="w-edit danger" onClick={clear}>清空全部</button>
-        )}
-      </div>
-
-      {filtered.length === 0 && (
-        <div className="tp-empty">
-          {mems.length === 0
-            ? "还没有记忆。"
-            : "没有匹配的记忆，换个关键词或筛选试试。"}
-          <div className="tp-empty-sub">
-            对话中 AI 会自动记住你的重要偏好与事实，并在需要时引用。
-          </div>
+      {/* 类型筛选（仅 active） */}
+      {statusFilter === "active" && Object.keys(kindCounts).length > 0 && (
+        <div className="mem-kind-row">
+          <button className={"mem-kind-chip" + (kindFilter === null ? " on" : "")} onClick={() => setKindFilter(null)}>全部</button>
+          {Object.keys(kindCounts).map((k) => {
+            const km = kindMeta(k);
+            return (
+              <button key={k} className={"mem-kind-chip" + (kindFilter === k ? " on" : "")} onClick={() => setKindFilter(k)}
+                style={kindFilter === k ? { borderColor: km.color, color: km.color } : undefined}>
+                {km.icon} {km.label}
+              </button>
+            );
+          })}
         </div>
       )}
 
+      {/* 列表头 */}
+      <div className="mem-list-head">
+        <span>{filtered.length} 条记忆{data.link_count ? ` · ${data.link_count} 关联` : ""}</span>
+        {mems.length > 0 && <button className="mem-link-danger" onClick={clear}>清空</button>}
+      </div>
+
+      {/* 空状态 */}
+      {filtered.length === 0 && (
+        mems.length === 0 ? (
+          <EmptyGuide icon="🧠" title="还没有长期记忆"
+            description="AI 会在对话中自动记住你的偏好、事实和经验，跨会话保留。"
+            examples={["偏好：回复用表格", "事实：开发 synapse-agent", "经验：踩过的坑"]} />
+        ) : <div className="tp-empty">没有匹配的记忆</div>
+      )}
+
+      {/* 记忆列表 */}
       {filtered.map((m) => {
         const km = kindMeta(m.kind);
-        const imp = importance(m.score);
         const long = (m.content?.length ?? 0) > CLAMP_LEN;
         const isOpen = open.has(m.id);
+        const isRetracted = m.status === "retracted";
+        const isPending = m.status === "pending";
         return (
-          <div className="mem-card" key={m.id}>
-            <div className="mem-top">
-              <span
-                className="mem-kind"
-                style={{ color: km.color, borderColor: km.color }}
-              >{km.icon} {km.label}</span>
-              {m.source && m.source !== "agent" && (
-                <span className="mem-src">{SRC_LABEL[m.source] || m.source}</span>
-              )}
-              {m.status && m.status !== "active" && (
-                <span className="mem-src" style={{
-                  color: m.status === "pending" ? "#8a6520"
-                    : m.status === "conflict" ? "#a44046" : "#888780",
-                }}>
-                  {m.status === "pending" ? "待确认（AI 记的行为指令）"
-                    : m.status === "conflict" ? "冲突挂起" : "已撤回"}
-                </span>
-              )}
-              <span className="mem-spacer" />
-              <button className="w-edit" onClick={() => fb(m.id, 1)} title="这条有用">👍</button>
-              <button className="w-edit" onClick={() => fb(m.id, -1)} title="这条没用">👎</button>
-              <button className="w-edit danger" onClick={() => del(m.id)}>删除</button>
-            </div>
-
-            <div
-              className={"mem-body" + (long && !isOpen ? " mem-clamp" : "")}
-              onClick={() => long && toggle(m.id)}
-            >{m.content}</div>
-            {long && (
-              <button className="mem-more" onClick={() => toggle(m.id)}>
-                {isOpen ? "收起 ▲" : "展开全文 ▼"}
-              </button>
-            )}
-
-            <div className="mem-meta">
-              <span title="被 AI 检索并引用到对话里的次数">
-                被引用 <b>{m.hit_count}</b> 次
-              </span>
-              <span className="mem-imp" title="AI 对该记忆的信任/重要程度（越高越优先引用）">
-                重要度
-                <i className="mem-bar">
-                  <i style={{ width: `${Math.round(m.score * 10)}%`, background: imp.c }} />
-                </i>
-                {m.score}/10 · {imp.t}
-              </span>
-              {m.created && <span>最近使用 {m.created}</span>}
+          <div className={"grp-card mem-card-item" + (isRetracted ? " mem-card-retracted" : "")} key={m.id}>
+            <div className="g-head" onClick={() => long && toggle(m.id)} style={{ cursor: long ? "pointer" : "default" }}>
+              <span className="g-ic" style={{ color: km.color, background: km.color + "18" }}>{km.icon}</span>
+              <div className="g-info">
+                <div className="g-name">
+                  {km.label}
+                  <span className="g-desc">
+                    {m.source && m.source !== "agent" && `· ${m.source === "user" ? "你记的" : m.source}`}
+                    {m.status && m.status !== "active" && ` · ${STATUS_LABEL[m.status] || m.status}`}
+                    {m.created && ` · ${m.created}`}
+                  </span>
+                </div>
+                <div className={"g-desc mem-card-content" + (long && !isOpen ? " mem-card-clamp" : "")}>{m.content}</div>
+              </div>
+              <div className="mem-card-actions" onClick={(e) => e.stopPropagation()}>
+                <button className="w-edit mem-card-btn" onClick={() => fb(m.id, 1)} title="有用">👍</button>
+                <button className="w-edit mem-card-btn" onClick={() => fb(m.id, -1)} title="无用">👎</button>
+                {isRetracted ? (
+                  <button className="w-edit mem-card-btn mem-card-primary" onClick={() => doReinstate(m.id)}>恢复</button>
+                ) : isPending ? (
+                  <button className="w-edit mem-card-btn mem-card-primary" onClick={() => doReinstate(m.id)}>确认</button>
+                ) : (
+                  <button className="w-edit mem-card-btn" onClick={() => doRetract(m.id)}>撤回</button>
+                )}
+                <button className="w-edit danger mem-card-btn" onClick={() => del(m.id)}>删除</button>
+              </div>
             </div>
           </div>
         );
       })}
+    </div>
+  );
+}
+
+/* ================= 记忆摘要 ================= */
+function MemoryBrief() {
+  const [briefDoc, setBriefDoc] = useState("");
+  const [briefMeta, setBriefMeta] = useState("");
+  const [briefCopied, setBriefCopied] = useState(false);
+  const [regenBusy, setRegenBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+
+  const loadBrief = () => {
+    setLoading(true);
+    fetch("/api/memory/brief").then((r) => r.json()).then((raw) => {
+      const d = raw.ok ? raw.data : raw;
+      setBriefDoc(d?.content || "");
+      setBriefMeta(d?.updated_at || "");
+    }).finally(() => setLoading(false));
+  };
+  useEffect(loadBrief, []);
+
+  const copyBrief = async () => {
+    try { await navigator.clipboard.writeText(briefDoc); setBriefCopied(true); setTimeout(() => setBriefCopied(false), 2000); } catch { /* 忽略 */ }
+  };
+  const doSaveBrief = async () => {
+    await fetch("/api/memory/brief", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: briefDoc }) });
+    toast("摘要已保存"); loadBrief();
+  };
+  const doRegenBrief = async () => {
+    setRegenBusy(true); const before = briefMeta;
+    await fetch("/api/memory/brief/regen", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    let tries = 0;
+    const t = setInterval(() => {
+      tries += 1;
+      fetch("/api/memory/brief").then((r) => r.json()).then((raw) => {
+        const d = raw.ok ? raw.data : raw;
+        const has = !!(d?.content && d.content.trim());
+        const changed = has && (d.updated_at !== before || d.content !== briefDoc);
+        if (changed || tries > 10) {
+          clearInterval(t); setBriefDoc(d.content); setBriefMeta(d.updated_at); setRegenBusy(false);
+          toast(has ? "摘要已更新" : "蒸馏未产生内容");
+        }
+      });
+    }, 1500);
+  };
+
+  if (loading) return <div className="set-pane"><Skeleton variant="list" rows={3} /></div>;
+
+  return (
+    <div className="set-pane">
+      <div className="grp-card mem-card-item">
+        <div style={{ padding: "4px 0 10px" }}>
+          <div className="g-name" style={{ marginBottom: 4 }}>📋 记忆摘要</div>
+          <div className="g-desc">{briefMeta ? `蒸馏于 ${briefMeta} · 注入模型优先使用这份` : "尚未生成——AI 蒸馏或手写后生效"}</div>
+        </div>
+        <textarea className="inp" value={briefDoc}
+          placeholder="主题化的长期记忆档案，例如：&#10;## 项目与环境&#10;在 D:/AI/Agent 开发 synapse-agent…&#10;## 偏好&#10;回复用表格，称呼 AN。"
+          onChange={(e) => setBriefDoc(e.target.value)} rows={12} style={{ resize: "vertical", fontFamily: "ui-monospace, Consolas, monospace", fontSize: 12.5, lineHeight: 1.7 }} />
+        <div style={{ marginTop: 12, display: "flex", gap: 8, alignItems: "center" }}>
+          <button className="w-primary" onClick={() => void doRegenBrief()} disabled={regenBusy}>
+            {regenBusy ? "⏳ 蒸馏中…" : "✨ AI 蒸馏"}
+          </button>
+          <button className="w-edit" onClick={() => void doSaveBrief()}>💾 保存</button>
+          <button className="w-edit" onClick={() => void copyBrief()}>{briefCopied ? "✓ 已复制" : "📋 复制"}</button>
+        </div>
+        <div className="set-hint" style={{ marginTop: 10 }}>这份摘要是注入模型的长期记忆正文；编辑后立即生效，AI 蒸馏会用你的记忆列表重建它。</div>
+      </div>
+    </div>
+  );
+}
+
+/* ================= 高级操作 ================= */
+function MemoryAdvanced() {
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const doRebuildLinks = async () => {
+    setBusy("links"); try { await rebuildLinks(); toast("关联图已重建"); } catch { toast("重建失败"); } setBusy(null);
+  };
+  const doSynthesize = async () => {
+    setBusy("synth"); try { await synthesize(); toast("画像已合成"); } catch { toast("合成失败"); } setBusy(null);
+  };
+
+  return (
+    <div className="set-pane">
+      <div className="grp-card mem-card-item">
+        <div className="g-name" style={{ marginBottom: 4 }}>🔗 重建关联图</div>
+        <div className="g-desc" style={{ marginBottom: 12 }}>手动全量重建记忆间的共现语义关联。AI 会自动维护，一般无需手动触发。</div>
+        <button className="w-edit" onClick={() => void doRebuildLinks()} disabled={busy === "links"}>
+          {busy === "links" ? "⏳ 重建中…" : "开始重建"}
+        </button>
+      </div>
+
+      <div className="grp-card mem-card-item">
+        <div className="g-name" style={{ marginBottom: 4 }}>👤 重新合成画像</div>
+        <div className="g-desc" style={{ marginBottom: 12 }}>从原子记忆重新派生用户画像缓存。画像是记忆的纯函数派生，随时可重建。</div>
+        <button className="w-edit" onClick={() => void doSynthesize()} disabled={busy === "synth"}>
+          {busy === "synth" ? "⏳ 合成中…" : "开始合成"}
+        </button>
+      </div>
     </div>
   );
 }

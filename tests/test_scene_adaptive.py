@@ -15,12 +15,14 @@ class TestSceneAdaptive:
         import inspect
 
         import app.graph_runtime
+        import app.graph_runtime.nodes as gr_nodes
         sig = inspect.signature(ToolAgent.__init__)
         assert "scene_hint" in sig.parameters
         # planner 跳过逻辑已外置到 graph_runtime.build_graph（self -> agent）
-        src = inspect.getsource(agent_engine) + inspect.getsource(app.graph_runtime)
+        src = inspect.getsource(agent_engine) + inspect.getsource(app.graph_runtime) + inspect.getsource(gr_nodes)
         assert ("self.scene_hint == \"dialogue\"" in src
-                or 'agent.scene_hint == "dialogue"' in src)  # planner 跳过逻辑
+                or 'agent.scene_hint == "dialogue"' in src
+                or 'ctx.scene_hint == "dialogue"' in src)  # planner 跳过逻辑
 
     def test_scene_hint_dialogue_skips_planning(self):
         """dialogue 场景：planner 直接跳过（零 LLM 调用），工具照常执行。"""

@@ -1,0 +1,160 @@
+# ============================================================================
+# SynapseAgent Prometheus 告警规则
+# ============================================================================
+
+groups:
+  - name: synapse-agent-alerts
+    rules:
+      # ---------- 错误率告警 ----------
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(synapse_agent_errors_total[5m]))
+          /
+          sum(rate(synapse_agent_requests_total[5m]))
+          > 0.05
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "高错误率"
+          description: "错误率超过 5%，持续 2 分钟。当前值: {{ $value | humanizePercentage }}"
+          runbook_url: "https://github.com/your-org/synapse-agent/docs/how-to/troubleshooting.md"
+
+      - alert: ErrorRateSpike
+        expr: |
+          sum(rate(synapse_agent_errors_total[1m]))
+          /
+          sum(rate(synapse_agent_requests_total[1m]))
+          > 0.20
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "错误率突增"
+          description: "错误率超过 20%，持续 1 分钟。当前值: {{ $value | humanizePercentage }}"
+
+      # ---------- 延迟告警 ----------
+      - alert: HighLatencyP99
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(synapse_agent_request_duration_seconds_bucket[5m])) by (le)
+          ) > 30
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "P99 延迟过高"
+          description: "P99 请求延迟超过 30 秒，持续 5 分钟。当前值: {{ $value }}s"
+
+      - alert: HighLatencyP95
+        expr: |
+          histogram_quantile(0.95,
+            sum(rate(synapse_agent_request_duration_seconds_bucket[5m])) by (le)
+          ) > 15
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "P95 延迟过高"
+          description: "P95 请求延迟超过 15 秒，持续 5 分钟。当前值: {{ $value }}s"
+
+      # ---------- LLM 调用告警 ----------
+      - alert: LLMCallsErrorRate
+        expr: |
+          sum(rate(synapse_agent_llm_calls_total{status="error"}[5m]))
+          /
+          sum(rate(synapse_agent_llm_calls_total[5m]))
+          > 0.10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "LLM 调用错误率高"
+          description: "LLM 调用错误率超过 10%，持续 5 分钟。当前值: {{ $value | humanizePercentage }}"
+
+      - alert: LLMLatencyHigh
+        expr: |
+          histogram_quantile(0.95,
+            sum(rate(synapse_agent_llm_duration_seconds_bucket[5m])) by (le)
+          ) > 60
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "LLM 调用延迟高"
+          description: "LLM P95 调用延迟超过 60 秒，持续 5 分钟。当前值: {{ $value }}s"
+
+      # ---------- 成本告警 ----------
+      - alert: DailyCostExceeded
+        expr: |
+          sum(increase(synapse_agent_cost_estimate_total[1d])) > 100
+        labels:
+          severity: warning
+        annotations:
+          summary: "日成本超预算"
+          description: "今日成本超过 100 美元。当前值: ${{ $value }}"
+
+      - alert: HourlyCostSpike
+        expr: |
+          sum(rate(synapse_agent_cost_estimate_total[1h])) * 3600 > 50
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "小时成本突增"
+          description: "预计小时成本超过 50 美元，持续 10 分钟。当前值: ${{ $value }}/h"
+
+      # ---------- 工具调用告警 ----------
+      - alert: ToolCallFailureRate
+        expr: |
+          sum(rate(synapse_agent_tool_calls_total{status="error"}[5m]))
+          /
+          sum(rate(synapse_agent_tool_calls_total[5m]))
+          > 0.15
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "工具调用失败率高"
+          description: "工具调用失败率超过 15%，持续 5 分钟。当前值: {{ $value | humanizePercentage }}"
+
+      # ---------- 服务可用性告警 ----------
+      - alert: ServiceDown
+        expr: up{job="synapse-agent"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "服务不可用"
+          description: "SynapseAgent 服务已下线超过 1 分钟"
+
+      - alert: HighMemoryUsage
+        expr: |
+          (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100 > 90
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "内存使用率高"
+          description: "内存使用率超过 90%，持续 5 分钟。当前值: {{ $value }}%"
+
+      - alert: HighCPUUsage
+        expr: |
+          (1 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) by (instance)) * 100 > 90
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CPU 使用率高"
+          description: "CPU 使用率超过 90%，持续 5 分钟。当前值: {{ $value }}%"
+
+      # ---------- 队列告警 ----------
+      - alert: QueueDepthHigh
+        expr: |
+          synapse_agent_queue_depth > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "队列深度过高"
+          description: "任务队列深度超过 100，持续 5 分钟。当前值: {{ $value }}"

@@ -2,6 +2,8 @@
 
 **每个重复任务，编译成带验收门的确定性程序。**
 
+> 📋 [变更日志 CHANGELOG.md](./CHANGELOG.md) | 📚 [文档目录](./docs/README.md) | 🚀 [快速开始](./docs/quickstart.md)
+
 实测（生产任务 memory-tidy，每日 04:00 automation，模型 ark/glm-5.3-flash）：loop 基线 **17.4k tok/次** → 程序 **5.2k tok/次**（**-70%**，方差 ±2.4%），交叉点第 1 次执行。
 
 ![判决实验：程序 vs loop 累计成本摊销曲线](docs/judgment_curve.svg)
@@ -23,7 +25,14 @@
 - **长期记忆库**：多层记忆架构——重要性评分 + **时间衰减**（`score × 0.5^(idle/30d)`）、**纠错生命周期**（retract/reinstate/supersede）、**记忆图谱**（无向双链 + Dice 共现自动建链 + 定期 consolidate）、情绪标注，检索时邻接记忆一并注入
 - **安全内置**：HITL 审批、输入通道分离（`<untrusted_data>` 注入防护 + 复述泄露门）、一键终止、异常序列检测、只读结果 TTL 缓存
 - **Checkpoint**：内存 / SQLite / Redis 状态快照，支持按 thread_id 恢复
-- **应用层组装**：`app/` 在核心框架上落地完整 Agent 服务——Web 控制台（React + SSE 流式 / 审批 / 实时轨迹）、MCP 工具总线（stdio + Streamable HTTP 双传输）、A2A mesh 多智能体协作与子代理（sub-agents）委派、**定时任务调度器**（cron 语义守护线程，独立 thread_id 执行）、技能库（`.skills/` SKILL.md 契约加载）、生图（**无写死默认后端**：`image_gen` 内建直调 OpenAI Images 兼容通道 / 本地 ComfyUI，复杂需求由智能体经 comfyui-mcp 自行搭建并运行工作流）、90+ 内置/外部工具
+- **应用层组装**：`app/` 在核心框架上落地完整 Agent 服务——Web 控制台（React + SSE 流式 / 审批 / 实时轨迹）、MCP 工具总线（stdio + Streamable HTTP 双传输）、A2A mesh 多智能体协作与子代理（sub-agents）委派、**定时任务调度器**（cron 语义守护线程，独立 thread_id 执行）、技能库（`.skills/` SKILL.md 契约加载）、生图（**无写死默认后端**：`image_gen` 内建直调 OpenAI Images 兼容通道 / 本地 ComfyUI，复杂需求由智能体经 comfyui-mcp 自行搭建并运行工作流）、160+ 内置/外部工具
+- **多智能体编排**：5 种模式（Sequential/Parallel/Debate/Vote/Hierarchical）+ 5 个预置角色，`clone_agent_for_role` 共享核心资源但隔离状态
+- **RAG 知识库**：4 种分块策略 + 3 种向量存储 + BM25 混合检索，支持 PDF/DOCX/TXT/MD 文件上传与管理
+- **Durable Execution**：长任务持久化 + 崩溃恢复 + 检查点，后台异步执行不阻塞对话
+- **插件系统**：统一 manifest 标准 + 沙箱执行 + 预装示例插件
+- **评估框架**：数据集管理 + 多维度指标 + 规则/LLM/人工评分
+- **生产部署**：Docker/K8s/Helm + Prometheus 指标 + 优雅停机 + 健康检查
+- **请求幂等性**：同一消息重复发送直接返回缓存结果，避免重复执行
 - **机制层护城河**：写承诺门（确定性写校验）/ **收尾质量门**（拒绝·事实·计划·引用·泄露 5 类检查合并单道统一守门，共享重试预算，预算用尽打标放行绝不静默）/ `<untrusted_data>` 输入隔离 / 上下文压缩（规划锚定）/ 验证熔断（客观校验失败降级），工程化而非纯提示词
 
 ## 安装

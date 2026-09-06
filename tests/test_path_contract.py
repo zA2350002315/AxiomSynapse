@@ -75,8 +75,9 @@ class TestStreamRoundResetContract:
 
     def test_llm_node_emits_reset_marker(self):
         # 静态检查：llm_node 的重试循环里有 cb("") 重置标记
-        src = Path(__file__).resolve().parent.parent / "app" / "graph_runtime.py"
-        text = src.read_text(encoding="utf-8")
+        # llm_node 已拆分到 nodes.py，同时检查 __init__.py 和 nodes.py
+        base = Path(__file__).resolve().parent.parent / "app" / "graph_runtime"
+        text = (base / "__init__.py").read_text(encoding="utf-8") + (base / "nodes.py").read_text(encoding="utf-8")
         assert 'cb("")' in text, "llm_node 必须在每轮生成前发轮次重置标记"
 
     def test_done_event_carries_authoritative_reply(self):

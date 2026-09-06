@@ -15,7 +15,7 @@ from urllib.parse import urlparse, parse_qs
 def _agent(h):
     err = h.svc.ensure_agent()
     if err:
-        h._json(500, {"error": err})
+        h._error(500, err, "INTERNAL_ERROR")
         return None
     return h.svc.AGENT
 
@@ -31,7 +31,7 @@ def handle_market_list(h):
     res = market_lib.list_market(query=query, limit=max(1, min(limit, 60)))
     items = (res.get("items") or []) if isinstance(res, dict) else (res or [])
     degraded = res.get("degraded") if isinstance(res, dict) else None
-    h._json(200, {"items": items, "count": len(items),
+    h._success({"items": items, "count": len(items),
                   "sources": ["curated", "registry"], "degraded": degraded})
 
 
@@ -42,7 +42,7 @@ def handle_market_install(h, body):
         return
     item_id = str(body.get("id") or "").strip()
     if not item_id:
-        h._json(400, {"error": "id 不能为空"})
+        h._error(400, "id 不能为空", "INVALID_PARAM")
         return
     env = {str(k): str(v) for k, v in (body.get("env") or {}).items()}
     placeholders = {str(k): str(v) for k, v in (body.get("placeholders") or {}).items()}
@@ -51,7 +51,7 @@ def handle_market_install(h, body):
         entry = market_lib.install(item_id, env=env, placeholders=placeholders,
                                    include_tools=include_tools)
     except ValueError as exc:
-        h._json(400, {"error": str(exc)})
+        h._error(400, str(exc), "INVALID_PARAM")
         return
     # 热挂载（与自定义连接器共用生命周期：add_mcp_adapter）
     try:
@@ -62,7 +62,7 @@ def handle_market_install(h, body):
         ad = MCPToolAdapter(name=aname, **mcp_config.build_adapter_kwargs(entry))
         attached = h.svc.run_async(agent.add_mcp_adapter(ad))
     except Exception as exc:  # noqa: BLE001 - 挂载失败：清单已存，告知可重启重试
-        h._json(200, {"ok": True, "id": item_id, "attached": [],
+        h._success({"ok": True, "id": item_id, "attached": [],
                       "warn": f"已写入清单，但热挂载失败（重启后按清单加载）：{exc}"})
         return
     h._json(200, {"ok": True, "id": item_id, "attached": attached,
@@ -78,10 +78,10 @@ def handle_market_delete(h):
     name = (parse_qs(urlparse(h.path).query).get("name") or [""])[0].strip()
     entry = mcp_config.get(name)
     if entry is None:
-        h._json(400, {"error": "该连接器不在自定义清单中（内置连接器只能禁用）"})
+        h._error(400, "该连接器不在自定义清单中（内置连接器只能禁用）", "INVALID_PARAM")
         return
     aname = mcp_config.adapter_name(name, entry.get("source", "custom"))
     if any(a.name == aname for a in getattr(agent, "_adapters", [])):
         h.svc.run_async(agent.remove_mcp_adapter(aname))
     mcp_config.remove(name)
-    h._json(200, {"ok": True, "name": name})
+    h._success({"ok": True, "name": name})

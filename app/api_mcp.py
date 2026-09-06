@@ -20,7 +20,7 @@ from typing import Any, Dict
 def _agent(h):
     err = h.svc.ensure_agent()
     if err:
-        h._json(500, {"error": err})
+        h._error(500, err, "INTERNAL_ERROR")
         return None
     return h.svc.AGENT
 
@@ -74,9 +74,21 @@ def handle_mcp_list(h):
             "tools": sorted(reg_tools.get(aname, [])),
             "include_tools": [],
         })
-    h._json(200, {"servers": out})
-
-
+    # 内置本地工具（source=None，零子进程常驻）：单独成组展示，避免被 MCP 适配器分组漏掉
+    local_tools = sorted(reg_tools.get("", []))
+    if local_tools:
+        out.insert(0, {
+            "name": "内置工具",
+            "adapter": "__local__",
+            "kind": "builtin",
+            "transport": "inproc",
+            "enabled": True,
+            "live": True,
+            "description": "引擎内建本地工具（零子进程常驻）",
+            "tools": local_tools,
+            "include_tools": [],
+        })
+    h._success({"servers": out})
 def _build_custom_adapter(agent, entry: Dict[str, Any]):
     from app import mcp_config
     from app.mcp_adapter import MCPToolAdapter
@@ -104,19 +116,19 @@ def handle_mcp_add(h, body):
         "added_at": time.time(),
     }
     if not entry["command"] and not entry["url"]:
-        h._json(400, {"error": "command（stdio）与 url（HTTP）必须二选一"})
+        h._error(400, "command（stdio）与 url（HTTP）必须二选一", "INVALID_PARAM")
         return
     if entry["source"] not in ("custom", "market", "plugin"):
         entry["source"] = "custom"
     aname = mcp_config.adapter_name(name, entry["source"])
     # 同名内置 server 保护：不允许覆盖产品内置连接器
     if name in _builtin_name_set(agent) and not mcp_config.get(name):
-        h._json(400, {"error": f"'{name}' 是内置连接器，不可占用该名字"})
+        h._error(400, f"'{name}' 是内置连接器，不可占用该名字", "INVALID_PARAM")
         return
     try:
         mcp_config.upsert(name, entry)
     except ValueError as exc:
-        h._json(400, {"error": str(exc)})
+        h._error(400, str(exc), "INVALID_PARAM")
         return
     attached = []
     if entry["enabled"]:
@@ -127,12 +139,10 @@ def handle_mcp_add(h, body):
             ad = _build_custom_adapter(agent, {**entry, "_cfg_name": name})
             attached = h.svc.run_async(agent.add_mcp_adapter(ad))
         except Exception as exc:  # noqa: BLE001 - 挂载失败回执给前端，清单仍保留
-            h._json(200, {"ok": True, "name": name, "attached": [],
+            h._success({"ok": True, "name": name, "attached": [],
                           "warn": f"已保存但热挂载失败（重启后按清单加载）：{exc}"})
             return
-    h._json(200, {"ok": True, "name": name, "attached": attached})
-
-
+    h._success({"ok": True, "name": name, "attached": attached})
 def handle_mcp_toggle(h, body):
     """POST /api/mcp/toggle —— 运行时启用/禁用（attach/detach，免重启）。"""
     from app import mcp_config
@@ -148,15 +158,15 @@ def handle_mcp_toggle(h, body):
         if enabled:
             try:
                 ads = h.svc.run_async(async_rebuild_builtin(agent, h.svc, name))
-                h._json(200, {"ok": True, "name": name, "attached": ads})
+                h._success({"ok": True, "name": name, "attached": ads})
             except Exception as exc:  # noqa: BLE001
-                h._json(500, {"error": f"重建内置连接器失败：{exc}"})
+                h._error(500, f"重建内置连接器失败：{exc}", "INTERNAL_ERROR")
             return
         if name in live_names:
             h.svc.run_async(agent.remove_mcp_adapter(name))
-            h._json(200, {"ok": True, "name": name, "attached": []})
+            h._success({"ok": True, "name": name, "attached": []})
             return
-        h._json(404, {"error": f"未知连接器 '{name}'"})
+        h._error(404, f"未知连接器 '{name}'", "NOT_FOUND")
         return
     # 自定义条目
     mcp_config.set_enabled(name, enabled)
@@ -164,16 +174,16 @@ def handle_mcp_toggle(h, body):
     if not enabled:
         if any(a.name == aname for a in getattr(agent, "_adapters", [])):
             h.svc.run_async(agent.remove_mcp_adapter(aname))
-        h._json(200, {"ok": True, "name": name, "attached": []})
+        h._success({"ok": True, "name": name, "attached": []})
         return
     try:
         if any(a.name == aname for a in getattr(agent, "_adapters", [])):
             h.svc.run_async(agent.remove_mcp_adapter(aname))
         ad = _build_custom_adapter(agent, {**entry, "_cfg_name": name})
         attached = h.svc.run_async(agent.add_mcp_adapter(ad))
-        h._json(200, {"ok": True, "name": name, "attached": attached})
+        h._success({"ok": True, "name": name, "attached": attached})
     except Exception as exc:  # noqa: BLE001
-        h._json(500, {"error": f"热挂载失败：{exc}"})
+        h._error(500, f"热挂载失败：{exc}", "INTERNAL_ERROR")
 
 
 async def async_rebuild_builtin(agent, svc, name: str):
@@ -197,10 +207,10 @@ def handle_mcp_delete(h):
     name = (q.get("name") or [""])[0].strip()
     entry = mcp_config.get(name)
     if entry is None:
-        h._json(400, {"error": "内置连接器不可删除（只能禁用）"})
+        h._error(400, "内置连接器不可删除（只能禁用）", "INVALID_PARAM")
         return
     aname = mcp_config.adapter_name(name, entry.get("source", "custom"))
     if any(a.name == aname for a in getattr(agent, "_adapters", [])):
         h.svc.run_async(agent.remove_mcp_adapter(aname))
     mcp_config.remove(name)
-    h._json(200, {"ok": True, "name": name})
+    h._success({"ok": True, "name": name})

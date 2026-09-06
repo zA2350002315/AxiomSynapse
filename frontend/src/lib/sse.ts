@@ -1,8 +1,17 @@
-/* ================= SSE 流式对话 =================
+﻿/* ================= SSE 流式对话 =================
    /api/chat 与 /api/resume 在 Accept: text/event-stream 下按 `data: {...}\n\n`
    逐帧下发 token / pending / done / error；非 SSE 响应（旧端或降级）走 JSON 回退。 */
 
 import type { A2aDelegation, ChatJsonResponse, PendingToolCall, PlanStep, SseEvent, TraceEvent } from "../types";
+
+/** 逐次工具调用明细（后端 tool_calls_log，用于工具成功率统计） */
+export interface ToolCallDetail {
+  name: string;
+  ok: boolean;
+  error: string | null;
+  /** 调用参数的哈希摘要（后端 _args_key，用于去重/统计） */
+  args_key?: string;
+}
 
 export interface TurnDone {
   kind: "done";
@@ -18,6 +27,10 @@ export interface TurnDone {
   engine_warns?: string[];
   plan?: PlanStep[];
   a2a_delegations?: A2aDelegation[];
+  /** 本轮命中的工具名称列表（去重） */
+  tools_used?: string[];
+  /** 逐次工具调用明细（成功/失败/错误，用于工具成功率统计） */
+  tool_calls?: ToolCallDetail[];
 }
 
 export interface TurnPending {
@@ -89,6 +102,19 @@ export async function runTurn(
   let doneEvt: Extract<SseEvent, { type: "done" }> | null = null;
   let errText: string | null = null;
 
+  // 心跳保活：SSE 流若超过 90s 无任何帧到达，判定连接静默断开，主动抛错而非无限挂起。
+  // 后端若发心跳帧（半帧或 :keepalive 注释行）会重置计时；正常 token 帧更会重置。
+  const HEARTBEAT_MS = 90_000;
+  let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+  const kickHeartbeat = () => {
+    if (heartbeatTimer) clearTimeout(heartbeatTimer);
+    heartbeatTimer = setTimeout(() => {
+      errText = `流式连接超时（${HEARTBEAT_MS / 1000}s 无数据），网络可能已断开`;
+      try { reader.cancel(); } catch { /* ignore */ }
+    }, HEARTBEAT_MS);
+  };
+  kickHeartbeat();
+
   // 实时思考段累积（2026-09-06）：reasoning delta 独立于 content 上抛。
   // 惰性封段——reasoning_reset（新一轮 LLM 生成前）若当前段为空则不产生空段；
   // 有内容的段才 push，保证与后端 thinking_logs（每轮一段）结构一致。
@@ -102,6 +128,7 @@ export async function runTurn(
     const { done, value } = await reader.read();
     if (done) break;
     buf += dec.decode(value, { stream: true });
+    kickHeartbeat();
     let idx: number;
     while ((idx = buf.indexOf("\n\n")) >= 0) {
       const frame = buf.slice(0, idx);
@@ -144,6 +171,7 @@ export async function runTurn(
     }
   }
 
+  if (heartbeatTimer) clearTimeout(heartbeatTimer);
   if (errText) throw new Error(errText);
   if (pendingEvt) return { kind: "pending", tool_call: pendingEvt };
 

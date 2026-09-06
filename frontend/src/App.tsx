@@ -1,8 +1,9 @@
-import { useEffect } from "react";
+﻿import { useEffect, lazy, Suspense } from "react";
 import Sidebar from "./components/Sidebar";
 import ChatArea from "./components/ChatArea";
 import TracePanel from "./components/TracePanel";
-import SettingsModal from "./components/SettingsModal";
+// 设置弹窗（含 10 个设置面板，~80KB）懒加载：用户点设置按钮才下载
+const SettingsModal = lazy(() => import("./components/SettingsModal"));
 import StarField from "./components/StarField";
 import Toast from "./components/Toast";
 import ConfirmDialog from "./components/ConfirmDialog";
@@ -10,6 +11,7 @@ import Lightbox from "./components/Lightbox";
 import ErrorBar from "./components/ErrorBar";
 import ErrorBoundary from "./components/ErrorBoundary";
 import DirPicker from "./components/DirPicker";
+import { CommandPalette } from "./components/CommandPalette";
 import { useConsole } from "./store/console";
 import { useTrace } from "./store/trace";
 import { useUi, syncSettingsFromHash } from "./store/ui";
@@ -48,7 +50,8 @@ export default function App() {
     w.confirmYes = () => useUi.getState().confirmYes();
     w.toggleGroup = async (g: string) => {
       const r = await fetch("/api/tools");
-      const d = (await r.json()) as { tools?: { source?: string }[]; active_groups: string[] | "all" };
+      const raw = await r.json();
+      const d = (raw.ok ? raw.data : raw) as { tools?: { source?: string }[]; active_groups: string[] | "all" };
       const toolsArr = d.tools || [];
       const groups = Array.from(new Set(toolsArr.map((t) => t.source as string))).sort();
       const cur = d.active_groups;
@@ -73,6 +76,18 @@ export default function App() {
     const onHash = () => syncSettingsFromHash();
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  // 全局快捷键：Cmd+K / Ctrl+K 唤起命令面板
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        useUi.getState().toggleCommandPalette();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   // 移动端键盘避让：visualViewport 高度写入 CSS 变量，#app 用它当高度，
@@ -103,15 +118,18 @@ export default function App() {
       <div id="app">
         <Sidebar />
         {sbOpen && <div className="sb-mask show" onClick={closeSb} />}
-        <ChatArea />
-        <TracePanel />
+        <ErrorBoundary name="ChatArea"><ChatArea /></ErrorBoundary>
+        <ErrorBoundary name="TracePanel"><TracePanel /></ErrorBoundary>
       </div>
-      <SettingsModal />
+      <Suspense fallback={null}>
+        <SettingsModal />
+      </Suspense>
       <DirPicker />
       <Toast />
       <ConfirmDialog />
       <Lightbox />
       <ErrorBar />
+      <CommandPalette />
     </ErrorBoundary>
   );
 }

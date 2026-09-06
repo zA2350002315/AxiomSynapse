@@ -1,4 +1,4 @@
-/* ================= REST 客户端：与 app/server.py 的端点一一对应 =================
+﻿/* ================= REST 客户端：与 app/server.py 的端点一一对应 =================
    全部走相对路径 —— 开发期由 vite proxy 转发到 127.0.0.1:8765，
    生产期构建产物由同一个 python 服务托管，同源直连。                            */
 
@@ -27,34 +27,63 @@ import type {
   WorkerDef,
   WorkersResponse,
   ArtifactsResponse,
+  RagDocumentsResponse,
+  RagSearchResponse,
+  RagAddResponse,
+  RagUploadResponse,
+  RagDeleteResponse,
+  RagReindexResponse,
   ProgramSummary,
+  ApiResponse,
+  OrchestrationAgentsResponse,
+  OrchestrationModesResponse,
+  OrchestrationRunResponse,
+  ManagerPluginsResponse,
+  ManagerPluginActionResponse,
+  EvalDatasetsResponse,
+  EvalReportsResponse,
+  EvalRunRequest,
+  EvalRunResponse,
+  ApiKeysResponse,
+  ApiKeyCreateRequest,
+  ApiKeyCreateResponse,
+  ApiKeyDeleteResponse,
+  ApiKeyRotateResponse,
+  ReplayListResponse,
+  ReplaySession,
 } from "../types";
 
-/** 统一 JSON GET：失败时抛错，调用方决定降级策略 */
+/** 统一 JSON GET：自动解包 {ok, request_id, data} 包裹，失败时抛错（含 error_code）。
+ *  兼容旧格式：无 ok 字段时直接返回整个响应体。 */
 async function getJson<T>(url: string): Promise<T> {
   const r = await fetch(url);
-  const d = (await r.json()) as T & { error?: string };
-  if (!r.ok && d?.error) throw new Error(d.error);
-  return d;
+  const d = (await r.json()) as ApiResponse<T>;
+  // 旧格式兼容：无 ok 字段直接返回
+  if (typeof d.ok !== "boolean") return d as unknown as T;
+  if (!d.ok) throw new Error(d.error || d.message || "Unknown error");
+  return d.data as T;
 }
 
-/** 统一 JSON POST，自动检查 body.error */
+/** 统一 JSON POST：自动解包 {ok, request_id, data}，失败时抛错。兼容旧格式。 */
 async function postJson<T>(url: string, body: unknown): Promise<T> {
   const r = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  const d = (await r.json()) as T & { error?: string };
-  if (d?.error) throw new Error(d.error);
-  return d;
+  const d = (await r.json()) as ApiResponse<T>;
+  if (typeof d.ok !== "boolean") return d as unknown as T;
+  if (!d.ok) throw new Error(d.error || d.message || "Unknown error");
+  return d.data as T;
 }
 
+/** 统一 JSON DELETE：自动解包 {ok, request_id, data}，失败时抛错。兼容旧格式。 */
 async function delJson<T>(url: string): Promise<T> {
   const r = await fetch(url, { method: "DELETE" });
-  const d = (await r.json()) as T & { error?: string };
-  if (d?.error) throw new Error(d.error);
-  return d;
+  const d = (await r.json()) as ApiResponse<T>;
+  if (typeof d.ok !== "boolean") return d as unknown as T;
+  if (!d.ok) throw new Error(d.error || d.message || "Unknown error");
+  return d.data as T;
 }
 
 /** GET 的容错版：网络/解析失败时返回兜底值（面板首屏不因后端抖动白屏） */
@@ -66,29 +95,45 @@ async function safeGet<T>(url: string, fallback: T): Promise<T> {
   }
 }
 
+/** 带 TTL 的内存缓存：不变数据（模型配置/技能/工具列表）避免重复请求 */
+const _memoCache = new Map<string, { data: unknown; expires: number }>();
+async function memoGet<T>(url: string, fallback: T, ttlMs = 60000): Promise<T> {
+  const hit = _memoCache.get(url);
+  if (hit && hit.expires > Date.now()) return hit.data as T;
+  const data = await safeGet<T>(url, fallback);
+  _memoCache.set(url, { data, expires: Date.now() + ttlMs });
+  return data;
+}
+/** 失效缓存：修改操作后调用，确保下次读取拿到最新数据 */
+function invalidateCache(urlPrefix: string): void {
+  for (const key of Array.from(_memoCache.keys())) {
+    if (key.startsWith(urlPrefix)) _memoCache.delete(key);
+  }
+}
+
 /* ---------------- 工具组 ---------------- */
 
 export const fetchTools = () =>
-  safeGet<ToolsResponse>("/api/tools", { tools: [], active_groups: "all" });
+  memoGet<ToolsResponse>("/api/tools", { tools: [], total: 0, active_groups: "all" });
 
 /** groups=null 表示放开全部工具组；数组则是白名单 */
 export const pushGroups = (groups: string[] | null) =>
-  postJson<{ active_groups: "all" | string[] }>("/api/groups", { groups });
+  postJson<{ active_groups: "all" | string[] }>("/api/groups", { groups }).then((r) => { invalidateCache("/api/tools"); return r; });
 
 /* ---------------- 模型 ---------------- */
 
 export const fetchModels = () => safeGet<{ models: string[] }>("/api/models", { models: [] });
 
 export const fetchModelsConfig = () =>
-  safeGet<ModelsConfig>("/api/models-config", { providers: {}, models: [] });
+  memoGet<ModelsConfig>("/api/models-config", { providers: {}, models: [] });
 
 /** 建立/更新一个「连接」（provider + 其 chat 模型，即时重注册进路由器） */
 export const saveConnection = (connection: ConnectionDef) =>
-  postJson<ModelsConfig>("/api/models-config", { connection });
+  postJson<ModelsConfig>("/api/models-config", { connection }).then((r) => { invalidateCache("/api/models-config"); return r; });
 
 /** 设置默认模型 */
 export const saveDefaultModel = (default_model: string) =>
-  postJson<ModelsConfig>("/api/models-config", { default_model });
+  postJson<ModelsConfig>("/api/models-config", { default_model }).then((r) => { invalidateCache("/api/models-config"); return r; });
 
 /** WorkBuddy 式快速添加单模型（URL + Key + 模型名，provider 按 host 自动生成） */
 export const saveQuickModel = (model: {
@@ -143,13 +188,13 @@ export const deleteWorker = (id: string) =>
 /* ---------------- 技能库 ---------------- */
 
 export const fetchSkills = () =>
-  safeGet<{ skills: SkillMeta[]; count: number }>("/api/skills", { skills: [], count: 0 });
+  memoGet<{ skills: SkillMeta[]; count: number }>("/api/skills", { skills: [], count: 0 });
 
 export const fetchSkill = (name: string) =>
   getJson<SkillDetail>(`/api/skills/${encodeURIComponent(name)}`);
 
 export const createSkill = (name: string, body: string) =>
-  postJson<{ skill?: SkillMeta }>("/api/skills", { name, body });
+  postJson<{ skill?: SkillMeta }>("/api/skills", { name, body }).then((r) => { invalidateCache("/api/skills"); return r; });
 
 export const updateSkill = (name: string, body: string) =>
   postJson<{ skill?: SkillMeta }>(`/api/skills/${encodeURIComponent(name)}`, { body });
@@ -263,31 +308,6 @@ export const markA2aInboxRead = (id: string) =>
 export const deleteA2aInbox = (id: string) =>
   delJson<{ ok?: boolean }>(`/api/a2a/inbox/${encodeURIComponent(id)}`);
 
-/* ---------------- 运行日志 ---------------- */
-
-export interface LogEntry {
-  ts: number;
-  text: string;
-  /** info / warn / ok / error（后端按内容推断） */
-  level?: string;
-  /** 全局递增序号（SSE 重连快照去重用） */
-  seq?: number;
-}
-
-export interface LogsResponse {
-  entries: LogEntry[];
-  total: number;
-  offset: number;
-  limit: number;
-}
-
-/** 增量拉取后端内存日志环：传 offset=已见条数 只返回新行；省略 offset 返回最近 limit 条 */
-export const fetchLogs = (offset?: number, limit = 300) =>
-  getJson<LogsResponse>(
-    offset === undefined
-      ? `/api/logs?limit=${limit}`
-      : `/api/logs?offset=${offset}&limit=${limit}`,
-  );
 
 /* ---------------- 目录浏览 / 工作目录 ---------------- */
 
@@ -303,7 +323,10 @@ export async function fetchTrace(): Promise<{ events: TraceEvent[] }> {
   try {
     const r = await fetch("/api/trace");
     if (!r.ok) return { events: [] };
-    return (await r.json()) as { events: TraceEvent[] };
+    const d = (await r.json()) as ApiResponse<{ events: TraceEvent[] }>;
+    if (typeof d.ok !== "boolean") return d as unknown as { events: TraceEvent[] };
+    if (!d.ok) return { events: [] };
+    return d.data || { events: [] };
   } catch {
     return { events: [] };
   }
@@ -325,7 +348,10 @@ export async function fetchArtifacts(params?: {
   try {
     const r = await fetch("/api/artifacts" + (qs ? "?" + qs : ""));
     if (!r.ok) return { items: [], categories: [], threads: [] };
-    return (await r.json()) as ArtifactsResponse;
+    const d = (await r.json()) as ApiResponse<ArtifactsResponse>;
+    if (typeof d.ok !== "boolean") return d as unknown as ArtifactsResponse;
+    if (!d.ok) return { items: [], categories: [], threads: [] };
+    return d.data || { items: [], categories: [], threads: [] };
   } catch {
     return { items: [], categories: [], threads: [] };
   }
@@ -335,8 +361,9 @@ export async function deleteArtifact(id: string): Promise<boolean> {
   try {
     const r = await fetch("/api/artifacts/" + id, { method: "DELETE" });
     if (!r.ok) return false;
-    const d = (await r.json()) as { ok?: boolean };
-    return !!d.ok;
+    const d = (await r.json()) as ApiResponse<{ ok?: boolean }>;
+    if (typeof d.ok !== "boolean") return !!(d as unknown as { ok?: boolean }).ok;
+    return d.ok;
   } catch {
     return false;
   }
@@ -424,3 +451,135 @@ export const fetchPrograms = () =>
 
 export const programPost = (body: Record<string, unknown>) =>
   postJson<Record<string, unknown>>("/api/program", body);
+
+/* ---------------- RAG 知识库 ---------------- */
+
+/** 获取知识库文档列表 */
+export const fetchRagDocuments = () =>
+  safeGet<RagDocumentsResponse>("/api/rag/documents", { documents: [], total: 0, total_chunks: 0, backend: "unknown" });
+
+/** 搜索知识库 */
+export const searchRag = (query: string, top_k = 5) =>
+  getJson<RagSearchResponse>(
+    "/api/rag/search?q=" + encodeURIComponent(query) + "&top_k=" + top_k);
+
+/** 添加文档到知识库 */
+export const addRagDocument = (content: string, metadata?: Record<string, unknown>) =>
+  postJson<RagAddResponse>("/api/rag/documents", { content, metadata: metadata || {} });
+
+/** 上传文件到知识库（multipart/form-data） */
+export const uploadRagDocument = async (file: File): Promise<RagUploadResponse> => {
+  const formData = new FormData();
+  formData.append("file", file);
+  const r = await fetch("/api/rag/upload", {
+    method: "POST",
+    body: formData,
+  });
+  const d = await r.json();
+  if (typeof d.ok === "boolean" && d.data) return d.data as RagUploadResponse;
+  return d as RagUploadResponse;
+};
+
+/** 删除文档及其向量分块 */
+export const deleteRagDocument = (docId: string) =>
+  delJson<RagDeleteResponse>(`/api/rag/documents/${encodeURIComponent(docId)}`);
+
+/** 重新向量化文档 */
+export const reindexRagDocument = (docId: string) =>
+  postJson<RagReindexResponse>(`/api/rag/documents/${encodeURIComponent(docId)}/reindex`, {});
+/* ---------------- 多智能体编排 ---------------- */
+
+/** 获取可用的预定义角色列表 */
+export const fetchOrchestrationAgents = () =>
+  safeGet<OrchestrationAgentsResponse>("/api/orchestration/agents", { agents: [], count: 0 });
+
+/** 获取可用的编排模式列表 */
+export const fetchOrchestrationModes = () =>
+  safeGet<OrchestrationModesResponse>("/api/orchestration/modes", { modes: [] });
+
+/** 运行多智能体编排任务 */
+export const runOrchestration = (task: string, mode: string, roles: string[]) =>
+  postJson<OrchestrationRunResponse>("/api/orchestration/run", { task, mode, roles });
+
+/* ---------------- 插件管理（新系统） ---------------- */
+
+/** 获取新插件系统的所有插件列表 */
+export const fetchManagerPlugins = () =>
+  safeGet<ManagerPluginsResponse>("/api/plugins/manager", { plugins: [], count: 0 });
+
+/**
+ * 启用插件（注意：后端返回 {ok, name} 直接在顶层，不走 _success 包裹）
+ * 所以直接用 fetch，不走 postJson
+ */
+export const enableManagerPlugin = async (name: string): Promise<ManagerPluginActionResponse> => {
+  const r = await fetch("/api/plugins/manager/enable", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  return r.json() as Promise<ManagerPluginActionResponse>;
+};
+
+/** 禁用插件 */
+export const disableManagerPlugin = async (name: string): Promise<ManagerPluginActionResponse> => {
+  const r = await fetch("/api/plugins/manager/disable", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  return r.json() as Promise<ManagerPluginActionResponse>;
+};
+
+/** 卸载插件 */
+export const uninstallManagerPlugin = async (name: string): Promise<ManagerPluginActionResponse> => {
+  const r = await fetch("/api/plugins/manager/uninstall", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  return r.json() as Promise<ManagerPluginActionResponse>;
+};
+/* ---------------- 评估框架 ---------------- */
+
+/** 获取评估数据集列表 */
+export const fetchEvalDatasets = () =>
+  safeGet<EvalDatasetsResponse>("/api/eval/datasets", { datasets: [], count: 0 });
+
+/** 获取评估报告列表 */
+export const fetchEvalReports = () =>
+  safeGet<EvalReportsResponse>("/api/eval/reports", { reports: [], count: 0 });
+
+/** 运行评估（支持参数配置：数据集/评分器/Agent类型/样本数/并发数） */
+export const runEval = (params?: EvalRunRequest) =>
+  postJson<EvalRunResponse>("/api/eval/run", params || {});
+
+/* ---------------- API 密钥管理 ---------------- */
+
+/** 获取 API 密钥列表 */
+export const fetchApiKeys = () =>
+  safeGet<ApiKeysResponse>("/api/security/api-keys", { keys: [], count: 0 });
+
+/** 创建新 API 密钥（明文仅此次返回） */
+export const createApiKey = (params: ApiKeyCreateRequest) =>
+  postJson<ApiKeyCreateResponse>("/api/security/api-keys", params);
+
+/** 删除 API 密钥 */
+export const deleteApiKey = (keyId: string) =>
+  delJson<ApiKeyDeleteResponse>(`/api/security/api-keys/${encodeURIComponent(keyId)}`);
+
+/** 轮换 API 密钥（撤销旧的，生成新的） */
+export const rotateApiKey = (keyId: string) =>
+  postJson<ApiKeyRotateResponse>(`/api/security/api-keys/${encodeURIComponent(keyId)}/rotate`, {});
+
+/* ---------------- 会话回放 ---------------- */
+
+/** 获取会话回放列表（支持分页和搜索） */
+export const fetchReplays = (page = 1, pageSize = 50, q = "") => {
+  const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
+  if (q) params.set("q", q);
+  return getJson<ReplayListResponse>(`/api/replays?${params.toString()}`);
+};
+
+/** 获取单个会话回放详情 */
+export const fetchReplayDetail = (threadId: string) =>
+  getJson<ReplaySession>(`/api/replays/${encodeURIComponent(threadId)}`);

@@ -1,14 +1,17 @@
-import { useEffect, useState } from "react";
+﻿import { useEffect, useRef, useState } from "react";
+import { Skeleton } from "../ui";
 import { fetchSettings, saveSettings } from "../../lib/api";
 import type { HitlMode, RuntimeSettings } from "../../types";
-import { toast, useUi } from "../../store/ui";
+import { toast, useUi, askConfirm } from "../../store/ui";
+import { Download, Upload } from "../../lib/icons";
 
-/* ================= 通用设置（对齐 /api/settings：工作目录 / 审批模式 / 最大步数） ================= */
 const HITL_OPTIONS: { value: HitlMode; label: string; desc: string }[] = [
   { value: "default", label: "默认权限", desc: "仅敏感工具（写文件/删除/执行/委派等）触发人工审批" },
   { value: "full", label: "完全控制", desc: "免审批直接执行（高风险操作用户自担）" },
   { value: "strict", label: "始终审批", desc: "所有工具调用都需人工确认" },
 ];
+
+const DEBOUNCE_MS = 500;
 
 export default function GeneralPane() {
   const [data, setData] = useState<RuntimeSettings | null>(null);
@@ -16,8 +19,10 @@ export default function GeneralPane() {
   const [hitl, setHitl] = useState<HitlMode>("default");
   const [maxSteps, setMaxSteps] = useState(120);
   const [maxCtx, setMaxCtx] = useState(24000);
+  const [saving, setSaving] = useState(false);
   const dirOpen = useUi((s) => s.dirPickerOpen);
   const openDir = useUi((s) => s.openDirPicker);
+  const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
   const load = () => fetchSettings().then((d) => {
     setData(d);
@@ -27,23 +32,94 @@ export default function GeneralPane() {
     setMaxCtx(d.max_context_tokens ?? 24000);
   }).catch(() => setData({}));
   useEffect(() => { void load(); }, []);
-  // 目录选择器保存后（dirPickerOpen 由 true→false）刷新当前值
   useEffect(() => { if (!dirOpen) void load(); }, [dirOpen]);
+  useEffect(() => () => {
+    Object.values(timers.current).forEach(clearTimeout);
+  }, []);
 
-  if (!data) return <div className="set-pane"><div className="tp-empty">加载中…</div></div>;
+  const CONFIG_KEYS = ["synapse_console_v2", "synapse_usage_v1", "synapse_theme"];
 
-  const save = async (patch: Partial<RuntimeSettings>) => {
-    const r = await saveSettings(patch).catch((e) => ({ error: String(e) }));
+  const onExport = () => {
+    const data: Record<string, string> = {};
+    for (const k of CONFIG_KEYS) {
+      const v = localStorage.getItem(k);
+      if (v) data[k] = v;
+    }
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `synapse-config-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast("配置已导出");
+  };
+
+  const onImport = () => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "application/json,.json";
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const data = JSON.parse(String(reader.result));
+          let count = 0;
+          for (const k of CONFIG_KEYS) {
+            if (data[k] && typeof data[k] === "string") {
+              localStorage.setItem(k, data[k]);
+              count++;
+            }
+          }
+          if (count === 0) { toast("文件中没有可导入的配置"); return; }
+          askConfirm(`已读取 ${count} 项配置，导入后将覆盖当前配置并刷新页面，确定继续？`, () => {
+            location.reload();
+          });
+        } catch {
+          toast("文件解析失败，请确认是有效的 JSON 配置文件");
+        }
+      };
+      reader.readAsText(file);
+    };
+    input.click();
+  };
+
+  const debouncedSave = (key: string, patch: Partial<RuntimeSettings>) => {
+    if (timers.current[key]) clearTimeout(timers.current[key]);
+    timers.current[key] = setTimeout(async () => {
+      setSaving(true);
+      try {
+        const r = await saveSettings(patch).catch((e) => ({ error: String(e) }));
+        if (r?.error) { toast("保存失败：" + r.error); return; }
+        toast("已生效");
+        void load();
+      } finally {
+        setSaving(false);
+      }
+    }, DEBOUNCE_MS);
+  };
+
+  const saveHitl = async (mode: HitlMode) => {
+    setHitl(mode);
+    const r = await saveSettings({ hitl_mode: mode }).catch((e) => ({ error: String(e) }));
     if (r?.error) { toast("保存失败：" + r.error); return; }
     toast("已生效");
-    load();
+    void load();
   };
+
+  if (!data) return <div className="set-pane"><Skeleton variant="list" rows={4} /></div>;
 
   return (
     <div className="set-pane">
-      <div className="set-head">⚙️ 通用设置</div>
+      <div className="set-head">
+        <span>通用设置</span>
+        {saving && <span className="foot-hint" style={{ fontSize: 11 }}>保存中…</span>}
+      </div>
 
-      {/* 工作目录 */}
       <div className="grp-card plain">
         <div className="g-head">
           <span className="g-ic">📂</span>
@@ -53,13 +129,20 @@ export default function GeneralPane() {
           </div>
         </div>
         <div className="set-row">
-          <input className="inp" value={workdir} placeholder="如 D:/agent-workdir（空 = 项目 workspace/）"
-            onChange={(e) => setWorkdir(e.target.value)} onBlur={() => save({ workdir })} />
-          <button className="w-edit" onClick={openDir}>📂 浏览</button>
+          <input
+            className="inp"
+            value={workdir}
+            placeholder="如 D:/agent-workdir（空 = 项目 workspace/）"
+            onChange={(e) => {
+              const v = e.target.value;
+              setWorkdir(v);
+              debouncedSave("workdir", { workdir: v });
+            }}
+          />
+          <button className="w-edit" onClick={openDir}>浏览</button>
         </div>
       </div>
 
-      {/* 审批模式 */}
       <div className="grp-card plain">
         <div className="g-head">
           <span className="g-ic">🛡️</span>
@@ -69,14 +152,13 @@ export default function GeneralPane() {
           </div>
         </div>
         <div className="set-row">
-          <select className="inp" value={hitl} onChange={(e) => save({ hitl_mode: e.target.value as HitlMode })}>
+          <select className="inp" value={hitl} onChange={(e) => void saveHitl(e.target.value as HitlMode)}>
             {HITL_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
           </select>
         </div>
         <div className="set-hint">{HITL_OPTIONS.find((o) => o.value === hitl)?.desc}</div>
       </div>
 
-      {/* 最大步数 */}
       <div className="grp-card plain">
         <div className="g-head">
           <span className="g-ic">🔁</span>
@@ -86,13 +168,21 @@ export default function GeneralPane() {
           </div>
         </div>
         <div className="set-row">
-          <input className="inp" type="number" min={5} max={2000} value={maxSteps}
-            onChange={(e) => setMaxSteps(Number(e.target.value))}
-            onBlur={() => { const v = Math.max(5, Math.min(2000, maxSteps || 120)); setMaxSteps(v); save({ max_steps: v }); }} />
+          <input
+            className="inp"
+            type="number"
+            min={5}
+            max={2000}
+            value={maxSteps}
+            onChange={(e) => {
+              const raw = Number(e.target.value);
+              setMaxSteps(raw);
+              debouncedSave("max_steps", { max_steps: Math.max(5, Math.min(2000, raw || 120)) });
+            }}
+          />
         </div>
       </div>
 
-      {/* 上下文预算 */}
       <div className="grp-card plain">
         <div className="g-head">
           <span className="g-ic">📐</span>
@@ -102,13 +192,46 @@ export default function GeneralPane() {
           </div>
         </div>
         <div className="set-row">
-          <input className="inp" type="number" min={2000} max={200000} step={1000} value={maxCtx}
-            onChange={(e) => setMaxCtx(Number(e.target.value))}
-            onBlur={() => { const v = Math.max(2000, Math.min(200000, maxCtx || 24000)); setMaxCtx(v); save({ max_context_tokens: v }); }} />
+          <input
+            className="inp"
+            type="number"
+            min={2000}
+            max={200000}
+            step={1000}
+            value={maxCtx}
+            onChange={(e) => {
+              const raw = Number(e.target.value);
+              setMaxCtx(raw);
+              debouncedSave("max_ctx", { max_context_tokens: Math.max(2000, Math.min(200000, raw || 24000)) });
+            }}
+          />
         </div>
       </div>
 
-      <div className="set-hint">当前审批模式：{hitl} · 工作目录：{workdir || "（默认）"} · 上下文预算：{maxCtx}</div>
+      <div className="grp-card plain">
+        <div className="g-head">
+          <span className="g-ic">💾</span>
+          <div className="g-info">
+            <div className="g-name">配置管理</div>
+            <div className="g-desc">导出/导入前端配置（会话历史、用量记录、主题偏好），后端模型与连接配置需单独备份</div>
+          </div>
+        </div>
+        <div className="set-row" style={{ display: "flex", gap: 10 }}>
+          <button className="btn primary" onClick={onExport} style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <Download size={14} /> 导出配置
+          </button>
+          <button className="btn" onClick={onImport} style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <Upload size={14} /> 导入配置
+          </button>
+        </div>
+      </div>
+
+      <div className="set-hint">
+        当前：{hitl === "default" ? "默认权限" : hitl === "full" ? "完全控制" : "始终审批"}
+        {" · "}工作目录：{workdir || "（默认）"}
+        {" · "}最大步数：{maxSteps}
+        {" · "}上下文预算：{maxCtx} tok
+      </div>
     </div>
   );
 }

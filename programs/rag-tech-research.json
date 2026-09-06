@@ -1,0 +1,105 @@
+{
+  "schema_version": "synapse.program/v1",
+  "id": "rag-tech-research",
+  "version": 1,
+  "task": {
+    "description": "检索并汇总最新的 RAG（检索增强生成）技术进展",
+    "intent": "技术调研"
+  },
+  "budget": {
+    "max_tokens": 0,
+    "max_steps": 0,
+    "deadline_s": 0
+  },
+  "nodes": [
+    {
+      "id": "search_cn",
+      "kind": "tool",
+      "tool": "tavily_search",
+      "args": {
+        "query": "最新 RAG 检索增强生成 技术进展",
+        "time_range": "month",
+        "max_results": 8
+      },
+      "tier": null,
+      "prompt": null,
+      "retry": 0,
+      "on_fail": "retry",
+      "output_schema": null,
+      "condition": null
+    },
+    {
+      "id": "search_en",
+      "kind": "tool",
+      "tool": "tavily_search",
+      "args": {
+        "query": "latest RAG retrieval-augmented generation techniques advances",
+        "time_range": "month",
+        "max_results": 8
+      },
+      "tier": null,
+      "prompt": null,
+      "retry": 0,
+      "on_fail": "retry",
+      "output_schema": null,
+      "condition": null
+    },
+    {
+      "id": "summarize",
+      "kind": "llm",
+      "tool": null,
+      "args": {},
+      "tier": null,
+      "prompt": "汇总两路搜索结果：提炼最新 RAG 技术趋势、代表方法/论文/框架与工业实践，输出结构化中文摘要（要点列表，每条附来源链接），并标注信息时效。",
+      "retry": 0,
+      "on_fail": "retry",
+      "output_schema": null,
+      "condition": null
+    },
+    {
+      "id": "check",
+      "kind": "verify",
+      "tool": null,
+      "args": {},
+      "tier": null,
+      "prompt": null,
+      "retry": 0,
+      "on_fail": "retry",
+      "output_schema": null,
+      "condition": "{\"type\":\"non_empty\"}"
+    }
+  ],
+  "edges": [
+    [
+      "search_cn",
+      "search_en"
+    ],
+    [
+      "search_en",
+      "summarize"
+    ],
+    [
+      "summarize",
+      "check"
+    ]
+  ],
+  "acceptance": {
+    "tests": [],
+    "pass_n": 1
+  },
+  "provenance": {
+    "compiled_by": "llm",
+    "trace_ref": null,
+    "source_task": "帮我查一下最新的rag技术",
+    "run_verified": true
+  },
+  "match": {
+    "keywords": [
+      "rag",
+      "RAG",
+      "检索增强"
+    ],
+    "regex": null,
+    "priority": 1
+  }
+}

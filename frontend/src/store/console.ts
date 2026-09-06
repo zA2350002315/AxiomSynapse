@@ -1,4 +1,4 @@
-/* ================= 控制台主状态（会话 / 消息 / 发送流程） =================
+﻿/* ================= 控制台主状态（会话 / 消息 / 发送流程） =================
    localStorage 键沿用旧版 synapse_console_v2 且保持完全相同的 JSON 形状，
    老用户刷新后历史会话可直接继承。 */
 
@@ -16,6 +16,7 @@ import type { ChatMessage, ContentPart, ModelsConfig, PendingUpload, PersistedSt
 import { notify, requestNotifyPermission } from "../lib/notify";
 import { toast } from "./ui";
 import { useTrace } from "./trace";
+import { useUsage } from "../store/usage";
 
 const STORE_KEY = "synapse_console_v2";
 /** 前端不再硬编码默认模型：空 = 请求不带 model 字段，由后端按 models.json 的
@@ -33,8 +34,17 @@ function resolveModelLabel(cfg: ModelsConfig | null, id: string): string {
 let _uploadKey = 0;
 const _uploadCtrls = new Map<number, AbortController>();
 
+/** 消息稳定 id：时间戳 + 随机数，用于 React key（避免 index 复用导致 DOM 错位） */
+let _msgIdSeq = 0;
+function _genMsgId(): string {
+  _msgIdSeq += 1;
+  return "m" + Date.now().toString(36) + _msgIdSeq.toString(36);
+}
+
 interface ConsoleState extends PersistedState {
   busy: boolean;
+  /** 当前正在生成的会话 id（切走后顶栏显示指示器可跳回） */
+  busyThread: string | null;
   attachments: UploadedFile[];
   /** 上传中占位（选中即显示，上传完成转 attachments，可取消） */
   pendingUploads: PendingUpload[];
@@ -46,8 +56,11 @@ interface ConsoleState extends PersistedState {
   delSession: (id: string) => void;
   renameSession: (id: string, title: string) => void;
   togglePin: (id: string) => void;
+  setSessionTag: (id: string, tag: string | null) => void;
   batchDel: (ids: string[]) => void;
   clearThread: () => void;
+  deleteMessage: (index: number) => void;
+  editAndResend: (index: number, newText: string) => void;
   setModel: (m: string, label?: string) => void;
   /** 当前模型的可读显示名（label || model || id），Sidebar / 输入区统一取这里 */
   modelLabel: string;
@@ -74,6 +87,28 @@ interface ConsoleState extends PersistedState {
   regenerate: () => Promise<void>;
 }
 
+/** persist 写盘防抖：流式输出时每秒数十次状态变更，每次都 JSON.stringify
+ *  整个 sessions（可能几百 KB）写 localStorage 会阻塞主线程。300ms 防抖
+ *  合并高频写入，只落最新一次；页面卸载前 flush 确保不丢数据。 */
+let _lsWriteTimer: number | null = null;
+let _lsPendingWrite: { name: string; value: PersistedState } | null = null;
+function _flushLsWrite() {
+  if (_lsWriteTimer !== null) {
+    clearTimeout(_lsWriteTimer);
+    _lsWriteTimer = null;
+  }
+  if (!_lsPendingWrite) return;
+  try {
+    localStorage.setItem(_lsPendingWrite.name, JSON.stringify(_lsPendingWrite.value));
+  } catch {
+    /* 隐私模式 / 配额满：忽略，内存态仍可用 */
+  }
+  _lsPendingWrite = null;
+}
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", _flushLsWrite);
+}
+
 /** 自定义存储：只写 {sessions, active, settings} 裸对象，与旧版格式二进制兼容 */
 const legacyStorage: PersistStorage<PersistedState> = {
   getItem: (name) => {
@@ -86,13 +121,19 @@ const legacyStorage: PersistStorage<PersistedState> = {
     }
   },
   setItem: (name, value) => {
-    try {
-      localStorage.setItem(name, JSON.stringify(value.state));
-    } catch {
-      /* 隐私模式 / 配额满：忽略，内存态仍可用 */
-    }
+    // 防抖合并：流式输出时每秒数十次写入，只保留最新一次，300ms 后落盘
+    _lsPendingWrite = { name, value: value.state as PersistedState };
+    if (_lsWriteTimer !== null) return;
+    _lsWriteTimer = window.setTimeout(() => {
+      _lsWriteTimer = null;
+      _flushLsWrite();
+    }, 300);
   },
-  removeItem: (name) => localStorage.removeItem(name),
+  removeItem: (name) => {
+    // 移除前先 flush 待写数据，避免 remove 被后续防抖写覆盖
+    _flushLsWrite();
+    localStorage.removeItem(name);
+  },
 };
 
 export const useConsole = create<ConsoleState>()(
@@ -108,7 +149,7 @@ export const useConsole = create<ConsoleState>()(
         });
 
       const pushMsg = (id: string, msg: ChatMessage) =>
-        updateSession(id, (s) => ({ ...s, messages: [...s.messages, msg] }));
+        updateSession(id, (s) => ({ ...s, messages: [...s.messages, { ...msg, id: _genMsgId(), ts: msg.ts ?? Date.now() }] }));
 
       const patchLast = (id: string, patch: Partial<ChatMessage>) =>
         updateSession(id, (s) => {
@@ -121,8 +162,12 @@ export const useConsole = create<ConsoleState>()(
       const replaceLast = (id: string, msg: ChatMessage) =>
         updateSession(id, (s) => {
           const msgs = s.messages.slice();
-          if (msgs.length) msgs[msgs.length - 1] = msg;
-          else msgs.push(msg);
+          if (msgs.length) {
+            const oldId = msgs[msgs.length - 1].id;
+            msgs[msgs.length - 1] = oldId ? { ...msg, id: oldId } : msg;
+          } else {
+            msgs.push(msg);
+          }
           return { ...s, messages: msgs };
         });
 
@@ -130,10 +175,13 @@ export const useConsole = create<ConsoleState>()(
       const doTurn = async (
         threadId: string,
         resumeOpt: { decision: string; note?: string } | null,
+    opts?: { regenerateFrom?: string },
       ) => {
         const trace = useTrace.getState();
+        const traceStartIdx = trace.events.length;
+        const turnStart = Date.now();
         const controller = new AbortController();
-        set({ busy: true, abortController: controller });
+        set({ busy: true, abortController: controller, busyThread: threadId });
         trace.markSendStart();
         trace.startPoll(threadId);
 
@@ -146,6 +194,7 @@ export const useConsole = create<ConsoleState>()(
         // 两者皆无则后端返回 400 + hint，前端原样呈现指引）
         if (get().settings.model) body.model = get().settings.model;
         if (resumeOpt) Object.assign(body, resumeOpt);
+        if (opts?.regenerateFrom) body.regenerate_from = opts.regenerateFrom;
         const url = resumeOpt ? "/api/resume" : "/api/chat";
 
         // 流式占位气泡：token 到达后原地增长，不重排整个列表
@@ -227,6 +276,34 @@ export const useConsole = create<ConsoleState>()(
               plan: result.plan,
               a2a_delegations: result.a2a_delegations,
             });
+            // 记录本轮用量（从 trace events 聚合）
+            try {
+              const allEvents = useTrace.getState().events;
+              const turnEvents = allEvents.slice(traceStartIdx);
+              let promptTok = 0, compTok = 0, cacheTok = 0, totalTok = 0, toolCnt = 0;
+              let modelName = get().settings.model || "default";
+              for (const ev of turnEvents) {
+                if (ev.usage) {
+                  promptTok += ev.usage.prompt_tokens || 0;
+                  compTok += ev.usage.completion_tokens || 0;
+                  cacheTok += ev.usage.prompt_cache_hit_tokens || ev.usage.prompt_tokens_details?.cached_tokens || 0;
+                  totalTok += ev.usage.total_tokens || 0;
+                }
+                if (ev.model) modelName = ev.model;
+                if (ev.tool) toolCnt++;
+              }
+              if (totalTok > 0) {
+                useUsage.getState().record({
+                  model: modelName,
+                  promptTokens: promptTok,
+                  completionTokens: compTok,
+                  cacheHitTokens: cacheTok,
+                  totalTokens: totalTok,
+                  durationMs: Date.now() - turnStart,
+                  toolCalls: toolCnt,
+                });
+              }
+            } catch { /* 用量记录失败不影响主流程 */ }
             if (!result.stopped) notify("done", result.reply);
           }
         } catch (err) {
@@ -252,7 +329,7 @@ export const useConsole = create<ConsoleState>()(
         updateSession(threadId, (s) => ({ ...s, ts: Date.now() }));
         get().syncThread(threadId);
         await useTrace.getState().stopPoll(threadId);
-        set({ busy: false, abortController: null });
+        set({ busy: false, abortController: null, busyThread: null });
       };
 
       /* ---------- 对外 actions ---------- */
@@ -263,6 +340,7 @@ export const useConsole = create<ConsoleState>()(
         settings: { model: DEFAULT_MODEL, groups: [] },
         modelLabel: "",
         busy: false,
+        busyThread: null,
         attachments: [],
         pendingUploads: [],
         abortController: null,
@@ -280,7 +358,7 @@ export const useConsole = create<ConsoleState>()(
         switchSession: (id) => {
           // 不拦截 busy：doTurn 内所有消息写入都按 threadId 显式落库，
           // 与 active 无关，切走后后台那轮仍安全写完自己的线程。
-          // 否则生成中(或卡死)点旧会话会被永久拦下，只剩“处理中”提示、无法查看。
+          // 否则生成中(或卡死)点旧会话会被永久拦下，只剩"处理中"提示、无法查看。
           set({ active: id });
           void useTrace.getState().loadForThread(id);
         },
@@ -310,6 +388,10 @@ export const useConsole = create<ConsoleState>()(
           updateSession(id, (s) => ({ ...s, pinned: !s.pinned }));
         },
 
+        setSessionTag: (id, tag) => {
+          updateSession(id, (s) => ({ ...s, tag: tag ?? undefined }));
+        },
+
         batchDel: (ids) => {
           if (!ids.length) return;
           const drop = new Set(ids);
@@ -336,6 +418,36 @@ export const useConsole = create<ConsoleState>()(
           get().syncThread(t);
           void useTrace.getState().loadForThread(t);
           toast("已清空，开始新对话");
+        },
+
+        deleteMessage: (index: number) => {
+          const t = get().active;
+          if (!t) return;
+          updateSession(t, (s) => {
+            const msgs = s.messages.slice();
+            if (index < 0 || index >= msgs.length) return s;
+            // 删除用户消息时同时删除后面的 AI 回复（配对删除）
+            if (msgs[index].role === "user" && index + 1 < msgs.length && msgs[index + 1].role === "assistant") {
+              msgs.splice(index, 2);
+            } else {
+              msgs.splice(index, 1);
+            }
+            return { ...s, messages: msgs };
+          });
+          get().syncThread(t);
+          toast("已删除消息");
+        },
+
+        editAndResend: (index, newText) => {
+          const t = get().active;
+          if (!t) return;
+          const text = newText.trim();
+          if (!text) return;
+          // 删除从 index 开始的所有消息（原用户消息 + 后续 AI 回复）
+          updateSession(t, (s) => ({ ...s, messages: s.messages.slice(0, index) }));
+          get().syncThread(t);
+          // 用新文本发送
+          setTimeout(() => get().send(text), 0);
         },
 
         setModel: (m, label) =>
@@ -433,7 +545,7 @@ export const useConsole = create<ConsoleState>()(
           }
           updateSession(t, (s) => ({
             ...s,
-            messages: [...s.messages, { role: "user", content }],
+            messages: [...s.messages, { role: "user", content, id: _genMsgId() }],
             title: s.title === "新会话" ? (text || "文件分析").slice(0, 16) : s.title,
             ts: Date.now(),
           }));
@@ -514,8 +626,10 @@ export const useConsole = create<ConsoleState>()(
             toast("有待审批的操作，先处理后才能重新生成");
             return;
           }
+          // 记录被截掉的最后一条 assistant 消息 id，传给后端做幂等/去重
+          const regenFrom = msgs[end]?.id;
           updateSession(t, (st) => ({ ...st, messages: st.messages.slice(0, end), ts: Date.now() }));
-          await doTurn(t, null);
+          await doTurn(t, null, regenFrom ? { regenerateFrom: regenFrom } : undefined);
         },
 
         syncThread: (id) => {

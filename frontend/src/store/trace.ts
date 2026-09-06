@@ -1,4 +1,4 @@
-/* ================= 执行轨迹状态 =================
+﻿/* ================= 执行轨迹状态 =================
    后端 /api/trace 返回进程级全量事件（跨轮累积）。这里按 thread 过滤后整体覆盖，
    同时用指纹去重地把 node_end 里的工具调用抽进 toolBuffer（供消息 meta 行统计）。
 
@@ -12,7 +12,7 @@ import { create } from "zustand";
 import { fetchTrace } from "../lib/api";
 import type { TraceEvent, TraceTool } from "../types";
 
-const POLL_MS = 1000; // 主通道已改为 SSE 推送（onTrace），轮询仅兜底非流式/异常路径
+const POLL_MS = 2000; // 主通道已改为 SSE 推送（onTrace），轮询仅兜底非流式/异常路径，2s 兜底确保弱网/断流时仍有更新
 
 interface TraceState {
   /** 当前轨迹归属会话（null = 未挂载目标会话） */
@@ -22,6 +22,8 @@ interface TraceState {
   sendStart: number;
   toolBuffer: { tool: TraceTool; dur: number }[];
   collapsed: boolean;
+  /** 切换会话/加载历史时的 loading 态 */
+  loading: boolean;
 
   toggleCollapsed: () => void;
   markSendStart: () => void;
@@ -109,6 +111,7 @@ export const useTrace = create<TraceState>((set, get) => {
     sendStart: 0,
     toolBuffer: [],
     collapsed: false,
+    loading: false,
 
     ingestTrace,
     toggleCollapsed: () => set((s) => ({ collapsed: !s.collapsed })),
@@ -117,6 +120,7 @@ export const useTrace = create<TraceState>((set, get) => {
 
     /** 切换会话 / 刷新页面：重建该 thread 的历史轨迹（后端进程级留存） */
     loadForThread: async (threadId) => {
+      set({ loading: true });
       // 先停表：A 会话生成中切走时，A 的 1s 轮询不得继续向面板写入
       if (timer !== null) {
         clearInterval(timer);
@@ -129,6 +133,8 @@ export const useTrace = create<TraceState>((set, get) => {
         await pull(threadId);
       } catch {
         /* 保留空面板 */
+      } finally {
+        set({ loading: false });
       }
     },
 

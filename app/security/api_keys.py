@@ -1,0 +1,214 @@
+"""app/security/api_keys.py — API Key 管理。
+
+提供 API key 的生成、验证、撤销和配额限制。
+"""
+from __future__ import annotations
+
+import hashlib
+import secrets
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
+
+
+@dataclass
+class APIKey:
+    """API Key 定义。"""
+    key_id: str
+    key_hash: str  # 存储哈希，不存储明文
+    name: str
+    user_id: str
+    created_at: float = field(default_factory=time.time)
+    expires_at: Optional[float] = None
+    last_used_at: Optional[float] = None
+    revoked: bool = False
+    rate_limit: int = 100  # 每分钟请求数
+    daily_limit: int = 10000  # 每日请求数
+    usage_today: int = 0
+    usage_day: str = ""
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+    def is_valid(self) -> bool:
+        """检查 key 是否有效。"""
+        if self.revoked:
+            return False
+        if self.expires_at and time.time() > self.expires_at:
+            return False
+        return True
+
+    def check_rate_limit(self) -> bool:
+        """检查速率限制（简单实现）。"""
+        # 实际实现需要 Redis 或内存计数器
+        return True
+
+    def check_daily_limit(self) -> bool:
+        """检查每日限制。"""
+        today = time.strftime("%Y-%m-%d")
+        if self.usage_day != today:
+            self.usage_day = today
+            self.usage_today = 0
+        return self.usage_today < self.daily_limit
+
+    def increment_usage(self):
+        """增加使用计数。"""
+        today = time.strftime("%Y-%m-%d")
+        if self.usage_day != today:
+            self.usage_day = today
+            self.usage_today = 0
+        self.usage_today += 1
+        self.last_used_at = time.time()
+
+
+class APIKeyManager:
+    """API Key 管理器。"""
+
+    def __init__(self):
+        self._keys: Dict[str, APIKey] = {}  # key_id -> APIKey
+        self._key_hash_index: Dict[str, str] = {}  # key_hash -> key_id
+
+    def generate_key(
+        self,
+        name: str,
+        user_id: str,
+        expires_in_days: Optional[int] = None,
+        rate_limit: int = 100,
+        daily_limit: int = 10000,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> tuple:
+        """生成新的 API Key。
+
+        Returns:
+            (key_id, plaintext_key) - 明文 key 只返回一次
+        """
+        key_id = f"key_{secrets.token_hex(8)}"
+        plaintext = f"sk-{secrets.token_hex(32)}"
+        key_hash = hashlib.sha256(plaintext.encode()).hexdigest()
+
+        expires_at = None
+        if expires_in_days:
+            expires_at = time.time() + expires_in_days * 86400
+
+        api_key = APIKey(
+            key_id=key_id,
+            key_hash=key_hash,
+            name=name,
+            user_id=user_id,
+            expires_at=expires_at,
+            rate_limit=rate_limit,
+            daily_limit=daily_limit,
+            metadata=metadata or {},
+        )
+
+        self._keys[key_id] = api_key
+        self._key_hash_index[key_hash] = key_id
+
+        return key_id, plaintext
+
+    def validate_key(self, plaintext_key: str) -> Optional[APIKey]:
+        """验证 API Key。
+
+        Args:
+            plaintext_key: 明文 key
+
+        Returns:
+            有效的 APIKey 对象，无效返回 None
+        """
+        if not plaintext_key:
+            return None
+
+        key_hash = hashlib.sha256(plaintext_key.encode()).hexdigest()
+        key_id = self._key_hash_index.get(key_hash)
+
+        if key_id is None:
+            return None
+
+        api_key = self._keys.get(key_id)
+        if api_key is None or not api_key.is_valid():
+            return None
+
+        # 检查限制
+        if not api_key.check_daily_limit():
+            return None
+
+        return api_key
+
+    def revoke_key(self, key_id: str) -> bool:
+        """撤销 API Key。"""
+        api_key = self._keys.get(key_id)
+        if api_key:
+            api_key.revoked = True
+            return True
+        return False
+
+    def get_key(self, key_id: str) -> Optional[APIKey]:
+        """获取 API Key 信息（不包含明文）。"""
+        return self._keys.get(key_id)
+
+    def list_keys(self, user_id: Optional[str] = None) -> List[APIKey]:
+        """列出 API Keys。"""
+        keys = list(self._keys.values())
+        if user_id:
+            keys = [k for k in keys if k.user_id == user_id]
+        return keys
+
+    def delete_key(self, key_id: str) -> bool:
+        """删除 API Key。"""
+        api_key = self._keys.pop(key_id, None)
+        if api_key:
+            self._key_hash_index.pop(api_key.key_hash, None)
+            return True
+        return False
+
+    def update_key(self, key_id: str, **kwargs) -> Optional[APIKey]:
+        """更新 API Key 元数据。
+
+        可更新字段：name, rate_limit, daily_limit, metadata
+        不可更新：key_id, key_hash, user_id, created_at, plaintext
+        """
+        api_key = self._keys.get(key_id)
+        if api_key is None:
+            return None
+
+        allowed_fields = {"name", "rate_limit", "daily_limit", "metadata"}
+        for field, value in kwargs.items():
+            if field in allowed_fields and value is not None:
+                setattr(api_key, field, value)
+
+        return api_key
+
+    def rotate_key(self, key_id: str) -> Optional[tuple]:
+        """轮换 API Key（撤销旧密钥，生成新密钥，保留元数据）。
+
+        Returns:
+            (new_key_id, new_plaintext_key) - 明文 key 只返回一次
+        """
+        old_key = self._keys.get(key_id)
+        if old_key is None:
+            return None
+
+        # 生成新密钥，保留旧密钥的元数据
+        new_key_id, new_plaintext = self.generate_key(
+            name=f"{old_key.name} (rotated)",
+            user_id=old_key.user_id,
+            expires_in_days=None,  # 轮换后不设过期时间，或可配置
+            rate_limit=old_key.rate_limit,
+            daily_limit=old_key.daily_limit,
+            metadata={**old_key.metadata, "rotated_from": key_id},
+        )
+
+        # 撤销旧密钥
+        old_key.revoked = True
+
+        return new_key_id, new_plaintext
+
+
+# 全局实例
+_api_key_manager: Optional[APIKeyManager] = None
+
+
+def get_api_key_manager() -> APIKeyManager:
+    """获取全局 API Key 管理器。"""
+    global _api_key_manager
+    if _api_key_manager is None:
+        _api_key_manager = APIKeyManager()
+    return _api_key_manager

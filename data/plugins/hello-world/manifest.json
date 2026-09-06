@@ -1,0 +1,11 @@
+{
+  "name": "hello-world",
+  "version": "1.0.0",
+  "description": "示例插件：提供问候和自我介绍工具",
+  "author": "synapse-agent",
+  "entry_point": "hello_world",
+  "enabled": true,
+  "permissions": [],
+  "dependencies": [],
+  "config": {}
+}

@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sqlite3
 import threading
@@ -140,7 +141,7 @@ class GraphLedger:
             "tool_ok": (1 if tool.get("ok") is True else (0 if tool.get("ok") is False else None)),
             "step": getattr(state, "step_count", None),
         }
-        self._write(row)
+        await asyncio.to_thread(self._write, row)
 
     # ---------- 持久化（fail-safe）----------
 

@@ -1,15 +1,19 @@
-/* ================= UI 全局状态：toast / 自定义确认 / 弹层 / 灯箱 / 错误条 =================
+﻿/* ================= UI 全局状态：toast / 自定义确认 / 弹层 / 灯箱 / 错误条 =================
    注：控制台常跑在沙箱 iframe 里，浏览器原生 confirm/alert 被禁，必须自实现确认框。 */
 
 import { create } from "zustand";
 
-// 设置域 5 个（2026-09-03 产品化收敛）：原 12 个一级 tab 收编，低频面板走域内二级分段
+// 设置域 9 个（2026-09-07 产品化重构 v2）：连接器/知识库提升为一级，二级走左侧垂直导航
 export type SettingsTab =
   | "model"
-  | "ability"
+  | "connectors"
+  | "extensions"
   | "memory"
+  | "knowledge"
   | "tasks"
-  | "general";
+  | "multi-agent"
+  | "system"
+  | "diagnosis";
 
 interface UiState {
   /* toast */
@@ -36,6 +40,12 @@ interface UiState {
   settingsSub: string;
   setSettingsSub: (s: string) => void;
 
+  /* 命令面板（Cmd+K） */
+  commandPaletteOpen: boolean;
+  openCommandPalette: () => void;
+  closeCommandPalette: () => void;
+  toggleCommandPalette: () => void;
+
   /* 工作目录选择器 */
   dirPickerOpen: boolean;
   openDirPicker: () => void;
@@ -59,6 +69,11 @@ interface UiState {
   sbOpen: boolean;
   toggleSb: () => void;
   closeSb: () => void;
+
+  /* 输入框预填（空状态快捷指令 chips → 输入框，替代原 CustomEvent 通信） */
+  prefillText: string;
+  prefillSeq: number;
+  setPrefillText: (text: string) => void;
 }
 
 // ---- URL 状态同步（hash，零依赖）：设置浮层可深链 / 刷新恢复 / 浏览器前进后退 ----
@@ -113,6 +128,11 @@ export const useUi = create<UiState>((set, get) => ({
   },
   setFootHint: (s) => set({ footHint: s }),
 
+  commandPaletteOpen: false,
+  openCommandPalette: () => set({ commandPaletteOpen: true }),
+  closeCommandPalette: () => set({ commandPaletteOpen: false }),
+  toggleCommandPalette: () => set((s) => ({ commandPaletteOpen: !s.commandPaletteOpen })),
+
   dirPickerOpen: false,
   openDirPicker: () => set({ dirPickerOpen: true }),
   closeDirPicker: () => set({ dirPickerOpen: false }),
@@ -131,6 +151,10 @@ export const useUi = create<UiState>((set, get) => ({
   sbOpen: false,
   toggleSb: () => set((s) => ({ sbOpen: !s.sbOpen })),
   closeSb: () => set({ sbOpen: false }),
+
+  prefillText: "",
+  prefillSeq: 0,
+  setPrefillText: (text) => set((s) => ({ prefillText: text, prefillSeq: s.prefillSeq + 1 })),
 }));
 
 /** 非组件环境（store / lib）里直接弹 toast */

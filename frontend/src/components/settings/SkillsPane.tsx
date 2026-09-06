@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+﻿import { useEffect, useState } from "react";
+import { Skeleton } from "../ui";
 import {
   createSkill,
   deleteSkill,
@@ -31,7 +32,6 @@ export default function SkillsPane() {
   const loadPlugins = () => fetchPlugins().then((d) => setPlugins(d.plugins)).catch(() => setPlugins([]));
   useEffect(() => { void load(); void loadPlugins(); }, []);
 
-  if (!data) return <div className="set-pane"><div className="tp-empty">加载中…</div></div>;
 
   const view = async (name: string) => {
     setPreview(await fetchSkill(name));
@@ -86,6 +86,8 @@ export default function SkillsPane() {
     load();
     loadPlugins();
   };
+
+  if (!data) return <div className="set-pane"><Skeleton variant="list" rows={4} /></div>;
 
   return (
     <div className="set-pane">

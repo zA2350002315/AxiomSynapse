@@ -366,7 +366,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         # 默认模型不在此硬编码：调用方必须显式给出模型（来源为 models.json 配置）。
         model: Optional[str] = None,
         base_url: str = "https://api.deepseek.com/v1",
-        timeout: float = 60.0,
+        timeout: float = float(os.environ.get("SA_LLM_TIMEOUT", "180")),
         temperature: float = 0.2,
         max_tokens: int = int(os.environ.get("SA_MAX_TOKENS", "8192")),
         reasoning: Optional[bool] = None,
@@ -661,7 +661,7 @@ class ClaudeAdapter(BaseLLMAdapter):
         # 与基类同律：默认模型不硬编码，由调用方从 models.json 显式传入。
         model: Optional[str] = None,
         base_url: str = "https://api.anthropic.com",
-        timeout: float = 60.0,
+        timeout: float = float(os.environ.get("SA_LLM_TIMEOUT", "180")),
         temperature: float = 0.2,
         max_tokens: int = int(os.environ.get("SA_MAX_TOKENS", "8192")),
         anthropic_version: str = "2023-06-01",
@@ -976,7 +976,7 @@ _RETRYABLE_EXC_NAMES = frozenset({
     "InternalServerError", "ServiceUnavailableError", "Timeout",
     "ConnectionError", "TimeoutError",
 })
-_MAX_LLM_RETRIES = 3
+_MAX_LLM_RETRIES = 2
 _BASE_RETRY_DELAY = 0.5
 _MAX_RETRY_DELAY = 8.0
 # Retry-After 是服务端**明确指令**，不能套用指数退避的 8s 封顶：provider 要求

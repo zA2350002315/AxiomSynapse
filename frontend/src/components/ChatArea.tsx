@@ -1,40 +1,63 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+﻿import { useEffect, useMemo, useRef, useState, useDeferredValue } from "react";
 import { useConsole } from "../store/console";
 import { useTrace } from "../store/trace";
 import { useUi, askConfirm } from "../store/ui";
-import MessageBubble from "./MessageBubble";
+import { MessageList } from "./MessageList";
 import InputArea from "./InputArea";
-import { XiaoE, useXiaoEState, XIAOE_STATE_LABEL } from "./XiaoE";
+import { useXiaoEState } from "./XiaoE";
+import { ArrowDown } from "../lib/icons";
+import { ChatTop } from "./chat/ChatTop";
+
+
 /* ================= 中间聊天区 =================
    顶栏（小E 状态 + 会话标题 + 当前模型 + 清空）、消息流（自动滚到底）、底部输入区。 */
 export default function ChatArea() {
   const active = useConsole((s) => s.active);
+  const busyThread = useConsole((s) => s.busyThread);
   // 只订阅当前会话对象：其他会话更新时其引用稳定（updateSession 用 spread 保留），
   // 避免整个 sessions 变更导致 ChatArea 为无关会话也重渲染
   const session = useConsole((s) => (s.active ? s.sessions[s.active] : null));
+  // busyThread 对应会话标题（仅在切走后需要，用 getState 避免订阅整个 sessions）
+  const busySessionTitle = useConsole((s) => (s.busyThread ? s.sessions[s.busyThread]?.title ?? null : null));
+  const switchSession = useConsole((s) => s.switchSession);
   const clearThread = useConsole((s) => s.clearThread);
   const toggleSb = useUi((s) => s.toggleSb);
   const xeState = useXiaoEState();
 
-  const msgs = session?.messages ?? [];
+  const [renderCount, setRenderCount] = useState(100);
+  const VISIBLE_STEP = 50;
+
+  const allMsgs = session?.messages ?? [];
+  const hiddenCount = Math.max(0, allMsgs.length - renderCount);
+  const msgs = hiddenCount > 0 ? allMsgs.slice(hiddenCount) : allMsgs;
+  // 其他会话生成中：显示可点击指示器跳回；当前会话生成中不显示（xe-state-label 已体现）
+  const busyTitle = busyThread && busyThread !== active ? (busySessionTitle ?? "会话") : null;
+  const jumpToBusy = () => { if (busyThread) switchSession(busyThread); };
   const msgAreaRef = useRef<HTMLDivElement>(null);
   const [showJump, setShowJump] = useState(false);
-  const [ctx, setCtx] = useState<{ used: number; ref: number; pct: number } | null>(null);
 
-  // 上下文水位：随消息数变化 + 每 15s 轮询（流式期间也能看到爬升）
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  // 切换会话时重置渲染数量
   useEffect(() => {
-    let alive = true;
-    const load = () => {
-      if (!active) { setCtx(null); return; }
-      fetch(`/api/context?thread_id=${encodeURIComponent(active)}`)
-        .then((r) => r.json())
-        .then((d) => { if (alive && d && typeof d.used === "number") setCtx(d); })
-        .catch(() => {});
-    };
-    load();
-    const t = setInterval(load, 15000);
-    return () => { alive = false; clearInterval(t); };
-  }, [active, msgs.length]);
+    setRenderCount(100);
+  }, [active]);
 
   const onScroll = () => {
     const el = msgAreaRef.current;
@@ -45,10 +68,6 @@ export default function ChatArea() {
     const el = msgAreaRef.current;
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   };
-  const stateLabel =
-    xeState === "idle" || xeState === "error"
-      ? XIAOE_STATE_LABEL[xeState]
-      : XIAOE_STATE_LABEL[xeState] + "…";
 
   useEffect(() => {
     const el = msgAreaRef.current;
@@ -70,9 +89,50 @@ export default function ChatArea() {
     askConfirm("确定清空当前会话的全部消息吗？", () => clearThread());
   };
 
+  const onExport = () => {
+    if (!msgs.length) return;
+    const lines: string[] = [];
+    lines.push(`# ${session?.title || "新会话"}`);
+    lines.push("");
+    lines.push(`> 导出时间：${new Date().toLocaleString("zh-CN")} · 共 ${msgs.length} 条消息`);
+    lines.push("");
+    lines.push("---");
+    lines.push("");
+    for (const m of msgs) {
+      const role = m.role === "user" ? "🐾 用户" : "🌸 小E";
+      lines.push(`## ${role}`);
+      lines.push("");
+      const text = typeof m.content === "string" ? m.content : (m.content ?? []).filter((p) => p.type === "text").map((p) => (p as { text: string }).text).join("\n");
+      if (text) lines.push(text);
+      if (Array.isArray(m.tools) && m.tools.length > 0) {
+        lines.push("");
+        lines.push(`**工具调用（${m.tools.length} 次）：**`);
+        for (const t of m.tools) {
+          lines.push(`- \`${t.name}\`${t.ok ? " ✅" : " ❌"}${t.dur ? ` (${t.dur}ms)` : ""}`);
+        }
+      }
+      if (m.step_count) lines.push(`\n*${m.step_count} 步 · ${m.skills_used?.length ? "技能：" + m.skills_used.join("、") : ""}*`);
+      lines.push("");
+      lines.push("---");
+      lines.push("");
+    }
+    const md = lines.join("\n");
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${session?.title || "会话"}_${new Date().toISOString().slice(0, 10)}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
   /* T9 成本水印：本轮 LLM 消耗（从 trace 事件流聚合，右栏收起也可见）。
      usage 由 tracer emit-once 下发（仅 llm 节点携带），聚合无重复计数。 */
   const traceEvents = useTrace((s) => s.events);
+  // 流式输出时 traceEvents 高频变化，useDeferredValue 让成本聚合在空闲时计算，不阻塞渲染
+  const deferredEvents = useDeferredValue(traceEvents);
   const cost = useMemo(() => {
     let tok = 0, rounds = 0, hit = 0, pt = 0;
     for (const e of traceEvents) {
@@ -86,93 +146,38 @@ export default function ChatArea() {
       if ((e.node || "").includes("llm")) rounds += 1;
     }
     return { tok, rounds, pct: pt > 0 ? Math.round((hit / pt) * 100) : null };
-  }, [traceEvents]);
-  const fmtTok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+  }, [deferredEvents]);
 
   return (
-    <section id="chat" className="panel" style={{ position: "relative" }}>
-      <div className="chat-top">
-        <div className="chat-title">
-          <button className="btn-ghost btn-menu" onClick={toggleSb} title="会话列表" aria-label="会话列表">
-            ☰
-          </button>
-          <XiaoE state={xeState} size={48} />
-          <div className="chat-title-txt">
-            <div className="chat-title-name">{session?.title || "新会话"}</div>
-            <div className={"xe-state-label" + (xeState === "error" ? " err" : "")}>{stateLabel}</div>
-          </div>
-        </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-          {ctx && ctx.used > 0 && (
-            <span
-              className={"ctx-pill" + (ctx.pct >= 90 ? " hot" : ctx.pct >= 50 ? " warm" : "")}
-              title={`上下文水位：最近一次输入 ${ctx.used.toLocaleString()} tok / 参考 ${Math.round(ctx.ref / 1000)}k（超过约 75% 会触发历史压缩）`}
-            >
-              📄 {ctx.pct}%
-            </span>
-          )}
-          {cost.tok > 0 && (
-            <span
-              className="cost-pill"
-              title={`本对话累计消耗：${cost.tok.toLocaleString()} tok · ${cost.rounds} 轮 LLM 调用 · 缓存命中 ${cost.pct != null ? cost.pct + "%" : "—"}`}
-            >
-              ⚡ {fmtTok(cost.tok)} tok{cost.pct != null ? ` · 🗄 ${cost.pct}%` : ""}
-            </span>
-          )}
-          <button
-            className="btn-ghost btn-sq"
-            style={{ width: "auto", padding: "6px 12px" }}
-            onClick={toggleTheme}
-            title={theme === 'dark' ? '切换到亮色' : '切换到暗色'}
-            aria-label="切换主题"
-          >
-            {theme === 'dark' ? '🌙' : '☀️'}
-          </button>
-          <button
-            className="btn-ghost btn-sq"
-            style={{ width: "auto", padding: "6px 14px" }}
-            onClick={onClear}
-            disabled={!msgs.length}
-            title="清空"
-          >
-            🗑<span className="btn-label"> 清空</span>
-          </button>
-        </div>
-      </div>
+    <section id="chat" className="panel" style={{ position: "relative" }} aria-label="聊天区域">
+      <ChatTop
+        title={session?.title || "新会话"}
+        xeState={xeState}
+
+        cost={cost}
+        theme={theme}
+        onToggleSb={toggleSb}
+        onToggleTheme={toggleTheme}
+        onClear={onClear}
+        onExport={onExport}
+        canClear={msgs.length > 0}
+        busyTitle={busyTitle}
+        onJumpToBusy={jumpToBusy}
+      />
 
       <div id="msgArea" ref={msgAreaRef} onScroll={onScroll}>
         {showJump && (
           <button className="jump-bottom" onClick={jumpBottom} title="回到底部">
-            ↓
+            <ArrowDown size={14} />
           </button>
         )}
-        {msgs.length === 0 && (
-          <div className="hello">
-            <div className="xe-hello-avatar">
-              <XiaoE state={xeState} size={104} />
-            </div>
-            <div className="hello-bubble">
-              <span className="wave">嗨～我是小E 喵～</span>
-              <br />
-              今天想让我帮你做点什么？✨
-            </div>
-            <div className="hello-sub">可以让我读写文件 · 联网查资料 · 画图 · 跑代码 · 管理记忆</div>
-            <div className="hello-chips">
-              {["看看当前目录里有什么", "用一句话介绍你自己", "帮我写一个 Python 小脚本", "画一张粉紫色的小猫"].map((t) => (
-                <button
-                  key={t}
-                  className="hello-chip"
-                  onClick={() => window.dispatchEvent(new CustomEvent("xe-prefill", { detail: t }))}
-                >
-                  {t}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-        {msgs.map((m, i) => (
-          <MessageBubble key={i} msg={m} index={i} isLast={i === msgs.length - 1} />
-        ))}
+        <MessageList
+          msgs={msgs}
+          hiddenCount={hiddenCount}
+          totalCount={allMsgs.length}
+          xeState={xeState}
+          onLoadEarlier={() => setRenderCount((c) => c + VISIBLE_STEP)}
+        />
       </div>
 
       <InputArea />

@@ -155,9 +155,10 @@ class TestToolOffload:
         from app.tools_builtin import register_builtin_tools
         names = register_builtin_tools(ToolRegistry(name="selftest"))
         assert "read_tool_output" in names
-        from app import agent_engine
-        # 2026-08-28 SYSTEM_PROMPT 升级 V2（docs/SYSTEM_PROMPT_V2.md），原 7.5 段已合并至第三章
-        assert "〇、环境事实" in agent_engine.SYSTEM_PROMPT or "上下文" in agent_engine.SYSTEM_PROMPT
+        from app.prompts import SYSTEM_PROMPT
+        # V3 提示词（2026-09-07）：包含环境事实和新能力说明
+        assert "环境事实" in SYSTEM_PROMPT or "上下文" in SYSTEM_PROMPT
+        assert "RAG" in SYSTEM_PROMPT or "多智能体" in SYSTEM_PROMPT  # V3 新增能力
 
 
 # ---------------------------------------------------------------------------

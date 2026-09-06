@@ -17,25 +17,21 @@ if TYPE_CHECKING:
 
 
 def handle_sessions_list(h: Handler) -> None:
-    h._json(200, {"threads": list_threads()})
-
-
+    h._success({"threads": list_threads()})
 def handle_session_save(h: Handler, body: Dict[str, Any]) -> None:
     tid = body.get("id")
     if not tid:
-        h._json(400, {"error": "missing id"})
+        h._error(400, "missing id", "INVALID_PARAM")
         return
     messages = body.get("messages", [])
     if not isinstance(messages, list):
         messages = []
     save_thread(str(tid), str(body.get("title", "新会话")), int(body.get("ts") or 0), messages)
-    h._json(200, {"ok": True})
-
-
+    h._success({"ok": True})
 def handle_session_delete(h: Handler, name: str) -> None:
     tid = name.strip("/")
     if not tid:
-        h._json(400, {"error": "missing id"})
+        h._error(400, "missing id", "INVALID_PARAM")
         return
     delete_thread(tid)
-    h._json(200, {"ok": True})
+    h._success({"ok": True})

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+﻿import { useCallback, useEffect, useState } from "react";
 import { fetchPrograms, programPost } from "../lib/api";
 import type { AbBenchState, AmortizeCurve, ProgramDetail, ProgramSummary, RunProbeResult } from "../types";
 import { Badge, Button, Empty, Skeleton, Switch } from "./ui";
 import Markdown from "./Markdown";
+import { Trash2, AlertTriangle } from "../lib/icons";
 
 /* ================= 程序面板（Agent 即编译器的脸面） =================
    程序卡片：版本/验收徽标/触发词 + 摊销曲线（程序 vs loop 累计成本，交叉点标注）。
@@ -185,7 +186,7 @@ function AbBench({ ab, ver, onRun, onClose }: {
             <CurveSvg curve={ab.curve} wide />
           </div>
           {ab.curve.baseline_estimated ? (
-            <div className="lg-warn">⚠ 曲线基于程序自身均值估计（无 loop 基线），仅供演示——本台每次运行都会把真分母写进 ledger。</div>
+            <div className="lg-warn"><AlertTriangle size={11} /> 曲线基于程序自身均值估计（无 loop 基线），仅供演示——本台每次运行都会把真分母写进 ledger。</div>
           ) : (
             <div className="ab-curve-note">
               loop 单次均值 <b>{fmtTok(ab.curve.loop_per_run_est)} tok</b> · 程序侧累计 {fmtTok(ab.curve.program_cumulative[ab.curve.program_cumulative.length - 1] ?? 0)} tok ·
@@ -249,7 +250,7 @@ function ProgramManage({ p, detail, detailErr, busy, onToggle, onDelete, onClose
         </div>
         <div className="pm-del">
           {!confirmDel ? (
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmDel(true)} title="从内存 + DB + 磁盘工件三处彻底删除">🗑 删除程序</Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmDel(true)} title="从内存 + DB + 磁盘工件三处彻底删除" icon={<Trash2 size={12} />}>删除程序</Button>
           ) : (
             <>
               <span className="pm-del-warn">确认彻底删除（三清）？</span>
@@ -548,7 +549,7 @@ export default function ProgramsPanel() {
                   跑基线对比
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => void openManage(p)} title="详情 / 编辑触发词 / 路由开关 / 删除">
-                  {managing ? "收起管理" : "⚙ 管理"}
+                  {managing ? "收起管理" : "管理"}
                 </Button>
               </div>
               {managing && currManage && (
@@ -570,7 +571,7 @@ export default function ProgramsPanel() {
                     <span className="lg-prog">— 程序累计</span>
                     <span className="lg-loop">-- loop 累计</span>
                     {cv.baseline_estimated ? (
-                      <span className="lg-warn">⚠ 无 loop 基线，曲线不可信（先跑基线对比）</span>
+                      <span className="lg-warn"><AlertTriangle size={11} /> 无 loop 基线，曲线不可信（先跑基线对比）</span>
                     ) : (
                       <span className="lg-cross">交叉点：第 {cv.crossover_run ?? "—"} 次</span>
                     )}

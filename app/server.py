@@ -47,6 +47,7 @@ from app.a2a_registry import A2ARegistry  # A2A 生态注册中心（发现层�
 # 不反向 import app.server，规避 python -m app.server 双初始化。
 from app import api_chat, api_models, api_skills, api_a2a, api_files, api_system, api_sessions, api_artifacts, api_mcp, api_market
 from app.artifacts import ARTIFACTS_ROOT
+from app.integration import init_all_integrations, record_chat_request
 
 # 加载 .env 配置（进程环境变量优先，.env 提供默认值；密钥一律不入代码）
 for _k, _v in load_env().items():
@@ -88,7 +89,7 @@ def build_fallback_prompt(model_name: str = "") -> str:
     return _build(model_name)
 
 
-SYSTEM_PROMPT = build_fallback_prompt()
+FALLBACK_PROMPT = build_fallback_prompt()  # 降级纯聊天用，主系统提示词在 app.prompts.build_system_prompt
 
 
 # ============================================================================
@@ -281,6 +282,48 @@ threading.Thread(target=_LOOP.run_forever, name="synapse-loop", daemon=True).sta
 
 # 一键终止开关：thread_id -> 正在运行的 future（/api/stop 取消）
 _RUNNING: "dict" = {}
+# 请求幂等性：thread_id -> {request_id -> {"future": Future} or {"result": dict}}
+# 同一 thread 的同一消息重复发送时，直接复用已有结果，不重复执行
+_REQUEST_CACHE: "dict" = {}
+_REQUEST_CACHE_MAX = 32  # 每个 thread 最多缓存的请求数（LRU 淘汰）
+
+
+def _get_request_id(body: dict) -> str:
+    """生成请求幂等 ID：优先用 message_id，否则用 user_msg 的 hash。"""
+    message_id = body.get("message_id")
+    if message_id:
+        return f"msg:{message_id}"
+    messages = body.get("messages", [])
+    user_msg = ""
+    for m in reversed(messages):
+        if m.get("role") == "user":
+            user_msg = m.get("content", "")
+            if isinstance(user_msg, list):
+                user_msg = " ".join(c.get("text", "") for c in user_msg if isinstance(c, dict))
+            break
+    import hashlib
+    return f"hash:{hashlib.md5(user_msg.encode('utf-8')).hexdigest()[:16]}"
+
+
+def _get_cached_request(thread_id: str, request_id: str) -> Optional[dict]:
+    """获取缓存的请求结果（正在进行或已完成）。"""
+    thread_cache = _REQUEST_CACHE.get(thread_id)
+    if not thread_cache:
+        return None
+    return thread_cache.get(request_id)
+
+
+def _cache_request(thread_id: str, request_id: str, entry: dict) -> None:
+    """缓存请求结果。"""
+    if thread_id not in _REQUEST_CACHE:
+        _REQUEST_CACHE[thread_id] = {}
+    thread_cache = _REQUEST_CACHE[thread_id]
+    # LRU 淘汰：超过上限时删除最旧的
+    if len(thread_cache) >= _REQUEST_CACHE_MAX:
+        oldest = next(iter(thread_cache))
+        del thread_cache[oldest]
+    thread_cache[request_id] = entry
+
 
 
 def run_async(coro, timeout: float = 300.0):
@@ -392,6 +435,36 @@ def ensure_agent() -> str:
             names = run_async(AGENT.start("all"))
             AGENT_STARTED = True
             print(f"[agent] 引擎就绪，注册 {len(names)} 个真实 MCP 工具", flush=True)
+            # 初始化新模块集成（RAG / 多智能体 / 预构建工具集 / 可观测性）
+            # 所有集成都通过环境变量控制，默认禁用，不影响现有功能
+            try:
+                _integration_result = init_all_integrations(AGENT.registry, agent_getter=lambda: AGENT)
+                _total_extra = (len(_integration_result.get("extra_tools", []))
+                               + len(_integration_result.get("rag_tools", []))
+                               + len(_integration_result.get("orchestration_tools", [])))
+                if _total_extra > 0:
+                    print(f"[integration] 额外工具注册完成: {_total_extra} 个", flush=True)
+                # 保存会话回放管理器到共享状态
+                _obs = _integration_result.get("observability", {})
+                if "replay_manager" in _obs:
+                    _SVC.replay_manager = _obs["replay_manager"]
+            except Exception as exc:  # noqa: BLE001 - 集成失败不影响主引擎
+                print(f"[integration] 集成初始化失败（不影响主引擎）: {exc}", flush=True)
+            # 初始化插件管理器（配置插件目录 + 发现插件 + 加载启用的插件）
+            try:
+                from app.plugins import get_plugin_manager
+                plugin_mgr = get_plugin_manager(plugins_dir="data/plugins")
+                plugin_mgr.set_registry(AGENT.registry)
+                manifests = plugin_mgr.discover()
+                loaded = 0
+                for manifest in manifests:
+                    if plugin_mgr.install(manifest):
+                        if manifest.enabled:
+                            if plugin_mgr.enable(manifest.name):
+                                loaded += 1
+                print(f"[plugins] 插件管理器初始化完成：发现 {len(manifests)} 个，加载 {loaded} 个", flush=True)
+            except Exception as exc:  # noqa: BLE001 - 插件初始化失败不影响主引擎
+                print(f"[plugins] 插件管理器初始化失败（不影响主引擎）: {exc}", flush=True)
             # 引擎就绪后同步子 Agent（workers.json 配置驱动，可动态启停）
             try:
                 run_async(WORKERS.sync(AGENT, load_workers()))
@@ -455,6 +528,34 @@ def call_deepseek(messages: list, model: str, temperature: float = 0.7) -> str:
 
 
 class Handler(BaseHTTPRequestHandler):
+    request_id: str = ""
+
+    def _init_request(self):
+        """请求初始化：生成 request_id，用于全链路追踪。"""
+        import uuid
+        self.request_id = uuid.uuid4().hex[:16]
+
+    def _success(self, data=None, **extra):
+        """统一成功响应：{ok: true, data, request_id, ...extra}"""
+        resp = {"ok": True, "request_id": self.request_id}
+        if data is not None:
+            resp["data"] = data
+        resp.update(extra)
+        self._json(200, resp)
+
+    def _error(self, code: int, message: str, error_code: str = "UNKNOWN_ERROR", details: dict = None):
+        """统一错误响应：{ok: false, error, error_code, message, request_id, details?}"""
+        resp = {
+            "ok": False,
+            "error": message,
+            "error_code": error_code,
+            "message": message,
+            "request_id": self.request_id,
+        }
+        if details:
+            resp["details"] = details
+        self._json(code, resp)
+
     def log_message(self, fmt, *args):  # 精简访问日志
         pass
 
@@ -462,6 +563,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        if self.request_id:
+            self.send_header("X-Request-ID", self.request_id)
         if no_cache:
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         self.end_headers()
@@ -563,7 +666,41 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(("data: " + json.dumps(data, ensure_ascii=False) + "\n\n").encode("utf-8"))
         self.wfile.flush()
 
-    def _sse_chat(self, thread_id: str, user_msg: str, model: str):
+
+    def _sse_cached_result(self, result: dict):
+        """把缓存结果作为 SSE 流发送（幂等性命中时用，不重复执行）。"""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        def emit(payload: dict) -> None:
+            try:
+                self.wfile.write(_sse_frame(payload))
+                self.wfile.flush()
+            except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError):
+                pass  # 客户端断开，忽略
+
+        # 直接发送最终结果（不逐字流式，因为已经缓存了完整结果）
+        if result.get("reply"):
+            emit({"type": "token", "content": result["reply"]})
+        emit({"type": "done",
+              "reply": result.get("reply"),
+              "tools_used": result.get("tools_used", []),
+              "tool_calls": result.get("tool_calls", []),
+              "images": result.get("images", []),
+              "step_count": result.get("step_count"),
+              "degraded": result.get("degraded"),
+              "memories_used": result.get("memories_used", 0),
+              "thinking_logs": result.get("thinking_logs", []),
+              "skills_used": result.get("skills_used", []),
+              "engine_warns": result.get("engine_warns", []),
+              "plan": result.get("plan", []),
+              "a2a_delegations": result.get("a2a_delegations", []),
+              "cached": True})  # 标记这是缓存结果
+
+    def _sse_chat(self, thread_id: str, user_msg: str, model: str, request_id: str = None):
         """SSE 流式聊天：token 增量实时下发；事件类型 token / pending / done / error。
 
         on_token 在引擎工作线程执行，不能直接写 wfile —— 用 queue 桥接到本
@@ -637,6 +774,11 @@ class Handler(BaseHTTPRequestHandler):
             emit({"type": "trace", "events": fresh})
 
         fut = None  # 断连/_ClientGone 分支可能引用，先占位
+        # 幂等性：缓存 future，让重复请求能等待
+        if request_id:
+            import concurrent.futures
+            _sse_fut = concurrent.futures.Future()
+            _cache_request(thread_id, request_id, {"future": _sse_fut})
         try:
             fut = asyncio.run_coroutine_threadsafe(
                 AGENT.run(thread_id, user_msg, stream=True,
@@ -677,6 +819,10 @@ class Handler(BaseHTTPRequestHandler):
                 # 兜底：引擎契约要求返回 dict；None 会让下面 result.get 抛 NoneType
                 # （2026-09-04 事故：_finalize 被误截断返回 None，前端先看到流式答案再被错误覆盖）
                 result = fut.result(timeout=1.0) or {}
+                # 幂等性：缓存最终结果
+                if request_id:
+                    _sse_fut.set_result(result)
+                    _cache_request(thread_id, request_id, {"result": result})
             finally:
                 _RUNNING.pop(thread_id, None)
             if result.get("pending"):
@@ -700,14 +846,26 @@ class Handler(BaseHTTPRequestHandler):
             # 避免空转烧 LLM 配额/占用资源（2026-09-02 架构修复）。连接已断，不再写响应。
             if fut is not None and not fut.done():
                 fut.cancel()
+            # 幂等性：设置 future 为已取消，避免等待的重复请求永远挂起
+            if request_id and not _sse_fut.done():
+                _sse_fut.cancel()
+                _cache_request(thread_id, request_id, {"result": {"reply": "", "stopped": True, "cached": True}})
         except (concurrent.futures.CancelledError, asyncio.CancelledError):
             # 用户点击"停止"：取消当前运行，连接正常结束（done + stopped 标记）
             emit({"type": "done", "stopped": True})
+            # 幂等性：设置 future 结果
+            if request_id and not _sse_fut.done():
+                _sse_fut.set_result({"reply": "", "stopped": True})
+                _cache_request(thread_id, request_id, {"result": {"reply": "", "stopped": True, "cached": True}})
         except Exception as exc:  # noqa: BLE001
             # 全栈落盘：只发 str(exc) 曾让根因无法定位（2026-09-04）
             _tb = traceback.format_exc()
             print(f"[sse-error:{thread_id[-8:]}] {type(exc).__name__}: {exc}\n{_tb}", flush=True)
             emit({"type": "error", "error": str(exc)})
+            # 幂等性：设置 future 异常，避免等待的重复请求永远挂起
+            if request_id and not _sse_fut.done():
+                _sse_fut.set_exception(exc)
+                _cache_request(thread_id, request_id, {"result": {"reply": "", "error": str(exc), "cached": True}})
 
     def _sse_a2a(self, body: dict, executor) -> None:
         """A2A 1.0 SendMessage 的 SSE 流式响应（Task 状态帧实时下发）。"""
@@ -801,43 +959,6 @@ class Handler(BaseHTTPRequestHandler):
             return "\n".join(parts)
         return ""
 
-    def _handle_logs_stream(self):
-        """SSE 实时日志流：先发最近 50 条快照，再长连接推送新日志（心跳 15s 防断）。
-
-        与 /api/logs 轮询互补：订阅慢被丢弃的条目，前端靠增量轮询兜底。
-        """
-        conn_id = id(self)
-        q: "queue.Queue" = queue.Queue(maxsize=500)
-        with _RING_LOCK:
-            recent = list(_LOG_RING)[-50:]
-        _LOG_SUBSCRIBERS[conn_id] = q
-        try:
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control", "no-cache")
-            self.send_header("Connection", "keep-alive")
-            self.end_headers()
-            for ts, text, level, seq, f in recent:
-                self._sse_log({"ts": ts, "text": _mask_log(text), "level": level,
-                               "seq": seq, "f": f})
-            while True:
-                try:
-                    evt = q.get(timeout=15)
-                    self._sse_log({
-                        "ts": evt["ts"],
-                        "text": _mask_log(evt["text"]),
-                        "level": evt["level"],
-                        "seq": evt["seq"],
-                        "f": evt.get("f") or {},
-                    })
-                except queue.Empty:
-                    self.wfile.write(b": keepalive\n\n")
-                    self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError, OSError):
-            pass  # 客户端断开：正常结束
-        finally:
-            _LOG_SUBSCRIBERS.pop(conn_id, None)
-
     # ---- 静态前端 + SPA 回退 ----
     def _serve_static(self, path: str):
         """静态文件 + SPA 回退（仅客户端路由回退 index.html）。"""
@@ -867,6 +988,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- 统一路由注册表分发 ----------
     def do_GET(self):
+        self._init_request()
         path = self.path.split("?")[0]
         # Web/API 面鉴权：本机免 token；外部需 Bearer <SA_A2A_TOKEN>（/.well-known 发现卡片例外）
         if not self._web_ok() and path not in ("/.well-known/agent-card.json", "/.well-known/agent.json"):
@@ -883,27 +1005,41 @@ class Handler(BaseHTTPRequestHandler):
         self._serve_static(path)
 
     def do_POST(self):
+        self._init_request()
         path = self.path.split("?")[0]
         # Web/API 面鉴权：本机免 token；外部需 Bearer <SA_A2A_TOKEN>（A2A RPC 端点自身也再校验一次）
         if not self._web_ok():
             self._json(401, {"error": "缺少或错误的 Web Token", "hint": "非本机访问需 Authorization: Bearer <SA_A2A_TOKEN>"})
             return
-        if path not in _POST_ALLOWED and not path.startswith("/api/skills/") and not path.startswith("/api/a2a/inbox/"):
+        # 检查路径是否在白名单中，或者匹配任何前缀路由
+        is_allowed = path in _POST_ALLOWED
+        if not is_allowed:
+            for prefix, _ in _POST_PREFIX:
+                if path.startswith(prefix):
+                    is_allowed = True
+                    break
+        if not is_allowed:
             self._json(404, {"error": "not found"})
             return
         if path == "/api/upload":
             api_files.handle_upload(self)
             return
-        try:
-            body = self._read_body()
-        except ValueError as exc:
-            if path in ("/", "/a2a"):
-                # 契约①：A2A RPC 端点的非法 JSON → JSON-RPC parse error envelope（-32700）
-                self._json(200, {"jsonrpc": "2.0", "id": None,
-                                 "error": {"code": -32700, "message": f"JSON 解析失败：{exc}"}})
-            else:
-                self._json(400, {"error": str(exc)})
-            return
+        # multipart/form-data 请求不解析 JSON body，直接传 None
+        ctype = self.headers.get("Content-Type", "")
+        is_multipart = "multipart/form-data" in ctype
+        if is_multipart:
+            body = None
+        else:
+            try:
+                body = self._read_body()
+            except ValueError as exc:
+                if path in ("/", "/a2a"):
+                    # 契约①：A2A RPC 端点的非法 JSON → JSON-RPC parse error envelope（-32700）
+                    self._json(200, {"jsonrpc": "2.0", "id": None,
+                                     "error": {"code": -32700, "message": f"JSON 解析失败：{exc}"}})
+                else:
+                    self._json(400, {"error": str(exc)})
+                return
 
         fn = _POST_ROUTES.get(path)
         if fn is not None:
@@ -917,6 +1053,7 @@ class Handler(BaseHTTPRequestHandler):
         api_models.handle_worker_save(self, body)
 
     def do_DELETE(self):
+        self._init_request()
         path = self.path.split("?")[0]
         # Web/API 面鉴权：本机免 token；外部需 Bearer <SA_A2A_TOKEN>
         if not self._web_ok():
@@ -960,8 +1097,13 @@ class _Services:
         self._mask_log = _mask_log
         self.load_workers = load_workers
         self.save_workers = save_workers
-        self.SYSTEM_PROMPT = SYSTEM_PROMPT
         self.build_fallback_prompt = build_fallback_prompt
+        self.replay_manager = None  # 会话回放管理器（ensure_agent 中初始化）
+        # 请求幂等性
+        self._REQUEST_CACHE = _REQUEST_CACHE
+        self.get_request_id = _get_request_id
+        self.get_cached_request = _get_cached_request
+        self.cache_request = _cache_request
 
 
 _SVC = _Services()
@@ -989,16 +1131,12 @@ def serve_artifacts_static(handler, relpath: str):
 
 _GET_ROUTES = {
     "/api/health": api_system.handle_health,
-    "/api/logs": api_chat.handle_logs,
-    "/api/logs/stream": lambda h: h._handle_logs_stream(),
     "/api/skills": api_skills.handle_skills_list,
     "/api/plugins": api_skills.handle_plugins_list,
     "/api/mcp": api_mcp.handle_mcp_list,
     "/api/market": api_market.handle_market_list,
     "/api/tasks": api_system.handle_tasks,
     "/api/tools": api_chat.handle_tools,
-    "/api/graph": api_chat.handle_graph,
-    "/api/rollback-points": api_chat.handle_rollback_points,
     "/api/models": api_models.handle_models,
     "/api/models-config": api_models.handle_models_config_get,
     "/api/automations": api_models.handle_automations,
@@ -1007,11 +1145,8 @@ _GET_ROUTES = {
     "/api/image-config": api_models.handle_image_config_get,
     "/api/browse": api_files.handle_browse,
     "/api/trace": api_chat.handle_trace,
-    "/api/golden/drafts": api_chat.handle_golden_drafts,
-    "/api/context": api_chat.handle_context,
     "/api/memory/brief": api_system.handle_memory_brief,
     "/api/memory/scenes": api_system.handle_memory_scenes,
-    "/api/metrics": api_chat.handle_metrics,
     "/api/artifacts": api_artifacts.handle_list,
     "/api/artifacts/categories": api_artifacts.handle_categories,
     "/api/program": api_chat.handle_program,   # Agent 即编译器：程序注册表 + 路由状态/预览
@@ -1019,18 +1154,46 @@ _GET_ROUTES = {
     "/api/search": api_system.handle_search,
     "/api/feedback": api_system.handle_feedback_get,
     "/api/memory/links": api_system.handle_memory_links_get,
-    "/api/profile": api_system.handle_profile_get,
     "/api/sessions": api_sessions.handle_sessions_list,
     "/api/a2a": api_a2a.handle_a2a_directory_get,
     "/api/a2a/inbox": api_a2a.handle_a2a_inbox_get,
+    # RAG 检索管理
+    "/api/rag/documents": api_chat.handle_rag_documents,
+    "/api/rag/search": api_chat.handle_rag_search,
+    # 多智能体编排
+    "/api/orchestration/agents": api_chat.handle_orchestration_agents,
+    "/api/orchestration/modes": api_chat.handle_orchestration_modes,
+    "/api/orchestration/history": api_chat.handle_orchestration_history_list,
+    # 可观测性 - 会话回放
+    "/api/replays": api_system.handle_replays,
+    # 评估框架
+    "/api/eval/datasets": api_system.handle_eval_datasets,
+    "/api/eval/reports": api_system.handle_eval_reports,
+    # 性能监控
+    "/api/performance": api_system.handle_performance_status,
+    # 安全合规
+    "/api/security/rbac": api_system.handle_security_rbac,
+    "/api/durable/tasks": api_system.handle_durable_list_tasks,
+    "/api/security/api-keys": api_system.handle_security_api_keys,
+    "/api/security/audit": api_system.handle_security_audit,
+    # 错误处理
+    "/api/errors/categories": api_system.handle_error_categories,
+    "/api/errors/codes": api_system.handle_error_codes,
+    # 插件管理
+    "/api/plugins/manager": api_skills.handle_plugin_manager_list,
     "/.well-known/agent-card.json": api_a2a.handle_agent_card,
     "/.well-known/agent.json": api_a2a.handle_agent_card,  # A2A v1.0.1 canonical 发现路径（与旧路径并存，兼容老 SDK）
     "/a2a": api_a2a.handle_a2a_method_not_allowed,
 }
 _GET_PREFIX = [
+    ("/api/durable/tasks/", api_system.handle_durable_prefix_get),
     ("/api/skills/", api_skills.handle_skill_detail),
     ("/api/artifacts/file/", api_artifacts.handle_file),
     ("/artifacts/", serve_artifacts_static),
+    ("/api/replays/", api_system.handle_replay_detail),
+    ("/api/rag/documents/", api_chat.handle_rag_doc_prefix_get),
+    ("/api/eval/reports/", api_system.handle_eval_report_detail),
+    ("/api/orchestration/history/", api_chat.handle_orchestration_history_prefix_get),
 ]
 
 _POST_ROUTES = {
@@ -1045,7 +1208,6 @@ _POST_ROUTES = {
     "/api/memory/brief/regen": api_system.handle_memory_brief_regen,
     "/api/settings": api_models.handle_settings_post,
     "/api/memories": api_system.handle_memories_post,
-    "/api/profile": api_system.handle_profile_post,
     "/api/feedback": api_system.handle_feedback_post,
     "/api/memory/synthesize": api_system.handle_synthesize_post,
     "/api/memory/retract": api_system.handle_memory_retract,
@@ -1069,10 +1231,38 @@ _POST_ROUTES = {
     "/api/mcp/toggle": api_mcp.handle_mcp_toggle,
     "/api/program": api_chat.handle_program_post,   # Agent 即编译器：register/set_routing/route/run
     "/api/market/install": api_market.handle_market_install,
+    # RAG 添加文档
+    "/api/rag/documents": api_chat.handle_rag_add,
+    "/api/rag/upload": api_chat.handle_rag_upload,
+    # 多智能体编排运行
+    "/api/orchestration/run": api_chat.handle_orchestration_run,
+    # 评估运行
+    "/api/eval/run": api_system.handle_eval_run,
+    "/api/eval/datasets": api_system.handle_eval_dataset_create,
+    # 插件管理
+    "/api/plugins/manager/enable": api_skills.handle_plugin_manager_enable,
+    "/api/plugins/manager/disable": api_skills.handle_plugin_manager_disable,
+    "/api/plugins/manager/uninstall": api_skills.handle_plugin_manager_uninstall,
+    "/api/plugins/manager/install": api_skills.handle_plugin_manager_install,
+    "/api/plugins/manager/update": api_skills.handle_plugin_manager_update,
+    "/api/security/audit/cleanup": api_system.handle_security_audit_cleanup,
+    # Schema
+    "/api/schema/validate": api_system.handle_schema_validate,
+    "/api/schema/typescript": api_system.handle_schema_typescript,
+    # 错误处理
+    "/api/errors/classify": api_system.handle_error_classify,
+    # API 密钥管理
+    "/api/security/api-keys": api_system.handle_security_api_key_create,
+    # Durable Execution
+    "/api/durable/tasks": api_system.handle_durable_create_task,
+    "/api/durable/recover": api_system.handle_durable_recover,
 }
 _POST_PREFIX = [
     ("/api/skills/", api_skills.handle_skill_update),
     ("/api/a2a/inbox/", api_a2a.handle_a2a_inbox_post),
+    ("/api/rag/documents/", api_chat.handle_rag_doc_prefix_post),
+    ("/api/security/api-keys/", api_system.handle_security_api_key_prefix_post),
+    ("/api/durable/tasks/", api_system.handle_durable_prefix_post),
 ]
 
 _DELETE_ROUTES = {
@@ -1091,6 +1281,13 @@ _DELETE_PREFIX = [
     ("/api/sessions/", api_sessions.handle_session_delete),
     ("/api/artifacts/", api_artifacts.handle_delete),
     ("/api/a2a/inbox/", api_a2a.handle_a2a_inbox_delete),
+    ("/api/rag/documents/", api_chat.handle_rag_doc_prefix_delete),
+    ("/api/security/api-keys/", api_system.handle_security_api_key_delete),
+    ("/api/durable/tasks/", api_system.handle_durable_prefix_delete),
+    ("/api/orchestration/history/", api_chat.handle_orchestration_history_prefix_delete),
+    ("/api/eval/reports/", api_system.handle_eval_reports_prefix_delete),
+    ("/api/eval/datasets/", api_system.handle_eval_datasets_prefix_delete),
+    ("/api/replays/", api_system.handle_replay_prefix_delete),
 ]
 
 _POST_ALLOWED = {
@@ -1108,6 +1305,24 @@ _POST_ALLOWED = {
     "/api/program",   # Agent 即编译器：register/set_routing/route/run（POST 门控白名单）
     "/api/market/install",
     "/api/feedback",
+    # 新模块 POST 接口
+    "/api/rag/documents",       # RAG 添加文档
+    "/api/rag/upload",          # RAG 文件上传
+    "/api/orchestration/run",   # 多智能体编排运行
+    "/api/eval/run",            # 评估运行
+    "/api/eval/datasets",       # 创建评估数据集
+    "/api/plugins/manager/enable",     # 插件启用
+    "/api/plugins/manager/disable",    # 插件禁用
+    "/api/plugins/manager/uninstall",  # 插件卸载
+    "/api/schema/validate",            # Schema 校验
+    "/api/schema/typescript",          # TypeScript 类型生成
+    "/api/errors/classify",            # 错误分类
+    "/api/security/api-keys",          # 创建 API 密钥
+    "/api/durable/tasks",               # 创建后台任务
+    "/api/plugins/manager/install",     # 安装插件
+    "/api/plugins/manager/update",      # 更新插件
+    "/api/security/audit/cleanup",      # 清理审计日志
+    "/api/durable/recover",             # 恢复未完成任务
 }
 
 

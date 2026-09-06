@@ -1,0 +1,203 @@
+"""tools_mixin.py — 工具注册、目录、死组检测、锁管理相关方法和常量。
+
+从 agent_engine.py 拆分，包含 6 个方法 + 7 个类常量：
+- 工具目录（_catalog_prompt / _skill_directory）
+- 死组检测（_dead_groups / _is_transport_failure）
+- 工具构建（_build_tools）
+- 线程锁管理（_lock_for）
+- 类常量（SLOW_TOOL_HINT / TOOL_USAGE_HINT / DEFAULT_ACTIVE_GROUPS / TRANSPORT_MARKERS / _TRANSPORT_HINTS / _THREAD_LOCKS_MAX）
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger("synapse_agent.agent_engine.tools")
+
+
+class ToolsMixin:
+    """工具管理相关方法的 mixin 类。
+
+    与 ToolAgent 主类组合使用，通过 self 访问主类的所有属性和方法。
+    """
+
+    # ---------- 图组装 ----------
+
+    def _catalog_prompt(self, thread_id: Optional[str] = None) -> str:
+        """轻量工具目录：让模型知道存在哪些工具组。
+
+        注意：目录文本字节必须完全稳定（不随 active/dead 状态变化），
+        否则会切断 prompt-cache 前缀导致命中率塌方（见缓存优化 S1）。
+        组是否激活/故障由 _build_tools 的 active/dead 过滤在工具 schema 层控制，
+        不在此文本里表达。模型按需用 enable_tool_group 激活未启用组。
+        """
+        groups: Dict[str, List[str]] = {}
+        for s in self.registry.list_tools():
+            if s.source:
+                groups.setdefault(s.source, []).append(s.name)
+        if not groups:
+            return ""
+        lines = ["可用工具组（部分组默认未激活；如需使用某组的工具，请先调用 enable_tool_group 激活该组）："]
+        for g in sorted(groups):
+            tools = sorted(groups[g])
+            lines.append(f"- {g}: {', '.join(tools)}")
+        return "\n".join(lines)
+
+    def _skill_directory(self) -> str:
+        """技能目录预检（机制层技能意识）：把技能库目录注入首轮上下文。
+
+        模型默认不主动 find_skill——它不知道库里有什么。目录给先验，
+        命中任务用途即引导 find_skill → load_skill（从"模型自觉"变"机制行为"）。
+        零 LLM 调用；技能库有生命周期（上限/闲置淘汰），不会无限膨胀。
+        """
+        try:
+            from app import skills_lib
+            items = sorted(
+                (s for s in skills_lib.list_skills()
+                 if s.get("name") and s.get("name") != "find_skill"),
+                key=lambda s: (s.get("name") or ""))
+            if not items:
+                return ""
+            lines = [f"- {s['name']}：{str(s.get('description') or '')[:160]}" for s in items]
+            return ("技能库（当前可用技能。若当前任务命中某技能用途，请先 find_skill 检索确认，"
+                    "再 load_skill 加载其完整指令，严格按技能流程执行；不要凭印象编造技能内容）：\n"
+                    + "\n".join(lines))
+        except Exception:  # noqa: BLE001
+            return ""
+
+    # 递归/全盘类重工具：可见但警告——不硬过滤，而是在描述里加"很慢，谨慎使用"
+    # 警告，模型能看到这些工具但会因为警告而谨慎选择，避免大目录扫描卡死会话。
+    # 2026-09-07：从硬过滤改为可见但警告模式，让模型知道有这些工具可用。
+    SLOW_TOOL_HINT = {
+        "directory_tree": "【慢工具警告】递归扫描整个目录树，目录大时可能很慢甚至超时——"
+                          "单层查看请优先用 list_directory，确实需要递归树时再用本工具。",
+        "search_files": "【慢工具警告】全盘/递归搜索文件，范围大时可能很慢——"
+                        "请先确认目标目录，尽量缩小搜索范围。",
+    }
+
+    # 使用线索（只追加说明，不剔除注入——区别于 SLOW_TOOL_HINT 的"默认不注入"）。
+    # 2026-09-07：移除虚假的 disk 工具组引用（inspect_path/list_directory_entries/
+    # summarize_directory_usage 从未实现），避免模型被引导调用不存在的工具。
+    # 磁盘分析直接用 powershell，注意控制范围避免超时。
+    TOOL_USAGE_HINT = {
+        "powershell": "（磁盘/目录大小统计：控制范围避免超时——先看单目录再逐层下钻，"
+                      "不要一次性扫全盘；大目录用 Get-ChildItem 配合 -Depth 参数限制递归深度）",
+        "code_exec": "（磁盘/目录大小统计：沙箱环境变量被裁剪（如 LOCALAPPDATA 不可用），"
+                     "且 Python 递归遍历大目录慢，优先用 powershell）",
+    }
+
+    # 默认激活的核心工具组：仅常驻基础能力；其余组（github/browser/weather/fetch/a2a/...）
+    # 按需经 enable_tool_group 加载。收窄默认注入的 Schema 体积（schema 是 input 大头，
+    # 直接压缓存命中率），可显著提升前缀缓存命中率并减轻弱模型（v4-flash）被 100+ 工具淹没导致的误选。
+    # 模型总能经 _catalog_prompt 发现全部工具名、并经 llm_node「无损兜底」自动激活，
+    # 故功能无损。显式 set_active_groups(None) 仍表示全量注入。
+    # （imagegen 组随生图 MCP server 一并移除：image_gen 已收编为内建常驻工具）
+    DEFAULT_ACTIVE_GROUPS = ("local", "filesystem", "tavily", "context7")
+
+    # 传输层故障特征（子进程崩溃/管道断/超时）——区别于普通参数/业务错误
+    TRANSPORT_MARKERS = (
+        "MCP request", "MCPRPCError", "超时", "Broken pipe", "ConnectionReset",
+        "closed pipe", "I/O operation on closed", "EOF",
+    )
+    # 归一化补充特征（小写）：覆盖 asyncio.TimeoutError / 连接重置 / JSON 解码 /
+    # 连接中断等消息形态——纯靠 TRANSPORT_MARKERS 精确子串会漏配导致已死 server 被反复调用
+    _TRANSPORT_HINTS = (
+        "mcp request", "mcp rpc error", "rpc error", "transport closed", "transport has closed",
+        "broken pipe", "connectionreset", "connection reset", "connection reset by peer",
+        "connectionaborted", "connectionabortederror", "connection error",
+        "closed pipe", "i/o operation on closed", "eof", "eof while",
+        "timeout", "timed out", "read timeout", "write timeout", "socket timeout",
+        "jsondecodeerror", "json decode error", "unterminated string", "expect value",
+        "invalid json", "failed to decode", "unexpected end of data",
+        "cannot connect", "connection refused",
+    )
+
+    def _dead_groups(self, thread_id: Optional[str] = None) -> set:
+        """获取已下线的工具组：per-thread 隔离 + 全局维度取并集（任一达到阈值即视为下线）。
+
+        全局维度意义：MCP server 是**全局共享**的物理资源。若只按 per-thread 各自计 2 次，
+        则 N 个会话要 N×2 次失败才全部下线，期间全是空转重试。
+        """
+        def _collect(per: Dict[str, Dict[str, int]]) -> set:
+            result = set()
+            for tf in per.values():
+                result.update(g for g, n in tf.items() if n >= 2)
+            return result
+
+        result = _collect(self._group_failures)
+        result.update(g for g, n in self._global_group_failures.items() if n >= 2)
+        return result
+
+    @classmethod
+    def _is_transport_failure(cls, error: Optional[str]) -> bool:
+        """判断错误是否为传输层故障（区别于参数/业务错误）。"""
+        if not error:
+            return False
+        e = str(error)
+        if any(m in e for m in cls.TRANSPORT_MARKERS):
+            return True
+        low = e.lower()
+        return any(h in low for h in cls._TRANSPORT_HINTS)
+
+    # 2026-09-06 路径乙：lite/full 档位机制整体移除——全量 schema 瘦身（synapse_agent/tools.py
+    # _slim_json_schema：108k 字符 → ~30k）后每轮恒注入全量，档位降级已无存在价值。
+    # 历史动机（闲聊轮省 ~25k token）被瘦身替代；档位带来的「对话中段任务请求锁死 lite」
+    # 结构盲区（thread tmtounjmd 实证）随删除一并根治。
+
+    def _build_tools(self, thread_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """本轮注入的工具列表：激活组完整 Schema + enable_tool_group 元工具。
+
+        恒注入全量（schema 已在出口瘦身，~8k token/轮）。重工具（SLOW_TOOL_HINT）
+        可见但警告——不硬过滤，而是在描述里加"很慢，谨慎使用"警告，模型能看到
+        但会谨慎选择，避免大目录递归扫描卡死会话。
+        未设 active_groups 时挂 enable_tool_group 元工具，模型按需自激活扩展组。
+        """
+        include = self.active_groups
+        if include is not None:
+            include = set(include) - self._dead_groups(thread_id)  # 传输故障组自动下线
+        tools = self.registry.to_openapi_functions(include=include)
+        # 2026-09-07：SLOW_TOOL_HINT 从硬过滤改为"可见但警告"模式
+        # 不再剔除慢工具，而是在描述里加警告，模型能看到但会谨慎选择
+        for t in tools:
+            name = t["function"]["name"]
+            if name in self.SLOW_TOOL_HINT:
+                t["function"]["description"] += self.SLOW_TOOL_HINT[name]
+            # 使用线索（只补描述，不剔除工具）
+            if name in self.TOOL_USAGE_HINT:
+                t["function"]["description"] += self.TOOL_USAGE_HINT[name]
+        if self.active_groups is not None:
+            groups = sorted({s.source for s in self.registry.list_tools() if s.source})
+            tools.append({"type": "function", "function": {
+                "name": "enable_tool_group",
+                "description": "激活一个工具组后，即可在该会话中调用该组的全部工具。",
+                "parameters": {"type": "object", "properties": {
+                    "group": {"type": "string", "enum": groups, "description": "要激活的工具组名"},
+                }, "required": ["group"]},
+            }})
+        return tools
+
+    # ---------- 会话运行 ----------
+
+    _THREAD_LOCKS_MAX = 512
+
+    def _lock_for(self, thread_id: str) -> asyncio.Lock:
+        """获取 thread 级并发锁（同一会话的 run/resume 串行化，防多线程 HTTP server 竞态）。
+
+        锁按 thread_id 缓存，长跑服务会累积海量 thread_id —— 只增不减即内存泄漏。
+        故设上限：超限时回收**当前未被持有**的锁（已释放的锁不存在等待者，回收
+        安全；正在跑的会话锁不动）。极端情况下若全部被占用则记日志并跳过淘汰，
+        宁可短暂超限也不破坏互斥语义。
+        """
+        lock = self._thread_locks.get(thread_id)
+        if lock is None:
+            if len(self._thread_locks) >= self._THREAD_LOCKS_MAX:
+                for key in [k for k, v in self._thread_locks.items() if not v.locked()]:
+                    self._thread_locks.pop(key, None)
+                if len(self._thread_locks) >= self._THREAD_LOCKS_MAX:
+                    logger.warning(
+                        "[agent] _thread_locks 达上限 %d 且全部被占用，跳过本次淘汰",
+                        self._THREAD_LOCKS_MAX)
+            lock = asyncio.Lock()
+            self._thread_locks[thread_id] = lock
+        return lock

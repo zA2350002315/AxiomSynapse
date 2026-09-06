@@ -1,0 +1,153 @@
+# ============================================================================
+# SynapseAgent 生产部署 docker-compose.yml
+# 一键启动：app + redis + 向量库(chroma) + otel-collector
+# ============================================================================
+
+version: "3.8"
+
+services:
+  # ---------- 主应用 ----------
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: synapse-agent
+    restart: unless-stopped
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    environment:
+      # 基础配置
+      - SA_HOST=0.0.0.0
+      - SA_PORT=8000
+      - SA_LOG_LEVEL=${LOG_LEVEL:-info}
+      # Redis 配置
+      - SA_REDIS_URL=redis://redis:6379/0
+      # 向量库配置
+      - SA_VECTOR_BACKEND=chroma
+      - SA_CHROMA_HOST=chroma
+      - SA_CHROMA_PORT=8000
+      # OpenTelemetry 配置
+      - SA_OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+      - SA_OTEL_SERVICE_NAME=synapse-agent
+      # 模型配置（通过环境变量注入）
+      - SA_DEFAULT_MODEL=${DEFAULT_MODEL:-}
+      - SA_OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - SA_DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
+    volumes:
+      - app_data:/app/data
+      - app_logs:/app/logs
+      - app_cache:/app/cache
+    depends_on:
+      redis:
+        condition: service_healthy
+      chroma:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - synapse-network
+
+  # ---------- Redis（缓存/会话存储）----------
+  redis:
+    image: redis:7-alpine
+    container_name: synapse-redis
+    restart: unless-stopped
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - synapse-network
+
+  # ---------- Chroma（向量数据库）----------
+  chroma:
+    image: chromadb/chroma:latest
+    container_name: synapse-chroma
+    restart: unless-stopped
+    ports:
+      - "${CHROMA_PORT:-8001}:8000"
+    environment:
+      - ANONYMIZED_TELEMETRY=False
+      - ALLOW_RESET=TRUE
+    volumes:
+      - chroma_data:/chroma/chroma
+    networks:
+      - synapse-network
+
+  # ---------- OpenTelemetry Collector（可观测性）----------
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    container_name: synapse-otel-collector
+    restart: unless-stopped
+    command: ["--config=/etc/otel-collector-config.yaml"]
+    ports:
+      - "4317:4317"  # OTLP gRPC
+      - "4318:4318"  # OTLP HTTP
+      - "8889:8889"  # Prometheus metrics
+    volumes:
+      - ./otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
+    networks:
+      - synapse-network
+
+  # ---------- Prometheus（指标监控）----------
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: synapse-prometheus
+    restart: unless-stopped
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus-alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+    networks:
+      - synapse-network
+
+  # ---------- Grafana（可视化面板）----------
+  grafana:
+    image: grafana/grafana:latest
+    container_name: synapse-grafana
+    restart: unless-stopped
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin}
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana-dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./grafana-datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
+    depends_on:
+      - prometheus
+    networks:
+      - synapse-network
+
+# ---------- 网络 ----------
+networks:
+  synapse-network:
+    driver: bridge
+
+# ---------- 数据卷 ----------
+volumes:
+  app_data:
+  app_logs:
+  app_cache:
+  redis_data:
+  chroma_data:
+  prometheus_data:
+  grafana_data:

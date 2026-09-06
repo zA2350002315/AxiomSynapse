@@ -1,20 +1,33 @@
-import { useEffect, useMemo, useState } from "react";
+﻿import { useEffect, useMemo, useState, lazy, Suspense } from "react";
 import { useTrace } from "../store/trace";
 import { useUi } from "../store/ui";
 import { useConsole } from "../store/console";
 import { buildTraceView } from "../lib/traceView";
-import { fmtCny, fmtPct } from "../lib/pricing";
+import { fmtPct } from "../lib/pricing";
 import { fmtMs, relSec, prettyJson } from "../lib/format";
-import { recordRun, todayCost } from "../lib/costStore";
 import type { TraceFin, TraceRow, TraceSep } from "../types";
 import LogsPane from "./settings/LogsPane";
 import ArtifactsPanel from "./ArtifactsPanel";
-import ProgramsPanel from "./ProgramsPanel";
+// 程序面板（~26KB，含 A/B 演示台 + 摊销曲线）懒加载：切到"程序"tab 才下载
+const ProgramsPanel = lazy(() => import("./ProgramsPanel"));
 import InboxPanel from "./InboxPanel";
-import { Tabs } from "./ui";
+import { Tabs, Button } from "./ui";
+import {
+  AlertTriangle,
+  ChevronDown,
+  Brain,
+  Lightbulb,
+  Ruler,
+  CheckCircle,
+  XCircle,
+  Database,
+  ChevronLeft,
+  ChevronRight,
 
-/** 单次/会话成本偏高阈值（¥）：超过则标红提醒 */
-const COST_WARN = 0.5;
+
+  Clock,
+  Coins,
+} from "../lib/icons";
 
 function isErrRow(r: TraceRow): boolean {
   return r.status === "error" || r.tool?.ok === false;
@@ -58,21 +71,21 @@ function NodeRow({ row, base }: { row: TraceRow; base: number }) {
       </span>
       <span className="tl">+{relSec(row.ts, base)}s</span>
       {row.dur != null ? <span className="tk">{fmtMs(row.dur)}</span> : null}
-      {row.warns ? <span className="tk warn">⚠{row.warns}</span> : null}
-      <span className="tp-x">▾</span>
+      {row.warns ? <span className="tk warn"><AlertTriangle size={11} />{row.warns}</span> : null}
+      <span className="tp-x"><ChevronDown size={12} /></span>
       {open && (
         <div className="tp-detail" onClick={(e) => e.stopPropagation()}>
           {row.tool?.args != null && <pre className="tp-args">{prettyJson(row.tool.args)}</pre>}
-          {row.tool?.error && <div className="tp-errline">⚠ {row.tool.error}</div>}
+          {row.tool?.error && <div className="tp-errline"><AlertTriangle size={12} /> {row.tool.error}</div>}
           {row.input && (
             <>
-              <div className="tp-io-label">🧠 LLM 输入预览</div>
+              <div className="tp-io-label"><Brain size={12} /> LLM 输入预览</div>
               <pre className="tp-io io-in">{row.input}</pre>
             </>
           )}
           {row.output && (
             <>
-              <div className="tp-io-label">💡 决策输出原文</div>
+              <div className="tp-io-label"><Lightbulb size={12} /> 决策输出原文</div>
               <pre className="tp-io io-out">{row.output}</pre>
             </>
           )}
@@ -95,7 +108,7 @@ function NodeRow({ row, base }: { row: TraceRow; base: number }) {
           )}
           {row.detail?.context_compressed && (
             <div className="tp-ctx" title="token 预算监控触发：旧历史已压成摘要">
-              📐 上下文已压缩（丢弃 {row.detail.context_compressed.dropped} 条旧消息 · 摘要 {row.detail.context_compressed.summary_len} 字）
+              <Ruler size={12} /> 上下文已压缩（丢弃 {row.detail.context_compressed.dropped} 条旧消息 · 摘要 {row.detail.context_compressed.summary_len} 字）
             </div>
           )}
         </div>
@@ -109,18 +122,16 @@ function FinRow({ fin }: { fin: TraceFin }) {
     <div className={`tp-node fin${fin.ok ? "" : " err"}`}>
       <span className="st" />
       <span className="nm">
-        {fin.ok ? "✅ 第 " + fin.run + " 轮完成" : "❌ 第 " + fin.run + " 轮失败"}
+        {fin.ok ? <><CheckCircle size={13} /> 第 {fin.run} 轮完成</> : <><XCircle size={13} /> 第 {fin.run} 轮失败</>}
         {fin.total_steps != null ? ` · ${fin.total_steps} 步` : ""}
         {fin.duration_ms != null ? ` · ${fmtMs(fin.duration_ms)}` : ""}
       </span>
       {fin.tokens?.total_tokens != null && <span className="tk">{fin.tokens.total_tokens} tok</span>}
       {fin.cacheHitRate != null && (
-        <span className="tk cache" title="缓存命中率（命中 / 输入总数）">🗄 命中 {fmtPct(fin.cacheHitRate)}</span>
+        <span className="tk cache" title="缓存命中率（命中 / 输入总数）"><Database size={11} /> 命中 {fmtPct(fin.cacheHitRate)}</span>
       )}
-      {fin.costCny != null && fin.costCny > 0 && (
-        <span className={"tk cost" + (fin.costCny > COST_WARN ? " err" : "")}>{fmtCny(fin.costCny)}</span>
-      )}
-      {fin.error && <div className="tp-errline" style={{ flexBasis: "100%" }}>⚠ {fin.error}</div>}
+
+      {fin.error && <div className="tp-errline" style={{ flexBasis: "100%" }}><AlertTriangle size={12} /> {fin.error}</div>}
     </div>
   );
 }
@@ -141,49 +152,54 @@ export default function TracePanel() {
   const collapsed = useTrace((s) => s.collapsed);
   const toggleCollapsed = useTrace((s) => s.toggleCollapsed);
   const sendStart = useTrace((s) => s.sendStart);
+  const traceLoading = useTrace((s) => s.loading);
   const rightView = useUi((s) => s.rightView);
   const setRightView = useUi((s) => s.setRightView);
   const model = useConsole((s) => s.settings.model);
-  const threadId = useConsole((s) => s.active);
+
   // 收件箱徽标：跨会话聚合待审批数（挂起的 agent 卡在各会话里，顶层面板要看得见）
   const pendingCount = useConsole((s) =>
     Object.values(s.sessions || {}).reduce(
       (n, sess) => n + (sess.messages || []).filter((m) => m.pending).length, 0));
-
-  const [today, setToday] = useState(() => todayCost());
-  const [metrics, setMetrics] = useState<{ tasks: number; llm_calls: number; prompt_tokens: number; tool_ok: number; tool_fail: number; timeouts: number; p95_ms: number } | null>(null);
+  // 性能监控：缓存命中率 + 连接池状态（/api/performance，每 30s 轮询）
+  const [perf, setPerf] = useState<{ cache?: { size?: number; max_size?: number; hit_rate?: number; hits?: number; misses?: number }; pool?: { pool_hits?: number; pool_misses?: number; total_acquired?: number } } | null>(null);
 
   useEffect(() => {
     const load = () => {
-      fetch("/api/metrics")
+      fetch("/api/performance")
         .then((r) => r.json())
-        .then((d) => { if (d && typeof d.tasks === "number") setMetrics(d); })
+        .then((raw) => {
+          const d = raw.ok ? raw.data : raw;
+          if (d && (d.cache || d.pool)) setPerf(d);
+        })
         .catch(() => {});
     };
     load();
     const t = setInterval(load, 30000);
     return () => clearInterval(t);
   }, []);
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
   const view = useMemo(() => buildTraceView(events, model), [events, model]);
 
-  // 每轮结束（run_end）记一笔到成本 store（按 runKey 去重），更新「今日」汇总
-  useEffect(() => {
-    let added = false;
-    for (const it of view.items) {
-      if (it.kind === "fin" && it.costCny != null && it.costCny > 0) {
-        if (recordRun(`${threadId}:${it.key}`, it.costCny, it.tokens?.total_tokens ?? 0, model, it.cached))
-          added = true;
-      }
-    }
-    if (added) setToday(todayCost());
-  }, [view.items, model, threadId]);
 
   return (
-    <aside id="tracePanel" className={"panel" + (collapsed ? " collapsed" : "")}>
+    <aside id="tracePanel" className={"panel" + (collapsed ? " collapsed" : "")} aria-label="执行轨迹与运行日志">
       <div className="tp-head">
-        <button id="collapseBtn" onClick={toggleCollapsed} title={collapsed ? "展开" : "折叠"}>
-          {collapsed ? "◀" : "▶"}
-        </button>
+        <Button variant="ghost" size="icon" icon={collapsed ? <ChevronRight /> : <ChevronLeft />} onClick={toggleCollapsed} title={collapsed ? "展开" : "折叠"} />
         <div className="tp-tabs">
           <Tabs
             value={rightView}
@@ -205,24 +221,53 @@ export default function TracePanel() {
       ) : rightView === "artifacts" ? (
         <ArtifactsPanel />
       ) : rightView === "programs" ? (
-        <ProgramsPanel />
+        <Suspense fallback={null}>
+          <ProgramsPanel />
+        </Suspense>
       ) : rightView === "inbox" ? (
         <InboxPanel />
       ) : (
         <>
-          {today > 0 && (
-            <div className="tp-today">
-              📅 今日已花 <b className={today > COST_WARN ? "err" : ""}>{fmtCny(today)}</b>
+
+          {traceLoading && events.length === 0 && (
+            <div className="tp-loading">
+              <span className="tp-loading-dot" />
+              加载执行轨迹…
             </div>
           )}
-          {metrics && (metrics.llm_calls > 0 || metrics.tool_ok > 0 || metrics.tool_fail > 0) && (
-            <div className="tp-metrics" title="今日运行指标（§4.5 监控最小闭环）">
-              任务 {metrics.tasks} · LLM {metrics.llm_calls} · 工具 ✓{metrics.tool_ok}
-              {metrics.tool_fail > 0 && <b className="err"> ✕{metrics.tool_fail}</b>}
-              {metrics.timeouts > 0 && <b className="warn"> · 超时 {metrics.timeouts}</b>}
-              {metrics.p95_ms > 0 && ` · P95 ${(metrics.p95_ms / 1000).toFixed(1)}s`}
+
+          {perf && (perf.cache || perf.pool) && (
+            <div className="tp-metrics" title="性能监控：缓存命中率 + 连接池状态">
+              {perf.cache && perf.cache.hit_rate !== undefined && (
+                <span title={`缓存命中率 ${(perf.cache.hit_rate * 100).toFixed(1)}%（${perf.cache.hits} 命中 / ${perf.cache.misses} 未命中）`}>
+                  缓存 {(perf.cache.hit_rate * 100).toFixed(0)}%
+                </span>
+              )}
+              {perf.cache && perf.cache.size !== undefined && perf.cache.max_size && (
+                <span title={`缓存条目 ${perf.cache.size}/${perf.cache.max_size}`}>
+                  {perf.cache.size}/{perf.cache.max_size}
+                </span>
+              )}
+              {perf.pool && perf.pool.pool_hits !== undefined && perf.pool.pool_misses !== undefined && (perf.pool.pool_hits + perf.pool.pool_misses) > 0 && (
+                <span title={`连接池命中率 ${((perf.pool.pool_hits / (perf.pool.pool_hits + perf.pool.pool_misses)) * 100).toFixed(1)}%`}>
+                  池 {((perf.pool.pool_hits / (perf.pool.pool_hits + perf.pool.pool_misses)) * 100).toFixed(0)}%
+                </span>
+              )}
+              {perf.pool && perf.pool.total_acquired !== undefined && perf.pool.total_acquired > 0 && (
+                <span title={`连接池累计获取 ${perf.pool.total_acquired} 次`}>
+                  获取 {perf.pool.total_acquired}
+                </span>
+              )}
             </div>
           )}
+
+
+
+
+
+
+
+
           {view.summary && (
             <div className="tp-sum" style={{ padding: "0 12px 10px" }}>
               <div className="tp-stat">
@@ -252,11 +297,9 @@ export default function TracePanel() {
             </div>
           )}
 
-          {/* 命中率由顶栏 ⚡ tok · 🗄 % 水印承担（同 traceEvents 全量口径 = 本对话累计），此处不再重复出卡 */}
-
           {view.charts && (
             <div id="traceCharts">
-              <div className="tc-title">⏱ 节点耗时（最近 8 个）</div>
+              <div className="tc-title"><Clock size={13} /> 节点耗时（最近 8 个）</div>
               <div className="tc-card">
                 {view.charts.bars.map((b, i) => (
                   <div className="tc-row" key={i}>
@@ -271,7 +314,7 @@ export default function TracePanel() {
                 ))}
               </div>
               <div className="tc-title">
-                🪙 Token 累计 · <span className="tc-total">{view.charts.total}</span>
+                <Coins size={13} /> Token 累计 · <span className="tc-total">{view.charts.total}</span>
               </div>
               <div className="tc-card">
                 <TokenChart points={view.charts.points} />

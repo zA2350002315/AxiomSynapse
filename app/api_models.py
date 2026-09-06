@@ -11,7 +11,7 @@ from app.models_config import configured_default_model
 
 def handle_models(h):
     """GET /api/models —— 可用模型列表（引擎启动后路由器已注册）。"""
-    h._json(200, {
+    h._success({
         "models": h.svc.AGENT.router.available_models() if h.svc.AGENT.router else [],
         # 默认模型来自配置（models.json），无硬编码兜底：引擎实例上的临时模型优先，
         # 否则以配置的 default_model 为准——与 /api/chat 的解析口径保持一致。
@@ -22,9 +22,7 @@ def handle_models(h):
 def handle_automations(h):
     """GET /api/automations —— 定时任务列表（对齐 automation 能力）。"""
     from app import automation_store
-    h._json(200, {"automations": automation_store.list_all()})
-
-
+    h._success({"automations": automation_store.list_all()})
 def handle_automations_post(h, body=None):
     """POST /api/automations —— 创建 / 启停 / 立即执行。
 
@@ -36,14 +34,14 @@ def handle_automations_post(h, body=None):
     body = body or {}
     name = str(body.get("name") or "").strip()
     if not name:
-        h._json(400, {"error": "缺少 name"})
+        h._error(400, "缺少 name", "INVALID_PARAM")
         return
     try:
         if body.get("run"):
             import time as _t
             a = automation_store.get_by_name(name)
             if not a:
-                h._json(404, {"error": f"任务「{name}」不存在"})
+                h._error(404, f"任务「{name}」不存在", "NOT_FOUND")
                 return
             conn = automation_store._conn()
             try:
@@ -54,17 +52,15 @@ def handle_automations_post(h, body=None):
         elif "enabled" in body and body.get("enabled") is not None \
                 and not body.get("prompt") and not body.get("schedule"):
             if automation_store.set_enabled(name, bool(body.get("enabled"))) is None:
-                h._json(404, {"error": f"任务「{name}」不存在"})
+                h._error(404, f"任务「{name}」不存在", "NOT_FOUND")
                 return
         else:
             automation_store.create(name, str(body.get("prompt") or ""),
                                     str(body.get("schedule") or ""))
     except ValueError as exc:
-        h._json(400, {"error": str(exc)})
+        h._error(400, str(exc), "INVALID_PARAM")
         return
-    h._json(200, {"automations": automation_store.list_all()})
-
-
+    h._success({"automations": automation_store.list_all()})
 def handle_automations_delete(h):
     """DELETE /api/automations?name=<id> —— 删除定时任务。"""
     from app import automation_store
@@ -72,7 +68,7 @@ def handle_automations_delete(h):
     qs = parse_qs(urlparse(h.path).query)
     name = (qs.get("name") or [""])[0].strip()
     if not name:
-        h._json(400, {"error": "缺少 name 参数"})
+        h._error(400, "缺少 name 参数", "INVALID_PARAM")
         return
     ok = automation_store.delete(name)
     h._json(200 if ok else 404,
@@ -83,12 +79,12 @@ def handle_models_config_get(h):
     """GET /api/models-config —— 自定义模型配置（Codex 风格：providers + models）。"""
     err = h.svc.ensure_agent()
     if err:
-        h._json(503, {"error": "agent 未就绪", "detail": err})
+        h._error(503, "agent 未就绪", "SERVICE_UNAVAILABLE", details={"detail": err})
         return
     try:
         from app.models_config import load_models, WIRE_APIS
         d = load_models()
-        h._json(200, {
+        h._success({
             "providers": _sanitize_providers(d.get("providers", {})),
             "models": d.get("models", []),
             "default_model": d.get("default_model"),
@@ -98,14 +94,14 @@ def handle_models_config_get(h):
             "wire_apis": WIRE_APIS,
         })
     except Exception as exc:  # noqa: BLE001
-        h._json(500, {"error": str(exc)})
+        h._error(500, str(exc), "INTERNAL_ERROR")
 
 
 def handle_models_config_post(h, body):
     """POST /api/models-config —— 增改自定义模型 / 厂商（即时重注册进运行路由器）。"""
     err = h.svc.ensure_agent()
     if err:
-        h._json(503, {"error": "agent 未就绪", "detail": err})
+        h._error(503, "agent 未就绪", "SERVICE_UNAVAILABLE", details={"detail": err})
         return
     try:
         from app.models_config import upsert_provider, upsert_model, set_default_model, load_models
@@ -114,19 +110,19 @@ def handle_models_config_post(h, body):
             data = upsert_provider(body["provider"])
             if h.svc.AGENT.router:
                 register_custom_models(h.svc.AGENT.router, data)
-            h._json(200, {"ok": True, "providers": _sanitize_providers(data.get("providers", {})),
+            h._success({"ok": True, "providers": _sanitize_providers(data.get("providers", {})),
                          "models": data.get("models", []), "default_model": data.get("default_model")})
             return
         if "model" in body and body.get("model"):
             data = upsert_model(body["model"])
             if h.svc.AGENT.router:
                 register_custom_models(h.svc.AGENT.router, data)
-            h._json(200, {"ok": True, "providers": _sanitize_providers(data.get("providers", {})),
+            h._success({"ok": True, "providers": _sanitize_providers(data.get("providers", {})),
                          "models": data.get("models", []), "default_model": data.get("default_model")})
             return
         if "default_model" in body:
             data = set_default_model(body.get("default_model") or None)
-            h._json(200, {"ok": True, "providers": _sanitize_providers(data.get("providers", {})),
+            h._success({"ok": True, "providers": _sanitize_providers(data.get("providers", {})),
                          "models": data.get("models", []), "default_model": data.get("default_model")})
             return
         if "connection" in body and body.get("connection"):
@@ -134,12 +130,12 @@ def handle_models_config_post(h, body):
             data = upsert_connection(body["connection"])
             if h.svc.AGENT.router:
                 register_custom_models(h.svc.AGENT.router, data)
-            h._json(200, {"ok": True, "providers": _sanitize_providers(data.get("providers", {})),
+            h._success({"ok": True, "providers": _sanitize_providers(data.get("providers", {})),
                          "models": data.get("models", []), "default_model": data.get("default_model")})
             return
-        h._json(400, {"error": "需要 provider / model / default_model / connection 字段之一"})
+        h._error(400, "需要 provider / model / default_model / connection 字段之一", "INVALID_PARAM")
     except Exception as exc:  # noqa: BLE001
-        h._json(500, {"error": str(exc)})
+        h._error(500, str(exc), "INTERNAL_ERROR")
 
 
 def _sanitize_providers(providers: dict) -> dict:
@@ -163,14 +159,14 @@ def handle_models_discover(h, body):
         url = (body.get("url") or "").strip()
         key = (body.get("key") or "").strip()
         if not url:
-            h._json(400, {"error": "缺少 url 参数"})
+            h._error(400, "缺少 url 参数", "INVALID_PARAM")
             return
         models = discover_models(url, key)
-        h._json(200, {"ok": True, "models": models})
+        h._success({"ok": True, "models": models})
     except ValueError as exc:
-        h._json(400, {"error": str(exc)})
+        h._error(400, str(exc), "INVALID_PARAM")
     except Exception as exc:  # noqa: BLE001
-        h._json(500, {"error": str(exc)})
+        h._error(500, str(exc), "INTERNAL_ERROR")
 
 
 def handle_models_test(h, body):
@@ -184,7 +180,7 @@ def handle_models_test(h, body):
         from app.models_config import test_connection
         url = (body.get("url") or "").strip()
         if not url:
-            h._json(400, {"error": "缺少 url 参数"})
+            h._error(400, "缺少 url 参数", "INVALID_PARAM")
             return
         result = test_connection(
             url,
@@ -192,24 +188,22 @@ def handle_models_test(h, body):
             str(body.get("model") or "").strip(),
             str(body.get("wire_api") or "chat").strip(),
         )
-        h._json(200, result)
+        h._success(result)
     except ValueError as exc:
-        h._json(400, {"error": str(exc)})
+        h._error(400, str(exc), "INVALID_PARAM")
     except Exception as exc:  # noqa: BLE001 - 测试失败不应 500，如实回传由前端展示
-        h._json(200, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
-
-
+        h._success({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
 def handle_models_config_delete(h):
     """DELETE /api/models-config?kind=&id= —— 删除模型 / 厂商（级联卸载）。"""
     qs = parse_qs(urlparse(h.path).query)
     kind = (qs.get("kind") or ["model"])[0]
     mid = (qs.get("id") or [""])[0]
     if not mid:
-        h._json(400, {"error": "缺少 id 参数"})
+        h._error(400, "缺少 id 参数", "INVALID_PARAM")
         return
     err = h.svc.ensure_agent()
     if err:
-        h._json(503, {"error": "agent 未就绪", "detail": err})
+        h._error(503, "agent 未就绪", "SERVICE_UNAVAILABLE", details={"detail": err})
         return
     try:
         from app.models_config import delete_provider, delete_model, delete_connection, load_models
@@ -226,7 +220,7 @@ def handle_models_config_delete(h):
                     except Exception:  # noqa: BLE001
                         pass
                 register_custom_models(h.svc.AGENT.router, data)
-            h._json(200, {"ok": True, "providers": _sanitize_providers(data.get("providers", {})),
+            h._success({"ok": True, "providers": _sanitize_providers(data.get("providers", {})),
                          "models": data.get("models", [])})
         elif kind == "connection":
             # 只删 chat 模型，保留生图条目；provider 仍被生图引用则保留
@@ -241,15 +235,15 @@ def handle_models_config_delete(h):
                     except Exception:  # noqa: BLE001
                         pass
                 register_custom_models(h.svc.AGENT.router, data)
-            h._json(200, {"ok": True, "providers": data.get("providers", {}),
+            h._success({"ok": True, "providers": data.get("providers", {}),
                          "models": data.get("models", [])})
         else:
             data = delete_model(mid)
             if h.svc.AGENT.router:
                 h.svc.AGENT.router.unregister(mid)
-            h._json(200, {"ok": True, "models": data.get("models", [])})
+            h._success({"ok": True, "models": data.get("models", [])})
     except Exception as exc:  # noqa: BLE001
-        h._json(500, {"error": str(exc)})
+        h._error(500, str(exc), "INTERNAL_ERROR")
 
 
 def handle_image_config_get(h):
@@ -264,26 +258,24 @@ def handle_image_config_get(h):
     for _b in (data.get("backends") or {}).values():
         if isinstance(_b, dict) and _b.get("api_key"):
             _b["api_key"] = "***"
-    h._json(200, data)
-
-
+    h._success(data)
 def handle_image_config_post(h, body):
     """POST /api/image-config —— 增改生图后端。"""
     try:
         from app.image_config import upsert_backend, set_default
         if "backend" in body and body.get("backend"):
             data = upsert_backend(body["backend"])
-            h._json(200, {"ok": True, "backends": data.get("backends", {}), "default": data.get("default")})
+            h._success({"ok": True, "backends": data.get("backends", {}), "default": data.get("default")})
             return
         if "default" in body:
             data = set_default(body.get("default") or None)
-            h._json(200, {"ok": True, "backends": data.get("backends", {}), "default": data.get("default")})
+            h._success({"ok": True, "backends": data.get("backends", {}), "default": data.get("default")})
             return
-        h._json(400, {"error": "需要 backend / default 字段之一"})
+        h._error(400, "需要 backend / default 字段之一", "INVALID_PARAM")
     except ValueError as exc:
-        h._json(400, {"error": str(exc)})
+        h._error(400, str(exc), "INVALID_PARAM")
     except Exception as exc:  # noqa: BLE001
-        h._json(500, {"error": str(exc)})
+        h._error(500, str(exc), "INTERNAL_ERROR")
 
 
 def handle_image_config_delete(h):
@@ -291,23 +283,23 @@ def handle_image_config_delete(h):
     qs = parse_qs(urlparse(h.path).query)
     bid = (qs.get("id") or [""])[0]
     if not bid:
-        h._json(400, {"error": "缺少 id 参数"})
+        h._error(400, "缺少 id 参数", "INVALID_PARAM")
         return
     try:
         from app.image_config import delete_backend
         data = delete_backend(bid)
-        h._json(200, {"ok": True, "backends": data.get("backends", {}), "default": data.get("default")})
+        h._success({"ok": True, "backends": data.get("backends", {}), "default": data.get("default")})
     except Exception as exc:  # noqa: BLE001
-        h._json(500, {"error": str(exc)})
+        h._error(500, str(exc), "INTERNAL_ERROR")
 
 
 def handle_settings_get(h):
     """GET /api/settings —— 运行设置（步数熔断 / HITL / 工作目录）。"""
     err = h.svc.ensure_agent()
     if err:
-        h._json(503, {"error": "agent 未就绪", "detail": err})
+        h._error(503, "agent 未就绪", "SERVICE_UNAVAILABLE", details={"detail": err})
         return
-    h._json(200, {"max_steps": h.svc.AGENT.max_steps, "hitl_mode": h.svc.AGENT.hitl_mode,
+    h._success({"max_steps": h.svc.AGENT.max_steps, "hitl_mode": h.svc.AGENT.hitl_mode,
                  "workdir": h._current_workdir(),
                  "max_context_tokens": getattr(h.svc.AGENT, "max_context_tokens", 24000)})
 
@@ -316,7 +308,7 @@ def handle_settings_post(h, body):
     """POST /api/settings —— 运行设置（即时生效 + 落盘 runtime_settings.json）。"""
     err = h.svc.ensure_agent()
     if err:
-        h._json(503, {"error": "agent 未就绪", "detail": err})
+        h._error(503, "agent 未就绪", "SERVICE_UNAVAILABLE", details={"detail": err})
         return
     if body.get("max_steps") is not None:
         try:
@@ -324,7 +316,7 @@ def handle_settings_post(h, body):
             from app.settings_store import save_runtime_settings
             save_runtime_settings(max_steps=h.svc.AGENT.max_steps)  # 落盘，重启后保持
         except (TypeError, ValueError):
-            h._json(400, {"error": "max_steps 必须是整数"})
+            h._error(400, "max_steps 必须是整数", "INVALID_PARAM")
             return
     if body.get("hitl_mode") is not None:
         h.svc.AGENT.set_hitl_mode(str(body["hitl_mode"]))
@@ -334,20 +326,20 @@ def handle_settings_post(h, body):
         try:
             v = int(body["max_context_tokens"])
             if not 2000 <= v <= 200000:
-                h._json(400, {"error": "max_context_tokens 需在 2000-200000 之间"})
+                h._error(400, "max_context_tokens 需在 2000-200000 之间", "INVALID_PARAM")
                 return
             h.svc.AGENT.max_context_tokens = v  # 普通属性，运行时直接生效（LLM 调用前预算）
             from app.settings_store import save_runtime_settings
             save_runtime_settings(max_context_tokens=v)  # 落盘，重启后保持
         except (TypeError, ValueError):
-            h._json(400, {"error": "max_context_tokens 必须是整数"})
+            h._error(400, "max_context_tokens 必须是整数", "INVALID_PARAM")
             return
     if body.get("workdir") is not None:
         err2 = h._set_workdir(str(body["workdir"]))
         if err2:
-            h._json(400, {"error": err2})
+            h._error(400, err2, "INVALID_PARAM")
             return
-    h._json(200, {"max_steps": h.svc.AGENT.max_steps, "hitl_mode": h.svc.AGENT.hitl_mode,
+    h._success({"max_steps": h.svc.AGENT.max_steps, "hitl_mode": h.svc.AGENT.hitl_mode,
                  "workdir": h._current_workdir(),
                  "max_context_tokens": getattr(h.svc.AGENT, "max_context_tokens", 24000)})
 
@@ -356,7 +348,7 @@ def handle_workers_get(h):
     """GET /api/workers —— 子 Agent 配置列表 + 运行状态。"""
     from app.workers_mgr import AVAILABLE_TOOLS
     items = h.svc.load_workers()
-    h._json(200, {
+    h._success({
         "workers": items,
         "running": h.svc.WORKERS.running(),
         "available_tools": [
@@ -370,12 +362,12 @@ def handle_worker_save(h, body):
     """POST /api/workers —— 创建/更新子 Agent（即时生效：启用则启动/重启，停用则停止）。"""
     wid = str(body.get("id") or "").strip()
     if not wid or not all(c.isalnum() or c in "_-" for c in wid):
-        h._json(400, {"error": "id 必须为非空 ASCII（字母数字/_/-）"})
+        h._error(400, "id 必须为非空 ASCII（字母数字/_/-）", "INVALID_PARAM")
         return
     name = str(body.get("name") or wid).strip()[:20]
     prompt = str(body.get("prompt") or "").strip()[:2000]
     if not prompt:
-        h._json(400, {"error": "prompt 不能为空（子 Agent 的职责描述）"})
+        h._error(400, "prompt 不能为空（子 Agent 的职责描述）", "INVALID_PARAM")
         return
     tools = [t for t in body.get("tools", []) if isinstance(t, str)]
     enabled = bool(body.get("enabled", True))
@@ -403,20 +395,18 @@ def handle_worker_save(h, body):
         else:
             h.svc.run_async(h.svc.WORKERS.stop(h.svc.AGENT, wid))
     except Exception as exc:  # noqa: BLE001 - 子 Agent 失败不影响主引擎
-        h._json(502, {"error": f"子 Agent 应用失败: {exc}"})
+        h._error(502, f"子 Agent 应用失败: {exc}", "INTERNAL_ERROR")
         return
-    h._json(200, {"ok": True, "worker": cfg, "running": h.svc.WORKERS.running()})
-
-
+    h._success({"ok": True, "worker": cfg, "running": h.svc.WORKERS.running()})
 def handle_worker_delete(h):
     """DELETE /api/workers?id= —— 删除子 Agent 配置并停止运行。"""
     qs = parse_qs(urlparse(h.path).query)
     wid = (qs.get("id") or [""])[0]
     if not wid:
-        h._json(400, {"error": "缺少 id 参数"})
+        h._error(400, "缺少 id 参数", "INVALID_PARAM")
         return
     items = h.svc.load_workers()
     items = [c for c in items if c.get("id") != wid]
     h.svc.save_workers(items)
     h.svc.run_async(h.svc.WORKERS.stop(h.svc.AGENT, wid))
-    h._json(200, {"ok": True, "running": h.svc.WORKERS.running()})
+    h._success({"ok": True, "running": h.svc.WORKERS.running()})

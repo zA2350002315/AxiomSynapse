@@ -1,0 +1,93 @@
+# ============================================================================
+# SynapseAgent Helm Chart - values.yaml
+# ============================================================================
+
+# 副本数
+replicaCount: 2
+
+# 镜像配置
+image:
+  repository: synapse-agent
+  tag: latest
+  pullPolicy: IfNotPresent
+
+# 服务配置
+service:
+  type: ClusterIP
+  port: 8000
+  targetPort: 8000
+
+# 资源配置
+resources:
+  requests:
+    cpu: 500m
+    memory: 512Mi
+  limits:
+    cpu: 2000m
+    memory: 2Gi
+
+# 健康检查
+healthCheck:
+  liveness:
+    path: /healthz
+    initialDelaySeconds: 40
+    periodSeconds: 30
+    timeoutSeconds: 10
+    failureThreshold: 3
+  readiness:
+    path: /readyz
+    initialDelaySeconds: 20
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+
+# 水平自动扩缩容（HPA）
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80
+
+#  Pod 干扰预算（PDB）
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# 环境变量
+env:
+  SA_LOG_LEVEL: info
+  SA_HOST: 0.0.0.0
+  SA_PORT: "8000"
+
+# Secret（敏感配置）
+secret:
+  enabled: true
+  data:
+    OPENAI_API_KEY: ""
+    DEEPSEEK_API_KEY: ""
+
+# 持久化存储
+persistence:
+  enabled: true
+  storageClass: ""
+  accessMode: ReadWriteOnce
+  size: 10Gi
+
+# Redis 依赖
+redis:
+  enabled: true
+  image: redis:7-alpine
+  port: 6379
+  persistence:
+    enabled: true
+    size: 5Gi
+
+# 节点选择器
+nodeSelector: {}
+
+# 容忍度
+tolerations: []
+
+# 亲和性
+affinity: {}

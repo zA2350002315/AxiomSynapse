@@ -1,0 +1,173 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": "-- Grafana --",
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "SynapseAgent 服务监控面板",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 0,
+  "id": null,
+  "links": [],
+  "liveNow": false,
+  "panels": [
+    {
+      "title": "请求量",
+      "type": "stat",
+      "gridPos": {"h": 4, "w": 6, "x": 0, "y": 0},
+      "datasource": "Prometheus",
+      "targets": [
+        {
+          "expr": "sum(rate(synapse_agent_requests_total[5m]))",
+          "legendFormat": "QPS"
+        }
+      ]
+    },
+    {
+      "title": "错误率",
+      "type": "stat",
+      "gridPos": {"h": 4, "w": 6, "x": 6, "y": 0},
+      "datasource": "Prometheus",
+      "targets": [
+        {
+          "expr": "sum(rate(synapse_agent_errors_total[5m])) / sum(rate(synapse_agent_requests_total[5m])) * 100",
+          "legendFormat": "错误率 %"
+        }
+      ]
+    },
+    {
+      "title": "P99 延迟",
+      "type": "stat",
+      "gridPos": {"h": 4, "w": 6, "x": 12, "y": 0},
+      "datasource": "Prometheus",
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.99, sum(rate(synapse_agent_request_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "P99"
+        }
+      ]
+    },
+    {
+      "title": "活跃会话",
+      "type": "stat",
+      "gridPos": {"h": 4, "w": 6, "x": 18, "y": 0},
+      "datasource": "Prometheus",
+      "targets": [
+        {
+          "expr": "synapse_agent_active_sessions",
+          "legendFormat": "活跃会话"
+        }
+      ]
+    },
+    {
+      "title": "请求延迟趋势",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
+      "datasource": "Prometheus",
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum(rate(synapse_agent_request_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "P50"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(synapse_agent_request_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "P95"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum(rate(synapse_agent_request_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "P99"
+        }
+      ]
+    },
+    {
+      "title": "LLM 调用统计",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
+      "datasource": "Prometheus",
+      "targets": [
+        {
+          "expr": "sum(rate(synapse_agent_llm_calls_total[5m])) by (model)",
+          "legendFormat": "{{model}}"
+        }
+      ]
+    },
+    {
+      "title": "Token 消耗",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
+      "datasource": "Prometheus",
+      "targets": [
+        {
+          "expr": "sum(rate(synapse_agent_tokens_total{token_type=\"prompt\"}[5m]))",
+          "legendFormat": "Prompt Tokens"
+        },
+        {
+          "expr": "sum(rate(synapse_agent_tokens_total{token_type=\"completion\"}[5m]))",
+          "legendFormat": "Completion Tokens"
+        }
+      ]
+    },
+    {
+      "title": "成本估算",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
+      "datasource": "Prometheus",
+      "targets": [
+        {
+          "expr": "sum(rate(synapse_agent_cost_estimate_total[5m])) by (model)",
+          "legendFormat": "{{model}}"
+        }
+      ]
+    },
+    {
+      "title": "工具调用分布",
+      "type": "barchart",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 20},
+      "datasource": "Prometheus",
+      "targets": [
+        {
+          "expr": "sum(increase(synapse_agent_tool_calls_total[1h])) by (tool_name)",
+          "legendFormat": "{{tool_name}}"
+        }
+      ]
+    },
+    {
+      "title": "工具调用成功率",
+      "type": "stat",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 20},
+      "datasource": "Prometheus",
+      "targets": [
+        {
+          "expr": "sum(rate(synapse_agent_tool_calls_total{status=\"success\"}[5m])) / sum(rate(synapse_agent_tool_calls_total[5m])) * 100",
+          "legendFormat": "成功率 %"
+        }
+      ]
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 38,
+  "style": "dark",
+  "tags": ["synapse-agent", "monitoring"],
+  "templating": {
+    "list": []
+  },
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "SynapseAgent 监控面板",
+  "uid": "synapse-agent-main",
+  "version": 1,
+  "weekStart": ""
+}

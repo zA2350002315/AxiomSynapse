@@ -3,6 +3,7 @@ import { fetchAutomations } from "../lib/api";
 import { useConsole } from "../store/console";
 import { notify } from "../lib/notify";
 import { Badge, Button, Empty } from "./ui";
+import { Sun, Loader2, Clock } from "../lib/icons";
 import type { Automation } from "../types";
 
 /* ================= 统一收件箱（T7） =================
@@ -65,7 +66,7 @@ export default function InboxPanel() {
     <div className="ib-wrap">
       <div className="ib-sec-title">⏸ 待审批（{pendings.length}）</div>
       {pendings.length === 0 ? (
-        <Empty icon="🌤" text="没有挂起的审批——agent 们都在安分干活" />
+        <Empty icon={<Sun size={24} />} text="没有挂起的审批——agent 们都在安分干活" />
       ) : (
         pendings.map((p) => (
           <div className="ib-item" key={p.threadId}>
@@ -86,9 +87,9 @@ export default function InboxPanel() {
 
       <div className="ib-sec-title" style={{ marginTop: 14 }}>📥 定时任务结果</div>
       {!autos ? (
-        <Empty icon="⏳" text="加载中…" />
+        <Empty icon={<Loader2 size={24} className="spin" />} text="加载中…" />
       ) : autos.length === 0 ? (
-        <Empty icon="⏰" text="还没有定时任务——在「设置 → 任务 → 定时任务」创建" />
+        <Empty icon={<Clock size={24} />} text="还没有定时任务——在「设置 → 任务 → 定时任务」创建" />
       ) : (
         autos.map((a) => {
           const isNew = a.last_run != null && a.last_run > (seen[String(a.id)] || 0);

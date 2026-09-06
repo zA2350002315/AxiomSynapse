@@ -188,7 +188,7 @@ class ProgramProducer:
         for attempt in range(retries + 1):
             if attempt > 0:
                 # 失败重编译回路：把上一轮错误反馈回去，要求重出完整 JSON
-                run_mode = any(e.startswith(("程序运行", "程序执行")) for e in last_errors)
+                run_mode = any(e.startswith(("程序运行", "程序执行", "工具")) for e in last_errors)
                 header = (
                     "\n\n⚠ 上一版工件通过静态校验但**运行失败**，必须修正后重新输出完整 JSON 工件：\n"
                     if run_mode else

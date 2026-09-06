@@ -1,0 +1,18 @@
+# ============================================================================
+# SynapseAgent Helm Chart - service.yaml
+# ============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "synapse-agent.fullname" . }}
+  labels:
+    {{- include "synapse-agent.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  ports:
+    - port: {{ .Values.service.port }}
+      targetPort: {{ .Values.service.targetPort }}
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "synapse-agent.selectorLabels" . | nindent 4 }}

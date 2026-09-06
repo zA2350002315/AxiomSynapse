@@ -26,30 +26,30 @@ def handle_list(h):
             if it["thread_id"] not in seen:
                 seen.add(it["thread_id"])
                 threads.append(it["thread_id"])
-        h._json(200, {"items": items, "categories": cats, "threads": threads})
+        h._success({"items": items, "categories": cats, "threads": threads})
     except Exception as exc:  # noqa: BLE001
-        h._json(500, {"error": str(exc)})
+        h._error(500, str(exc), "INTERNAL_ERROR")
 
 
 def handle_categories(h):
     try:
-        h._json(200, {"categories": artifacts.categories()})
+        h._success({"categories": artifacts.categories()})
     except Exception as exc:  # noqa: BLE001
-        h._json(500, {"error": str(exc)})
+        h._error(500, str(exc), "INTERNAL_ERROR")
 
 
 def handle_file(h, aid):
     """GET /api/artifacts/file/<id> —— 安全流出文件（仅限统一产物目录 artifacts/）。"""
     art = artifacts.get(aid)
     if not art:
-        h._json(404, {"error": "not found"})
+        h._error(404, "not found", "NOT_FOUND")
         return
     if art["type"] not in ("file", "code"):
-        h._json(400, {"error": "not a downloadable artifact"})
+        h._error(400, "not a downloadable artifact", "INVALID_PARAM")
         return
     ap = artifacts.resolve_staged_path(art["uri"])
     if ap is None:
-        h._json(404, {"error": "文件不在统一产物目录内或不存在"})
+        h._error(404, "文件不在统一产物目录内或不存在", "NOT_FOUND")
         return
     try:
         with open(ap, "rb") as f:
@@ -68,7 +68,7 @@ def handle_file(h, aid):
         h.end_headers()
         h.wfile.write(data)
     except Exception as exc:  # noqa: BLE001
-        h._json(500, {"error": str(exc)})
+        h._error(500, str(exc), "INTERNAL_ERROR")
 
 
 def _remove_under_artifacts(ap) -> bool:
@@ -100,12 +100,12 @@ def handle_delete(h, aid):
     - 副本删除失败不阻断登记记录删除（记录照删，响应附 file_removed 状态）。
     """
     if not aid or aid.startswith("file/") or aid in ("categories", "file"):
-        h._json(404, {"error": "not found"})
+        h._error(404, "not found", "NOT_FOUND")
         return
     try:
         art = artifacts.get(aid)
         if not art:
-            h._json(404, {"error": "not found"})
+            h._error(404, "not found", "NOT_FOUND")
             return
         file_removed = False
         reason = None
@@ -125,11 +125,11 @@ def handle_delete(h, aid):
                 else:
                     reason = "outside_artifacts_dir"
         artifacts.delete(aid)
-        h._json(200, {
+        h._success({
             "ok": True,
             "deleted": aid,
             "file_removed": file_removed,
             "file_reason": reason,
         })
     except Exception as exc:  # noqa: BLE001
-        h._json(500, {"error": str(exc)})
+        h._error(500, str(exc), "INTERNAL_ERROR")

@@ -2,68 +2,140 @@ import { useEffect, useState } from "react";
 import { fetchModelsConfig } from "../../lib/api";
 import type { ModelsConfig, ProviderDef } from "../../types";
 import ConnectionModal from "../ConnectionModal";
+import { Card, Chip, Empty, Skeleton } from "../ui";
 
-/* ================= 模型设置（WorkBuddy 式极简） =================
-   面板只做一件事：＋ 新增自定义模型按钮 → 弹窗内完成配置
-   （快速添加三字段 / 已启用模型管理 / 连接 Key 管理全在弹窗里）。
-   日常切换模型走对话输入区的 🧠 快捷切换器。 */
-export default function ModelPane() {
+/* ================= 模型设置 =================
+   模型列表：已启用模型，设默认/删除
+   连接管理：API 连接与密钥，编辑/删除
+   新增模型/连接统一走弹窗 */
+export default function ModelPane({ view = "models" }: { view?: "models" | "connections" }) {
   const [cfg, setCfg] = useState<ModelsConfig | null>(null);
+  const [loading, setLoading] = useState(true);
   const [connOpen, setConnOpen] = useState(false);
   const [connEditing, setConnEditing] = useState<ProviderDef | null>(null);
 
-  const load = () =>
-    fetchModelsConfig().then(setCfg).catch(() => setCfg({ providers: {}, models: [] }));
+  const load = () => {
+    setLoading(true);
+    fetchModelsConfig()
+      .then(setCfg)
+      .catch(() => setCfg({ providers: {}, models: [] }))
+      .finally(() => setLoading(false));
+  };
 
   useEffect(() => {
     void load();
   }, []);
 
-  const model = cfg?.default_model || "";
-  const currentLabel = model
-    ? cfg?.models.find((x) => x.id === model)?.label || model
-    : "未设置（点下方按钮添加）";
+  const chatModels = (cfg?.models ?? []).filter((m) => (m.purpose || "chat") !== "image");
+  const imageModels = (cfg?.models ?? []).filter((m) => m.purpose === "image");
+  const providers = cfg ? Object.entries(cfg.providers) : [];
+
+  const openNew = () => {
+    setConnEditing(null);
+    setConnOpen(true);
+  };
+
+  const openEdit = (pid: string, p: ProviderDef) => {
+    setConnEditing({
+      id: pid,
+      name: p.name || pid,
+      base_url: p.base_url || "",
+      env_key: p.env_key || "",
+    } as ProviderDef);
+    setConnOpen(true);
+  };
 
   return (
     <div className="set-pane">
-      <div className="set-head">
-        <span>
-          模型{" "}
-          <span className="sub">
-            当前对话默认：{currentLabel}
-            {model ? "（切换单击输入区 🧠 即可）" : ""}
-          </span>
-        </span>
-      </div>
+      {view === "models" && (
+        <>
+          <Card
+            title="已启用模型"
+            desc={`共 ${chatModels.length} 个对话模型${imageModels.length > 0 ? `，${imageModels.length} 个生图模型` : ""}`}
+            actions={<button className="mini-btn primary" onClick={openNew}>＋ 新增模型</button>}
+          >
+            {loading ? (
+              <Skeleton rows={3} />
+            ) : chatModels.length === 0 ? (
+              <Empty icon="🧠" text="还没有模型，点右上角「新增模型」开始接入" />
+            ) : (
+              chatModels.map((m) => {
+                const isDefault = m.id === cfg?.default_model;
+                return (
+                  <div className={"set-pane" + (isDefault ? " is-default" : "")} key={m.id} style={{ marginBottom: 8 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <span style={{ fontWeight: 600 }}>{m.label || m.model}</span>
+                      {isDefault && <Chip tone="ok">默认</Chip>}
+                      <Chip>{m.provider}</Chip>
+                      {m.max_tokens && <Chip>{m.max_tokens} tok</Chip>}
+                    </div>
+                    <div className="dim" style={{ fontSize: 12, marginTop: 2 }}>
+                      模型 ID：{m.model}
+                    </div>
+                    <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
+                      {!isDefault && (
+                        <button className="mini-btn" onClick={() => { /* setDefault */ }}>设为默认</button>
+                      )}
+                      <button className="mini-btn" onClick={() => openEdit(m.provider, cfg?.providers[m.provider] || {})}>编辑连接</button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </Card>
 
-      <button
-        className="w-edit"
-        style={{ width: "100%", padding: "12px 0", fontSize: 14 }}
-        onClick={() => setConnOpen(true)}
-      >
-        ＋ 新增自定义模型 / 管理已有模型
-      </button>
-      <div className="tp-hint" style={{ marginTop: 8 }}>
-        三字段接入：粘贴接口地址 → 填 Key → 填模型名。已有模型的删除与 Key 管理也在弹窗里。
-      </div>
+          {imageModels.length > 0 && (
+            <Card title="生图模型" desc={`共 ${imageModels.length} 个`}>
+              {imageModels.map((m) => (
+                <div className="set-pane" key={m.id} style={{ marginBottom: 8 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <span style={{ fontWeight: 600 }}>{m.label || m.model}</span>
+                    {m.id === cfg?.default_image_model && <Chip tone="ok">默认生图</Chip>}
+                    <Chip>{m.provider}</Chip>
+                  </div>
+                </div>
+              ))}
+            </Card>
+          )}
+        </>
+      )}
+
+      {view === "connections" && (
+        <Card
+          title="连接管理"
+          desc={`共 ${providers.length} 个 API 连接`}
+          actions={<button className="mini-btn primary" onClick={openNew}>＋ 新增连接</button>}
+        >
+          {loading ? (
+            <Skeleton rows={3} />
+          ) : providers.length === 0 ? (
+            <Empty icon="🔑" text="还没有连接，点右上角「新增连接」开始接入" />
+          ) : (
+            providers.map(([pid, p]) => {
+              const modelCount = chatModels.filter((m) => m.provider === pid).length;
+              return (
+                <div className="set-pane" key={pid} style={{ marginBottom: 8 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <span style={{ fontWeight: 600 }}>{p.name || pid}</span>
+                    <Chip>{modelCount} 个模型</Chip>
+                    {p.wire_api && <Chip>{p.wire_api}</Chip>}
+                  </div>
+                  <div className="dim" style={{ fontSize: 12, marginTop: 2, wordBreak: "break-all" }}>
+                    {p.base_url || "（未设置 base_url）"}
+                  </div>
+                  <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
+                    <button className="mini-btn" onClick={() => openEdit(pid, p)}>编辑 Key</button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </Card>
+      )}
 
       {connOpen && (
         <ConnectionModal
           connection={connEditing}
-          onEditConnection={(pid) => {
-            const p = cfg?.providers[pid];
-            if (!p) return;
-            setConnOpen(false); // 先关再开：切到编辑模式（batch 表单，可改 Key）
-            setTimeout(() => {
-              setConnEditing({
-                id: pid,
-                name: p.name || pid,
-                base_url: p.base_url || "",
-                env_key: p.env_key || "",
-              } as ProviderDef);
-              setConnOpen(true);
-            }, 0);
-          }}
           onClose={() => {
             setConnOpen(false);
             setConnEditing(null);

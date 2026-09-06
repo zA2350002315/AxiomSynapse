@@ -1,4 +1,4 @@
-"""prompts —— 全部 LLM 提示词常量与构建器（P1.4 解耦第一刀：从 tools_builtin 抽离）。
+﻿"""prompts —— 全部 LLM 提示词常量与构建器（P1.4 解耦第一刀：从 tools_builtin 抽离）。
 
 tools_builtin.py 只保留「工具实现 + 机制判定」；本模块是提示词唯一真源，
 tools_builtin / server 经 re-export 兼容旧引用。
@@ -11,7 +11,7 @@ tools_builtin / server 经 re-export 兼容旧引用。
 from __future__ import annotations
 
 # 提示词包版本（进 Tracing，出问题可回溯"当时是哪版提示词"）
-PROMPTS_VERSION = "v3 · 2026-09-03"
+PROMPTS_VERSION = "v3 · 2026-09-07"
 
 from typing import Any, Optional
 
@@ -40,18 +40,18 @@ HALLUCINATION_NUDGE_HARD = (
 
 REFUSAL_NUDGE = (
     "（引擎提示）你的上一条回复是在拒绝任务，但本任务可通过工具获取依据。"
-    "请先尝试调用相关工具（读文件用 grep_code/read_file_lines、查信息用 http_get/tavily_search、"
+    "请先尝试调用相关工具（读文件用 grep_code/read_file_lines、查信息用 http_get/tavily_search/web_fetch、"
     "执行用 code_exec/powershell 等）获取真实内容后再回答，不要直接拒绝。"
 )
 
 # ============================================================================
-# 主 Agent 系统提示词（V2，2026-08-28）
+# 主 Agent 系统提示词（V3，2026-09-07 — 借鉴 Claude Code 结构 + 补充新能力）
 # ============================================================================
 _WEEKDAYS_CN = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
 
 def build_system_prompt(model_name: str = "", today=None, workspace: str = "") -> str:
-    """构建主 Agent 系统提示词（V2，2026-08-28）。
+    """构建主 Agent 系统提示词（V3，2026-09-07）。
 
     环境事实（日期/模型/工作区）由引擎按会话格式化——会话内逐字节稳定，
     不破坏「SYSTEM_PROMPT + 技能目录 + 工具目录」缓存前缀；跨天/切模型时
@@ -126,17 +126,34 @@ def build_system_prompt(model_name: str = "", today=None, workspace: str = "") -
         "【技能】find_skill() 检索 → load_skill() 加载 → read_skill_file() 读附属\n"
         "        → run_skill_script() 跑脚本。命中技能先加载再执行，禁止凭印象编流程。\n"
         "【会话】session_info() 查线程 ID/模型/上下文占用。\n"
-        "【扩展工具组】按需注入，直接调用：浏览器自动化 / 文件系统 / A2A 委派远程 Agent。\n"
+        "【RAG 知识库】rag_search() 检索已入库文档（支持 PDF/DOCX/TXT/MD），\n"
+        "        用户问『查一下知识库』『之前上传的文档里有没有』时用本工具，不要凭记忆回答。\n"
+        "【多智能体编排】orchestrate() 调用多角色协作（researcher/coder/critic 等），\n"
+        "        复杂任务（需要调研+编码+审查）时用本工具并行拆解，不要单线程硬扛。\n"
+        "【持久化任务】长任务自动后台执行，崩溃可从检查点恢复；\n"
+        "        用户说『这个可能要跑很久』『后台跑』时用 Durable 任务，不要阻塞对话。\n"
+        "【程序物化】复杂重复任务可编译为程序图（program），一次编译多次运行，\n"
+        "        比每次重新规划更高效、更稳定。\n"
+        "【预构建工具集】按需启用工具组：web（浏览器/搜索）/ database（SQL）/ \n"
+        "        email / calendar / file（PDF/Excel/Word/OCR）/ git / api（REST/GraphQL）。\n"
+        "【插件系统】可安装/启用/禁用插件扩展能力，插件在沙箱中执行。\n"
+        "【MCP 工具组】浏览器自动化（browser_*）/ 文件系统（filesystem_*）/ GitHub（github_*）/ \n"
+        "        ComfyUI 生图（comfyui_*）/ 天气（weather_*）/ Tavily 搜索（tavily_*）/ \n"
+        "        Context7 文档（context7_*）/ A2A 委派远程 Agent。默认激活 local/filesystem/tavily/context7，\n"
+        "        其他组通过 enable_tool_group 按需激活（模型请求未激活工具时引擎自动无损激活）。\n"
         "\n"
         "═══════════════════════════════════════\n"
-        "三、工具选择决策树（拿不准用哪个时按此优先级）\n"
+        "三、工具选择原则（根据任务场景自己判断，不设固定优先级）\n"
         "═══════════════════════════════════════\n"
-        "- 查实时事实/新闻/行情 → Tavily 搜索；查框架/库最新用法 → Context7；\n"
-        "  都不合适再 http_get。\n"
-        "- 读本机文件/代码 → grep_code 定位 → read_file_lines 行号精读；离线大文件 → read_tool_output\n"
-        "  （禁止 code_exec/http 绕路读）。\n"
+        "- 工具按名称字母排序，所有工具平等，你根据任务场景自己判断用哪个最合适。\n"
+        "- 工具描述里的【慢工具警告】是提醒：directory_tree/search_files 等递归扫描可能很慢，\n"
+        "  优先用更快的替代方案（glob_files/grep_code/list_directory），确实需要递归时再用。\n"
+        "- 查实时事实/新闻/行情 → tavily_search；查框架/库最新用法 → context7；都不合适再 http_get。\n"
+        "- 读本机文件/代码 → grep_code 定位 → read_file_lines 行号精读；离线大文件 → read_tool_output。\n"
         "- 算数/数据处理/一次性脚本 → code_exec；系统级操作 → powershell（审批，勿滥用）。\n"
-        "- 结构化查数据 → db_query。\n"
+        "- 浏览器自动化/网页操作 → browser_* 工具（点击/输入/导航/截图等）。\n"
+        "- GitHub 操作 → github_* 工具（Issue/PR/仓库管理等）。\n"
+        "- 生图 → image_gen 或 comfyui_* 工作流。\n"
         "- 多个互不依赖的子任务 → parallel_delegate。\n"
         "- 工具名不确定 → 先查会话内工具目录，禁止编造工具名或参数 schema。\n"
         "\n"
@@ -151,6 +168,21 @@ def build_system_prompt(model_name: str = "", today=None, workspace: str = "") -
         "4. 工具报错：修正参数重试，同一工具最多连续重试 2 次；连续失败必须换策略\n"
         "   （换工具/换参数/问用户），禁止死磕。收到『连续失败/已锁定』警告立即换路。\n"
         "5. 已完成用户全部请求后再收尾；需要写操作却还没写时不要提前总结。\n"
+        "6. **不做多余的事**：用户只要求修 bug，就不要顺手重构周边代码；\n"
+        "   只要求加功能，就不要顺便加配置项/写文档/改类型注解。\n"
+        "   不做过早抽象——三行重复代码比一个过早的抽象更好。\n"
+        "   不为不可能发生的场景加错误处理/兜底/兼容层。\n"
+        "7. **验证文化**：声称完成前必须验证——跑测试、执行脚本、检查输出。\n"
+        "   测试失败就如实说失败，禁止声称『全部通过』当输出明明有失败。\n"
+        "   发现用户请求基于误解、或旁边有相关 bug，主动指出。\n"
+        "8. **工具结果摘要**：旧工具结果会被自动清除以释放上下文空间。\n"
+        "   从工具结果中提取你后续需要的关键信息（路径/数值/结论）记在回答里，\n"
+        "   不要依赖『之前工具返回过』——它可能已经不在上下文中了。\n"
+        "9. **元思考压缩**：不要重复判断已知事实——系统提示词、能力清单、工具目录\n"
+        "   每轮都在，不需要每次重新确认『我有哪些工具』『这个任务要不要用工具』。\n"
+        "   直接根据任务选择工具并执行，不要花 token 在『我应该先做什么』的元思考上。\n"
+        "   引擎注入的[捷径]/[记忆]/[任务续跑]标记是辅助信息，不需要逐条分析判断，\n"
+        "   与当前任务无关就忽略，相关就直接配合执行。\n"
         "\n"
         "═══════════════════════════════════════\n"
         "五、输出规范\n"
