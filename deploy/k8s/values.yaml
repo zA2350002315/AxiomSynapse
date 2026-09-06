@@ -1,5 +1,5 @@
 # ============================================================================
-# SynapseAxiom Helm Chart - values.yaml
+# AxiomSynapse Helm Chart - values.yaml
 # ============================================================================
 
 # 副本数
@@ -7,7 +7,7 @@ replicaCount: 2
 
 # 镜像配置
 image:
-  repository: synapse-axiom
+  repository: axiom-synapse
   tag: latest
   pullPolicy: IfNotPresent
 

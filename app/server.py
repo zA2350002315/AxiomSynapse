@@ -1,4 +1,4 @@
-"""SynapseAxiom 本地 Web 服务 —— 静态前端 + 真实工具 Agent 端点。
+"""AxiomSynapse 本地 Web 服务 —— 静态前端 + 真实工具 Agent 端点。
 
 - 标准库实现（http.server + urllib + asyncio），零第三方依赖；
 - 全局常驻事件循环：MCP 适配器（子进程 reader/Future）绑定单一 loop，
@@ -487,7 +487,7 @@ def ensure_agent() -> str:
                 A2ARegistry().register(
                     f"{HOST}:{PORT}",
                     f"{base}/.well-known/agent-card.json",
-                    name="SynapseAxiom",
+                    name="AxiomSynapse",
                     card=build_agent_card(AGENT, base),
                 )
             except Exception:  # noqa: BLE001
@@ -1338,7 +1338,7 @@ class QuietServer(ThreadingHTTPServer):
 
 
 if __name__ == "__main__":
-    print(f"✦ SynapseAxiom Console → http://{HOST}:{PORT}")
+    print(f"✦ AxiomSynapse Console → http://{HOST}:{PORT}")
     from app.models_config import configured_default_base_url, configured_default_model
     from app.scheduler import AutomationScheduler
 

@@ -1,4 +1,4 @@
-"""SynapseAxiom · 工具与接口抽象层：ToolRegistry 注册 + JSON Schema 提取 + 异步 safe_call。
+"""AxiomSynapse · 工具与接口抽象层：ToolRegistry 注册 + JSON Schema 提取 + 异步 safe_call。
 """
 from __future__ import annotations
 

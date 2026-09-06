@@ -1,4 +1,4 @@
-// SynapseAxiom Electron 壳：拉起本地 Python 后端，等端口就绪后加载 Web 控制台。
+// AxiomSynapse Electron 壳：拉起本地 Python 后端，等端口就绪后加载 Web 控制台。
 // 前端全部走相对路径 /api/*，由 server.py 同端口既托管 web/ 静态又提供 API + SPA 回退，
 // 因此 Electron 直接 loadURL(http://127.0.0.1:8765) 即可，无需 file:// 代理。
 const { app, BrowserWindow, shell } = require("electron");

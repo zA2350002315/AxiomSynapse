@@ -1,12 +1,12 @@
 # ============================================================================
-# SynapseAxiom Helm Chart - service.yaml
+# AxiomSynapse Helm Chart - service.yaml
 # ============================================================================
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "synapse-axiom.fullname" . }}
+  name: {{ include "axiom-synapse.fullname" . }}
   labels:
-    {{- include "synapse-axiom.labels" . | nindent 4 }}
+    {{- include "axiom-synapse.labels" . | nindent 4 }}
 spec:
   type: {{ .Values.service.type }}
   ports:
@@ -15,4 +15,4 @@ spec:
       protocol: TCP
       name: http
   selector:
-    {{- include "synapse-axiom.selectorLabels" . | nindent 4 }}
+    {{- include "axiom-synapse.selectorLabels" . | nindent 4 }}

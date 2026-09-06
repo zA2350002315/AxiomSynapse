@@ -41,7 +41,7 @@ def call_rest_api(
         default_headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "User-Agent": "SynapseAxiom/1.0",
+            "User-Agent": "AxiomSynapse/1.0",
         }
         if headers:
             default_headers.update(headers)

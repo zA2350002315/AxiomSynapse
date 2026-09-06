@@ -2,7 +2,7 @@
 
 ## 1. 概述
 
-SynapseAxiom 支持多种生产部署方式：
+AxiomSynapse 支持多种生产部署方式：
 - **Docker Compose**：适合中小规模部署
 - **Kubernetes (Helm)**：适合大规模、高可用部署
 - **裸机/虚拟机**：适合定制化部署
@@ -37,7 +37,7 @@ Docker Compose 启动以下服务：
 
 | 服务 | 端口 | 说明 |
 |------|------|------|
-| app | 8765 | SynapseAxiom 主应用 |
+| app | 8765 | AxiomSynapse 主应用 |
 | redis | 6379 | 缓存和会话存储 |
 | chroma | 8001 | 向量数据库 |
 | otel-collector | 4317/4318 | OpenTelemetry 收集器 |
@@ -72,7 +72,7 @@ Docker Compose 使用命名卷持久化数据：
 docker volume ls | grep synapse
 
 # 备份数据
-docker run --rm -v synapse-axiom_app_data:/data -v $(pwd):/backup alpine tar czf /backup/app_data.tar.gz -C /data .
+docker run --rm -v axiom-synapse_app_data:/data -v $(pwd):/backup alpine tar czf /backup/app_data.tar.gz -C /data .
 ```
 
 ### 2.5 停止和清理
@@ -109,10 +109,10 @@ cp values.yaml values-prod.yaml
 vim values-prod.yaml
 
 # 部署
-helm install synapse-axiom . -f values-prod.yaml --namespace synapse --create-namespace
+helm install axiom-synapse . -f values-prod.yaml --namespace synapse --create-namespace
 
 # 查看部署状态
-helm status synapse-axiom -n synapse
+helm status axiom-synapse -n synapse
 
 # 查看 Pod 状态
 kubectl get pods -n synapse
@@ -175,22 +175,22 @@ persistence:
 
 ```bash
 # 升级
-helm upgrade synapse-axiom . -f values-prod.yaml -n synapse
+helm upgrade axiom-synapse . -f values-prod.yaml -n synapse
 
 # 查看历史版本
-helm history synapse-axiom -n synapse
+helm history axiom-synapse -n synapse
 
 # 回滚到上一个版本
-helm rollback synapse-axiom -n synapse
+helm rollback axiom-synapse -n synapse
 
 # 回滚到指定版本
-helm rollback synapse-axiom 1 -n synapse
+helm rollback axiom-synapse 1 -n synapse
 ```
 
 ### 3.5 卸载
 
 ```bash
-helm uninstall synapse-axiom -n synapse
+helm uninstall axiom-synapse -n synapse
 ```
 
 ## 4. 裸机/虚拟机部署
@@ -206,8 +206,8 @@ helm uninstall synapse-axiom -n synapse
 
 ```bash
 # 1. 克隆项目
-git clone https://github.com/your-org/synapse-axiom.git
-cd synapse-axiom
+git clone https://github.com/your-org/axiom-synapse.git
+cd axiom-synapse
 
 # 2. 创建虚拟环境
 python -m venv .venv
@@ -226,20 +226,20 @@ python start_with_integrations.py
 
 ### 4.3 Systemd 服务（Linux）
 
-创建 `/etc/systemd/system/synapse-axiom.service`：
+创建 `/etc/systemd/system/axiom-synapse.service`：
 
 ```ini
 [Unit]
-Description=SynapseAxiom Service
+Description=AxiomSynapse Service
 After=network.target
 
 [Service]
 Type=simple
 User=synapse
 Group=synapse
-WorkingDirectory=/opt/synapse-axiom
-Environment="PATH=/opt/synapse-axiom/.venv/bin"
-ExecStart=/opt/synapse-axiom/.venv/bin/python start_with_integrations.py
+WorkingDirectory=/opt/axiom-synapse
+Environment="PATH=/opt/axiom-synapse/.venv/bin"
+ExecStart=/opt/axiom-synapse/.venv/bin/python start_with_integrations.py
 Restart=always
 RestartSec=5
 StandardOutput=journal
@@ -256,18 +256,18 @@ WantedBy=multi-user.target
 useradd -r -s /bin/false synapse
 
 # 设置权限
-chown -R synapse:synapse /opt/synapse-axiom
+chown -R synapse:synapse /opt/axiom-synapse
 
 # 启动服务
 systemctl daemon-reload
-systemctl enable synapse-axiom
-systemctl start synapse-axiom
+systemctl enable axiom-synapse
+systemctl start axiom-synapse
 
 # 查看状态
-systemctl status synapse-axiom
+systemctl status axiom-synapse
 
 # 查看日志
-journalctl -u synapse-axiom -f
+journalctl -u axiom-synapse -f
 ```
 
 ### 4.4 Nginx 反向代理
@@ -347,7 +347,7 @@ SA_LOG_LEVEL=info
 SA_LOG_FORMAT=json
 
 # 日志文件路径
-SA_LOG_FILE=./logs/synapse-axiom.log
+SA_LOG_FILE=./logs/axiom-synapse.log
 
 # 日志轮转
 SA_LOG_MAX_SIZE=100MB
@@ -372,7 +372,7 @@ SA_LOG_BACKUP_COUNT=10
 
 ```yaml
 groups:
-  - name: synapse-axiom
+  - name: axiom-synapse
     rules:
       - alert: HighErrorRate
         expr: rate(synapse_agent_errors_total[5m]) / rate(synapse_agent_requests_total[5m]) > 0.05

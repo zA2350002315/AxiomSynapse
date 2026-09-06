@@ -1,7 +1,7 @@
 {
-  "name": "synapse-axiom-desktop",
+  "name": "axiom-synapse-desktop",
   "version": "0.1.0",
-  "description": "SynapseAxiom 桌面端（Electron 壳 + 本地 Python 后端）",
+  "description": "AxiomSynapse 桌面端（Electron 壳 + 本地 Python 后端）",
   "main": "main.js",
   "private": true,
   "scripts": {
@@ -14,7 +14,7 @@
   },
   "build": {
     "appId": "com.synapseagent.desktop",
-    "productName": "SynapseAxiom",
+    "productName": "AxiomSynapse",
     "copyright": "Copyright © 2026",
     "directories": {
       "output": "dist"

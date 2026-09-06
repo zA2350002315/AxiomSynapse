@@ -1,7 +1,7 @@
 """A2A 生态注册中心（发现层）：记录内网各 agent 的 AgentCard URL，供彼此自动发现。
 
 - 持久化到项目根 ``a2a_registry.json``（仅存 URL + 缓存卡片摘要，不含任何密钥）；
-- 进程内单例 + 文件锁，支持多个 SynapseAxiom 实例并发注册/查询；
+- 进程内单例 + 文件锁，支持多个 AxiomSynapse 实例并发注册/查询；
 - ``discover()`` 主动拉取各 URL 的 AgentCard（强一致发现，供主代理选目标）。
 
 设计原则：零外部依赖（纯 stdlib），与 a2a_server / a2a_client 协议对称。

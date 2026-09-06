@@ -154,7 +154,7 @@ function MemoryList() {
         mems.length === 0 ? (
           <EmptyGuide icon="🧠" title="还没有长期记忆"
             description="AI 会在对话中自动记住你的偏好、事实和经验，跨会话保留。"
-            examples={["偏好：回复用表格", "事实：开发 synapse-axiom", "经验：踩过的坑"]} />
+            examples={["偏好：回复用表格", "事实：开发 axiom-synapse", "经验：踩过的坑"]} />
         ) : <div className="tp-empty">没有匹配的记忆</div>
       )}
 
@@ -253,7 +253,7 @@ function MemoryBrief() {
           <div className="g-desc">{briefMeta ? `蒸馏于 ${briefMeta} · 注入模型优先使用这份` : "尚未生成——AI 蒸馏或手写后生效"}</div>
         </div>
         <textarea className="inp" value={briefDoc}
-          placeholder="主题化的长期记忆档案，例如：&#10;## 项目与环境&#10;在 D:/AI/Agent 开发 synapse-axiom…&#10;## 偏好&#10;回复用表格，称呼 AN。"
+          placeholder="主题化的长期记忆档案，例如：&#10;## 项目与环境&#10;在 D:/AI/Agent 开发 axiom-synapse…&#10;## 偏好&#10;回复用表格，称呼 AN。"
           onChange={(e) => setBriefDoc(e.target.value)} rows={12} style={{ resize: "vertical", fontFamily: "ui-monospace, Consolas, monospace", fontSize: 12.5, lineHeight: 1.7 }} />
         <div style={{ marginTop: 12, display: "flex", gap: 8, alignItems: "center" }}>
           <button className="w-primary" onClick={() => void doRegenBrief()} disabled={regenBusy}>

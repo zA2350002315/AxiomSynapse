@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "synapse-axiom"
+name = "axiom-synapse"
 version = "0.1.0"
 description = "轻量级、纯异步、状态-突触（State-Synapse）图驱动的 Python Agent 核心框架"
 readme = "README.md"

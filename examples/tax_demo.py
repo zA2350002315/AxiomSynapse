@@ -1,4 +1,4 @@
-"""SynapseAxiom 单点测试（修正版）—— 税费计算闭环：LLM → Tool 失败 → Fixer → 重试成功 → Checkpoint
+"""AxiomSynapse 单点测试（修正版）—— 税费计算闭环：LLM → Tool 失败 → Fixer → 重试成功 → Checkpoint
 
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -112,7 +112,7 @@ async def main():
         messages=[{"role": "user", "content": "帮我计算 500 元的税费"}],
     )
 
-    print("=== 开始运行 SynapseAxiom 单点测试 ===")
+    print("=== 开始运行 AxiomSynapse 单点测试 ===")
     final_state = await app.run(initial_state)
 
     print("\n=== 测试完成，校验运行结果 ===")

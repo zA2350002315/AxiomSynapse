@@ -1,9 +1,9 @@
 # ============================================================================
-# SynapseAxiom Helm Chart - Chart.yaml
+# AxiomSynapse Helm Chart - Chart.yaml
 # ============================================================================
 apiVersion: v2
-name: synapse-axiom
-description: SynapseAxiom - 多智能体编排框架
+name: axiom-synapse
+description: AxiomSynapse - 多智能体编排框架
 type: application
 version: 1.0.0
 appVersion: "1.0.0"
@@ -12,6 +12,6 @@ keywords:
   - agent
   - llm
   - orchestration
-home: https://github.com/your-org/synapse-axiom
+home: https://github.com/your-org/axiom-synapse
 maintainers:
-  - name: SynapseAxiom Team
+  - name: AxiomSynapse Team

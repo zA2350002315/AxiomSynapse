@@ -29,7 +29,7 @@ class TraceContext:
     trace_id: str
     span_id: str
     parent_span_id: Optional[str] = None
-    service_name: str = "synapse-axiom"
+    service_name: str = "axiom-synapse"
     attributes: Dict[str, Any] = field(default_factory=dict)
     start_time: float = field(default_factory=time.time)
 
@@ -101,7 +101,7 @@ class Tracer:
 
     def __init__(
         self,
-        service_name: str = "synapse-axiom",
+        service_name: str = "axiom-synapse",
         otlp_endpoint: Optional[str] = None,
         enabled: bool = True,
     ):
@@ -281,7 +281,7 @@ _tracer: Optional[Tracer] = None
 
 
 def get_tracer(
-    service_name: str = "synapse-axiom",
+    service_name: str = "axiom-synapse",
     otlp_endpoint: Optional[str] = None,
     enabled: bool = True,
 ) -> Tracer:

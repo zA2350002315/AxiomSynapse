@@ -1,7 +1,7 @@
 """
 示例 4：RAG 检索增强生成
 
-演示如何使用 SynapseAxiom 的 RAG 流水线，包括文档分块、向量存储、检索和问答。
+演示如何使用 AxiomSynapse 的 RAG 流水线，包括文档分块、向量存储、检索和问答。
 """
 from app.rag import (
     create_rag_pipeline, create_chunker, create_vector_store, create_reranker,
@@ -45,9 +45,9 @@ def main():
         无监督学习不需要标注数据，用于聚类和降维；
         强化学习通过与环境交互来学习最优策略。""",
 
-        """SynapseAxiom 是一个多智能体编排框架，支持多种编排模式。
+        """AxiomSynapse 是一个多智能体编排框架，支持多种编排模式。
         它提供了图执行引擎、工具系统、记忆系统、人机协同等核心功能。
-        SynapseAxiom 支持顺序、并行、辩论、投票和层级等多种编排模式，
+        AxiomSynapse 支持顺序、并行、辩论、投票和层级等多种编排模式，
         可以灵活地组合多个智能体完成复杂任务。""",
     ]
 
@@ -65,7 +65,7 @@ def main():
         "什么是 RAG？",
         "Python 有什么特点？",
         "机器学习有哪些类型？",
-        "SynapseAxiom 是什么？",
+        "AxiomSynapse 是什么？",
     ]
 
     for query in queries:

@@ -1,4 +1,4 @@
-"""agent_engine.py — 把 SynapseAxiom 组装为「真实工具 Agent」服务端引擎。
+"""agent_engine.py — 把 AxiomSynapse 组装为「真实工具 Agent」服务端引擎。
 
 LLM（DeepSeek 原生 function calling） + ToolRegistry（MCP 外部工具） + HITL 审批
 跑在 SynapseGraph 上：``llm_node → (敏感→approval) tool_node → llm_node → final``。

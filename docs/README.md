@@ -1,4 +1,4 @@
-# SynapseAxiom 文档
+# AxiomSynapse 文档
 
 ## 文档目录
 
@@ -6,7 +6,7 @@
 
 
 
-* [快速上手](./quickstart.md) - 5 分钟快速开始使用 SynapseAxiom
+* [快速上手](./quickstart.md) - 5 分钟快速开始使用 AxiomSynapse
 
 * [架构详解](./architecture.md) - 深入了解系统架构和核心模块
 
@@ -147,9 +147,9 @@
 ```
 \# 1. 克隆项目
 
-git clone https://github.com/your-org/synapse-axiom.git
+git clone https://github.com/your-org/axiom-synapse.git
 
-cd synapse-axiom
+cd axiom-synapse
 
 \# 2. 安装依赖
 
@@ -193,7 +193,7 @@ python start_with_integrations.py
 
 
 ```
-synapse-axiom/
+axiom-synapse/
 
 ├── app/
 

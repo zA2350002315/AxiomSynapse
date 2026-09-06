@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""synapse-axiom 服务生命周期管理（零依赖，纯标准库）。
+"""axiom-synapse 服务生命周期管理（零依赖，纯标准库）。
 
 用法::
 

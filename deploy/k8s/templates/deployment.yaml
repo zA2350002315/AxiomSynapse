@@ -1,23 +1,23 @@
 # ============================================================================
-# SynapseAxiom Helm Chart - deployment.yaml
+# AxiomSynapse Helm Chart - deployment.yaml
 # ============================================================================
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "synapse-axiom.fullname" . }}
+  name: {{ include "axiom-synapse.fullname" . }}
   labels:
-    {{- include "synapse-axiom.labels" . | nindent 4 }}
+    {{- include "axiom-synapse.labels" . | nindent 4 }}
 spec:
   {{- if not .Values.autoscaling.enabled }}
   replicas: {{ .Values.replicaCount }}
   {{- end }}
   selector:
     matchLabels:
-      {{- include "synapse-axiom.selectorLabels" . | nindent 6 }}
+      {{- include "axiom-synapse.selectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "synapse-axiom.selectorLabels" . | nindent 8 }}
+        {{- include "axiom-synapse.selectorLabels" . | nindent 8 }}
     spec:
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -45,7 +45,7 @@ spec:
             - name: {{ $key }}
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "synapse-axiom.fullname" $ }}
+                  name: {{ include "axiom-synapse.fullname" $ }}
                   key: {{ $key }}
             {{- end }}
             {{- end }}
@@ -76,7 +76,7 @@ spec:
         {{- if .Values.persistence.enabled }}
         - name: data
           persistentVolumeClaim:
-            claimName: {{ include "synapse-axiom.fullname" . }}
+            claimName: {{ include "axiom-synapse.fullname" . }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

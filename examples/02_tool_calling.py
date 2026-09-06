@@ -1,7 +1,7 @@
 """
 示例 2：工具调用
 
-演示如何使用 SynapseAxiom 的工具系统，包括内置工具和自定义工具。
+演示如何使用 AxiomSynapse 的工具系统，包括内置工具和自定义工具。
 """
 import asyncio
 from app.agent_engine import ToolAgent

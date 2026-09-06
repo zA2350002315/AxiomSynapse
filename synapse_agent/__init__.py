@@ -1,4 +1,4 @@
-"""SynapseAxiom — 纯异步「状态-突触」图驱动 Agent 框架（包导出面）。
+"""AxiomSynapse — 纯异步「状态-突触」图驱动 Agent 框架（包导出面）。
 
 从本包导出的全部公共 API；保持 ``from synapse_agent import X`` 单文件兼容。
 """

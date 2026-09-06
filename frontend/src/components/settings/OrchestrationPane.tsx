@@ -147,7 +147,7 @@ export default function OrchestrationPane() {
           rows={4}
           value={task}
           onChange={(e) => setTask(e.target.value)}
-          placeholder="例如：分析 SynapseAxiom 项目的架构设计，并给出改进建议…"
+          placeholder="例如：分析 AxiomSynapse 项目的架构设计，并给出改进建议…"
         />
         <div style={{ marginTop: 12, display: "flex", gap: 8, alignItems: "center" }}>
           <button

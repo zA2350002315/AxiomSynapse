@@ -1,18 +1,18 @@
 # ============================================================================
-# SynapseAxiom Helm Chart - hpa.yaml
+# AxiomSynapse Helm Chart - hpa.yaml
 # ============================================================================
 {{- if .Values.autoscaling.enabled }}
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
-  name: {{ include "synapse-axiom.fullname" . }}
+  name: {{ include "axiom-synapse.fullname" . }}
   labels:
-    {{- include "synapse-axiom.labels" . | nindent 4 }}
+    {{- include "axiom-synapse.labels" . | nindent 4 }}
 spec:
   scaleTargetRef:
     apiVersion: apps/v1
     kind: Deployment
-    name: {{ include "synapse-axiom.fullname" . }}
+    name: {{ include "axiom-synapse.fullname" . }}
   minReplicas: {{ .Values.autoscaling.minReplicas }}
   maxReplicas: {{ .Values.autoscaling.maxReplicas }}
   metrics:

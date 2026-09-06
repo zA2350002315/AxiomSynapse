@@ -1,4 +1,4 @@
-"""SynapseAxiom · 持久化接口抽象（依赖倒置落点）。
+"""AxiomSynapse · 持久化接口抽象（依赖倒置落点）。
 
 核心引擎（agent_engine / session_io）只依赖本模块的 Protocol 抽象，
 具体实现（app.memory_store.MemoryStore / app.transcript_store.TranscriptStore

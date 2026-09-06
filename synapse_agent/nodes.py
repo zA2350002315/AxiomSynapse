@@ -1,4 +1,4 @@
-"""SynapseAxiom · 功能节点层（可插拔）：ContextCompressor / CoTProcessor / JSONFixerNode / HumanApprovalNode。
+"""AxiomSynapse · 功能节点层（可插拔）：ContextCompressor / CoTProcessor / JSONFixerNode / HumanApprovalNode。
 """
 from __future__ import annotations
 

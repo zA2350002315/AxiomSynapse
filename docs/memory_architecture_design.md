@@ -1,4 +1,4 @@
-# SynapseAxiom 多层记忆 + 用户画像 架构设计（P1–P3）
+# AxiomSynapse 多层记忆 + 用户画像 架构设计（P1–P3）
 
 > 状态：设计稿（待评审，未实现）
 > 背景：用户明确需要「用户画像」与「多层记忆」（此前「不要画像 / 不要多层」约束已于 2026-08-25 撤销；「不自动转 skill」禁令保留）。
@@ -91,7 +91,7 @@ CREATE TABLE IF NOT EXISTS profiles (
 
 
 
-* `role`：用户角色 / 身份（如「AI Agent 设计师 / 工程师，SynapseAxiom 主理人」）
+* `role`：用户角色 / 身份（如「AI Agent 设计师 / 工程师，AxiomSynapse 主理人」）
 
 * `style`：沟通风格（如「简洁中文、口语化短指令、结论先行、表格交付」）
 
@@ -305,7 +305,7 @@ POST /api/memory/synthesize  # 手动触发画像合成（调试用）
 
 2. **画像误覆盖用户真实意图**：用户显式 `source='user'` 的 facet 不被 LLM 蒸馏覆盖；展示置信度；手动可改。
 
-3. **ChromaDB 实例归属**：与现有 RAG KB 同实例（独立 collection）还是独立实例？需确认项目 ChromaDB 接入点（Equality-Agent 已用，SynapseAxiom 侧待查）。
+3. **ChromaDB 实例归属**：与现有 RAG KB 同实例（独立 collection）还是独立实例？需确认项目 ChromaDB 接入点（Equality-Agent 已用，AxiomSynapse 侧待查）。
 
 4. **episode 体积膨胀**：长任务 episode 摘要需截断；仅存 goal/approach/outcome 摘要，不存全量轨迹（全量在 checkpoint db）。
 

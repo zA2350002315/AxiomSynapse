@@ -1,8 +1,8 @@
-# SynapseAxiom 架构详解
+# AxiomSynapse 架构详解
 
 ## 1. 整体架构
 
-SynapseAxiom 采用分层架构，分为四层：
+AxiomSynapse 采用分层架构，分为四层：
 
 
 

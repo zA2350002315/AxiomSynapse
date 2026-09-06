@@ -1,4 +1,4 @@
-# SynapseAxiom (synapse-axiom)
+# AxiomSynapse (axiom-synapse)
 
 **每个重复任务，编译成带验收门的确定性程序。**
 
@@ -460,7 +460,7 @@ python -m pytest tests/ -v
 
 
 ```
-synapse-axiom/
+axiom-synapse/
 
 ├── pyproject.toml          # 打包配置（依赖：pydantic + mcp）
 
@@ -597,7 +597,7 @@ synapse-axiom/
 
 ## 评估基准
 
-# SynapseAxiom 评估基准（eval）
+# AxiomSynapse 评估基准（eval）
 
 > 跑分时间：2026-08-25 16:24・模型：deepseek-v4-flash・任务数：20
 > 判定：自动 grader（关键词 / 正则）・成本估算按 DeepSeek deepseek-chat 官方价

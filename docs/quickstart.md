@@ -1,4 +1,4 @@
-# SynapseAxiom 快速上手（5 分钟）
+# AxiomSynapse 快速上手（5 分钟）
 
 ## 1. 安装
 
@@ -7,9 +7,9 @@
 ```
 \# 克隆项目
 
-git clone https://github.com/your-org/synapse-axiom.git
+git clone https://github.com/your-org/axiom-synapse.git
 
-cd synapse-axiom
+cd axiom-synapse
 
 \# 创建虚拟环境
 
@@ -147,7 +147,7 @@ print(result\["reply"])  # 你叫小明
 
 ### 5.1 图执行引擎
 
-SynapseAxiom 基于图执行引擎，核心流程：
+AxiomSynapse 基于图执行引擎，核心流程：
 
 
 

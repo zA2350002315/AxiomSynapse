@@ -1,6 +1,6 @@
-# SynapseAxiom 示例
+# AxiomSynapse 示例
 
-本目录包含 SynapseAxiom 的可运行示例代码。
+本目录包含 AxiomSynapse 的可运行示例代码。
 
 ## 示例列表
 

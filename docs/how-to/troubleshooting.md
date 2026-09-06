@@ -14,7 +14,7 @@
    docker-compose logs app
 
    # Systemd
-   journalctl -u synapse-axiom -n 100
+   journalctl -u axiom-synapse -n 100
 
    # 直接运行
    python start_with_integrations.py
@@ -57,7 +57,7 @@
 
 ```bash
 # 确认在项目根目录
-cd /path/to/synapse-axiom
+cd /path/to/axiom-synapse
 
 # 确认虚拟环境已激活
 source .venv/bin/activate  # Windows: .venv\Scripts\activate
@@ -414,13 +414,13 @@ python -c "import sys; print(sys.path)"
 
 1. **查看容器日志**
    ```bash
-   docker logs synapse-axiom
+   docker logs axiom-synapse
    docker-compose logs app
    ```
 
 2. **检查镜像构建**
    ```bash
-   docker build -f deploy/Dockerfile -t synapse-axiom .
+   docker build -f deploy/Dockerfile -t axiom-synapse .
    ```
 
 3. **检查环境变量**
@@ -485,7 +485,7 @@ SA_DEBUG=true
 curl http://localhost:8765/api/logs?limit=100
 
 # 文件日志
-tail -f logs/synapse-axiom.log
+tail -f logs/axiom-synapse.log
 
 # Docker 日志
 docker-compose logs -f app

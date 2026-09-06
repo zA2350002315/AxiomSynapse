@@ -3,7 +3,7 @@ import react from "@vitejs/plugin-react";
 import fs from "node:fs";
 import path from "node:path";
 
-/** 后端 SynapseAxiom 服务（python -m app.server）默认监听地址 */
+/** 后端 AxiomSynapse 服务（python -m app.server）默认监听地址 */
 const BACKEND = "http://127.0.0.1:8765";
 
 /** 开发期透传给后端的路径前缀：REST / SSE / 生成图 / A2A 卡片 */

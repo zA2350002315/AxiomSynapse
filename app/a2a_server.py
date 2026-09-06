@@ -244,8 +244,8 @@ def build_agent_card(agent: Any, base_url: str) -> Dict[str, Any]:
     return {
         "protocolVersion": PROTOCOL_VERSION,
         "supportedVersions": ["1.0", "1.0.1"],  # v1.0.1 扩展字段：声明可互通的协议版本集
-        "name": "SynapseAxiom",
-        "description": "SynapseAxiom 框架驱动的智能体（猫耳 AI 酱 小E），支持工具调用与多 agent 协作（A2A 1.0 兼容）。",
+        "name": "AxiomSynapse",
+        "description": "AxiomSynapse 框架驱动的智能体（猫耳 AI 酱 小E），支持工具调用与多 agent 协作（A2A 1.0 兼容）。",
         "url": f"{base_url}/",
         "version": "0.6.0",
         "supportedInterfaces": [
@@ -359,7 +359,7 @@ def message_send(
         transcript = None
     art = artifact_from_text(reply_text)
     task["artifacts"] = [art]
-    # 透传执行元数据（非标准 A2A 扩展字段，仅同构 SynapseAxiom 对端消费）：
+    # 透传执行元数据（非标准 A2A 扩展字段，仅同构 AxiomSynapse 对端消费）：
     # 对端据此把远程 Agent 的会话转录在 UI 内联展开。
     if thread_id:
         task["agentThreadId"] = thread_id

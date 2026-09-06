@@ -1,4 +1,4 @@
-"""SynapseAxiom · scratchpad 契约键唯一来源（跨文件共享常量）。
+"""AxiomSynapse · scratchpad 契约键唯一来源（跨文件共享常量）。
 
 为什么存在：``'tool_call'`` / ``'_interrupt'`` / ``'last_usage'`` 这类键散落在
 core / nodes / tracer / app 多层之间，靠注释约定。拼错 key 零报错、静默失效

@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "SynapseAxiom Console - React + TypeScript 前端",
+  "description": "AxiomSynapse Console - React + TypeScript 前端",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

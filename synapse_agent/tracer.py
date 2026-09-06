@@ -1,4 +1,4 @@
-"""SynapseAxiom · 可观测性：GraphTracer + OTLP/HTTP Span 导出。
+"""AxiomSynapse · 可观测性：GraphTracer + OTLP/HTTP Span 导出。
 """
 from __future__ import annotations
 
@@ -121,7 +121,7 @@ class OtlpHttpExporter(BaseSpanExporter):
     def __init__(
         self,
         endpoint: str = "http://127.0.0.1:4318/v1/traces",
-        service_name: str = "synapse-axiom",
+        service_name: str = "axiom-synapse",
         timeout: float = 5.0,
     ) -> None:
         self.endpoint = endpoint
