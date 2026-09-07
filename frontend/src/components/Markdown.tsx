@@ -1,52 +1,24 @@
-﻿import { memo } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { useUi } from "../store/ui";
-import { AppRenderer } from "./AppRenderer";
+import { lazy, Suspense, memo } from "react";
 
-/** components 提到模块级：避免每次渲染新建对象导致 ReactMarkdown 内部重渲染 */
-const extractCodeText = (children: React.ReactNode): string => {
-  if (typeof children === "string") return children;
-  if (Array.isArray(children)) return children.map(extractCodeText).join("");
-  return "";
-};
+/**
+ * Markdown 懒加载包装器：
+ * - react-markdown + remark-gfm 共 158KB，首屏不需要（用户消息是纯文本）
+ * - 第一条 assistant 消息触发时才下载 chunk，之后缓存复用
+ * - 加载中回退纯文本（保留换行），无布局跳动
+ */
+const MarkdownHeavy = lazy(() => import("./MarkdownHeavy"));
 
-const MarkdownComponents = {
-  code: ({ inline, className, children }: { inline?: boolean; className?: string; children?: React.ReactNode }) => {
-    const match = /language-app/i.exec(className || "");
-    if (!inline && match) {
-      const html = extractCodeText(children).replace(/\n$/, "");
-      return <AppRenderer html={html} />;
-    }
-    return <code className={className}>{children}</code>;
-  },
-  img: ({ src, alt }: { src?: string; alt?: string }) => {
-    // 用闭包拿 store，避免组件 props 依赖 openLightbox 导致 memo 失效
-    const openLightbox = useUi.getState().openLightbox;
-    return (
-      <img
-        className="md-img"
-        src={typeof src === "string" ? src : ""}
-        alt={alt || ""}
-        loading="lazy"
-        onClick={() => src && openLightbox(String(src))}
-      />
-    );
-  },
-  a: ({ href, children }: { href?: string; children?: React.ReactNode }) => (
-    <a href={href} target="_blank" rel="noreferrer">
-      {children}
-    </a>
-  ),
-};
+function PlainTextFallback({ text }: { text: string }) {
+  return (
+    <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{text}</div>
+  );
+}
 
-/** 助手消息的 Markdown 渲染：GFM 表格/列表/代码块 + 图片点击放大
- *  memo：text 不变时完全跳过解析（非流式消息、历史消息不重渲染） */
 export default memo(function Markdown({ text }: { text: string }) {
   if (!text) return null;
   return (
-    <ReactMarkdown remarkPlugins={[remarkGfm]} components={MarkdownComponents}>
-      {text}
-    </ReactMarkdown>
+    <Suspense fallback={<PlainTextFallback text={text} />}>
+      <MarkdownHeavy text={text} />
+    </Suspense>
   );
 });

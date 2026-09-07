@@ -1,9 +1,9 @@
 ﻿import { useEffect, lazy, Suspense } from "react";
 import Sidebar from "./components/Sidebar";
 import ChatArea from "./components/ChatArea";
-import TracePanel from "./components/TracePanel";
 // 设置弹窗（含 10 个设置面板，~80KB）懒加载：用户点设置按钮才下载
 const SettingsModal = lazy(() => import("./components/SettingsModal"));
+const TracePanel = lazy(() => import("./components/TracePanel"));
 import StarField from "./components/StarField";
 import Toast from "./components/Toast";
 import ConfirmDialog from "./components/ConfirmDialog";
@@ -14,7 +14,9 @@ import DirPicker from "./components/DirPicker";
 import { CommandPalette } from "./components/CommandPalette";
 import { useConsole } from "./store/console";
 import { useTrace } from "./store/trace";
-import { useUi, syncSettingsFromHash } from "./store/ui";
+import { useUi, syncSettingsFromHash, toast } from "./store/ui";
+import { ws } from "./lib/ws";
+import { notify, requestNotifyPermission } from "./lib/notify";
 
 /* ================= 根组件：三栏布局 + 全局浮层 =================
    首屏逻辑（等价于旧 app.js 的 init）：
@@ -71,6 +73,46 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // ================= WebSocket 全局事件总线 =================
+  useEffect(() => {
+    requestNotifyPermission();
+    ws.connect();
+
+    // HITL 审批推送：其他标签页 / 后台触发的审批，弹通知 + toast
+    const offHitl = ws.on("hitl", (data) => {
+      const threadId = data?.thread_id || "";
+      const active = useConsole.getState().active;
+      const toolName = data?.tool_call?.tool || data?.task || "工具调用";
+      if (threadId && threadId !== active) {
+        toast(`⏸ 会话 ${threadId.slice(0,8)} 有待审批：${toolName}`);
+      }
+      notify("approval", `待审批：${toolName}`);
+    });
+
+    // Agent 引擎状态推送
+    const offAgent = ws.on("agent", (data) => {
+      const status = data?.status;
+      if (status === "ready") {
+        toast(`✓ Agent 引擎就绪（${data?.tools || 0} 个工具）`);
+      } else if (status === "failed") {
+        toast(`⚠ Agent 启动失败：${(data?.error || "").slice(0, 40)}`);
+      }
+    });
+
+    // 多标签页同步：其他标签页改了会话列表，刷新本地
+    const offSessions = ws.on("sessions", () => {
+      void useConsole.getState().hydrate();
+    });
+
+    return () => {
+      offHitl();
+      offAgent();
+      offSessions();
+      ws.disconnect();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // URL hash 变化（浏览器前进 / 后退）时同步设置浮层状态
   useEffect(() => {
     const onHash = () => syncSettingsFromHash();
@@ -78,12 +120,28 @@ export default function App() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  // 全局快捷键：Cmd+K / Ctrl+K 唤起命令面板
+  // 全局快捷键：Cmd+K 命令面板 / Ctrl+, 设置 / Esc 关弹窗
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const ui = useUi.getState();
+      // Ctrl/Cmd + K → 命令面板
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        useUi.getState().toggleCommandPalette();
+        ui.toggleCommandPalette();
+        return;
+      }
+      // Ctrl/Cmd + , → 设置
+      if ((e.metaKey || e.ctrlKey) && e.key === ",") {
+        e.preventDefault();
+        ui.openSettings();
+        return;
+      }
+      // Esc → 优先关弹窗（设置/命令面板），不拦截输入框内的 Esc（由组件处理）
+      if (e.key === "Escape") {
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag === "TEXTAREA" || tag === "INPUT") return;
+        if (ui.settingsOpen) { ui.closeSettings(); e.preventDefault(); }
+        else if (ui.commandPaletteOpen) { ui.toggleCommandPalette(); e.preventDefault(); }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -119,7 +177,7 @@ export default function App() {
         <Sidebar />
         {sbOpen && <div className="sb-mask show" onClick={closeSb} />}
         <ErrorBoundary name="ChatArea"><ChatArea /></ErrorBoundary>
-        <ErrorBoundary name="TracePanel"><TracePanel /></ErrorBoundary>
+        <ErrorBoundary name="TracePanel"><Suspense fallback={null}><TracePanel /></Suspense></ErrorBoundary>
       </div>
       <Suspense fallback={null}>
         <SettingsModal />

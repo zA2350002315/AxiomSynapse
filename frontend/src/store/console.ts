@@ -14,6 +14,7 @@ import {
 import { runTurn } from "../lib/sse";
 import type { ChatMessage, ContentPart, ModelsConfig, PendingUpload, PersistedState, Session, UploadedFile } from "../types";
 import { notify, requestNotifyPermission } from "../lib/notify";
+import { ws } from "../lib/ws";
 import { toast } from "./ui";
 import { useTrace } from "./trace";
 import { useUsage } from "../store/usage";
@@ -260,7 +261,7 @@ export const useConsole = create<ConsoleState>()(
             }));
             replaceLast(threadId, {
               role: "assistant",
-              content: result.stopped ? "⏹ 已停止生成" : (result.reply ?? flushText),
+              content: result.stopped ? "⏹ 已停止生成" : (result.reply || flushText),
               streaming: false,
               tools,
               step_count: result.step_count,
@@ -353,6 +354,7 @@ export const useConsole = create<ConsoleState>()(
           }));
           void useTrace.getState().loadForThread(id);
           toast("已新建会话 ✨");
+          ws.broadcast("sessions", { action: "create", id });
         },
 
         switchSession: (id) => {
@@ -375,6 +377,7 @@ export const useConsole = create<ConsoleState>()(
             return { sessions, active };
           });
           fetch(`/api/sessions/${id}`, { method: "DELETE" }).catch(() => {});
+          ws.broadcast("sessions", { action: "delete", id });
         },
 
         renameSession: (id, title) => {
@@ -382,6 +385,7 @@ export const useConsole = create<ConsoleState>()(
           if (!t) return;
           updateSession(id, (s) => ({ ...s, title: t.slice(0, 40) }));
           get().syncThread(id);
+          ws.broadcast("sessions", { action: "rename", id, title: t.slice(0, 40) });
         },
 
         togglePin: (id) => {
@@ -408,6 +412,7 @@ export const useConsole = create<ConsoleState>()(
           for (const id of drop) {
             fetch(`/api/sessions/${id}`, { method: "DELETE" }).catch(() => {});
           }
+          ws.broadcast("sessions", { action: "batchDelete", ids: [...drop] });
         },
 
         clearThread: () => {

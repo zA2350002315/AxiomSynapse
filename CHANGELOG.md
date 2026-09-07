@@ -6,6 +6,48 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased] - 2026-09-07
 
+### 里程碑：FastAPI 迁移 + WebSocket 实时总线 + 前端深度优化
+
+### Added
+- **FastAPI 迁移**：`app/fastapi_server.py` + `app/fastapi_adapter.py`，原有 handler 零改动接入 FastAPI
+  - 通用适配器包装 `def handle_xxx(h, body)` 签名，自动获得 OpenAPI 文档 / CORS / GZip / 异常处理 / Depends 鉴权
+  - lifespan 替代 deprecated on_event；请求计时中间件（X-Response-Time + >2s [slow] 日志）
+  - 统一 404/500 异常处理器，不暴露堆栈
+- **WebSocket 实时事件总线**：`app/ws_manager.py` + `frontend/src/lib/ws.ts`
+  - EventBus 线程安全 + 主题订阅（logs/hitl/agent/sessions/settings/custom）
+  - 自动重连指数退避 + 30s 心跳 + 多标签页同步
+  - 后端 4 个推送钩子：日志广播 / HITL 待审批 / agent 成功失败 / 会话变更
+- **运行健康面板**：`GET /api/health` 聚合统计 + 前端双 Tab
+  - 概览：服务状态 / 运行时长 / 当前模型 / 日志级别分布 / 最近错误 / 慢请求 Top / 工具失败率 / 缓存命中率
+  - 原始日志：级别过滤 / 关键词搜索 / 暂停恢复 / 自动滚动 / 导出
+- **可交互网页生成**：系统提示词引导模型用 ```app 代码块输出完整 HTML
+  - 前端 AppRenderer sandbox iframe 渲染（allow-scripts，隔离安全）
+  - 支持刷新 / 查看源码 / 新标签页打开
+- **工具步骤内嵌对话**：`frontend/src/components/message/ToolSteps.tsx`
+  - 每条 assistant 消息下方展示工具调用卡片（序号/状态/工具名/耗时/参数预览）
+  - 点击展开完整参数 JSON；最新消息从 trace store 补全 args/error
+- **前端性能优化**：
+  - Markdown 懒加载（158KB react-markdown 按需加载，流式期间渲染纯文本）
+  - TracePanel 懒加载（默认隐藏时不下载）
+  - 代码块复制按钮（悬停显示，1.5s 已复制反馈）
+  - 全局快捷键：Ctrl+, 打开设置 / Esc 关弹窗
+- **GLM-5.3 Flash 默认模型**：models.json 添加 `ark/glm-5.3-flash` 并设为 default_model
+
+### Fixed
+- **聊天空回复**：`console.ts` `result.reply ?? flushText` -> `result.reply || flushText`
+- **final_node 跨轮回溯**：遍历时遇 user 即 break，只在当前轮内找 assistant 文本
+- **熔断 NameError**：`cmd_circuit.py` `CMD_CIRCUIT_FAILS` 未定义 -> 改用 `fails_threshold`
+- **熔断阈值放宽**：窗口 6/失败 4 -> 窗口 10/失败 6
+- **CoT 标签兼容**：`CoTProcessor` 正则支持 `<think>` 标签
+- **MCP sequential-thinking**：路径修正 + npm 安装
+- **MCP comfyui**：新装 comfy-mcp + comfy-cli
+
+### Changed
+- **默认模型**：`ark/ark-code-latest` -> `ark/glm-5.3-flash`
+- **TracePanel**：移除运行日志 tab（与设置面板重复）
+- **暗色模式**：补齐兼容变量映射 + 暗色覆盖 + 微动效
+- **设置面板**：统一样式
+
 ### 里程碑：P0-P3 全栈优化完成（16 项）
 
 本次提交包含后端优化清单 P0-P3 全部 16 项的实施，以及前端重构、API 统一、新模块集成等重大变更。

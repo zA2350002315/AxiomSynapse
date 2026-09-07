@@ -44,8 +44,8 @@ pip install -r requirements.txt
 # 2. 配置
 cp .env.example .env  # 填入 API 密钥
 
-# 3. 启动（推荐：默认启用全部集成）
-python start_with_integrations.py
+# 3. 启动（FastAPI + WebSocket，默认启用全部集成）
+python -m app.fastapi_server
 
 # 4. 打开 Web 控制台
 # http://127.0.0.1:8765
@@ -101,7 +101,7 @@ state = await app.run(SynapseState(thread_id="task-1"))
 ### 工具系统（163 个工具，按需加载）
 
 - **内建工具**（21 个）：grep_code、read_file_lines、edit_file、powershell、code_exec、http_get、db_query 等
-- **MCP 工具**（137+ 个）：filesystem、tavily、github、weather、context7、comfyui 等
+- **MCP 工具**（133+ 个）：filesystem、tavily、github、weather、context7、comfyui、sequential-thinking 等
 - **按需加载**：默认只注入核心组（local/filesystem/tavily/context7），其他通过 `enable_tool_group` 元工具激活
 - **慢工具可见但警告**：directory_tree / search_files 等递归工具仍注入但描述前加【慢工具警告】
 - **工具结果缓存**：LRU + TTL 300s + 容量 400，只读工具命中缓存直接返回
@@ -144,6 +144,8 @@ state = await app.run(SynapseState(thread_id="task-1"))
 - **结构化日志**：JSON 格式，带 thread_id / node_name / tool_name
 - **会话回放**：完整记录每轮输入/输出/工具调用/耗时，可回放调试
 - **Prometheus 指标**：请求量 / 延迟 / 错误率 / token 消耗 / 成本
+- **WebSocket 实时事件总线**：日志 / HITL 审批 / agent 状态 / 会话变更 实时推送到前端，多标签页同步
+- **运行健康面板**：`/api/health` 聚合统计（级别分布 / 最近错误 / 慢请求 / 工具失败率 / 缓存命中率），前端双 Tab（概览 + 原始日志）
 
 ## 工程化特色
 
@@ -159,6 +161,16 @@ state = await app.run(SynapseState(thread_id="task-1"))
 | **上下文瘦身** | analyze 节点上游产出截断 6000 字符 + 历史 tool 消息丢弃，避免 33k 大请求超时 |
 | **LLM 超时 180s** | 可配置（SA_LLM_TIMEOUT），程序编译走流式避免总时长超时 |
 | **历史滑窗** | 自动裁剪旧消息，保证不拆散 assistant(tool_calls)/tool 配对 |
+| **FastAPI 适配器** | 原有 `def handle_xxx(h, body)` handler 零改动接入 FastAPI，自动获得 OpenAPI 文档 / CORS / GZip / 异常处理 / Depends 鉴权 |
+| **请求计时中间件** | X-Response-Time 头 + >2s [slow] 日志，慢请求自动进入健康面板 |
+
+## 前端交互
+
+- **可交互网页生成**：模型输出 ```app 代码块时，前端自动渲染为 sandbox iframe（支持 JS/CSS/内联资源），可刷新 / 查看源码 / 新标签页打开
+- **工具步骤内嵌**：每条 assistant 消息下方展示工具调用卡片（序号 / 状态 / 工具名 / 耗时 / 参数预览），点击展开完整参数 JSON
+- **流式优化**：流式输出期间渲染纯文本（避免每帧重新解析 Markdown），结束后自动切回 Markdown 渲染
+- **全局快捷键**：Ctrl+K 命令面板 / Ctrl+, 设置 / Esc 关弹窗 / Enter 发送 / Shift+Enter 换行 / ↑↓ 输入历史
+- **暗色模式**：完整暗色主题 + 微动效（面板淡入 / 消息滑入 / 按钮按下缩放 / 输入框聚焦光环）
 
 ## 安全与人机协同
 
@@ -212,7 +224,11 @@ axiom-synapse/
 │   ├── plugins/            #   插件系统
 │   ├── security/           #   安全合规
 │   ├── program/            #   程序物化
-│   ├── server.py           #   Web 服务端（SSE + 统一响应）
+│   ├── server.py           #   旧版 http.server 入口（保留兼容）
+│   ├── fastapi_server.py    #   FastAPI 入口（路由注册 + 中间件 + WS + 静态 SPA）
+│   ├── fastapi_adapter.py   #   Handler 适配器（旧 handler 零改动接入 FastAPI）
+│   ├── ws_manager.py        #   WebSocket 事件总线（日志/HITL/agent/sessions 实时推送）
+│   ├── llm_registry.py      #   多模型路由注册（models.json 单一真相源）
 │   └── ...
 ├── synapse_agent/          # 核心框架（四层架构，可独立复用）
 │   ├── core.py             #   内核引擎
@@ -241,8 +257,8 @@ axiom-synapse/
 - **语言**：Python 3.10+
 - **核心依赖**：pydantic>=2.0 + mcp>=2（运行时核心仅这两个）
 - **LLM 传输**：LiteLLM（OpenAI 兼容 / Anthropic 双协议）
-- **Web 框架**：原生 http.server（零依赖，SSE 流式）
-- **前端**：React 18 + TypeScript + Zustand + Vite
+- **Web 框架**：FastAPI（适配器模式，原有 handler 零改动；SSE 流式 + WebSocket 实时事件）
+- **前端**：React 18 + TypeScript + Zustand + Vite（Markdown 懒加载 / 流式纯文本渲染 / 代码块复制 / 工具步骤内嵌 / 可交互网页渲染）
 - **向量存储**：Memory / Chroma / Qdrant
 - **测试**：pytest + pytest-asyncio
 

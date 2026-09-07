@@ -62,8 +62,8 @@ interface UiState {
   clearErr: () => void;
 
   /* 右栏视图：轨迹 / 运行日志 / 产物 / 程序 / 收件箱 */
-  rightView: "trace" | "logs" | "artifacts" | "programs" | "inbox";
-  setRightView: (v: "trace" | "logs" | "artifacts" | "programs" | "inbox") => void;
+  rightView: "trace" | "artifacts" | "programs" | "inbox";
+  setRightView: (v: "trace" | "artifacts" | "programs" | "inbox") => void;
 
   /* 移动端会话抽屉（≤760px 时侧栏变抽屉，桌面端 CSS 忽略该状态） */
   sbOpen: boolean;

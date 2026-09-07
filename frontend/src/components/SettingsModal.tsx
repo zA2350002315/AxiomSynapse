@@ -11,6 +11,7 @@ import TasksPane from "./settings/TasksPane";
 import A2aPane from "./settings/A2aPane";
 import GeneralPane from "./settings/GeneralPane";
 import LogsPane from "./settings/LogsPane";
+import RuntimeLogsPane from "./settings/RuntimeLogsPane";
 import RagPane from "./settings/RagPane";
 import OrchestrationPane from "./settings/OrchestrationPane";
 import EvalPane from "./settings/EvalPane";
@@ -43,6 +44,7 @@ import {
   AlertCircle,
   Sparkles,
   FileText,
+  Terminal,
 } from "../lib/icons";
 import type { ReactNode } from "react";
 
@@ -101,7 +103,8 @@ const SUB: Partial<Record<SettingsTab, { id: string; label: string; icon: ReactN
     { id: "api-keys", label: "API 密钥", icon: <Key size={14} />, desc: "API 密钥管理" },
   ],
   diagnosis: [
-    { id: "logs", label: "日志", icon: <ScrollText size={14} />, desc: "安全审计日志" },
+    { id: "runtime", label: "运行日志", icon: <Terminal size={14} />, desc: "引擎实时日志（WS 推送）" },
+    { id: "logs", label: "审计日志", icon: <ScrollText size={14} />, desc: "安全审计日志" },
     { id: "eval", label: "评估", icon: <Activity size={14} />, desc: "模型评估框架" },
     { id: "replays", label: "会话回放", icon: <Clock size={14} />, desc: "历史会话回放" },
     { id: "usage", label: "用量", icon: <Activity size={14} />, desc: "用量监控统计" },
@@ -198,8 +201,12 @@ const SEARCH_INDEX: SearchEntry[] = [
     keywords: ["api密钥", "api key", "密钥", "key", "创建", "轮换", "删除", "速率限制", "用量"],
   },
   {
-    tab: "diagnosis", sub: "logs", label: "运行日志", icon: <ScrollText size={14} />,
-    keywords: ["日志", "log", "运行日志", "错误", "error", "警告", "warn", "调试", "debug", "llm", "工具执行", "耗时", "token", "实时", "过滤", "搜索", "安全审计"],
+    tab: "diagnosis", sub: "runtime", label: "运行日志", icon: <Terminal size={14} />,
+    keywords: ["运行日志", "实时日志", "引擎日志", "log", "实时", "ws", "websocket", "llm调用", "工具执行", "耗时", "token", "错误", "error", "警告", "warn", "调试", "debug", "过滤", "搜索"],
+  },
+  {
+    tab: "diagnosis", sub: "logs", label: "审计日志", icon: <ScrollText size={14} />,
+    keywords: ["审计日志", "安全审计", "audit", "操作记录", "日志", "log"],
   },
   {
     tab: "diagnosis", sub: "eval", label: "评估框架", icon: <Activity size={14} />,
@@ -259,6 +266,7 @@ function renderContent(tab: SettingsTab, sub: string) {
     if (sub === "api-keys") return <ApiKeysPane />;
   }
   if (tab === "diagnosis") {
+    if (sub === "runtime") return <RuntimeLogsPane />;
     if (sub === "logs") return <LogsPane />;
     if (sub === "eval") return <EvalPane />;
     if (sub === "replays") return <ReplaysPane />;

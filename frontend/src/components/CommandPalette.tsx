@@ -71,7 +71,6 @@ export function CommandPalette() {
     { id: "settings-multi-agent", label: "设置 → 多智能体", icon: "👥", group: "设置", keywords: ["multi-agent", "多智能体", "a2a", "伙伴", "编排", "orchestration"], action: () => { openSettings(); switchTab("multi-agent"); close(); } },
     // 视图
     { id: "view-trace", label: "右栏 → 轨迹", icon: "🔍", group: "视图", keywords: ["trace", "轨迹", "调用链"], action: () => { setRightView("trace"); close(); } },
-    { id: "view-logs", label: "右栏 → 日志", icon: "📝", group: "视图", keywords: ["log", "日志", "运行"], action: () => { setRightView("logs"); close(); } },
     { id: "view-artifacts", label: "右栏 → 产物", icon: "📦", group: "视图", keywords: ["artifact", "产物", "文件"], action: () => { setRightView("artifacts"); close(); } },
     { id: "view-programs", label: "右栏 → 程序", icon: "💻", group: "视图", keywords: ["program", "程序", "代码"], action: () => { setRightView("programs"); close(); } },
     { id: "view-inbox", label: "右栏 → 收件箱", icon: "📥", group: "视图", keywords: ["inbox", "收件箱", "消息", "a2a"], action: () => { setRightView("inbox"); close(); } },

@@ -91,7 +91,8 @@ class CoTProcessor:
     （处理 messages 中最后一条 assistant 消息）。
     """
 
-    THOUGHT_RE = re.compile(r"<thought>(.*?)</thought>", re.DOTALL)
+    # 兼容 <thought> 和 <think>（含 <think_never_used_xxx> 带属性变体）
+    THOUGHT_RE = re.compile(r"<(?:thought|think[^>]*)>(.*?)</(?:thought|think[^>]*)>", re.DOTALL)
 
     def __init__(self, thinking_key: str = THINKING_LOGS_KEY) -> None:
         self.thinking_key = thinking_key

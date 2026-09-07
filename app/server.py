@@ -98,6 +98,7 @@ FALLBACK_PROMPT = build_fallback_prompt()  # 降级纯聊天用，主系统提�
 # 条目 = (ts, text, level)；level 按内容推断（error > warn > ok > info）
 # ============================================================================
 
+_SERVER_START_TIME = __import__("time").time()
 _LOG_RING: "deque" = deque(maxlen=2000)
 _RING_LOCK = threading.Lock()
 _RING_LINE_MAX = 600  # 环内单行截断（完整行仍输出终端；前端要全文走 trace/工具详情）
@@ -199,6 +200,12 @@ def _broadcast(ts: float, text: str, level: str, seq: int, fields: dict) -> None
             q.put_nowait({"ts": ts, "text": text, "level": level, "seq": seq, "f": fields})
         except queue.Full:
             pass
+    # WebSocket 事件总线推送（logs 主题）
+    try:
+        from app.ws_manager import bus
+        bus.publish("logs", {"ts": ts, "text": text, "level": level, "seq": seq, "f": fields})
+    except Exception:
+        pass
 
 
 def _ring_append(line: str) -> None:
@@ -435,6 +442,11 @@ def ensure_agent() -> str:
             names = run_async(AGENT.start("all"))
             AGENT_STARTED = True
             print(f"[agent] 引擎就绪，注册 {len(names)} 个真实 MCP 工具", flush=True)
+            try:
+                from app.ws_manager import bus
+                bus.publish("agent", {"status": "ready", "tools": len(names), "ts": time.time()})
+            except Exception:
+                pass
             # 初始化新模块集成（RAG / 多智能体 / 预构建工具集 / 可观测性）
             # 所有集成都通过环境变量控制，默认禁用，不影响现有功能
             try:
@@ -496,6 +508,11 @@ def ensure_agent() -> str:
         except Exception as exc:  # noqa: BLE001
             AGENT_START_ERROR = f"{type(exc).__name__}: {exc}"
             print(f"[agent] 引擎启动失败（/api/chat 降级为纯聊天）: {AGENT_START_ERROR}", flush=True)
+            try:
+                from app.ws_manager import bus
+                bus.publish("agent", {"status": "failed", "error": AGENT_START_ERROR, "ts": time.time()})
+            except Exception:
+                pass
             return AGENT_START_ERROR
 
 
@@ -827,6 +844,12 @@ class Handler(BaseHTTPRequestHandler):
                 _RUNNING.pop(thread_id, None)
             if result.get("pending"):
                 emit({"type": "pending", "tool_call": result.get("tool_call") or {}, "task": result.get("task")})
+                # WebSocket 推送 HITL 审批请求（所有标签页都能弹审批框）
+                try:
+                    from app.ws_manager import bus
+                    bus.publish("hitl", {"thread_id": thread_id, "tool_call": result.get("tool_call") or {}, "task": result.get("task"), "ts": time.time()})
+                except Exception:
+                    pass
             else:
                 emit({"type": "done",
                       "reply": result.get("reply"),  # 权威最终回复（流式累积只是展示）
@@ -1115,6 +1138,143 @@ Handler.svc = _SVC
 #              POST -> fn(h, body)；POST 前缀 -> fn(h, body, name)
 # ============================================================================
 
+def handle_runtime_logs(handler):
+    """GET /api/logs —— 运行时引擎日志环形缓冲（最近 2000 条）。
+
+    查询参数：
+      ?level=error|warn|ok|info  按级别过滤
+      ?q=keyword                  关键词搜索
+      ?limit=N                    返回条数（默认 500，最大 2000）
+      ?since=seq                  只返回 seq > since 的增量（前端轮询兜底）
+    """
+    import urllib.parse as _up
+    qs = _up.parse_qs(handler.path.split("?", 1)[1]) if "?" in handler.path else {}
+    level = (qs.get("level", [""])[0] or "").lower()
+    keyword = (qs.get("q", [""])[0] or "").lower()
+    limit = min(int(qs.get("limit", ["500"])[0]), 2000)
+    since = int(qs.get("since", ["0"])[0])
+
+    with _RING_LOCK:
+        entries = list(_LOG_RING)
+
+    filtered = []
+    for ts, text, lvl, seq, fields in entries:
+        if seq <= since:
+            continue
+        if level and lvl != level:
+            continue
+        if keyword and keyword not in text.lower():
+            continue
+        filtered.append({"ts": ts, "text": text, "level": lvl, "seq": seq, "f": fields})
+
+    # 取最近 limit 条（保持时间正序）
+    if len(filtered) > limit:
+        filtered = filtered[-limit:]
+
+    max_seq = entries[-1][3] if entries else 0
+    handler._success({"logs": filtered, "total": len(entries), "max_seq": max_seq})
+
+
+def handle_health_stats(handler):
+    """GET /api/health —— 运行健康聚合统计（从日志环 + 系统状态计算）。
+
+    返回：服务状态、模型、日志级别分布、最近错误、慢请求 Top、工具/LLM 统计。
+    前端健康面板默认展示此数据，原始日志走 /api/logs。
+    """
+    import time as _time
+    from collections import Counter
+
+    with _RING_LOCK:
+        entries = list(_LOG_RING)
+
+    now = _time.time()
+    # 只统计最近 1 小时的日志（2000 条环可能跨更久，但按时间窗更准）
+    recent = [e for e in entries if now - e[0] < 3600]
+    if not recent:
+        recent = entries[-200:] if entries else []
+
+    # 1) 级别分布
+    level_counts = Counter(e[2] for e in recent)
+
+    # 2) 最近错误（最近 5 条 error/warn）
+    recent_errors = []
+    for ts, text, lvl, seq, fields in reversed(recent):
+        if lvl in ("error", "warn"):
+            recent_errors.append({"ts": ts, "text": text[:200], "level": lvl})
+            if len(recent_errors) >= 5:
+                break
+
+    # 3) 慢请求（[slow] 标记的请求）
+    slow_reqs = []
+    import re as _re
+    _slow_re = _re.compile(r"\[slow\]\s+(\S+)\s+(\d+)ms")
+    for ts, text, lvl, seq, fields in reversed(recent):
+        m = _slow_re.search(text)
+        if m:
+            slow_reqs.append({"ts": ts, "path": m.group(1), "ms": int(m.group(2))})
+            if len(slow_reqs) >= 5:
+                break
+
+    # 4) 工具调用统计（从 fields 提取）
+    tool_calls = 0
+    tool_fails = 0
+    tool_durs = []
+    for ts, text, lvl, seq, fields in recent:
+        if fields and fields.get("tag") == "tool":
+            tool_calls += 1
+            if fields.get("ok") is False:
+                tool_fails += 1
+            if fields.get("dur_ms"):
+                tool_durs.append(fields["dur_ms"])
+
+    # 5) LLM 统计
+    llm_calls = 0
+    total_tokens = 0
+    cache_hits = 0
+    for ts, text, lvl, seq, fields in recent:
+        if fields and fields.get("tag") == "llm":
+            llm_calls += 1
+            if fields.get("total_tokens"):
+                total_tokens += fields["total_tokens"]
+            if fields.get("hit_tokens"):
+                cache_hits += fields["hit_tokens"]
+
+    # 6) 当前模型（从 settings 文件读，不依赖 agent 实例）
+    current_model = "default"
+    try:
+        from app.models_config import load_models
+        mc = load_models()
+        current_model = mc.get("default_model", "default")
+    except Exception:
+        pass
+
+    handler._success({
+        "status": "ok",
+        "uptime_sec": int(now - _SERVER_START_TIME) if "_SERVER_START_TIME" in globals() else None,
+        "current_model": current_model,
+        "log_counts": {
+            "error": level_counts.get("error", 0),
+            "warn": level_counts.get("warn", 0),
+            "ok": level_counts.get("ok", 0),
+            "info": level_counts.get("info", 0),
+            "total": len(recent),
+        },
+        "recent_errors": recent_errors,
+        "slow_requests": slow_reqs,
+        "tool_stats": {
+            "calls": tool_calls,
+            "failures": tool_fails,
+            "failure_rate": round(tool_fails / tool_calls * 100, 1) if tool_calls else 0,
+            "avg_dur_ms": round(sum(tool_durs) / len(tool_durs)) if tool_durs else 0,
+        },
+        "llm_stats": {
+            "calls": llm_calls,
+            "total_tokens": total_tokens,
+            "cache_hit_rate": round(cache_hits / total_tokens * 100, 1) if total_tokens else 0,
+        },
+    })
+
+
 def serve_artifacts_static(handler, relpath: str):
     """GET /artifacts/<...> —— 静态服务统一产物目录（供 <img src> 预览、未来内嵌预览）。
     仅限 ARTIFACTS_ROOT 子树，带目录穿越防护。"""
@@ -1170,6 +1330,8 @@ _GET_ROUTES = {
     "/api/eval/datasets": api_system.handle_eval_datasets,
     "/api/eval/reports": api_system.handle_eval_reports,
     # 性能监控
+    "/api/logs": handle_runtime_logs,
+    "/api/health": handle_health_stats,
     "/api/performance": api_system.handle_performance_status,
     # 安全合规
     "/api/security/rbac": api_system.handle_security_rbac,

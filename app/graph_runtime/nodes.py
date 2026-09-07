@@ -25,9 +25,19 @@ async def final_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     # 注意：只取 assistant 消息，绝不能取 user/tool 消息的 content（user 是输入，
     # tool 是工具返回值，都不是模型的最终回复）。
     _final_text = ""
+    # 只在当前轮（最后一条 user 消息之后）找 assistant 文本，不跨轮回溯——
+    # 否则上一轮的工具返回值（如 "0"/"[]"）会被误当成本轮回复。
     for _m in reversed(state.messages):
-        if _m.get("role") == "assistant":
-            _final_text = _m.get("content") or ""
+        if _m.get("role") == "user":
+            break  # 到上一条用户消息为止，当前轮结束
+        if _m.get("role") != "assistant":
+            continue  # tool 消息跳过
+        _c = _m.get("content")
+        # content 可能是 content-parts 列表（[{"type":"text","text":"..."}]）
+        if isinstance(_c, list):
+            _c = "".join(p.get("text", "") for p in _c if isinstance(p, dict) and p.get("type") == "text")
+        if _c and str(_c).strip():
+            _final_text = str(_c)
             break
     state.final_output = _final_text
     # 计划未完成（拦截配额用尽后放行）→ 如实追加提示

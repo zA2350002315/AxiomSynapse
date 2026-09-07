@@ -71,7 +71,7 @@ def cmd_circuit_update(state: SynapseState, agent, action: str, ok: bool) -> Opt
         state.scratchpad["done"] = True
         state.scratchpad["_forced_wrapup"] = True
         return "break"
-    if _fails < CMD_CIRCUIT_FAILS and _locked:
+    if _fails < fails_threshold and _locked:
         state.scratchpad["_stop_lock"] = None
         if not state.scratchpad.get("_subgraph"):
             agent._tool_stop_locks.pop(state.thread_id, None)

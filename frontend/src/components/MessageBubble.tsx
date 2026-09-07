@@ -6,6 +6,7 @@ import Markdown from "./Markdown";
 import { Clock, Wrench, BookOpen, AlertTriangle, XCircle } from "../lib/icons";
 import { MsgActions } from "./message/MsgActions";
 import { ThinkingBlock } from "./message/ThinkingBlock";
+import { ToolSteps } from "./message/ToolSteps";
 import { ApprovalCard } from "./message/ApprovalCard";
 import { PlanCard } from "./message/PlanCard";
 import { ActivityChip } from "./message/ActivityChip";
@@ -132,12 +133,19 @@ export default memo(function MessageBubble({
           <PlanCard plan={Array.isArray(msg.plan) ? msg.plan : []} />
           <ThinkingBlock
             lines={Array.isArray(msg.thinking) ? msg.thinking : []}
-            tools={msg.tools as { name: string; ok: boolean; dur?: number }[] | undefined}
             streaming={!!msg.streaming}
           />
+          {hasTools && (
+            <ToolSteps
+              tools={msg.tools as { name: string; ok?: boolean; dur?: number }[]}
+              isLast={isLast}
+            />
+          )}
           {msg.streaming ? (
             <>
-              <Markdown text={text} />
+              {/* 流式期间用纯文本：避免每帧重新跑 react-markdown 全文解析（60fps × 解析 = 卡顿主因）。
+                  结束后 replaceLast 把 streaming 置 false，自动切回 Markdown 渲染。 */}
+              <div className="stream-text">{text}</div>
               {text && <span className="s-caret" />}
               <ActivityChip streaming={!!msg.streaming} />
             </>

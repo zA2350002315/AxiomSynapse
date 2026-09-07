@@ -6,7 +6,6 @@ import { buildTraceView } from "../lib/traceView";
 import { fmtPct } from "../lib/pricing";
 import { fmtMs, relSec, prettyJson } from "../lib/format";
 import type { TraceFin, TraceRow, TraceSep } from "../types";
-import LogsPane from "./settings/LogsPane";
 import ArtifactsPanel from "./ArtifactsPanel";
 // 程序面板（~26KB，含 A/B 演示台 + 摊销曲线）懒加载：切到"程序"tab 才下载
 const ProgramsPanel = lazy(() => import("./ProgramsPanel"));
@@ -197,7 +196,7 @@ export default function TracePanel() {
 
 
   return (
-    <aside id="tracePanel" className={"panel" + (collapsed ? " collapsed" : "")} aria-label="执行轨迹与运行日志">
+    <aside id="tracePanel" className={"panel" + (collapsed ? " collapsed" : "")} aria-label="执行轨迹面板">
       <div className="tp-head">
         <Button variant="ghost" size="icon" icon={collapsed ? <ChevronRight /> : <ChevronLeft />} onClick={toggleCollapsed} title={collapsed ? "展开" : "折叠"} />
         <div className="tp-tabs">
@@ -207,7 +206,6 @@ export default function TracePanel() {
             variant="pill"
             options={[
               { id: "trace", label: "轨迹" },
-              { id: "logs", label: "运行日志" },
               { id: "artifacts", label: "产物" },
               { id: "programs", label: "程序" },
               { id: "inbox", label: pendingCount > 0 ? `收件箱 ${pendingCount}` : "收件箱" },
@@ -216,9 +214,7 @@ export default function TracePanel() {
         </div>
       </div>
 
-      {!collapsed && (rightView === "logs" ? (
-        <LogsPane />
-      ) : rightView === "artifacts" ? (
+      {!collapsed && (rightView === "artifacts" ? (
         <ArtifactsPanel />
       ) : rightView === "programs" ? (
         <Suspense fallback={null}>

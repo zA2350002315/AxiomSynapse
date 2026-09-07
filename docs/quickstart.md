@@ -57,10 +57,10 @@ SA_LOG_LEVEL=info
 
 
 ```
-# 启动 Web 服务（推荐，默认启用 RAG/多智能体/插件/可观测性等全部集成）
-python start_with_integrations.py
+# 启动 Web 服务（推荐：FastAPI + WebSocket，默认启用全部集成）
+python -m app.fastapi_server
 
-# 或使用基础启动（不启用集成模块）
+# 或使用旧版 http.server 入口（保留兼容）
 python -m app.server
 
 # 或使用 Docker
@@ -68,6 +68,7 @@ docker-compose -f deploy/docker-compose.yml up -d
 ```
 
 服务启动后，访问 [http://localhost:8765](http://localhost:8765) 即可使用 Web 界面。
+FastAPI 自动文档：[http://localhost:8765/docs](http://localhost:8765/docs)
 
 ## 4. 快速使用
 

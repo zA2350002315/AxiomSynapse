@@ -69,7 +69,7 @@ export default function InputArea() {
     { cmd: "/clear", desc: "清空当前会话", run: () => askConfirm("确定清空当前会话的全部消息吗？", () => clearThread()) },
     { cmd: "/model", desc: "切换模型", run: () => openModels() },
     { cmd: "/memory", desc: "打开记忆与人格设置", run: () => { openSettings(); switchTab("memory"); } },
-    { cmd: "/logs", desc: "打开运行日志", run: () => setRightView("logs") },
+    { cmd: "/logs", desc: "打开运行健康面板", run: () => openSettings() },
     { cmd: "/trace", desc: "打开执行轨迹", run: () => setRightView("trace") },
     { cmd: "/artifacts", desc: "打开产物面板", run: () => setRightView("artifacts") },
     { cmd: "/stop", desc: "停止当前生成", run: () => void stop() },

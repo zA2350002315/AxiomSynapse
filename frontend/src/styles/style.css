@@ -16,6 +16,10 @@
   --on-accent:#ffffff;                     /* 亮渐变按钮上的文字 */
   --shadow:0 4px 24px rgba(201,100,145,.06);
   --star-opacity:.55;
+  /* extra.css 兼容变量：映射到主令牌，暗色自动跟随 */
+  --bg:var(--bg1); --text:var(--txt); --text-dim:var(--txt3);
+  --border:var(--line); --bg-sub:var(--surface-hover); --bg-elev:var(--surface);
+  --bg-hover:var(--surface-hover); --accent:var(--pink-text);
 }
 /* ===== 暗色主题：深底粉紫，保持梦幻调性（令牌覆盖，组件无需改动） ===== */
 :root[data-theme="dark"]{
@@ -33,6 +37,9 @@
   --on-accent:#ffffff;
   --shadow:0 4px 24px rgba(0,0,0,.45);
   --star-opacity:.32;
+  --bg:var(--bg1); --text:var(--txt); --text-dim:var(--txt3);
+  --border:var(--line); --bg-sub:var(--surface-hover); --bg-elev:var(--surface);
+  --bg-hover:var(--surface-hover); --accent:var(--pink-text);
 }
 :root[data-theme="dark"] body{
   background:

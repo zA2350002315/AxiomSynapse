@@ -65,8 +65,8 @@ class ToolsConfig(BaseModel):
     disable_tools: List[str] = Field(default_factory=list)
     tool_cache_ttl: int = 30
     tool_timeout: int = 180
-    cmd_circuit_fails: int = 4
-    cmd_circuit_window: int = 6
+    cmd_circuit_fails: int = 6
+    cmd_circuit_window: int = 10
 
 
 class HITLConfig(BaseModel):

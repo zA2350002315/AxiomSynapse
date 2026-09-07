@@ -1070,6 +1070,20 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
                     _lines.append(f"- 出错前进展：{_prev[:180]}")
                 _lines.append("- 建议：重发一次；若持续失败可在「模型配置」切换模型，或把问题拆小后重试。")
                 state.final_output = "\n".join(_lines)
+        # 无错误但 final_output 为空：agent 调完工具后最终节点没产出文本，
+        # 从 messages 取最后一条有内容的 assistant 消息兜底（避免前端空回复）
+        if not state.error and not (state.final_output or "").strip():
+            for _m in reversed(state.messages):
+                if _m.get("role") == "user":
+                    break  # 不跨轮
+                if _m.get("role") != "assistant":
+                    continue
+                _c = _m.get("content")
+                if isinstance(_c, list):
+                    _c = "".join(p.get("text", "") for p in _c if isinstance(p, dict) and p.get("type") == "text")
+                if _c and str(_c).strip() and not _m.get("tool_calls"):
+                    state.final_output = str(_c)
+                    break
         return {
             "reply": state.final_output,
             "tools_used": state.scratchpad.get("tools_used", []),
