@@ -142,6 +142,14 @@ class CollaborationSession:
 
         logger.info(f"[collab-v2] Session started: {self.session_id}")
 
+    def _cleanup_agents(self) -> None:
+        """清理所有 agent 在主引擎上的线程级配置（工具组过滤 + no_plan），防内存泄漏。"""
+        for agent in self.agents:
+            try:
+                agent.cleanup_engine_thread()
+            except Exception:
+                pass
+
     async def stop(self) -> None:
         """停止协作会话"""
         self.status = SessionStatus.STOPPED
@@ -171,6 +179,7 @@ class CollaborationSession:
         # 保存到历史（异步，不阻塞事件循环）
         await asyncio.to_thread(self._save_to_history)
 
+        self._cleanup_agents()
         logger.info(f"[collab-v2] Session stopped: {self.session_id}")
 
     async def pause(self) -> None:
@@ -293,59 +302,67 @@ class CollaborationSession:
         await self.speech_scheduler.request_speech(agent_id, priority)
 
     async def _speech_loop(self) -> None:
-        """发言调度循环
+        """发言调度循环 - 并行分工模式
 
-        持续检查待发言队列，让优先级最高的 Agent 发言。
+        队列中所有等待的 Agent 同时调用 LLM，各自完成后立即推送消息。
+        不再使用发言锁（群聊串行），改为真正的并行协作。
         """
         while self.status == SessionStatus.RUNNING:
             try:
-                # 检查是否有待发言的 Agent
                 queue = self.speech_scheduler.get_waiting_queue()
-                if not queue or self.speech_scheduler.is_speaking():
-                    # 等待发言机会（事件通知，最多等 1 秒）
+                if not queue:
                     await self.speech_scheduler.wait_for_speech_opportunity(timeout=1.0)
                     continue
 
-                # 取优先级最高的 Agent
-                top_request = queue[0]
-                agent = self.agents.get(top_request.agent_id)
-                if not agent:
-                    self.speech_scheduler.cancel_request(top_request.agent_id)
+                # 收集所有可发言的 Agent（跳过已在处理中/超限/不存在的）
+                agents_to_speak = []
+                for req in queue:
+                    agent = self.agents.get(req.agent_id)
+                    if not agent:
+                        self.speech_scheduler.cancel_request(req.agent_id)
+                        continue
+                    if agent.speech_count >= agent.max_speeches:
+                        logger.info(f"[collab-v2] Agent {agent.name} reached max speeches")
+                        self.speech_scheduler.cancel_request(agent.agent_id)
+                        continue
+                    if getattr(agent, "_is_processing", False):
+                        continue  # 已在并行执行中，跳过
+                    agents_to_speak.append(agent)
+
+                if not agents_to_speak:
+                    await asyncio.sleep(0.5)
                     continue
 
-                # 检查 Agent 是否超过最大发言次数
-                if agent.speech_count >= agent.max_speeches:
-                    logger.info(f"[collab-v2] Agent {agent.name} reached max speeches")
+                # 并行执行所有 Agent 的发言
+                published_count = 0
+                async def _speak(agent):
+                    nonlocal published_count
                     self.speech_scheduler.cancel_request(agent.agent_id)
-                    continue
+                    self.speech_scheduler._total_speeches += 1
+                    try:
+                        content = await agent.generate_speech()
+                        if content and content.strip():
+                            await self.message_bus.publish(
+                                content=content,
+                                sender_type=SenderType.AGENT.value,
+                                sender_id=agent.agent_id,
+                                sender_name=agent.name,
+                                sender_avatar=agent.avatar,
+                                sender_color=agent.color,
+                                msg_type=MessageType.TEXT.value,
+                            )
+                            published_count += 1
+                    except Exception as e:
+                        logger.error(f"[collab-v2] Agent {agent.name} speech error: {e}")
 
-                # 获取发言锁
-                acquired = await self.speech_scheduler.acquire_speech_lock(agent.agent_id)
-                if not acquired:
-                    await asyncio.sleep(0.3)
-                    continue
+                logger.info(f"[collab-v2] Parallel speech: {len(agents_to_speak)} agents -> {[a.name for a in agents_to_speak]}")
+                await asyncio.gather(*[_speak(a) for a in agents_to_speak])
 
-                # Agent 发言
-                try:
-                    speech_content = await agent.generate_speech()
-
-                    if speech_content and speech_content.strip():
-                        # 发布发言消息
-                        await self.message_bus.publish(
-                            content=speech_content,
-                            sender_type=SenderType.AGENT.value,
-                            sender_id=agent.agent_id,
-                            sender_name=agent.name,
-                            sender_avatar=agent.avatar,
-                            sender_color=agent.color,
-                            msg_type=MessageType.TEXT.value,
-                        )
-
-                except Exception as e:
-                    logger.error(f"[collab-v2] Agent {agent.name} speech error: {e}")
-                finally:
-                    # 释放发言锁
-                    await self.speech_scheduler.release_speech_lock(agent.agent_id)
+                # 收敛：整批都没有实质发言（全 PASS），且队列已空 -> 完成
+                if published_count == 0 and self.speech_scheduler.get_waiting_count() == 0:
+                    logger.info("[collab-v2] Whole batch PASSed, converging -> complete")
+                    await self._complete()
+                    break
 
                 # 检查总发言轮次
                 if self.speech_scheduler.get_total_speeches() >= self.config.max_speech_rounds:
@@ -425,6 +442,7 @@ class CollaborationSession:
         # 持久化（异步，不阻塞事件循环）
         await asyncio.to_thread(self._save_to_history)
 
+        self._cleanup_agents()
         logger.info(f"[collab-v2] Session completed: {self.session_id}")
 
     # ========================================================================

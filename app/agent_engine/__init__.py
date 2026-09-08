@@ -499,6 +499,10 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         self._start_lock = asyncio.Lock()  # start() 并发防抖（多线程 HTTP server 下防重复注册）
         # 会话级并发锁：同一 thread_id 的 run/resume 串行化（多线程 HTTP server 下并发请求竞态防护）
         self._thread_locks: Dict[str, asyncio.Lock] = {}
+        # 线程级工具组覆盖：协作多智能体按角色收窄工具面（None=全量，set()=仅本地工具）
+        self._thread_tool_groups: Dict[str, Optional[set]] = {}
+        # 线程级跳过 planner：协作 agent 角色明确无需预规划
+        self._thread_no_plan: set = set()
         # 程序物化/运行锁（实例级）：_exec_program 会改写 _in_program_run /
         # _program_run / graph_spec 并重建 self.app，而上方的会话锁是 per-thread
         # 的——不同会话并发跑不同程序时会交错踩踏（A 物化的图被 B 重建）。默认
@@ -743,15 +747,17 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
             # 用户指令/偏好确定性捕获（引擎级，不依赖模型自觉调 remember）：
             # 带行为范围的指令（以后/你应该/回答必须…）与显式偏好（我喜欢/我习惯）
             # 直接 source=user 入库，原话即 evidence；当轮请求（"你可以帮我查下"）不触发。
-            try:
-                from app.memory_store import capture_user_directive
-                _cap = capture_user_directive(user_message)
-                if _cap:
-                    self._memory.add("preference", _cap, importance=4,
-                                     source="user", evidence=_cap)
-                    print(f"[memory:{thread_id[-8:]}] 捕获用户指令/偏好（source=user）：{_cap[:60]}", flush=True)
-            except Exception as exc:  # noqa: BLE001 - 捕获失败不影响主流程
-                logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
+            # 协作 agent 线程（collab- 前缀）跳过：角色设定不是用户偏好，避免污染全局记忆。
+            if not thread_id.startswith("collab-"):
+                try:
+                    from app.memory_store import capture_user_directive
+                    _cap = capture_user_directive(user_message)
+                    if _cap:
+                        self._memory.add("preference", _cap, importance=4,
+                                         source="user", evidence=_cap)
+                        print(f"[memory:{thread_id[-8:]}] 捕获用户指令/偏好（source=user）：{_cap[:60]}", flush=True)
+                except Exception as exc:  # noqa: BLE001 - 捕获失败不影响主流程
+                    logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
             # 程序运行期预算注入（仅 _exec_program 设置 self._program_run 时生效；默认 loop 为 None）。
             # max_steps 直接收紧 state.max_steps；max_tokens/deadline_s 经 _program_budget 交给
             # llm_node 包裹护栏（route_llm 见 _budget_hit 收尾）。
@@ -1172,6 +1178,24 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         """
         self.active_groups = set(groups) if groups else None
         return sorted(self.active_groups) if self.active_groups else []
+
+    def set_thread_no_plan(self, thread_id: str, skip: bool = True) -> None:
+        """设置该线程是否跳过 planner 预规划（协作 agent 角色明确，无需拆子任务）。"""
+        if skip:
+            self._thread_no_plan.add(thread_id)
+        else:
+            self._thread_no_plan.discard(thread_id)
+
+    def set_thread_tool_groups(self, thread_id: str, groups: Optional[List[str]]) -> None:
+        """线程级工具组覆盖（优先于全局 active_groups）。
+
+        协作多智能体按角色收窄：groups=None 走全局（全量），groups=[] 仅本地工具，
+        groups=["tavily"] 本地+tavily。普通聊天线程不调用此方法，不受影响。
+        """
+        if groups is None:
+            self._thread_tool_groups.pop(thread_id, None)
+        else:
+            self._thread_tool_groups[thread_id] = set(groups) if groups else set()
 
     def set_max_steps(self, max_steps: int) -> int:
         """设置图执行步数熔断上限（防死循环）。对新会话生效，已存在会话不追溯。

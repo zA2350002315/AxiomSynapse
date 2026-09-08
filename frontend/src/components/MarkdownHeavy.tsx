@@ -4,15 +4,16 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
+import rehypeHighlight from "rehype-highlight";
 import "katex/dist/katex.min.css";
+import "highlight.js/styles/github-dark.css";
 import { useUi } from "../store/ui";
 import { AppRenderer } from "./AppRenderer";
-import { Copy, Check } from "../lib/icons";
+import { Copy, Check, Download } from "../lib/icons";
 
-/* mermaid 初始化：主题跟随页面，安全级别严格（不执行 HTML/脚本） */
+/* mermaid 初始化：安全级别严格（不执行 HTML/脚本），主题在渲染时按 data-theme 动态切换 */
 mermaid.initialize({
   startOnLoad: false,
-  theme: "default",
   securityLevel: "strict",
   flowchart: { useMaxWidth: true, htmlLabels: false },
   fontFamily: "inherit",
@@ -20,23 +21,56 @@ mermaid.initialize({
 
 let mermaidSeq = 0;
 
-/** Mermaid 图表渲染：把 ```mermaid 代码块渲染成 SVG */
+function isDarkTheme(): boolean {
+  return document.documentElement.getAttribute("data-theme") === "dark";
+}
+
+/** Mermaid 图表渲染：把 ```mermaid 代码块渲染成 SVG，支持暗色主题 + 下载 */
 function MermaidBlock({ code }: { code: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
+  const [svg, setSvg] = useState<string>("");
 
-  useEffect(() => {
+  const render = useCallback(() => {
     if (!ref.current) return;
+    // 按当前主题切换 mermaid 主题（暗色用 dark，亮色用 default）
+    mermaid.initialize({
+      startOnLoad: false,
+      theme: isDarkTheme() ? "dark" : "default",
+      securityLevel: "strict",
+      flowchart: { useMaxWidth: true, htmlLabels: false },
+      fontFamily: "inherit",
+    });
     const id = "mermaid-" + (++mermaidSeq);
     mermaid.render(id, code).then(({ svg }) => {
       if (ref.current) {
         ref.current.innerHTML = svg;
+        setSvg(svg);
         setError(null);
       }
     }).catch((e) => {
       setError(e?.message || "图表解析失败");
     });
   }, [code]);
+
+  useEffect(() => {
+    render();
+    // 监听主题切换，自动重渲染图表
+    const observer = new MutationObserver(() => render());
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => observer.disconnect();
+  }, [render]);
+
+  const handleDownload = useCallback(() => {
+    if (!svg) return;
+    const blob = new Blob([svg], { type: "image/svg+xml" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "diagram.svg";
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [svg]);
 
   if (error) {
     return (
@@ -46,7 +80,16 @@ function MermaidBlock({ code }: { code: string }) {
       </div>
     );
   }
-  return <div className="mermaid-wrap" ref={ref} />;
+  return (
+    <div className="mermaid-block">
+      <div className="mermaid-actions">
+        <button className="mermaid-download-btn" onClick={handleDownload} title="下载 SVG" disabled={!svg}>
+          <Download size={12} /> 下载 SVG
+        </button>
+      </div>
+      <div className="mermaid-wrap" ref={ref} />
+    </div>
+  );
 }
 
 /** components 提到模块级：避免每次渲染新建对象导致 ReactMarkdown 内部重渲染 */
@@ -146,12 +189,16 @@ const MarkdownComponents = {
   ),
 };
 
-/** 助手消息的 Markdown 渲染：GFM 表格/列表/代码块 + 图片点击放大 + 代码复制
+/** 助手消息的 Markdown 渲染：GFM 表格/列表/代码块 + 语法高亮 + 图片点击放大 + 代码复制
  *  memo：text 不变时完全跳过解析（非流式消息、历史消息不重渲染） */
 export default memo(function MarkdownHeavy({ text }: { text: string }) {
   if (!text) return null;
   return (
-    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={MarkdownComponents}>
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm, remarkMath]}
+      rehypePlugins={[rehypeKatex, rehypeHighlight]}
+      components={MarkdownComponents}
+    >
       {text}
     </ReactMarkdown>
   );

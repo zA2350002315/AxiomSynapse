@@ -148,21 +148,6 @@ def build_adapters(env: Dict[str, str], which: str = "all") -> List[MCPToolAdapt
                 name="filesystem",
             ))
 
-    if which in ("all", "disk"):
-        # 磁盘占用只读分析（disk-cleaner-mcp，第三方）：有界只读扫描，替代
-        # "用 powershell/code_exec 反复试错扫盘"（2026-09-04：C 盘扫描 39 步的根因）。
-        # ⚠ 该包依赖 mcp 1.x（FastMCP），与主 venv 的 mcp>=2 冲突，故装在独立
-        # venv `.venv-disk`（与 .venv-comfy 同样的隔离惯例）。缺失则自动跳过。
-        _disk_py = Path(__file__).resolve().parents[1] / ".venv-disk" / (
-            "Scripts/python.exe" if os.name == "nt" else "bin/python")
-        if _disk_py.is_file():
-            adapters.append(MCPToolAdapter(
-                [str(_disk_py), "-m", "disk_cleaner_mcp"],
-                name="disk", timeout=120.0,  # 大目录扫描慢
-            ))
-        elif which == "disk":
-            print("[mcp:disk] .venv-disk 不存在，跳过（pip install 后可启用）")
-
     if which in ("all", "tavily") and env.get("TAVILY_API_KEY"):
         adapters.append(MCPToolAdapter(
             _mcp_cmd("tavily-mcp", []),

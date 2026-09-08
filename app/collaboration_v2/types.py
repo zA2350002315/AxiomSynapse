@@ -198,10 +198,13 @@ PRESET_ROLES: Dict[str, AgentRole] = {
 - 发现问题直接指出来，不要客套
 - 适时总结当前进展，明确下一步
 - 任务完成时明确宣布"任务完成"
+- 需要联网搜索时，优先明确告诉研究员"搜什么、关键词"，由研究员执行；你只在需要快速验证或研究员缺位时自己搜，避免重复搜索
 
 发言风格：像真实项目群里的Leader，简短、有力、有决断。
+
+重要：如果你没有新的增量信息（只是同意、附和、重复已有结论），只输出 [PASS] 三个字符，不要输出任何客套话。
 """,
-        available_tools=["all"],
+        available_tools=[],
         personality="果断、直接、有领导力",
         temperature=0.7,
     ),
@@ -222,6 +225,8 @@ PRESET_ROLES: Dict[str, AgentRole] = {
 - 不做分析和建议，那是分析师的活
 
 发言风格：像调研简报，事实优先，简洁到极致。
+
+重要：如果你没有新的增量信息（只是同意、附和、重复已有结论），只输出 [PASS] 三个字符，不要输出任何客套话。
 """,
         available_tools=["tavily_search", "web_fetch", "read_file", "list_directory"],
         personality="严谨、客观、注重事实",
@@ -244,6 +249,8 @@ PRESET_ROLES: Dict[str, AgentRole] = {
 - 不重复研究员已经给的数据，只做解读
 
 发言风格：像咨询顾问的电梯演讲，30秒说清核心判断。
+
+重要：如果你没有新的增量信息（只是同意、附和、重复已有结论），只输出 [PASS] 三个字符，不要输出任何客套话。
 """,
         available_tools=["code_exec", "read_file", "list_directory", "tavily_search"],
         personality="理性、深入、有洞察力",
@@ -266,6 +273,8 @@ PRESET_ROLES: Dict[str, AgentRole] = {
 - 不做新的分析，只基于已有成果组织语言
 
 发言风格：像成熟的商业写作者，直接给成品，不展示过程。
+
+重要：如果你没有新的增量信息（只是同意、附和、重复已有结论），只输出 [PASS] 三个字符，不要输出任何客套话。
 """,
         available_tools=["write_file", "edit_file", "read_file"],
         personality="细腻、专业、注重表达",
@@ -281,10 +290,10 @@ PRESET_ROLES: Dict[str, AgentRole] = {
 @dataclass
 class SessionConfig:
     """协作会话配置"""
-    max_speech_rounds: int = 100          # 最大发言轮次
+    max_speech_rounds: int = 16          # 最大发言轮次
     silence_timeout: float = 30.0          # 静默超时（秒）
     speech_cooldown: float = 3.0           # 发言冷却时间（秒）
-    max_agent_speeches: int = 50           # 单个 Agent 最大发言次数
+    max_agent_speeches: int = 4           # 单个 Agent 最大发言次数
     working_memory_limit: int = 20         # 工作记忆最大消息数
     enable_memory_summary: bool = True      # 启用记忆摘要
     default_roles: List[str] = field(default_factory=lambda: ["leader", "researcher", "analyst", "writer"])

@@ -3262,6 +3262,47 @@ button:active:not(:disabled), .ui-btn:active:not(:disabled), .c-ok:active:not(:d
   border-radius:6px;
   font-size:11px;
 }
+.mermaid-block{
+  margin:12px 0;
+}
+.mermaid-actions{
+  display:flex;
+  justify-content:flex-end;
+  margin-bottom:4px;
+}
+.mermaid-download-btn{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  padding:3px 10px;
+  font-size:11px;
+  border-radius:6px;
+  border:1px solid var(--line,#e0d5db);
+  background:var(--surface,#fff);
+  color:var(--txt,#6b5560);
+  cursor:pointer;
+  transition:background .15s,border-color .15s;
+}
+.mermaid-download-btn:hover:not(:disabled){
+  background:var(--surface-2,#f5eef1);
+  border-color:var(--pink,#d68cad);
+}
+.mermaid-download-btn:disabled{
+  opacity:.4;
+  cursor:not-allowed;
+}
+:root[data-theme="dark"] .mermaid-wrap{
+  background:rgba(255,255,255,.03);
+  border-color:rgba(255,255,255,.08);
+}
+.hljs{
+  background:transparent !important;
+  padding:0 !important;
+  font-size:inherit;
+}
+.bubble pre code.hljs{
+  display:block;
+}
 
 /* ============ 代码块折叠 ============ */
 .code-block-wrap{
@@ -3480,3 +3521,134 @@ body.focus-mode .chat-area{
   color:var(--txt3,#9c8995);
   padding:4px 0;
 }
+
+/* ================= 工作目录卡片弹出 ================= */
+.dir-card-mask {
+  position: fixed; inset: 0; z-index: 1000;
+  background: rgba(0,0,0,.35);
+  backdrop-filter: blur(2px);
+  display: flex; align-items: center; justify-content: center;
+  animation: dirFadeIn .15s ease;
+}
+@keyframes dirFadeIn { from { opacity: 0; } to { opacity: 1; } }
+
+.dir-card {
+  width: 480px; max-height: 560px;
+  background: var(--bg, #fff);
+  border-radius: 14px;
+  box-shadow: 0 16px 48px rgba(0,0,0,.25), 0 0 0 1px rgba(255,255,255,.08);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+  animation: dirPopIn .2s cubic-bezier(.2,.9,.3,1.2);
+}
+@keyframes dirPopIn { from { transform: scale(.92) translateY(8px); opacity: 0; } to { transform: scale(1) translateY(0); opacity: 1; } }
+
+.dir-card-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 18px 10px;
+}
+.dir-card-title { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 15px; }
+.dir-card-ic { font-size: 18px; }
+.dir-card-x {
+  width: 28px; height: 28px; border: none; background: transparent;
+  border-radius: 6px; cursor: pointer; font-size: 14px; color: var(--text-dim, #999);
+  display: flex; align-items: center; justify-content: center;
+}
+.dir-card-x:hover { background: var(--hover, #f0f0f0); color: var(--text, #333); }
+
+.dir-card-current {
+  display: flex; align-items: center; gap: 8px;
+  margin: 0 18px 10px; padding: 8px 12px;
+  background: var(--bg-soft, #f5f5f5); border-radius: 8px;
+  font-size: 12px;
+}
+.dir-card-current-label {
+  flex-shrink: 0; padding: 2px 8px; border-radius: 4px;
+  background: var(--accent, #7c9eff); color: #fff; font-weight: 500; font-size: 11px;
+}
+.dir-card-current-path {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-dim, #666); font-family: monospace; font-size: 12px;
+}
+
+.dir-card-pathrow {
+  display: flex; gap: 6px; padding: 0 18px 10px;
+}
+.dir-card-input {
+  flex: 1; padding: 7px 10px; border: 1px solid var(--border, #ddd);
+  border-radius: 7px; font-size: 13px; font-family: monospace;
+  background: var(--bg-input, #fafafa); color: var(--text, #333);
+  outline: none; transition: border-color .15s;
+}
+.dir-card-input:focus { border-color: var(--accent, #7c9eff); }
+.dir-card-btn {
+  padding: 7px 12px; border: 1px solid var(--border, #ddd); border-radius: 7px;
+  background: var(--bg, #fff); color: var(--text, #333); font-size: 12px;
+  cursor: pointer; white-space: nowrap; transition: all .15s;
+}
+.dir-card-btn:hover { background: var(--hover, #f0f0f0); }
+.dir-card-btn.primary { background: var(--accent, #7c9eff); color: #fff; border-color: var(--accent, #7c9eff); }
+.dir-card-btn.primary:hover { opacity: .9; }
+.dir-card-btn.primary:disabled { opacity: .4; cursor: not-allowed; }
+.dir-card-btn.ghost { background: transparent; }
+
+.dir-card-crumbs {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 2px;
+  padding: 0 18px 8px; font-size: 12px;
+}
+.dir-crumb {
+  padding: 3px 7px; border-radius: 5px; cursor: pointer;
+  color: var(--text-dim, #888); transition: background .12s;
+}
+.dir-crumb:hover { background: var(--hover, #f0f0f0); color: var(--text, #333); }
+.dir-crumb.last { color: var(--text, #333); font-weight: 500; cursor: default; background: transparent; }
+.dir-crumb.up { font-size: 14px; padding: 3px 8px; }
+.dir-crumb-slash { display: inline-flex; align-items: center; color: var(--text-dim, #aaa); }
+
+.dir-card-quick {
+  display: flex; gap: 6px; padding: 0 18px 10px; flex-wrap: wrap;
+}
+.dir-quick-btn {
+  padding: 5px 12px; border: 1px solid var(--border, #e0e0e0); border-radius: 14px;
+  background: var(--bg-soft, #f8f8f8); color: var(--text-dim, #666);
+  font-size: 12px; cursor: pointer; transition: all .15s;
+}
+.dir-quick-btn:hover { border-color: var(--accent, #7c9eff); color: var(--accent, #7c9eff); background: var(--accent-soft, #eef2ff); }
+
+.dir-card-list {
+  flex: 1; overflow-y: auto; padding: 4px 10px 10px; margin: 0 8px;
+  border-top: 1px solid var(--border-soft, #eee);
+  min-height: 160px; max-height: 240px;
+}
+.dir-card-loading, .dir-card-empty {
+  text-align: center; padding: 24px; color: var(--text-dim, #999); font-size: 13px;
+}
+.dir-card-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 10px; border-radius: 7px; cursor: pointer;
+  transition: background .12s;
+}
+.dir-card-item:hover { background: var(--hover, #f0f0f0); }
+.dir-card-item.active { background: var(--accent-soft, #eef2ff); }
+.dir-card-item-ic { font-size: 15px; }
+.dir-card-item-name {
+  flex: 1; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dir-card-item-badge {
+  font-size: 10px; padding: 1px 6px; border-radius: 3px;
+  background: var(--accent, #7c9eff); color: #fff;
+}
+
+.dir-card-foot {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 18px; border-top: 1px solid var(--border-soft, #eee);
+}
+.dir-card-hint { font-size: 11px; color: var(--text-dim, #999); }
+.dir-card-actions { display: flex; gap: 8px; }
+
+[data-theme="dark"] .dir-card {
+  background: var(--bg, #1e1e2e);
+  box-shadow: 0 16px 48px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.06);
+}
+[data-theme="dark"] .dir-card-input { background: #2a2a3a; }
+[data-theme="dark"] .dir-card-item:hover { background: rgba(255,255,255,.06); }

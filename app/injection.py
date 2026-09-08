@@ -144,7 +144,10 @@ def _block_memory(agent, state, q: str) -> List[Tuple[str, str]]:
       幻觉无从自我强化（09-03 沙箱幻觉根因）。
     - preference 豁免相关性门（用户长期要求，通用约束）；fact/skill/todo 走检索。
     - 总量硬上限 5 条；每条带 [M#id · 来源 · 日期] 归因标注。
+    - 协作 agent 线程（collab- 前缀）跳过：有自己的角色 prompt，不需要用户个人偏好。
     """
+    if state.thread_id.startswith("collab-"):
+        return []
     memories = agent._memory.top(2, sources=TRUSTED_SOURCES,
                                  kinds=("preference",))
     if q:

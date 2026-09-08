@@ -73,7 +73,8 @@ class HandlerAdapter:
         self._self_ips = self_ips
         self._a2a_token = a2a_token
         self.request_id = uuid.uuid4().hex[:16]
-        self.path = request.url.path
+        # 包含 query string：legacy handler 从 self.path.split("?") 解析参数
+        self.path = request.url.path + ("?" + request.url.query if request.url.query else "")
         self.headers = request.headers
         self.client_address = (
             (request.client.host, request.client.port) if request.client else ("", 0)

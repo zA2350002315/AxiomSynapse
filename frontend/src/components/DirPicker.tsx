@@ -1,10 +1,24 @@
-import { useEffect, useState } from "react";
-import { browseDir, saveSettings } from "../lib/api";
+import { useEffect, useRef, useState } from "react";
+import { browseDir, saveSettings, mkdirPath } from "../lib/api";
 import { useUi } from "../store/ui";
 import { toast } from "../store/ui";
 
-/* ================= 工作目录选择器（#dirModal 全高抽屉） =================
-   受 ui.dirPickerOpen 控制；选定后写入运行时设置 workdir。 */
+/* ================= 工作目录选择器（卡片式弹出） =================
+   紧凑卡片：当前路径 + 面包屑 + 快捷位置 + 目录列表 + 路径输入。
+   点击遮罩或 ✕ 关闭；选定后即时写入运行时设置。 */
+
+// 快捷位置：Windows 常见目录。USERPROFILE 在浏览器端不可直接读取，
+// 用后端 browse 接口返回的盘符拼接常见路径（不存在时 browse 会报错，UI 兜底）。
+const QUICK_DIRS = [
+  { label: "桌面", suffix: "Desktop" },
+  { label: "文档", suffix: "Documents" },
+  { label: "下载", suffix: "Downloads" },
+];
+
+function quickPath(suffix: string, drive: string): string {
+  return drive + "Users\\" + suffix;
+}
+
 export default function DirPicker() {
   const open = useUi((s) => s.dirPickerOpen);
   const close = useUi((s) => s.closeDirPicker);
@@ -12,24 +26,52 @@ export default function DirPicker() {
   const [parent, setParent] = useState<string | undefined>();
   const [dirs, setDirs] = useState<string[]>([]);
   const [isRoot, setIsRoot] = useState(false);
+  const [pathInput, setPathInput] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [savedWorkdir, setSavedWorkdir] = useState("");
+  const cardRef = useRef<HTMLDivElement>(null);
 
   const load = async (p: string) => {
+    setLoading(true);
     try {
       const d = await browseDir(p);
       setCurrent(d.path);
       setParent(d.parent);
       setDirs(d.dirs);
       setIsRoot(!!d.is_root);
+      setPathInput(d.path);
     } catch (e) {
-      toast("浏览失败：" + (e instanceof Error ? e.message : e));
+      // 路径不可访问（如快捷目录不存在、乱码路径）→ 兜底回根目录
+      if (p !== "") {
+        toast("路径不可访问，已返回根目录");
+        load("");
+      } else {
+        toast("浏览失败：" + (e instanceof Error ? e.message : e));
+      }
+    } finally {
+      setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (open) load("");
+    if (open) {
+      load("");
+      // 读取当前已保存的 workdir 用于高亮
+      fetch("/api/settings").then(r => r.json()).then(d => {
+        const wd = d?.data?.workdir || d?.workdir || "";
+        setSavedWorkdir(wd);
+      }).catch(() => {});
+    }
   }, [open]);
 
-  if (!open) return null;
+  // 点击遮罩关闭
+  const onMaskClick = (e: React.MouseEvent) => {
+    if (e.target === e.currentTarget) close();
+  };
+
+  const navigateToInput = () => {
+    if (pathInput.trim()) load(pathInput.trim());
+  };
 
   const choose = async () => {
     await saveSettings({ workdir: current });
@@ -37,52 +79,128 @@ export default function DirPicker() {
     close();
   };
 
+  const makeDir = async () => {
+    const name = prompt("新建文件夹名：");
+    if (!name) return;
+    try {
+      await mkdirPath(`${current}/${name}`);
+      load(current);
+      toast("已创建 " + name);
+    } catch (e) {
+      toast("创建失败：" + (e instanceof Error ? e.message : e));
+    }
+  };
+
+  // 面包屑：路径分段可点击
+  const breadcrumbs = current ? current.replace(/\\/g, "/").split("/").filter(Boolean) : [];
+
+  if (!open) return null;
+
   return (
-    <div id="dirModal" className="modal-mask show">
-      <div className="modal-lg">
-        <div className="modal-head">
-          <h2>
-            <span className="ic">📂</span> 选择工作目录
-          </h2>
-          <button className="modal-x" onClick={close}>
-            ✕
-          </button>
+    <div className="dir-card-mask" onClick={onMaskClick}>
+      <div className="dir-card" ref={cardRef} onClick={(e) => e.stopPropagation()}>
+        {/* 头部 */}
+        <div className="dir-card-head">
+          <div className="dir-card-title">
+            <span className="dir-card-ic">📂</span>
+            <span>工作目录</span>
+          </div>
+          <button className="dir-card-x" onClick={close}>✕</button>
         </div>
 
-        <div className="dir-loc">
-          <span className="dir-loc-ic">📁</span>
-          <span className="dir-loc-path">{current || "(根)"}</span>
-          <button className="c-ok" onClick={choose}>
-            选择此目录
-          </button>
+        {/* 当前已设置 */}
+        {savedWorkdir && (
+          <div className="dir-card-current">
+            <span className="dir-card-current-label">当前</span>
+            <span className="dir-card-current-path" title={savedWorkdir}>{savedWorkdir}</span>
+          </div>
+        )}
+
+        {/* 路径输入 */}
+        <div className="dir-card-pathrow">
+          <input
+            className="dir-card-input"
+            value={pathInput}
+            onChange={(e) => setPathInput(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") navigateToInput(); }}
+            placeholder="输入路径后回车跳转"
+            spellCheck={false}
+          />
+          <button className="dir-card-btn" onClick={navigateToInput} title="跳转">前往</button>
+          <button className="dir-card-btn ghost" onClick={makeDir} title="在当前目录新建文件夹">+ 新建</button>
         </div>
 
-        <div className="dir-list">
-          {!isRoot && parent && (
-            <div className="dir-item up" onClick={() => load(parent)}>
-              <span className="di-ic">↩</span>
-              <span className="di-name">上级目录</span>
-            </div>
+        {/* 面包屑 */}
+        {breadcrumbs.length > 0 && (
+          <div className="dir-card-crumbs">
+            {!isRoot && parent && (
+              <span className="dir-crumb up" onClick={() => load(parent)} title="上级目录">↩</span>
+            )}
+            {breadcrumbs.map((seg, i) => {
+              const subPath = breadcrumbs.slice(0, i + 1).join("/");
+              const isLast = i === breadcrumbs.length - 1;
+              return (
+                <span key={i} className="dir-crumb-sep">
+                  <span
+                    className={"dir-crumb" + (isLast ? " last" : "")}
+                    onClick={() => !isLast && load(subPath)}
+                  >
+                    {seg}
+                  </span>
+                  {!isLast && <span className="dir-crumb-slash">/</span>}
+                </span>
+              );
+            })}
+          </div>
+        )}
+
+        {/* 快捷位置 */}
+        <div className="dir-card-quick">
+          {QUICK_DIRS.map((q) => {
+            const drive = current ? current.replace(/\\/g, "/").split("/")[0] + "\\" : "C:\\";
+            const p = quickPath(q.suffix, drive);
+            return (
+              <button key={q.label} className="dir-quick-btn" onClick={() => load(p)}>
+                {q.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 目录列表 */}
+        <div className="dir-card-list">
+          {loading && <div className="dir-card-loading">加载中…</div>}
+          {!loading && dirs.length === 0 && (
+            <div className="dir-card-empty">没有子目录</div>
           )}
-          {dirs.length === 0 && (
-            <div className="tp-empty" style={{ padding: 20 }}>
-              没有子目录
-            </div>
-          )}
-          {dirs.map((d) => (
-            <div className="dir-item" key={d} onClick={() => load(d)}>
-              <span className="di-ic">📂</span>
-              <span className="di-name">{d.split("/").pop() || d}</span>
-              <span className="di-path">{d}</span>
-            </div>
-          ))}
+          {!loading && dirs.map((d) => {
+            const name = d.replace(/\\/g, "/").split("/").pop() || d;
+            const isActive = d === savedWorkdir;
+            return (
+              <div
+                className={"dir-card-item" + (isActive ? " active" : "")}
+                key={d}
+                onClick={() => load(d)}
+                onDoubleClick={choose}
+                title={d}
+              >
+                <span className="dir-card-item-ic">📁</span>
+                <span className="dir-card-item-name">{name}</span>
+                {isActive && <span className="dir-card-item-badge">当前</span>}
+              </div>
+            );
+          })}
         </div>
 
-        <div className="modal-foot">
-          <span className="foot-hint">选择后工作目录会写入运行时设置（重启生效）</span>
-          <button className="modal-close ghost" onClick={close}>
-            取消
-          </button>
+        {/* 底部 */}
+        <div className="dir-card-foot">
+          <span className="dir-card-hint">双击目录或点「选择」确认 · 即时生效</span>
+          <div className="dir-card-actions">
+            <button className="dir-card-btn ghost" onClick={close}>取消</button>
+            <button className="dir-card-btn primary" onClick={choose} disabled={!current}>
+              选择此目录
+            </button>
+          </div>
         </div>
       </div>
     </div>

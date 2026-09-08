@@ -153,7 +153,13 @@ class ToolsMixin:
         但会谨慎选择，避免大目录递归扫描卡死会话。
         未设 active_groups 时挂 enable_tool_group 元工具，模型按需自激活扩展组。
         """
-        include = self.active_groups
+        # 线程级覆盖优先（协作多智能体按角色收窄），未设则走全局 active_groups。
+        # planner 子线程格式 "<parent>:sub:<id>"，需回溯父线程的过滤设置。
+        _tgroups = getattr(self, "_thread_tool_groups", {})
+        _lookup = thread_id
+        if thread_id and ":sub:" in thread_id:
+            _lookup = thread_id.rsplit(":sub:", 1)[0]
+        include = _tgroups.get(_lookup, self.active_groups)
         if include is not None:
             include = set(include) - self._dead_groups(thread_id)  # 传输故障组自动下线
         tools = self.registry.to_openapi_functions(include=include)

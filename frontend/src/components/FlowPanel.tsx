@@ -61,20 +61,22 @@ function summarizeArgs(args: unknown): string {
 
 function buildSteps(events: TraceEvent[]): ExecStep[] {
   const steps: ExecStep[] = [];
-  const stepMap = new Map<string, ExecStep>();
+  // node名 -> 运行中步骤栈（同一节点多次执行时，node_end 匹配最近一个 running）
+  const runningStack = new Map<string, ExecStep[]>();
+  let seq = 0;
 
   for (const ev of events) {
     if (ev.event === "node_start" && ev.node) {
-      if (!stepMap.has(ev.node)) {
-        const { type, title } = classifyNode(ev.node);
-        steps.push({ id: ev.node, type, title, status: "running" });
-        stepMap.set(ev.node, steps[steps.length - 1]);
-      } else {
-        stepMap.get(ev.node)!.status = "running";
-      }
+      const { type, title } = classifyNode(ev.node);
+      const step: ExecStep = { id: ev.node + "-" + (++seq), type, title, status: "running" };
+      steps.push(step);
+      const stack = runningStack.get(ev.node) || [];
+      stack.push(step);
+      runningStack.set(ev.node, stack);
     }
     if (ev.event === "node_end" && ev.node) {
-      const step = stepMap.get(ev.node);
+      const stack = runningStack.get(ev.node);
+      const step = stack?.pop();
       if (!step) continue;
       step.status = ev.status === "error" ? "failed" : "success";
       step.duration = ev.duration_ms;

@@ -1,10 +1,11 @@
 /**
  * 完整体多智能体协作 v2 - React Hook
  *
- * 管理协作会话状态、WebSocket 连接、消息列表、Agent 状态。
+ * 状态全局化（zustand store）+ WS 客户端模块级单例：
+ * 面板关闭再打开不丢会话，自动重连 WS，消息/agent 状态全保留。
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import {
   collabV2Api,
   CollabV2WsClient,
@@ -13,22 +14,18 @@ import {
   type SessionStatus,
   type SessionStatusData,
 } from "../lib/collabV2Api";
+import { useCollabStore } from "../store/collab";
 
 export interface UseCollabV2Return {
-  // 会话状态
   sessionId: string | null;
   status: SessionStatus | null;
   isRunning: boolean;
   isLoading: boolean;
   error: string | null;
-
-  // 数据
   messages: CollabMessage[];
   agents: AgentStatus[];
   userRequest: string;
   currentSpeaker: string | null;
-
-  // 操作
   startSession: (userRequest: string, roles?: string[]) => Promise<void>;
   stopSession: () => Promise<void>;
   pauseSession: () => Promise<void>;
@@ -38,155 +35,174 @@ export interface UseCollabV2Return {
   clearError: () => void;
 }
 
-export function useCollabV2(): UseCollabV2Return {
-  const [sessionId, setSessionId] = useState<string | null>(null);
-  const [status, setStatus] = useState<SessionStatus | null>(null);
-  const [messages, setMessages] = useState<CollabMessage[]>([]);
-  const [agents, setAgents] = useState<AgentStatus[]>([]);
-  const [userRequest, setUserRequest] = useState("");
-  const [currentSpeaker, setCurrentSpeaker] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+/* ===== 模块级单例：跨组件挂载/卸载保持 WS 连接 ===== */
+let wsClient: CollabV2WsClient | null = null;
+let heartbeat: ReturnType<typeof setInterval> | null = null;
+let listenersBound = false;
 
-  const wsClientRef = useRef<CollabV2WsClient | null>(null);
+function teardownWs() {
+  if (heartbeat) {
+    clearInterval(heartbeat);
+    heartbeat = null;
+  }
+  if (wsClient) {
+    wsClient.disconnect();
+    wsClient = null;
+  }
+  listenersBound = false;
+}
+
+function bindWsListeners() {
+  if (!wsClient || listenersBound) return;
+  listenersBound = true;
+  const store = useCollabStore.getState;
+
+  wsClient.on("connected", () => {
+    console.log("[collab-v2] WS connected");
+  });
+
+  wsClient.on("message", (msg: CollabMessage) => {
+    store().appendMessage(msg);
+  });
+
+  wsClient.on("message_history", (data: { messages: CollabMessage[] }) => {
+    store().setMessages(data.messages || []);
+  });
+
+  wsClient.on("agent_state", (data: { agent_id: string; state: string; action: string | null }) => {
+    store().updateAgent(data.agent_id, {
+      state: data.state as AgentStatus["state"],
+      current_action: data.action,
+    });
+  });
+
+  wsClient.on("session_state", (data: SessionStatusData) => {
+    const s = store();
+    s.setStatus(data.status);
+    if (data.agents?.length) s.setAgents(data.agents);
+    s.setCurrentSpeaker(data.current_speaker);
+    if (data.user_request) s.setUserRequest(data.user_request);
+  });
+
+  wsClient.on("error", (data: { error: string }) => {
+    store().setError(data.error);
+  });
+}
+
+export function useCollabV2(): UseCollabV2Return {
+  const sessionId = useCollabStore((s) => s.sessionId);
+  const status = useCollabStore((s) => s.status);
+  const messages = useCollabStore((s) => s.messages);
+  const agents = useCollabStore((s) => s.agents);
+  const userRequest = useCollabStore((s) => s.userRequest);
+  const currentSpeaker = useCollabStore((s) => s.currentSpeaker);
+  const isLoading = useCollabStore((s) => s.isLoading);
+  const error = useCollabStore((s) => s.error);
+
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
-  // 滚动到底部
-  const scrollToBottom = useCallback(() => {
-    setTimeout(() => {
+  // 自动滚动（消息变化时）
+  useEffect(() => {
+    const t = setTimeout(() => {
       messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }, 100);
-  }, []);
+    return () => clearTimeout(t);
+  }, [messages, currentSpeaker]);
 
-  // 设置 WebSocket 监听
-  const setupWsListeners = useCallback((client: CollabV2WsClient) => {
-    client.on("connected", () => {
-      console.log("[collab-v2] Connected to session");
-    });
-
-    client.on("message", (msg: CollabMessage) => {
-      setMessages((prev) => {
-        // 避免重复消息
-        if (prev.some((m) => m.msg_id === msg.msg_id)) {
-          return prev;
+  // 挂载时：如果有活跃会话但 WS 断了，自动重连 + 拉历史消息
+  useEffect(() => {
+    if (sessionId && !wsClient) {
+      wsClient = new CollabV2WsClient(sessionId);
+      bindWsListeners();
+      wsClient.connect();
+      heartbeat = setInterval(() => wsClient?.ping(), 30000);
+      // 拉历史消息补全
+      collabV2Api.getMessages(sessionId).then((data) => {
+        if (data?.messages?.length) {
+          useCollabStore.getState().setMessages(data.messages);
         }
-        return [...prev, msg];
-      });
-      scrollToBottom();
-    });
+      }).catch(() => {});
+      // 同步最新会话状态
+      collabV2Api.getSession(sessionId).then((data) => {
+        if (data) {
+          const s = useCollabStore.getState();
+          s.setStatus(data.status as SessionStatus);
+          if (data.agents) s.setAgents(data.agents);
+          s.setCurrentSpeaker(data.current_speaker);
+        }
+      }).catch(() => {});
+    }
+  }, [sessionId]);
 
-    client.on("message_history", (data: { messages: CollabMessage[] }) => {
-      setMessages(data.messages || []);
-      scrollToBottom();
-    });
-
-    client.on("agent_state", (data: { agent_id: string; state: string; action: string | null }) => {
-      setAgents((prev) =>
-        prev.map((a) =>
-          a.agent_id === data.agent_id
-            ? { ...a, state: data.state as AgentStatus["state"], current_action: data.action }
-            : a
-        )
-      );
-    });
-
-    client.on("session_state", (data: SessionStatusData) => {
-      setStatus(data.status);
-      setAgents(data.agents || []);
-      setCurrentSpeaker(data.current_speaker);
-      setUserRequest(data.user_request);
-    });
-
-    client.on("error", (data: { error: string }) => {
-      setError(data.error);
-    });
-  }, [scrollToBottom]);
-
-  // 启动会话
   const startSession = useCallback(async (request: string, roles?: string[]) => {
-    setIsLoading(true);
-    setError(null);
-    setMessages([]);
-    setAgents([]);
+    const s = useCollabStore.getState();
+    s.setIsLoading(true);
+    s.setError(null);
+    s.setMessages([]);
+    s.setAgents([]);
 
     try {
       const result = await collabV2Api.createSession(request, roles);
-      setSessionId(result.session_id);
-      setStatus(result.status as SessionStatus);
-      setAgents(result.agents);
-      setUserRequest(request);
+      s.setSessionId(result.session_id);
+      s.setStatus(result.status as SessionStatus);
+      s.setAgents(result.agents);
+      s.setUserRequest(request);
 
-      // 连接 WebSocket
-      const client = new CollabV2WsClient(result.session_id);
-      wsClientRef.current = client;
-      setupWsListeners(client);
-      client.connect();
-
-      // 开始心跳
-      const heartbeat = setInterval(() => client.ping(), 30000);
-      (client as any)._heartbeat = heartbeat;
+      teardownWs();
+      wsClient = new CollabV2WsClient(result.session_id);
+      bindWsListeners();
+      wsClient.connect();
+      heartbeat = setInterval(() => wsClient?.ping(), 30000);
     } catch (e: any) {
-      setError(e.message || "Failed to start session");
+      s.setError(e.message || "Failed to start session");
     } finally {
-      setIsLoading(false);
+      s.setIsLoading(false);
     }
-  }, [setupWsListeners]);
+  }, []);
 
-  // 停止会话
   const stopSession = useCallback(async () => {
-    if (!sessionId) return;
+    const sid = useCollabStore.getState().sessionId;
+    if (!sid) return;
     try {
-      await collabV2Api.stopSession(sessionId);
-      setStatus("stopped");
+      await collabV2Api.stopSession(sid);
+      useCollabStore.getState().setStatus("stopped");
     } catch (e: any) {
-      setError(e.message);
+      useCollabStore.getState().setError(e.message);
     }
-  }, [sessionId]);
+  }, []);
 
-  // 暂停会话
   const pauseSession = useCallback(async () => {
-    if (!sessionId) return;
+    const sid = useCollabStore.getState().sessionId;
+    if (!sid) return;
     try {
-      await collabV2Api.pauseSession(sessionId);
-      setStatus("paused");
+      await collabV2Api.pauseSession(sid);
+      useCollabStore.getState().setStatus("paused");
     } catch (e: any) {
-      setError(e.message);
+      useCollabStore.getState().setError(e.message);
     }
-  }, [sessionId]);
+  }, []);
 
-  // 恢复会话
   const resumeSession = useCallback(async () => {
-    if (!sessionId) return;
+    const sid = useCollabStore.getState().sessionId;
+    if (!sid) return;
     try {
-      await collabV2Api.resumeSession(sessionId);
-      setStatus("running");
+      await collabV2Api.resumeSession(sid);
+      useCollabStore.getState().setStatus("running");
     } catch (e: any) {
-      setError(e.message);
+      useCollabStore.getState().setError(e.message);
     }
-  }, [sessionId]);
+  }, []);
 
-  // 发送消息
   const sendMessage = useCallback((content: string, mentions: string[] = []) => {
-    wsClientRef.current?.sendUserMessage(content, mentions);
+    wsClient?.sendUserMessage(content, mentions);
   }, []);
 
-  // 打断
   const interrupt = useCallback(() => {
-    wsClientRef.current?.interrupt();
+    wsClient?.interrupt();
   }, []);
 
-  // 清除错误
-  const clearError = useCallback(() => setError(null), []);
-
-  // 清理
-  useEffect(() => {
-    return () => {
-      if (wsClientRef.current) {
-        const heartbeat = (wsClientRef.current as any)._heartbeat;
-        if (heartbeat) clearInterval(heartbeat);
-        wsClientRef.current.disconnect();
-      }
-    };
+  const clearError = useCallback(() => {
+    useCollabStore.getState().clearError();
   }, []);
 
   return {

@@ -220,12 +220,15 @@ export default function App() {
         </button>
       )}
 
-      {/* v2 多智能体协作全屏覆盖层 */}
-      {collabV2Open && (
-        <div className="collab-v2-overlay">
+      {/* v2 多智能体协作弹出卡片（常驻挂载，关闭时 CSS 隐藏，保留会话状态） */}
+      <div
+        className={"collab-v2-overlay" + (collabV2Open ? "" : " collab-v2-overlay-hidden")}
+        onClick={(e) => { if (e.target === e.currentTarget) setCollabV2Open(false); }}
+      >
+        <div className="collab-v2-popup">
           <CollabRoom onClose={() => setCollabV2Open(false)} />
         </div>
-      )}
+      </div>
     </ErrorBoundary>
   );
 }

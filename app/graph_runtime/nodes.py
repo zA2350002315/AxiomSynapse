@@ -281,6 +281,9 @@ async def planner_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Syn
     if ctx.scene_hint == "dialogue":
         print(f"[planner:{state.thread_id[-8:]}] 跳过规划（scene_hint=dialogue）", flush=True)
         return state
+    # 线程级跳过：协作 agent 角色明确，无需预规划拆子任务
+    if state.thread_id in getattr(ctx.agent, "_thread_no_plan", set()):
+        return state
     force = state.scratchpad.get("_force_replan")
     if state.scratchpad.get("plan") is not None and not force:
         return state

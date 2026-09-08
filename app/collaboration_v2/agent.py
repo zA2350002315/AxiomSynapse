@@ -11,9 +11,6 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional
 
-# 全局线程池（复用，避免每次创建/销毁）
-_global_executor = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="collab-llm")
-
 from .memory import AgentMemory
 from .types import (
     AgentRole,
@@ -24,6 +21,15 @@ from .types import (
     SpeechPriority,
     ToolCall,
 )
+
+# 按角色收窄工具面（MCP 组名；本地工具始终可用）。减小每步 prompt + 避免重复调研。
+# [] = 仅本地工具（无 MCP）；None = 全量（不设覆盖）。
+ROLE_TOOL_GROUPS: Dict[str, Optional[List[str]]] = {
+    "leader": ["tavily", "fetch", "context7"],  # 只联网，不碰本地执行/文件
+    "researcher": None,                          # 和主引擎一致（全量）
+    "analyst": ["tavily", "filesystem"],         # 可搜数据 + 读文件
+    "writer": ["filesystem"],                    # 只写文件
+}
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +56,10 @@ class AgentInstance:
         self.agent_id = agent_id
         self.role = role
         self.session_id = session_id
+        # 主引擎线程：每个协作 agent 独立 thread_id，主引擎按 thread 加锁，天然并行
+        self.thread_id = f"collab-{session_id}-{agent_id}"
+        self._seen_msg_ids: set = set()
+        self._turn: int = 0
         self.name = role.name
         self.avatar = role.avatar
         self.color = role.color
@@ -79,7 +89,7 @@ class AgentInstance:
         # 发言控制
         self.last_speech_time: float = 0
         self.speech_count: int = 0
-        self.max_speeches: int = 50
+        self.max_speeches: int = 4
 
         # 内部状态
         self._is_processing: bool = False
@@ -182,9 +192,11 @@ class AgentInstance:
 
         # Agent 消息
         if message.sender_type == SenderType.AGENT.value:
-            # 被 @ 了
+            # 被点名：@名字、元数据 mentions、或正文直接出现本角色名（如 "研究员："）
             mentions = message.metadata.get("mentions", [])
-            if self.agent_id in mentions or f"@{self.name}" in message.content:
+            if (self.agent_id in mentions
+                    or f"@{self.name}" in message.content
+                    or self.name in message.content):
                 return SpeechPriority.MENTIONED
 
             # 被回复了
@@ -217,13 +229,13 @@ class AgentInstance:
             keywords = ["搜索", "调研", "数据", "事实", "查一下", "资料", "信息", "找"]
             if any(k in content_lower for k in keywords):
                 return SpeechPriority.HAS_NEW_INFO
-            return SpeechPriority.WANT_TO_ADD
+            return 0  # 无相关关键词不主动发言，避免附和循环
 
         elif self.role.role_id == "analyst":
             keywords = ["分析", "解读", "建议", "方案", "对比", "评估", "怎么看", "为什么"]
             if any(k in content_lower for k in keywords):
                 return SpeechPriority.HAS_NEW_INFO
-            return SpeechPriority.WANT_TO_ADD
+            return 0  # 无相关关键词不主动发言，避免附和循环
 
         elif self.role.role_id == "writer":
             keywords = ["写", "文档", "报告", "总结", "整理", "输出", "成文"]
@@ -255,15 +267,17 @@ class AgentInstance:
         await self.set_state(AgentState.THINKING, "思考中...")
 
         try:
-            # 构建 LLM 消息
-            messages = self._build_llm_messages()
-
-            # 调用 LLM（带工具调用循环）
-            final_text = await self._call_llm_with_tools(messages)
+            # 直接复用普通模式成熟引擎（工具/重试/熔断/历史裁剪/压缩全在内）
+            final_text = await self._run_via_engine()
 
             # 检查是否被打断
             if self._cancel_event.is_set():
                 logger.info(f"[collab-v2] Agent {self.name} speech was cancelled")
+                return ""
+
+            # [PASS] 过滤：无增量信息，不发布消息（收敛机制）
+            if final_text and final_text.strip().upper().replace(" ", "") in ("[PASS]", "PASS"):
+                logger.info(f"[collab-v2] Agent {self.name} PASS (no new info)")
                 return ""
 
             # 发言
@@ -274,8 +288,8 @@ class AgentInstance:
             return final_text
 
         except Exception as e:
-            logger.error(f"[collab-v2] Agent {self.name} generate_speech error: {e}")
-            return f"[出错] {self.name} 生成回复时出错：{str(e)[:100]}"
+            logger.error(f"[collab-v2] Agent {self.name} generate_speech error: {type(e).__name__}: {repr(e)[:300]}", exc_info=True)
+            return f"[出错] {self.name} 生成回复时出错：{type(e).__name__}: {str(e)[:100]}"
 
         finally:
             self._is_processing = False
@@ -299,197 +313,113 @@ class AgentInstance:
                 except Exception as e:
                     logger.error(f"[collab-v2] pending message trigger error: {e}")
 
-    def _build_llm_messages(self) -> List[Dict[str, str]]:
-        """构建 LLM 消息列表"""
-        messages = []
-
-        # 系统提示词
-        system_content = self.system_prompt
-
-        # 添加关键事实
-        key_facts = self.memory.get_key_facts()
-        if key_facts:
-            system_content += "\n\n## 已掌握的关键事实\n" + "\n".join(
-                f"- {f}" for f in key_facts[-10:]
-            )
-
-        messages.append({"role": "system", "content": system_content})
-
-        # 工作记忆
-        messages.extend(self.memory.get_context())
-
-        return messages
-
-
     @staticmethod
-    def _get_tool_call_info(tool_call):
-        """兼容字典和对象两种格式的工具调用信息"""
-        if isinstance(tool_call, dict):
-            func = tool_call.get("function", {})
-            if isinstance(func, dict):
-                return func.get("name", ""), func.get("arguments", "{}"), tool_call.get("id", "")
-            return getattr(func, "name", ""), getattr(func, "arguments", "{}"), tool_call.get("id", "")
-        else:
-            func = getattr(tool_call, "function", None)
-            if func:
-                if isinstance(func, dict):
-                    return func.get("name", ""), func.get("arguments", "{}"), getattr(tool_call, "id", "")
-                return getattr(func, "name", ""), getattr(func, "arguments", "{}"), getattr(tool_call, "id", "")
-            return "", "", ""
-
-    @staticmethod
-    def _get_result_content(result):
-        """兼容字典和对象两种格式的结果内容"""
-        if isinstance(result, dict):
-            return result.get("content", ""), result.get("tool_calls", [])
-        return getattr(result, "content", ""), getattr(result, "tool_calls", [])
-
-    async def _call_llm_with_tools(self, messages: List[Dict[str, str]]) -> str:
-        """调用 LLM，支持工具调用循环"""
-        from app.bootstrap import AGENT
-
-        final_text = ""
-        max_tool_rounds = 10
-
-        for round_idx in range(max_tool_rounds):
-            try:
-                # 线程隔离调用 LLM
-                result = await self._call_llm_thread_safe(messages)
-            except Exception as e:
-                logger.error(f"[collab-v2] LLM call error: {e}")
-                return f"[出错] LLM 调用失败：{str(e)[:100]}"
-
-            text, tool_calls = self._get_result_content(result)
-            text = text or ""
-
-            # 没有工具调用，直接返回
-            if not tool_calls:
-                final_text = text
-                break
-
-            # 有工具调用，执行工具
-            first_name, _, _ = self._get_tool_call_info(tool_calls[0])
-            await self.set_state(AgentState.WORKING, f"调用工具: {first_name}")
-
-            # 添加 assistant 消息（只追加一次，包含所有工具调用）
-            messages.append({"role": "assistant", "content": text, "tool_calls": tool_calls})
-
-            for tool_call in tool_calls:
-                tool_name, tool_args_str, tool_call_id = self._get_tool_call_info(tool_call)
-                try:
-                    tool_args = json.loads(tool_args_str or "{}")
-                except json.JSONDecodeError:
-                    tool_args = {}
-
-                # 检查工具是否可用
-                if "all" not in self.available_tools and tool_name not in self.available_tools:
-                    tool_result = f"工具 {tool_name} 不在你的可用工具列表中"
-                    success = False
-                else:
-                    # 执行工具
-                    tool_result, success = await self._execute_tool(tool_name, tool_args)
-
-                # 回调
-                if self.on_tool_call_end:
-                    try:
-                        result = self.on_tool_call_end(self.agent_id, tool_name, tool_result, success)
-                        if asyncio.iscoroutine(result):
-                            await result
-                    except Exception as e:
-                        logger.error(f"[collab-v2] on_tool_call_end error: {e}")
-
-                # 添加工具结果消息
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tool_call_id,
-                    "content": str(tool_result)[:2000],  # 截断
-                })
-
-            await self.set_state(AgentState.THINKING, "思考中...")
-
-        return final_text or "[无输出]"
-
-    async def _call_llm_thread_safe(self, messages):
-        """线程安全的 LLM 调用
-
-        在单独线程中执行，防止同步阻塞卡住主事件循环。
-        带 120 秒超时。
-        """
-        from app.bootstrap import AGENT
-        import concurrent.futures
-
-        def _run_llm():
-            """在单独线程中运行 LLM 调用"""
-            import asyncio as _asyncio
-            loop = _asyncio.new_event_loop()
-            try:
-                _asyncio.set_event_loop(loop)
-                # 构建工具列表（按角色过滤）
-                tools = None
-                if self.available_tools:
-                    try:
-                        all_tools = AGENT._build_tools(f"collab-{self.agent_id}")
-                        if "all" in self.available_tools:
-                            tools = all_tools
-                        else:
-                            tools = [t for t in all_tools if t.get("function", {}).get("name", "") in self.available_tools]
-                    except Exception as e:
-                        logger.warning(f"[collab-v2] Build tools error: {e}")
-
-                # 调用 LLM
-                chat_kwargs = {
-                    "messages": messages,
-                    "model": AGENT.model if self.model == "default" else self.model,
-                }
-                if tools is not None:
-                    chat_kwargs["tools"] = tools
-                return loop.run_until_complete(AGENT.router.chat(**chat_kwargs))
-            finally:
-                loop.close()
-
-        loop = asyncio.get_event_loop()
-        future = loop.run_in_executor(_global_executor, _run_llm)
-        try:
-            result = await asyncio.wait_for(future, timeout=120)
-            return result
-        except asyncio.TimeoutError:
-            raise TimeoutError("LLM 调用超时（120秒）")
-
-    async def _execute_tool(self, tool_name: str, tool_args: Dict[str, Any]) -> tuple:
-        """执行工具
-
-        Returns:
-            (result, success)
-        """
-        from app.bootstrap import AGENT
-
-        # 回调：工具调用开始
-        if self.on_tool_call_start:
-            try:
-                result = self.on_tool_call_start(self.agent_id, tool_name, tool_args)
-                if asyncio.iscoroutine(result):
-                    await result
-            except Exception as e:
-                logger.error(f"[collab-v2] on_tool_call_start error: {e}")
-
-        try:
-            # 执行工具（acall_with 返回对象有 .ok/.result/.error 属性）
-            result = await AGENT.registry.acall_with(tool_name, tool_args)
-            if hasattr(result, 'ok'):
-                if result.ok:
-                    return str(getattr(result, 'result', result))[:4000], True
-                else:
-                    error_msg = str(getattr(result, 'error', 'Unknown error'))[:200]
-                    return f"工具执行失败：{error_msg}", False
+    def _format_transcript(msgs) -> str:
+        """把群聊消息格式化成文本"""
+        lines = []
+        for m in msgs:
+            if m.sender_type == "system":
+                lines.append(f"[系统] {m.content}")
             else:
-                return str(result)[:4000], True
-        except Exception as e:
-            logger.error(f"[collab-v2] Tool {tool_name} error: {e}")
-            return f"工具执行出错：{str(e)[:200]}", False
+                lines.append(f"[{m.sender_name}]: {m.content}")
+        return "\n".join(lines)[:6000]
+
+    def _build_engine_user_message(self) -> str:
+        """构造喂给主引擎 AGENT.run 的 user_message。
+
+        主引擎按 thread_id 维护各自历史，因此首轮给完整背景，
+        后续轮只喂群聊里的新消息，避免重复堆叠。
+        """
+        all_msgs = self.memory.get_short_term_memory()
+        new_msgs = [m for m in all_msgs if m.msg_id not in self._seen_msg_ids]
+        for m in new_msgs:
+            self._seen_msg_ids.add(m.msg_id)
+
+        self._turn += 1
+        # 是否在新消息里被点名/分工
+        named = any(self.name in m.content for m in new_msgs)
+        duty = (
+            "上面的消息里明确点名/分工给你了，你必须站在「{}」角色独立完成你负责的部分，"
+            "给出实质内容，不要推给别人、不要只说同意。".format(self.name)
+            if named else
+            "如果没有任何新的增量（只是同意、附和、重复已有结论），只输出 [PASS] 三个字符。"
+        )
+        tail = (
+            f"\n\n# 现在轮到你「{self.name}」发言\n"
+            f"你的职责：{self.role.description}。需要查资料/跑工具就直接调用。{duty}"
+        )
+        if self._turn == 1:
+            return (
+                f"# 你的角色设定\n{self.system_prompt}\n\n"
+                f"# 群聊记录\n{self._format_transcript(all_msgs)}"
+                + tail
+            )
+        return f"# 群聊新消息\n{self._format_transcript(new_msgs)}" + tail
+
+    async def _run_via_engine(self) -> str:
+        """走普通模式的成熟主引擎链路，返回 reply 文本。
+
+        关键：主引擎（含全部 MCP stdio 传输）绑定在 bootstrap 的常驻 _LOOP 线程上，
+        必须用 run_async 把整段 run 提交回 _LOOP 执行；若直接在协作会话所在的
+        uvicorn 循环上 await AGENT.run()，会跨事件循环操作 MCP 传输，触发
+        "transport write blocked" / tools/call 35s 超时。to_thread 仅用于避免
+        run_async 的同步阻塞卡住 uvicorn 循环。
+        """
+        import asyncio as _aio
+        from app.bootstrap import AGENT, ensure_agent, run_async
+
+        # 懒启动主引擎（幂等 + 内部加锁；丢线程避免阻塞事件循环）
+        await _aio.to_thread(ensure_agent)
+
+        user_msg = self._build_engine_user_message()
+        model = None if self.model == "default" else self.model
+        # 按角色收窄该线程的工具面（线程级，不影响普通聊天和其他 agent）
+        groups = ROLE_TOOL_GROUPS.get(self.role.role_id)
+
+        def _drive():
+            if groups is not None:
+                AGENT.set_thread_tool_groups(self.thread_id, groups)
+            AGENT.set_thread_no_plan(self.thread_id, True)  # 协作角色明确，跳过 planner
+            return run_async(AGENT.run(self.thread_id, user_msg, model=model), timeout=300.0)
+
+        # 瞬时错误重试 1 次（API 限流 / 网络抖动 / 并发竞争），间隔 3s
+        last_exc = None
+        for attempt in (1, 2):
+            try:
+                result = await _aio.to_thread(_drive)
+                break
+            except Exception as _e:
+                last_exc = _e
+                if attempt == 1:
+                    logger.warning(f"[collab-v2] {self.name} 引擎调用第1次失败（{type(_e).__name__}），3s后重试: {repr(_e)[:200]}")
+                    await _aio.sleep(3)
+                else:
+                    logger.error(f"[collab-v2] {self.name} 引擎调用重试仍失败: {repr(_e)[:300]}", exc_info=True)
+        else:
+            return f"[出错] {self.name} 引擎调用失败：{type(last_exc).__name__}: {str(last_exc)[:100]}"
+
+        if not isinstance(result, dict):
+            return ""
+        if result.get("error"):
+            return f"[出错] {str(result['error'])[:120]}"
+        if result.get("pending"):
+            logger.info(f"[collab-v2] Agent {self.name} hit pending (HITL), skip")
+            return ""
+        return result.get("reply", "") or ""
+
 
     # ========================================================================
     # 工具方法
     # ========================================================================
+
+    def cleanup_engine_thread(self) -> None:
+        """会话结束时清理该 agent 在主引擎上的线程级配置（工具组过滤 + no_plan）。"""
+        try:
+            from app.bootstrap import AGENT
+            AGENT.set_thread_tool_groups(self.thread_id, None)
+            AGENT.set_thread_no_plan(self.thread_id, False)
+        except Exception:
+            pass
 
     def cancel(self) -> None:
         """取消当前发言（打断）"""

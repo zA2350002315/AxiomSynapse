@@ -3,12 +3,12 @@ import { ws } from "../../lib/ws";
 import {
   ScrollText, Pause, Play, Trash2, Download,
   CheckCircle, XCircle, AlertTriangle, Info, RefreshCw, Terminal,
-  Activity, Cpu, Zap, Clock, Wrench,
+  Activity, Cpu, Zap, Clock, Wrench, ChevronDown, ChevronRight, Filter,
 } from "../../lib/icons";
 
 /* ================= 运行健康面板（双 Tab） =================
-   Tab1 概览：/api/health 聚合统计（状态/模型/错误/慢请求/工具/LLM）
-   Tab2 原始日志：GET /api/logs + WS logs 实时流（级别过滤/搜索/暂停/导出） */
+   Tab1 概览：/api/health 聚合统计
+   Tab2 原始日志：GET /api/logs + WS 实时流（级别/分类/线程过滤 + 搜索 + 展开详情 + 暂停/导出） */
 
 type LogEntry = {
   ts: number;
@@ -30,6 +30,7 @@ type HealthData = {
 };
 
 type LevelFilter = "all" | "info" | "ok" | "warn" | "error";
+type CatFilter = "all" | "llm" | "tool" | "memory" | "system" | "guard";
 
 const LEVEL_META: Record<string, { label: string; icon: React.ReactNode; color: string; bg: string }> = {
   ok:    { label: "OK",    icon: <CheckCircle size={10} />,    color: "#68d391", bg: "rgba(104,211,145,.1)" },
@@ -38,12 +39,29 @@ const LEVEL_META: Record<string, { label: string; icon: React.ReactNode; color: 
   info:  { label: "INFO",  icon: <Info size={10} />,          color: "#90cdf4", bg: "rgba(144,205,244,.1)" },
 };
 
-const FILTERS: { id: LevelFilter; label: string }[] = [
+const CAT_META: Record<string, { label: string; color: string }> = {
+  llm:    { label: "LLM",    color: "#b794f4" },
+  tool:   { label: "TOOL",   color: "#f687b3" },
+  memory: { label: "MEM",    color: "#4fd1c5" },
+  system: { label: "SYS",    color: "#a0aec0" },
+  guard:  { label: "GUARD",  color: "#f6ad55" },
+};
+
+const LEVEL_FILTERS: { id: LevelFilter; label: string }[] = [
   { id: "all", label: "全部" },
   { id: "info", label: "INFO" },
   { id: "ok", label: "OK" },
   { id: "warn", label: "WARN" },
   { id: "error", label: "ERR" },
+];
+
+const CAT_FILTERS: { id: CatFilter; label: string }[] = [
+  { id: "all", label: "全部分类" },
+  { id: "llm", label: "LLM" },
+  { id: "tool", label: "工具" },
+  { id: "memory", label: "记忆" },
+  { id: "system", label: "系统" },
+  { id: "guard", label: "守护" },
 ];
 
 function fmtTime(ts: number): string {
@@ -66,21 +84,49 @@ const badgeStyle = (color: string): React.CSSProperties => ({
   display: "inline-flex", alignItems: "center", gap: 3,
   padding: "1px 6px", borderRadius: 4, fontSize: 10, fontWeight: 600,
   background: "rgba(255,255,255,.06)", color, border: `1px solid ${color}33`,
+  cursor: "default", whiteSpace: "nowrap",
 });
 
-function FieldBadges({ f }: { f?: Record<string, unknown> }) {
+/** 全部结构化字段 badge */
+function FieldBadges({ f, onThreadClick }: { f?: Record<string, unknown>; onThreadClick?: (t: string) => void }) {
   if (!f) return null;
   const badges: React.ReactNode[] = [];
-  if (f.tool) badges.push(<span key="tool" style={badgeStyle("#b794f4")}>{String(f.tool)}</span>);
-  if (f.cat) badges.push(<span key="cat" style={badgeStyle("#90cdf4")}>{String(f.cat)}</span>);
+  if (f.tag) {
+    const cat = String(f.cat || "");
+    const cm = CAT_META[cat];
+    badges.push(
+      <span key="tag" style={{ ...badgeStyle(cm?.color || "#a0aec0"), fontFamily: "monospace" }}>
+        [{String(f.tag)}]
+      </span>
+    );
+  }
+  if (f.thread) {
+    badges.push(
+      <span
+        key="thread"
+        style={{ ...badgeStyle("#63b3ed"), cursor: "pointer", fontFamily: "monospace" }}
+        onClick={(e) => { e.stopPropagation(); onThreadClick?.(String(f!.thread)); }}
+        title="点击只看该线程"
+      >
+        #{String(f.thread).slice(-8)}
+      </span>
+    );
+  }
+  if (typeof f.step === "number") badges.push(<span key="step" style={badgeStyle("#d6bcfa")}>step={f.step}</span>);
   if (typeof f.dur_ms === "number") {
     const v = f.dur_ms;
-    badges.push(<span key="dur" style={badgeStyle(v > 2000 ? "#fc8181" : "#68d391")}>{v < 1000 ? `${v}ms` : `${(v/1000).toFixed(1)}s`}</span>);
+    badges.push(<span key="dur" style={badgeStyle(v > 2000 ? "#fc8181" : v > 500 ? "#f6e05e" : "#68d391")}>{v < 1000 ? `${v}ms` : `${(v/1000).toFixed(1)}s`}</span>);
   }
-  if (typeof f.total_tokens === "number") badges.push(<span key="tok" style={badgeStyle("#f6e05e")}>{f.total_tokens}tok</span>);
-  if (typeof f.in === "number") badges.push(<span key="in" style={badgeStyle("#90cdf4")}>in={f.in}</span>);
-  if (typeof f.out === "number") badges.push(<span key="out" style={badgeStyle("#68d391")}>out={f.out}</span>);
-  return <span style={{ display: "inline-flex", gap: 4, marginLeft: 8 }}>{badges}</span>;
+  if (typeof f.in_tokens === "number") badges.push(<span key="in" style={badgeStyle("#90cdf4")}>in={f.in_tokens}</span>);
+  if (typeof f.out_tokens === "number") badges.push(<span key="out" style={badgeStyle("#68d391")}>out={f.out_tokens}</span>);
+  if (typeof f.cache_rate === "number") badges.push(<span key="rate" style={badgeStyle(f.cache_rate > 0.5 ? "#f6e05e" : "#a0aec0")}>命中{Math.round(f.cache_rate * 100)}%</span>);
+  if (typeof f.cache_hit === "number") badges.push(<span key="hit" style={badgeStyle("#f6e05e")}>命中{f.cache_hit}</span>);
+  if (typeof f.tools_len === "number") badges.push(<span key="tools" style={badgeStyle("#f687b3")}>tools={f.tools_len}</span>);
+  if (typeof f.hist_len === "number") badges.push(<span key="hist" style={badgeStyle("#4fd1c5")}>hist={f.hist_len}</span>);
+  if (f.tool) badges.push(<span key="tool" style={{ ...badgeStyle("#f687b3"), maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis" }}>{String(f.tool)}</span>);
+  if (f.ok === true) badges.push(<span key="ok" style={badgeStyle("#68d391")}>✓</span>);
+  if (f.ok === false) badges.push(<span key="fail" style={badgeStyle("#fc8181")}>✗</span>);
+  return <span style={{ display: "inline-flex", gap: 4, marginLeft: 8, flexWrap: "wrap" }}>{badges}</span>;
 }
 
 /* ---------- 概览 Tab ---------- */
@@ -92,7 +138,6 @@ function HealthOverview({ data, onRefresh }: { data: HealthData | null; onRefres
 
   return (
     <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 14 }}>
-      {/* 状态行 */}
       <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
         <span style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "4px 10px", borderRadius: 6, background: "rgba(104,211,145,.12)", color: "#68d391", fontSize: 13, fontWeight: 700 }}>
           <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#68d391", animation: "pulse 2s infinite" }} />
@@ -105,15 +150,13 @@ function HealthOverview({ data, onRefresh }: { data: HealthData | null; onRefres
         </button>
       </div>
 
-      {/* 统计卡片 */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 10 }}>
         <StatCard icon={<Activity size={16} />} label="最近1h日志" value={lc.total} sub={`ERR ${lc.error} · WARN ${lc.warn}`} color={lc.error > 0 ? "#fc8181" : "#90cdf4"} />
-        <StatCard icon={<WrenchIcon />} label="工具调用" value={ts.calls} sub={`失败 ${ts.failures} (${ts.failure_rate}%)`} color={ts.failure_rate > 10 ? "#fc8181" : "#68d391"} />
+        <StatCard icon={<Wrench size={16} />} label="工具调用" value={ts.calls} sub={`失败 ${ts.failures} (${ts.failure_rate}%)`} color={ts.failure_rate > 10 ? "#fc8181" : "#68d391"} />
         <StatCard icon={<Cpu size={16} />} label="LLM 调用" value={ls.calls} sub={`${ls.total_tokens} tokens`} color="#b794f4" />
         <StatCard icon={<Zap size={16} />} label="缓存命中率" value={`${ls.cache_hit_rate}%`} sub={`工具均耗 ${ts.avg_dur_ms}ms`} color="#f6e05e" />
       </div>
 
-      {/* 最近错误 */}
       <Section title="最近错误/警告" icon={<AlertTriangle size={13} />} empty={data.recent_errors.length === 0 ? "最近1小时无错误" : undefined}>
         {data.recent_errors.map((e, i) => (
           <div key={i} style={{ display: "flex", gap: 8, padding: "6px 8px", borderRadius: 5, background: e.level === "error" ? "rgba(252,129,129,.06)" : "rgba(246,224,94,.06)", fontSize: 12 }}>
@@ -124,7 +167,6 @@ function HealthOverview({ data, onRefresh }: { data: HealthData | null; onRefres
         ))}
       </Section>
 
-      {/* 慢请求 */}
       <Section title="慢请求 (>2s)" icon={<Clock size={13} />} empty={data.slow_requests.length === 0 ? "最近1小时无慢请求" : undefined}>
         {data.slow_requests.map((r, i) => (
           <div key={i} style={{ display: "flex", gap: 8, padding: "6px 8px", borderRadius: 5, background: "rgba(246,224,94,.04)", fontSize: 12, fontFamily: "monospace" }}>
@@ -137,8 +179,6 @@ function HealthOverview({ data, onRefresh }: { data: HealthData | null; onRefres
     </div>
   );
 }
-
-function WrenchIcon() { return <Wrench size={16} />; }
 
 function StatCard({ icon, label, value, sub, color }: { icon: React.ReactNode; label: string; value: React.ReactNode; sub: string; color: string }) {
   return (
@@ -172,34 +212,34 @@ function Section({ title, icon, children, empty }: { title: string; icon: React.
 function RawLogs() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [level, setLevel] = useState<LevelFilter>("all");
+  const [cat, setCat] = useState<CatFilter>("all");
   const [keyword, setKeyword] = useState("");
+  const [threadFilter, setThreadFilter] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
   const [autoScroll, setAutoScroll] = useState(true);
+  const [expandedSeq, setExpandedSeq] = useState<number | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const maxSeq = useRef(0);
 
-  // 加载历史
   useEffect(() => {
-    fetch("/api/logs?limit=300").then((r) => r.json()).then((d) => {
+    fetch("/api/logs?limit=500").then((r) => r.json()).then((d) => {
       const list = (d.data?.logs || d.logs || []) as LogEntry[];
       setLogs(list);
       if (list.length) maxSeq.current = list[list.length - 1].seq;
     }).catch(() => {});
   }, []);
 
-  // WS 实时
   useEffect(() => {
     const off = ws.on("logs", (data: any) => {
       if (paused) return;
       const entry = data as LogEntry;
       if (entry.seq <= maxSeq.current) return;
       maxSeq.current = entry.seq;
-      setLogs((prev) => [...prev.slice(-499), entry]);
+      setLogs((prev) => [...prev.slice(-999), entry]);
     });
     return off;
   }, [paused]);
 
-  // 自动滚动
   useEffect(() => {
     if (autoScroll && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
@@ -209,25 +249,34 @@ function RawLogs() {
   const filtered = useMemo(() => {
     return logs.filter((l) => {
       if (level !== "all" && l.level !== level) return false;
+      if (cat !== "all" && l.f?.cat !== cat) return false;
+      if (threadFilter && l.f?.thread !== threadFilter) return false;
       if (keyword && !l.text.toLowerCase().includes(keyword.toLowerCase())) return false;
       return true;
     });
-  }, [logs, level, keyword]);
+  }, [logs, level, cat, threadFilter, keyword]);
 
   const exportLogs = useCallback(() => {
-    const text = filtered.map((l) => `[${fmtTime(l.ts)}] [${l.level.toUpperCase()}] ${l.text}`).join("\n");
-    const blob = new Blob([text], { type: "text/plain" });
+    const text = filtered.map((l) => {
+      const fields = l.f ? " " + Object.entries(l.f).map(([k,v]) => `${k}=${v}`).join(" ") : "";
+      return `[${fmtTime(l.ts)}] [${l.level.toUpperCase()}]${fields} ${l.text}`;
+    }).join("\n");
+    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url; a.download = `axiom-logs-${Date.now()}.txt`; a.click();
     URL.revokeObjectURL(url);
   }, [filtered]);
 
+  const toggleExpand = (seq: number) => {
+    setExpandedSeq((prev) => prev === seq ? null : seq);
+  };
+
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
-      {/* 工具栏 */}
-      <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 12px", borderBottom: "1px solid var(--border, rgba(255,255,255,.08))", flexWrap: "wrap" }}>
-        {FILTERS.map((f) => (
+      {/* 工具栏：级别过滤 */}
+      <div style={{ display: "flex", alignItems: "center", gap: 4, padding: "6px 12px", borderBottom: "1px solid var(--border, rgba(255,255,255,.08))", flexWrap: "wrap" }}>
+        {LEVEL_FILTERS.map((f) => (
           <button key={f.id} onClick={() => setLevel(f.id)} style={{
             padding: "2px 8px", borderRadius: 4, fontSize: 11, cursor: "pointer",
             background: level === f.id ? "var(--accent-bg, rgba(99,102,241,.2))" : "transparent",
@@ -235,11 +284,30 @@ function RawLogs() {
             border: "1px solid " + (level === f.id ? "var(--accent, #818cf8)" : "transparent"),
           }}>{f.label}</button>
         ))}
-        <div style={{ flex: 1 }} />
-        <input value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="搜索…" style={{
+        <span style={{ width: 1, height: 16, background: "var(--border, rgba(255,255,255,.1))", margin: "0 4px" }} />
+        {CAT_FILTERS.map((f) => (
+          <button key={f.id} onClick={() => setCat(f.id)} style={{
+            padding: "2px 8px", borderRadius: 4, fontSize: 11, cursor: "pointer",
+            background: cat === f.id ? "rgba(183,148,244,.15)" : "transparent",
+            color: cat === f.id ? "#b794f4" : "var(--txt-dim)",
+            border: "1px solid " + (cat === f.id ? "#b794f4" : "transparent"),
+          }}>{f.label}</button>
+        ))}
+      </div>
+      {/* 工具栏：搜索 + 线程过滤 + 操作 */}
+      <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "6px 12px", borderBottom: "1px solid var(--border, rgba(255,255,255,.05))", flexWrap: "wrap" }}>
+        <input value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="搜索关键词…" style={{
           padding: "3px 8px", borderRadius: 4, fontSize: 11, background: "rgba(255,255,255,.05)",
-          border: "1px solid var(--border, rgba(255,255,255,.1))", color: "var(--txt)", width: 120,
+          border: "1px solid var(--border, rgba(255,255,255,.1))", color: "var(--txt)", width: 140,
         }} />
+        {threadFilter && (
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "2px 8px", borderRadius: 4, fontSize: 10, background: "rgba(99,179,237,.12)", color: "#63b3ed", border: "1px solid rgba(99,179,237,.3)" }}>
+            <Filter size={10} /> #{threadFilter.slice(-8)}
+            <button onClick={() => setThreadFilter(null)} style={{ background: "none", border: "none", color: "#63b3ed", cursor: "pointer", padding: 0, fontSize: 12 }}>✕</button>
+          </span>
+        )}
+        <span style={{ fontSize: 10, color: "var(--txt-dim)" }}>{filtered.length} 条</span>
+        <div style={{ flex: 1 }} />
         <button onClick={() => setPaused(!paused)} style={toolbarBtn} title={paused ? "恢复" : "暂停"}>
           {paused ? <Play size={12} /> : <Pause size={12} />}
         </button>
@@ -247,18 +315,40 @@ function RawLogs() {
           <ScrollText size={12} />
         </button>
         <button onClick={exportLogs} style={toolbarBtn} title="导出"><Download size={12} /></button>
-        <button onClick={() => setLogs([])} style={toolbarBtn} title="清空"><Trash2 size={12} /></button>
+        <button onClick={() => { setLogs([]); maxSeq.current = 0; }} style={toolbarBtn} title="清空"><Trash2 size={12} /></button>
       </div>
       {/* 日志流 */}
-      <div ref={scrollRef} style={{ flex: 1, overflow: "auto", padding: "8px 12px", fontFamily: "'Cascadia Code','Fira Code',monospace", fontSize: 11, lineHeight: 1.6 }}>
+      <div ref={scrollRef} style={{ flex: 1, overflow: "auto", padding: "4px 8px", fontFamily: "'Cascadia Code','Fira Code',monospace", fontSize: 11, lineHeight: 1.6 }}>
         {filtered.length === 0 && <div style={{ color: "var(--txt-dim)", textAlign: "center", padding: 24 }}>暂无日志</div>}
         {filtered.map((l) => {
           const meta = LEVEL_META[l.level] || LEVEL_META.info;
+          const expanded = expandedSeq === l.seq;
           return (
-            <div key={l.seq} style={{ display: "flex", gap: 6, padding: "1px 0", borderBottom: "1px solid rgba(255,255,255,.02)" }}>
-              <span style={{ color: "var(--txt-dim)", flexShrink: 0, opacity: .7 }}>{fmtTime(l.ts)}</span>
-              <span style={{ ...badgeStyle(meta.color), flexShrink: 0 }}>{meta.icon}{meta.label}</span>
-              <span style={{ flex: 1, wordBreak: "break-all", color: "var(--txt)" }}>{l.text}<FieldBadges f={l.f} /></span>
+            <div key={l.seq} style={{ borderBottom: "1px solid rgba(255,255,255,.02)" }}>
+              <div
+                onClick={() => toggleExpand(l.seq)}
+                style={{ display: "flex", gap: 6, padding: "2px 0", cursor: "pointer", alignItems: "flex-start" }}
+              >
+                <span style={{ color: "var(--txt-dim)", flexShrink: 0, opacity: .7, marginTop: 1 }}>
+                  {expanded ? <ChevronDown size={10} /> : <ChevronRight size={10} />}
+                </span>
+                <span style={{ color: "var(--txt-dim)", flexShrink: 0, opacity: .7 }}>{fmtTime(l.ts)}</span>
+                <span style={{ ...badgeStyle(meta.color), flexShrink: 0 }}>{meta.icon}{meta.label}</span>
+                <span style={{ flex: 1, wordBreak: "break-all", color: "var(--txt)" }}>
+                  {l.text}
+                  <FieldBadges f={l.f} onThreadClick={setThreadFilter} />
+                </span>
+              </div>
+              {expanded && (
+                <div style={{ margin: "4px 0 6px 28px", padding: "8px 10px", borderRadius: 6, background: "rgba(0,0,0,.25)", border: "1px solid rgba(255,255,255,.06)", fontSize: 10 }}>
+                  <div style={{ color: "var(--txt-dim)", marginBottom: 4, fontWeight: 700 }}>结构化字段</div>
+                  <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-all", color: "#b794f4", fontSize: 10 }}>
+                    {JSON.stringify(l.f || {}, null, 2)}
+                  </pre>
+                  <div style={{ color: "var(--txt-dim)", marginTop: 8, marginBottom: 4, fontWeight: 700 }}>完整日志</div>
+                  <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-all", color: "var(--txt)", fontSize: 10 }}>{l.text}</pre>
+                </div>
+              )}
             </div>
           );
         })}
@@ -285,13 +375,12 @@ export default function RuntimeLogsPane() {
 
   useEffect(() => {
     loadHealth();
-    const t = setInterval(loadHealth, 10000); // 概览每10s自动刷新
+    const t = setInterval(loadHealth, 10000);
     return () => clearInterval(t);
   }, [loadHealth]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
-      {/* Tab 切换 */}
       <div style={{ display: "flex", borderBottom: "1px solid var(--border, rgba(255,255,255,.08))" }}>
         <button onClick={() => setTab("overview")} style={tabBtn(tab === "overview")}>
           <Activity size={12} /> 运行概览

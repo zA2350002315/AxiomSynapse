@@ -155,21 +155,66 @@ class Handler(BaseHTTPRequestHandler):
         return str(sandbox._workdir())
 
     def _set_workdir(self, raw: str) -> Optional[str]:
-        """校验并设置工作目录：任意绝对路径（自动创建）；空值恢复默认 <项目>/workspace。"""
+        """校验并设置工作目录：任意绝对路径（自动创建）；空值恢复默认 <项目>/workspace。
+
+        同步更新 MCP_FILESYSTEM_ALLOW_LIST 并运行时重启 filesystem MCP adapter，
+        确保文件工具与沙箱使用同一工作目录（此前只改 sandbox，MCP 仍在旧目录）。
+        """
         from app import sandbox
         raw = raw.strip().strip('"').strip("'")
+        # 乱码修复：检测 UTF-8 被误读为 GBK 的典型 mojibake（如 鏂板缓=新建），
+        # 自动转回正确 UTF-8 字符串（历史遗留脏数据兜底）。
+        try:
+            raw = raw.encode("gbk", errors="strict").decode("utf-8", errors="strict")
+        except (UnicodeEncodeError, UnicodeDecodeError, ValueError):
+            pass  # 不是 mojibake，保持原样
         if not raw:
             raw = ""  # 空 → 默认
+        os.environ["SA_WORKDIR"] = raw  # 先清空/设置，sandbox._workdir() 才能读到新值
         try:
             p = sandbox._workdir() if not raw else Path(raw).expanduser()
             p.mkdir(parents=True, exist_ok=True)
+            workdir_str = str(p)
         except (OSError, ValueError) as exc:
             return f"工作目录不可用：{exc}"
-        os.environ["SA_WORKDIR"] = raw  # 进程内即时生效
+
+        # 同步 MCP filesystem allow_list：合并已有目录 + 新工作目录，去重
+        existing_dirs = [d.strip() for d in os.environ.get("MCP_FILESYSTEM_ALLOW_LIST", "").split(";") if d.strip()]
+        if workdir_str not in existing_dirs:
+            existing_dirs.append(workdir_str)
+        new_allow = ";".join(existing_dirs)
+        os.environ["MCP_FILESYSTEM_ALLOW_LIST"] = new_allow
+
+        # 落盘 .env
         try:
-            self._persist_env_key("SA_WORKDIR", raw)  # 落盘 .env，重启保持
+            self._persist_env_key("SA_WORKDIR", raw)
+            self._persist_env_key("MCP_FILESYSTEM_ALLOW_LIST", new_allow)
         except OSError as exc:
             return f"已即时生效但写入 .env 失败：{exc}"
+
+        # 运行时重启 filesystem MCP adapter（移除旧的 → 用新 allow_list 重建）
+        try:
+            from app.bootstrap import run_async, AGENT
+            from app.mcp_servers import build_adapters, _mcp_cmd
+            from app.mcp_adapter import MCPToolAdapter
+            # 移除旧 adapter
+            try:
+                run_async(AGENT.remove_mcp_adapter("filesystem"))
+            except Exception:
+                pass  # 可能未注册（filesystem 被禁用时），忽略
+            # 用新 env 重建 filesystem adapter
+            env = {**os.environ}
+            dirs = [d.strip() for d in env.get("MCP_FILESYSTEM_ALLOW_LIST", "").split(";") if d.strip()]
+            existing = [d for d in dirs if Path(d).is_dir()]
+            if existing:
+                new_adapter = MCPToolAdapter(
+                    _mcp_cmd("@modelcontextprotocol/server-filesystem", existing),
+                    name="filesystem",
+                )
+                names = run_async(AGENT.add_mcp_adapter(new_adapter))
+                print(f"[workdir] filesystem MCP 已重启，注册 {len(names)} 个工具，allow_list={existing}", flush=True)
+        except Exception as exc:
+            return f"工作目录已更新，但 filesystem MCP 重启失败（需重启服务）：{exc}"
         return None
 
     @staticmethod
@@ -247,16 +292,20 @@ class Handler(BaseHTTPRequestHandler):
         _HEARTBEAT_S = 10.0
         last_write = time.monotonic()
 
+        _client_gone = False
+
         def emit(payload: dict) -> None:
-            nonlocal last_write
+            nonlocal last_write, _client_gone
+            if _client_gone:
+                return  # 已断连：静默丢弃，引擎继续后台跑完
             try:
                 self.wfile.write(_sse_frame(payload))
                 self.wfile.flush()
-            except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError) as e:
-                # 客户端提前断开：写入即失败。抛出 _ClientGone 让外层取消正在运行的
-                # agent 任务（否则无人接收仍继续跑完，空耗 LLM 配额，2026-09-02 架构修复）。
-                raise _ClientGone from e
-            last_write = time.monotonic()
+                last_write = time.monotonic()
+            except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError):
+                # 客户端断开（刷新/关标签页）：不取消引擎，让它继续跑完并缓存结果。
+                # 用户刷新后重发同 request_id 可命中缓存拿到完整回复（2026-09-08 修复）。
+                _client_gone = True
 
         err = ensure_agent()
         if err:
@@ -313,11 +362,20 @@ class Handler(BaseHTTPRequestHandler):
                           on_token=on_token, on_reasoning=on_reasoning, model=model), _LOOP
             )
             _RUNNING[thread_id] = fut  # 注册到终止开关表
+            # 硬超时：流式 LLM 半开连接（服务端停止发数据）会让 for-chunk 永久
+            # 阻塞，httpx read timeout 在 litellm 同步流式路径下不可靠。超过最大
+            # 运行时长后取消 future 并报错，避免前端无限转圈、后端线程泄漏。
+            _MAX_RUN_S = float(os.environ.get("SA_SSE_MAX_RUN", "600"))
+            _run_started = time.monotonic()
             try:
                 # 边执行边消费 token 队列；token 在本线程写 wfile。
                 # 每 ≤150ms 顺路增量下发一批轨迹事件（节点起止实时可达前端）
                 last_drain = time.monotonic()
                 while not fut.done():
+                    if time.monotonic() - _run_started > _MAX_RUN_S:
+                        fut.cancel()
+                        emit({"type": "error", "error": f"引擎运行超时（>{_MAX_RUN_S:.0f}s），已终止。可能原因：LLM 流式连接挂起、工具调用无响应。"})
+                        return
                     if time.monotonic() - last_drain > 0.15:
                         drain_trace()
                         last_drain = time.monotonic()
@@ -326,14 +384,14 @@ class Handler(BaseHTTPRequestHandler):
                     except queue.Empty:
                         # 空闲心跳：本轮无 token 可发时，超过阈值补一行 SSE 注释，
                         # 保持字节流动，避免被中间设备的空闲超时切断长任务流。
-                        if time.monotonic() - last_write > _HEARTBEAT_S:
+                        if not _client_gone and time.monotonic() - last_write > _HEARTBEAT_S:
                             try:
                                 self.wfile.write(b": ping\n\n")
                                 self.wfile.flush()
+                                last_write = time.monotonic()
                             except (ConnectionAbortedError, BrokenPipeError,
-                                    ConnectionResetError) as e:
-                                raise _ClientGone from e
-                            last_write = time.monotonic()
+                                    ConnectionResetError):
+                                _client_gone = True
                         continue
                     if kind == "token":
                         emit({"type": "token", "content": text})
@@ -376,14 +434,9 @@ class Handler(BaseHTTPRequestHandler):
                       "plan": result.get("plan", []),  # T5 计划卡片（planner 产物 + 完成勾）
                       "a2a_delegations": result.get("a2a_delegations", [])})  # A2A 远程协作对话（前端内联展开）
         except _ClientGone:
-            # 客户端提前断开：无人接收，等价于用户主动停止——取消正在运行的 agent 任务，
-            # 避免空转烧 LLM 配额/占用资源（2026-09-02 架构修复）。连接已断，不再写响应。
-            if fut is not None and not fut.done():
-                fut.cancel()
-            # 幂等性：设置 future 为已取消，避免等待的重复请求永远挂起
-            if request_id and not _sse_fut.done():
-                _sse_fut.cancel()
-                _cache_request(thread_id, request_id, {"result": {"reply": "", "stopped": True, "cached": True}})
+            # 防御性兜底：正常路径 emit 已不抛此异常。若意外抛出，不取消引擎，
+            # 等其跑完后结果自动缓存（同 request_id 重发可恢复）。
+            pass
         except (concurrent.futures.CancelledError, asyncio.CancelledError):
             # 用户点击"停止"：取消当前运行，连接正常结束（done + stopped 标记）
             emit({"type": "done", "stopped": True})
