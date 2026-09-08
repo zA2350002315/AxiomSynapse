@@ -20,4 +20,4 @@ SA_WORKDIR="D:/Agent/axiom-synapse/workspace-guest" \
 SA_HISTORY_FILE="D:/Agent/axiom-synapse/guest_chat_history.json" \
 SA_ARTIFACTS_DB="D:/Agent/axiom-synapse/guest_artifacts.db" \
 SA_TRANSCRIPTS_DB="D:/Agent/axiom-synapse/guest_transcripts.db" \
-.venv/Scripts/python.exe -m app.server
+.venv/Scripts/python.exe -m app.fastapi_server

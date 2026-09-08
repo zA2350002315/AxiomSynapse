@@ -67,7 +67,7 @@ def main() -> int:
     if r.returncode != 0:
         print("⚠ 测试未全过，但仍可启动（eval 需要真实 LLM 耗时较长）")
     print("\n✅ 环境就绪。启动服务：")
-    print(f"    {venv_py} -m app.server")
+    print(f"    {venv_py} -m app.fastapi_server")
     print("    然后浏览器打开 http://127.0.0.1:8765")
     return 0
 

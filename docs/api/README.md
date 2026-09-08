@@ -13,29 +13,50 @@ AxiomSynapse 提供 RESTful API，支持对话、工具调用、会话管理、�
 所有接口统一返回以下格式：
 
 **成功响应：**
-```json
+
+
+
+```
 {
-  "ok": true,
-  "request_id": "req_abc123",
-  "data": { ... }
+
+&#x20; "ok": true,
+
+&#x20; "request\_id": "req\_abc123",
+
+&#x20; "data": { ... }
+
 }
 ```
 
 **错误响应：**
-```json
+
+
+
+```
 {
-  "ok": false,
-  "error": "错误描述",
-  "error_code": "INVALID_PARAM",
-  "message": "详细错误信息",
-  "request_id": "req_abc123"
+
+&#x20; "ok": false,
+
+&#x20; "error": "错误描述",
+
+&#x20; "error\_code": "INVALID\_PARAM",
+
+&#x20; "message": "详细错误信息",
+
+&#x20; "request\_id": "req\_abc123"
+
 }
 ```
 
 **流式响应（SSE）：**
-- `Accept: text/event-stream` 触发 SSE 流式输出
-- 事件类型：`token`（内容增量）、`token_reset`（新一轮重置）、`reasoning`（思考过程）、`trace`（轨迹事件）、`pending`（等待审批）、`done`（完成）、`error`（错误）
-- 心跳：每 10 秒发送 `: ping` 注释保持连接
+
+
+
+* `Accept: text/event-stream` 触发 SSE 流式输出
+
+* 事件类型：`token`（内容增量）、`token_reset`（新一轮重置）、`reasoning`（思考过程）、`trace`（轨迹事件）、`pending`（等待审批）、`done`（完成）、`error`（错误）
+
+* 心跳：每 10 秒发送 `: ping` 注释保持连接
 
 ## 1. 对话 API
 
@@ -46,46 +67,79 @@ AxiomSynapse 提供 RESTful API，支持对话、工具调用、会话管理、�
 发送消息给 Agent，获取回复。
 
 **请求体：**
-```json
+
+
+
+```
 {
-  "thread_id": "session-1",
-  "messages": [
-    {"role": "user", "content": "你好，请介绍一下你自己"}
-  ],
-  "model": "ark/glm-5.3-flash",
-  "message_id": "msg_001"
+
+&#x20; "thread\_id": "session-1",
+
+&#x20; "messages": \[
+
+&#x20;   {"role": "user", "content": "你好，请介绍一下你自己"}
+
+&#x20; ],
+
+&#x20; "model": "ark/glm-5.3-flash",
+
+&#x20; "message\_id": "msg\_001"
+
 }
 ```
 
 **参数说明：**
-| 参数 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| thread_id | string | 是 | 会话 ID，用于多轮对话 |
-| messages | array | 是 | 消息数组，按 OpenAI 格式，取最后一条 user 消息 |
-| model | string | 否 | 使用的模型，默认使用配置的默认模型 |
-| message_id | string | 否 | 消息唯一 ID，用于请求幂等性（重复消息直接返回缓存结果） |
+
+
+
+| 参数          | 类型     | 必填 | 说明                             |
+| ----------- | ------ | -- | ------------------------------ |
+| thread\_id  | string | 是  | 会话 ID，用于多轮对话                   |
+| messages    | array  | 是  | 消息数组，按 OpenAI 格式，取最后一条 user 消息 |
+| model       | string | 否  | 使用的模型，默认使用配置的默认模型              |
+| message\_id | string | 否  | 消息唯一 ID，用于请求幂等性（重复消息直接返回缓存结果）  |
 
 **请求幂等性：** 同一 `thread_id` 下相同 `message_id`（或相同用户消息内容）的重复请求会直接返回缓存结果，不重复执行。
 
 **响应（非流式）：**
-```json
+
+
+
+```
 {
-  "ok": true,
-  "request_id": "req_abc123",
-  "data": {
-    "reply": "你好！我是 AxiomSynapse...",
-    "tools_used": [],
-    "tool_calls": [],
-    "images": [],
-    "step_count": 3,
-    "degraded": false,
-    "memories_used": 0,
-    "thinking_logs": [],
-    "skills_used": [],
-    "engine_warns": [],
-    "plan": [],
-    "a2a_delegations": []
-  }
+
+&#x20; "ok": true,
+
+&#x20; "request\_id": "req\_abc123",
+
+&#x20; "data": {
+
+&#x20;   "reply": "你好！我是 AxiomSynapse...",
+
+&#x20;   "tools\_used": \[],
+
+&#x20;   "tool\_calls": \[],
+
+&#x20;   "images": \[],
+
+&#x20;   "step\_count": 3,
+
+&#x20;   "degraded": false,
+
+&#x20;   "memories\_used": 0,
+
+&#x20;   "thinking\_logs": \[],
+
+&#x20;   "skills\_used": \[],
+
+&#x20;   "engine\_warns": \[],
+
+&#x20;   "plan": \[],
+
+&#x20;   "a2a\_delegations": \[]
+
+&#x20; }
+
 }
 ```
 
@@ -96,11 +150,18 @@ AxiomSynapse 提供 RESTful API，支持对话、工具调用、会话管理、�
 恢复被 HITL 暂停的会话。
 
 **请求体：**
-```json
+
+
+
+```
 {
-  "thread_id": "session-1",
-  "approved": true,
-  "comment": "同意执行"
+
+&#x20; "thread\_id": "session-1",
+
+&#x20; "approved": true,
+
+&#x20; "comment": "同意执行"
+
 }
 ```
 
@@ -111,9 +172,14 @@ AxiomSynapse 提供 RESTful API，支持对话、工具调用、会话管理、�
 停止正在执行的会话。
 
 **请求体：**
-```json
+
+
+
+```
 {
-  "thread_id": "session-1"
+
+&#x20; "thread\_id": "session-1"
+
 }
 ```
 
@@ -124,17 +190,30 @@ AxiomSynapse 提供 RESTful API，支持对话、工具调用、会话管理、�
 **GET** `/api/sessions`
 
 **响应：**
-```json
+
+
+
+```
 {
-  "sessions": [
-    {
-      "thread_id": "session-1",
-      "created_at": "2024-01-01T00:00:00Z",
-      "updated_at": "2024-01-01T00:05:00Z",
-      "message_count": 10,
-      "last_message": "你好"
-    }
-  ]
+
+&#x20; "sessions": \[
+
+&#x20;   {
+
+&#x20;     "thread\_id": "session-1",
+
+&#x20;     "created\_at": "2024-01-01T00:00:00Z",
+
+&#x20;     "updated\_at": "2024-01-01T00:05:00Z",
+
+&#x20;     "message\_count": 10,
+
+&#x20;     "last\_message": "你好"
+
+&#x20;   }
+
+&#x20; ]
+
 }
 ```
 
@@ -153,23 +232,42 @@ AxiomSynapse 提供 RESTful API，支持对话、工具调用、会话管理、�
 **GET** `/api/tools`
 
 **响应：**
-```json
+
+
+
+```
 {
-  "tools": [
-    {
-      "name": "web_search",
-      "description": "搜索互联网",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "query": {"type": "string", "description": "搜索关键词"}
-        },
-        "required": ["query"]
-      },
-      "tags": ["web"],
-      "sensitive": false
-    }
-  ]
+
+&#x20; "tools": \[
+
+&#x20;   {
+
+&#x20;     "name": "web\_search",
+
+&#x20;     "description": "搜索互联网",
+
+&#x20;     "parameters": {
+
+&#x20;       "type": "object",
+
+&#x20;       "properties": {
+
+&#x20;         "query": {"type": "string", "description": "搜索关键词"}
+
+&#x20;       },
+
+&#x20;       "required": \["query"]
+
+&#x20;     },
+
+&#x20;     "tags": \["web"],
+
+&#x20;     "sensitive": false
+
+&#x20;   }
+
+&#x20; ]
+
 }
 ```
 
@@ -178,12 +276,20 @@ AxiomSynapse 提供 RESTful API，支持对话、工具调用、会话管理、�
 **POST** `/api/tools/execute`
 
 **请求体：**
-```json
+
+
+
+```
 {
-  "tool_name": "web_search",
-  "parameters": {
-    "query": "人工智能"
-  }
+
+&#x20; "tool\_name": "web\_search",
+
+&#x20; "parameters": {
+
+&#x20;   "query": "人工智能"
+
+&#x20; }
+
 }
 ```
 
@@ -194,13 +300,22 @@ AxiomSynapse 提供 RESTful API，支持对话、工具调用、会话管理、�
 **POST** `/api/memory`
 
 **请求体：**
-```json
+
+
+
+```
 {
-  "content": "用户喜欢 Python 编程",
-  "metadata": {
-    "type": "preference",
-    "user_id": "user-1"
-  }
+
+&#x20; "content": "用户喜欢 Python 编程",
+
+&#x20; "metadata": {
+
+&#x20;   "type": "preference",
+
+&#x20;   "user\_id": "user-1"
+
+&#x20; }
+
 }
 ```
 
@@ -219,15 +334,26 @@ AxiomSynapse 提供 RESTful API，支持对话、工具调用、会话管理、�
 **POST** `/api/rag/documents`
 
 **请求体：**
-```json
+
+
+
+```
 {
-  "documents": [
-    {
-      "id": "doc-1",
-      "content": "Python 是一种高级编程语言...",
-      "metadata": {"source": "wiki"}
-    }
-  ]
+
+&#x20; "documents": \[
+
+&#x20;   {
+
+&#x20;     "id": "doc-1",
+
+&#x20;     "content": "Python 是一种高级编程语言...",
+
+&#x20;     "metadata": {"source": "wiki"}
+
+&#x20;   }
+
+&#x20; ]
+
 }
 ```
 
@@ -236,31 +362,56 @@ AxiomSynapse 提供 RESTful API，支持对话、工具调用、会话管理、�
 **POST** `/api/rag/search`
 
 **请求体：**
-```json
+
+
+
+```
 {
-  "query": "什么是 Python？",
-  "top_k": 5,
-  "rewrite": true,
-  "rerank": true
+
+&#x20; "query": "什么是 Python？",
+
+&#x20; "top\_k": 5,
+
+&#x20; "rewrite": true,
+
+&#x20; "rerank": true
+
 }
 ```
 
 **响应：**
-```json
+
+
+
+```
 {
-  "query": "什么是 Python？",
-  "rewritten_query": "Python 编程语言介绍",
-  "contexts": [
-    "Python 是一种高级编程语言..."
-  ],
-  "results": [
-    {
-      "id": "doc-1",
-      "text": "Python 是一种高级编程语言...",
-      "score": 0.95,
-      "metadata": {"source": "wiki"}
-    }
-  ]
+
+&#x20; "query": "什么是 Python？",
+
+&#x20; "rewritten\_query": "Python 编程语言介绍",
+
+&#x20; "contexts": \[
+
+&#x20;   "Python 是一种高级编程语言..."
+
+&#x20; ],
+
+&#x20; "results": \[
+
+&#x20;   {
+
+&#x20;     "id": "doc-1",
+
+&#x20;     "text": "Python 是一种高级编程语言...",
+
+&#x20;     "score": 0.95,
+
+&#x20;     "metadata": {"source": "wiki"}
+
+&#x20;   }
+
+&#x20; ]
+
 }
 ```
 
@@ -271,32 +422,58 @@ AxiomSynapse 提供 RESTful API，支持对话、工具调用、会话管理、�
 **POST** `/api/orchestration/run`
 
 **请求体：**
-```json
+
+
+
+```
 {
-  "mode": "parallel",
-  "agents": [
-    {"name": "researcher", "role": "researcher"},
-    {"name": "coder", "role": "coder"},
-    {"name": "writer", "role": "writer"}
-  ],
-  "message": "请分析人工智能的影响",
-  "config": {
-    "max_concurrent": 3
-  }
+
+&#x20; "mode": "parallel",
+
+&#x20; "agents": \[
+
+&#x20;   {"name": "researcher", "role": "researcher"},
+
+&#x20;   {"name": "coder", "role": "coder"},
+
+&#x20;   {"name": "writer", "role": "writer"}
+
+&#x20; ],
+
+&#x20; "message": "请分析人工智能的影响",
+
+&#x20; "config": {
+
+&#x20;   "max\_concurrent": 3
+
+&#x20; }
+
 }
 ```
 
 **响应：**
-```json
+
+
+
+```
 {
-  "mode": "parallel",
-  "final_answer": "## researcher\n...\n\n## coder\n...",
-  "agent_results": {
-    "researcher": {"reply": "...", "error": null},
-    "coder": {"reply": "...", "error": null}
-  },
-  "errors": [],
-  "metadata": {"agent_count": 3}
+
+&#x20; "mode": "parallel",
+
+&#x20; "final\_answer": "## researcher\n...\n\n## coder\n...",
+
+&#x20; "agent\_results": {
+
+&#x20;   "researcher": {"reply": "...", "error": null},
+
+&#x20;   "coder": {"reply": "...", "error": null}
+
+&#x20; },
+
+&#x20; "errors": \[],
+
+&#x20; "metadata": {"agent\_count": 3}
+
 }
 ```
 
@@ -307,33 +484,60 @@ AxiomSynapse 提供 RESTful API，支持对话、工具调用、会话管理、�
 **POST** `/api/eval/run`
 
 **请求体：**
-```json
+
+
+
+```
 {
-  "dataset_name": "example",
-  "dataset_version": "1.0.0",
-  "scorer_type": "rule",
-  "max_concurrent": 4,
-  "limit": 10
+
+&#x20; "dataset\_name": "example",
+
+&#x20; "dataset\_version": "1.0.0",
+
+&#x20; "scorer\_type": "rule",
+
+&#x20; "max\_concurrent": 4,
+
+&#x20; "limit": 10
+
 }
 ```
 
 **响应：**
-```json
+
+
+
+```
 {
-  "dataset_name": "example",
-  "total_samples": 10,
-  "completed_samples": 10,
-  "failed_samples": 0,
-  "metrics": {
-    "accuracy": 0.9,
-    "tool_call_success_rate": 1.0,
-    "avg_steps": 2.5,
-    "avg_latency": 3.2,
-    "avg_tokens": 500,
-    "avg_cost": 0.005,
-    "error_rate": 0.0
-  },
-  "duration": 32.5
+
+&#x20; "dataset\_name": "example",
+
+&#x20; "total\_samples": 10,
+
+&#x20; "completed\_samples": 10,
+
+&#x20; "failed\_samples": 0,
+
+&#x20; "metrics": {
+
+&#x20;   "accuracy": 0.9,
+
+&#x20;   "tool\_call\_success\_rate": 1.0,
+
+&#x20;   "avg\_steps": 2.5,
+
+&#x20;   "avg\_latency": 3.2,
+
+&#x20;   "avg\_tokens": 500,
+
+&#x20;   "avg\_cost": 0.005,
+
+&#x20;   "error\_rate": 0.0
+
+&#x20; },
+
+&#x20; "duration": 32.5
+
 }
 ```
 
@@ -344,14 +548,24 @@ AxiomSynapse 提供 RESTful API，支持对话、工具调用、会话管理、�
 **GET** `/healthz`
 
 **响应：**
-```json
+
+
+
+```
 {
-  "status": "healthy",
-  "checks": {
-    "process": {"status": "healthy"}
-  },
-  "version": "1.0.0",
-  "timestamp": 1704067200.0
+
+&#x20; "status": "healthy",
+
+&#x20; "checks": {
+
+&#x20;   "process": {"status": "healthy"}
+
+&#x20; },
+
+&#x20; "version": "1.0.0",
+
+&#x20; "timestamp": 1704067200.0
+
 }
 ```
 
@@ -360,15 +574,26 @@ AxiomSynapse 提供 RESTful API，支持对话、工具调用、会话管理、�
 **GET** `/readyz`
 
 **响应：**
-```json
+
+
+
+```
 {
-  "status": "healthy",
-  "checks": {
-    "redis": {"status": "ready"},
-    "vector_store": {"status": "ready"},
-    "uptime": {"status": "ready", "uptime_seconds": 3600}
-  },
-  "version": "1.0.0"
+
+&#x20; "status": "healthy",
+
+&#x20; "checks": {
+
+&#x20;   "redis": {"status": "ready"},
+
+&#x20;   "vector\_store": {"status": "ready"},
+
+&#x20;   "uptime": {"status": "ready", "uptime\_seconds": 3600}
+
+&#x20; },
+
+&#x20; "version": "1.0.0"
+
 }
 ```
 
@@ -381,14 +606,24 @@ AxiomSynapse 提供 RESTful API，支持对话、工具调用、会话管理、�
 返回 Prometheus 格式的指标数据。
 
 **主要指标：**
-- `synapse_agent_requests_total`：请求总量
-- `synapse_agent_request_duration_seconds`：请求延迟
-- `synapse_agent_errors_total`：错误数
-- `synapse_agent_llm_calls_total`：LLM 调用数
-- `synapse_agent_tokens_total`：Token 消耗
-- `synapse_agent_cost_estimate_total`：成本估算
-- `synapse_agent_tool_calls_total`：工具调用数
-- `synapse_agent_active_sessions`：活跃会话数
+
+
+
+* `synapse_agent_requests_total`：请求总量
+
+* `synapse_agent_request_duration_seconds`：请求延迟
+
+* `synapse_agent_errors_total`：错误数
+
+* `synapse_agent_llm_calls_total`：LLM 调用数
+
+* `synapse_agent_tokens_total`：Token 消耗
+
+* `synapse_agent_cost_estimate_total`：成本估算
+
+* `synapse_agent_tool_calls_total`：工具调用数
+
+* `synapse_agent_active_sessions`：活跃会话数
 
 ## 10. 日志 API
 
@@ -397,20 +632,36 @@ AxiomSynapse 提供 RESTful API，支持对话、工具调用、会话管理、�
 **GET** `/api/logs?limit=100&offset=0`
 
 **响应：**
-```json
+
+
+
+```
 {
-  "entries": [
-    {
-      "ts": 1704067200.0,
-      "text": "请求处理完成",
-      "level": "info",
-      "seq": 1,
-      "f": {"thread_id": "session-1"}
-    }
-  ],
-  "total": 1000,
-  "offset": 0,
-  "limit": 100
+
+&#x20; "entries": \[
+
+&#x20;   {
+
+&#x20;     "ts": 1704067200.0,
+
+&#x20;     "text": "请求处理完成",
+
+&#x20;     "level": "info",
+
+&#x20;     "seq": 1,
+
+&#x20;     "f": {"thread\_id": "session-1"}
+
+&#x20;   }
+
+&#x20; ],
+
+&#x20; "total": 1000,
+
+&#x20; "offset": 0,
+
+&#x20; "limit": 100
+
 }
 ```
 
@@ -428,42 +679,68 @@ AxiomSynapse 提供 RESTful API，支持对话、工具调用、会话管理、�
 
 所有 API 错误返回统一格式：
 
-```json
+
+
+```
 {
-  "error_code": "INVALID_ARGUMENT",
-  "message": "缺少必填参数 thread_id",
-  "category": "permanent",
-  "retryable": false,
-  "details": {
-    "field": "thread_id",
-    "reason": "required"
-  },
-  "trace_id": "abc123",
-  "context": {
-    "thread_id": null,
-    "node_name": "api_handler"
-  }
+
+&#x20; "error\_code": "INVALID\_ARGUMENT",
+
+&#x20; "message": "缺少必填参数 thread\_id",
+
+&#x20; "category": "permanent",
+
+&#x20; "retryable": false,
+
+&#x20; "details": {
+
+&#x20;   "field": "thread\_id",
+
+&#x20;   "reason": "required"
+
+&#x20; },
+
+&#x20; "trace\_id": "abc123",
+
+&#x20; "context": {
+
+&#x20;   "thread\_id": null,
+
+&#x20;   "node\_name": "api\_handler"
+
+&#x20; }
+
 }
 ```
 
 **错误码说明：**
-| 错误码 | 类别 | 说明 |
-|--------|------|------|
-| NETWORK_ERROR | transient | 网络错误，可重试 |
-| TIMEOUT_ERROR | transient | 超时，可重试 |
-| RATE_LIMIT_ERROR | transient | 频率限制，可重试 |
-| INVALID_ARGUMENT | permanent | 参数错误 |
-| AUTHENTICATION_ERROR | permanent | 认证失败 |
-| PERMISSION_DENIED | permanent | 权限不足 |
-| NOT_FOUND | permanent | 资源不存在 |
-| STATE_INCONSISTENT | state | 状态不一致 |
-| INTERNAL_ERROR | unknown | 内部错误 |
+
+
+
+| 错误码                   | 类别        | 说明       |
+| --------------------- | --------- | -------- |
+| NETWORK\_ERROR        | transient | 网络错误，可重试 |
+| TIMEOUT\_ERROR        | transient | 超时，可重试   |
+| RATE\_LIMIT\_ERROR    | transient | 频率限制，可重试 |
+| INVALID\_ARGUMENT     | permanent | 参数错误     |
+| AUTHENTICATION\_ERROR | permanent | 认证失败     |
+| PERMISSION\_DENIED    | permanent | 权限不足     |
+| NOT\_FOUND            | permanent | 资源不存在    |
+| STATE\_INCONSISTENT   | state     | 状态不一致    |
+| INTERNAL\_ERROR       | unknown   | 内部错误     |
 
 ## 13. 相关文档
 
-- [快速上手](../quickstart.md)
-- [架构详解](../architecture.md)
-- [自定义工具](../how-to/custom-tools.md)
-- [多智能体编排](../how-to/multi-agent.md)
-- [RAG 集成](../how-to/rag-integration.md)
-- [生产部署](../how-to/production-deployment.md)
+
+
+* [快速上手](../quickstart.md)
+
+* [架构详解](../architecture.md)
+
+* [自定义工具](../how-to/custom-tools.md)
+
+* [多智能体编排](../how-to/multi-agent.md)
+
+* [RAG 集成](../how-to/rag-integration.md)
+
+* [生产部署](../how-to/production-deployment.md)

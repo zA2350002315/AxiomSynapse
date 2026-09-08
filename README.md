@@ -202,11 +202,17 @@ helm install axiom-synapse deploy/k8s/axiom-synapse
 python -m pytest tests/ -q
 ```
 
-**783 个用例，1 个按需 skip（Windows 专用），全程零真实 LLM/key。**
+**771 个用例（764 单元测试 + 7 E2E），1 个按需 skip（Windows 专用），全程零真实 LLM/key。**
 
-覆盖：核心引擎（线性流 / 分支纠错 / 并发隔离 / 条件跳转 / 规划 / max_steps 熔断）+ 工具与 MCP（内建 HTTP/SQLite/沙箱 / 官方 SDK 适配）+ 记忆 / 审批 / 定时任务 / 程序运行时（验收门・腐烂检测・摊销）+ 前端 e2e。
+覆盖：核心引擎（线性流 / 分支纠错 / 并发隔离 / 条件跳转 / 规划 / max_steps 熔断）+ 工具与 MCP（内建 HTTP/SQLite/沙箱 / 官方 SDK 适配）+ 记忆 / 审批 / 定时任务 / 程序运行时（验收门・腐烂检测・摊销）+ 前端 e2e + 核心聊天流程 E2E。
 
-CI：GitHub Actions（Ubuntu + Python 3.13），每次 push 自动运行。
+**测试类型：**
+- 单元测试：`pytest tests/ -q`（764 个，离线/mock 驱动）
+- 接口集成测试：`python scripts/test_all_apis.py`（66 个接口，需启动服务）
+- 聊天流程 E2E：`pytest tests/e2e_chat_flow.py -v`（7 个，需启动服务 + API Key）
+- Golden Set 评测：`python scripts/run_golden.py --min-pass 0.8`（需 ARK_API_KEY）
+
+CI：GitHub Actions（Ubuntu + Python 3.13），每次 push 自动运行单元测试。
 
 ## 目录结构
 
@@ -224,8 +230,10 @@ axiom-synapse/
 │   ├── plugins/            #   插件系统
 │   ├── security/           #   安全合规
 │   ├── program/            #   程序物化
-│   ├── server.py           #   旧版 http.server 入口（保留兼容）
-│   ├── fastapi_server.py    #   FastAPI 入口（路由注册 + 中间件 + WS + 静态 SPA）
+│   ├── fastapi_server.py    #   FastAPI 唯一入口（路由注册 + 中间件 + WS + 静态 SPA）
+│   ├── bootstrap.py         #   全局状态初始化 + 工具函数 + _Services 类
+│   ├── legacy_server.py     #   旧版 http.server 实现（DEPRECATED，仅作参考）
+│   ├── log_ring.py          #   日志环（内存环形缓冲区 + 订阅推送）
 │   ├── fastapi_adapter.py   #   Handler 适配器（旧 handler 零改动接入 FastAPI）
 │   ├── ws_manager.py        #   WebSocket 事件总线（日志/HITL/agent/sessions 实时推送）
 │   ├── llm_registry.py      #   多模型路由注册（models.json 单一真相源）
@@ -241,7 +249,7 @@ axiom-synapse/
 ├── examples/               # 可运行示例
 ├── docs/                   # 文档
 ├── deploy/                 # 部署配置（Docker/K8s/Helm）
-└── tests/                  # 783 个用例
+└── tests/                  # 771 个用例（764 单元 + 7 E2E）
 ```
 
 ## 评估框架

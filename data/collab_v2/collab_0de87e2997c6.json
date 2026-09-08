@@ -1,0 +1,128 @@
+{
+  "session_id": "collab_0de87e2997c6",
+  "user_request": "帮我分析一下 Python 和 Go 语言的优缺点，给出选型建议",
+  "status": "stopped",
+  "created_at": 1788805909.836774,
+  "completed_at": 1788805940.0668135,
+  "message_count": 5,
+  "agents": [
+    {
+      "agent_id": "agent_leader_effebe30",
+      "name": "Leader",
+      "avatar": "👑",
+      "color": "#e07aa0",
+      "role": "leader",
+      "state": "thinking",
+      "current_action": "思考中...",
+      "speech_count": 1,
+      "last_active_at": 1788805919.7822843
+    },
+    {
+      "agent_id": "agent_researcher_7b579213",
+      "name": "研究员",
+      "avatar": "🔍",
+      "color": "#7c9eff",
+      "role": "researcher",
+      "state": "idle",
+      "current_action": null,
+      "speech_count": 1,
+      "last_active_at": 1788805919.7822034
+    },
+    {
+      "agent_id": "agent_analyst_ad3c4504",
+      "name": "分析师",
+      "avatar": "📊",
+      "color": "#1f9d61",
+      "role": "analyst",
+      "state": "idle",
+      "current_action": null,
+      "speech_count": 0,
+      "last_active_at": 1788805909.8368082
+    },
+    {
+      "agent_id": "agent_writer_3f250110",
+      "name": "写手",
+      "avatar": "✍️",
+      "color": "#faad14",
+      "role": "writer",
+      "state": "idle",
+      "current_action": null,
+      "speech_count": 0,
+      "last_active_at": 1788805909.8368132
+    }
+  ],
+  "messages": [
+    {
+      "msg_id": "msg_212d7fb598c9",
+      "session_id": "collab_0de87e2997c6",
+      "timestamp": 1788805909.8368273,
+      "sender_type": "system",
+      "sender_id": "",
+      "sender_name": "系统",
+      "sender_avatar": "",
+      "sender_color": "",
+      "content": "🚀 协作会话开始\n\n**用户请求**：帮我分析一下 Python 和 Go 语言的优缺点，给出选型建议\n\n参与成员：Leader, 研究员, 分析师, 写手",
+      "msg_type": "system",
+      "metadata": {},
+      "status": "sent"
+    },
+    {
+      "msg_id": "msg_414e0b15a5c3",
+      "session_id": "collab_0de87e2997c6",
+      "timestamp": 1788805912.1497211,
+      "sender_type": "agent",
+      "sender_id": "agent_leader_effebe30",
+      "sender_name": "Leader",
+      "sender_avatar": "👑",
+      "sender_color": "#e07aa0",
+      "content": "[出错] LLM 调用失败：LLMError: LLM HTTP 400 (adapter model='glm-5.3-flash'): litellm.BadRequestError: OpenAIException - A",
+      "msg_type": "text",
+      "metadata": {},
+      "status": "sent"
+    },
+    {
+      "msg_id": "msg_49161785c00f",
+      "session_id": "collab_0de87e2997c6",
+      "timestamp": 1788805919.782226,
+      "sender_type": "agent",
+      "sender_id": "agent_researcher_7b579213",
+      "sender_name": "研究员",
+      "sender_avatar": "🔍",
+      "sender_color": "#7c9eff",
+      "content": "Leader 消息为系统报错（LLM HTTP 400，模型 glm-5.3-flash 调用失败），非研究任务，无可检索内容。\n\n暂无补充。",
+      "msg_type": "text",
+      "metadata": {},
+      "status": "sent"
+    },
+    {
+      "msg_id": "msg_5e94b0e994d7",
+      "session_id": "collab_0de87e2997c6",
+      "timestamp": 1788805930.0604563,
+      "sender_type": "human",
+      "sender_id": "user",
+      "sender_name": "你",
+      "sender_avatar": "👤",
+      "sender_color": "#6b7280",
+      "content": "@研究员 重点对比一下两者的并发模型",
+      "msg_type": "text",
+      "metadata": {
+        "mentions": []
+      },
+      "status": "sent"
+    },
+    {
+      "msg_id": "msg_ab72da074591",
+      "session_id": "collab_0de87e2997c6",
+      "timestamp": 1788805940.0668302,
+      "sender_type": "system",
+      "sender_id": "",
+      "sender_name": "系统",
+      "sender_avatar": "",
+      "sender_color": "",
+      "content": "⏹️ 协作会话已停止",
+      "msg_type": "system",
+      "metadata": {},
+      "status": "sent"
+    }
+  ]
+}

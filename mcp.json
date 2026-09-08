@@ -7,5 +7,55 @@
     "source": "plugin",
     "enabled": true,
     "added_at": 1788412578.5671608
+  },
+  "test": {
+    "command": "test",
+    "args": [],
+    "url": null,
+    "env": {},
+    "include_tools": [],
+    "enabled": true,
+    "description": "",
+    "source": "custom",
+    "added_at": 1788811768.5784624
+  },
+  "test-mcp": {
+    "command": "echo",
+    "args": [
+      "test"
+    ],
+    "url": null,
+    "env": {},
+    "include_tools": [],
+    "enabled": false,
+    "description": "",
+    "source": "custom",
+    "added_at": 1788812303.210133
+  },
+  "test-mcp-2": {
+    "command": "echo",
+    "args": [
+      "test"
+    ],
+    "url": null,
+    "env": {},
+    "include_tools": [],
+    "enabled": false,
+    "description": "",
+    "source": "custom",
+    "added_at": 1788812335.9330935
+  },
+  "test-mcp-001": {
+    "command": "echo",
+    "args": [
+      "test"
+    ],
+    "url": null,
+    "env": {},
+    "include_tools": [],
+    "enabled": false,
+    "description": "",
+    "source": "custom",
+    "added_at": 1788812589.8351135
   }
 }

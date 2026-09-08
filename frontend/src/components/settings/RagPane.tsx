@@ -3,6 +3,7 @@ import {
   addRagDocument,
   deleteRagDocument,
   fetchRagDocuments,
+  fetchRagDocumentDetail,
   reindexRagDocument,
   searchRag,
   uploadRagDocument,
@@ -42,11 +43,13 @@ function DocumentItem({
   doc,
   onDelete,
   onReindex,
+  onPreview,
   actioning,
 }: {
   doc: RagDocument;
   onDelete: (id: string) => void;
   onReindex: (id: string) => void;
+  onPreview: (id: string) => void;
   actioning: string | null;
 }) {
   const status = STATUS_LABELS[doc.status] || { label: doc.status, color: "#6b7280" };
@@ -78,6 +81,13 @@ function DocumentItem({
           </div>
         </div>
         <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+          <button
+            className="w-edit"
+            onClick={() => onPreview(doc.id)}
+            style={{ fontSize: 12 }}
+          >
+            👁 预览
+          </button>
           <button
             className="w-edit"
             onClick={() => onReindex(doc.id)}
@@ -124,6 +134,24 @@ export default function RagPane({ view = "documents" }: { view?: "documents" | "
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // 文档预览状态
+  const [previewDoc, setPreviewDoc] = useState<any>(null);
+  const [previewChunks, setPreviewChunks] = useState<any[]>([]);
+  const [previewLoading, setPreviewLoading] = useState(false);
+
+  const doPreview = async (id: string) => {
+    setPreviewLoading(true);
+    try {
+      const d = await fetchRagDocumentDetail(id);
+      setPreviewDoc(d.document || d);
+      setPreviewChunks(d.chunks || []);
+    } catch (e) {
+      toast(`预览失败：${(e as Error)?.message || e}`);
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
 
   const load = () => {
     setLoading(true);
@@ -367,6 +395,7 @@ export default function RagPane({ view = "documents" }: { view?: "documents" | "
                 doc={doc}
                 onDelete={doDelete}
                 onReindex={doReindex}
+                onPreview={doPreview}
                 actioning={actioning}
               />
             ))}
@@ -435,6 +464,49 @@ export default function RagPane({ view = "documents" }: { view?: "documents" | "
         )}
       </Card>
       </>)}
+
+      {/* 文档预览模态框 */}
+      {previewDoc && (
+        <div className="rag-preview-overlay" onClick={() => { setPreviewDoc(null); setPreviewChunks([]); }}>
+          <div className="rag-preview-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="rag-preview-head">
+              <div className="rag-preview-title">
+                📄 {previewDoc.filename || previewDoc.name || "文档预览"}
+              </div>
+              <button className="rag-preview-close" onClick={() => { setPreviewDoc(null); setPreviewChunks([]); }}>✕</button>
+            </div>
+            <div className="rag-preview-meta">
+              <span>{previewDoc.type || "未知"}</span>
+              <span>{previewDoc.size ? (previewDoc.size / 1024).toFixed(1) + " KB" : ""}</span>
+              <span>{previewDoc.chunk_count || previewChunks.length} 个分块</span>
+              {previewDoc.uploaded_at && <span>{formatDate(previewDoc.uploaded_at)}</span>}
+            </div>
+            <div className="rag-preview-body">
+              {previewLoading ? (
+                <div style={{ textAlign: "center", padding: 40, opacity: 0.5 }}>加载中…</div>
+              ) : previewChunks.length > 0 ? (
+                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                  {previewChunks.map((chunk, i) => (
+                    <div key={i} className="rag-chunk-item">
+                      <div className="rag-chunk-head">
+                        <span className="rag-chunk-idx">分块 #{i + 1}</span>
+                        {chunk.metadata && Object.entries(chunk.metadata).slice(0, 3).map(([k, v]) => (
+                          <span key={k} className="rag-chunk-meta">{k}: {String(v)}</span>
+                        ))}
+                      </div>
+                      <div className="rag-chunk-text">{chunk.text || chunk.content || "(空)"}</div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div style={{ textAlign: "center", padding: 40, opacity: 0.5 }}>
+                  该文档暂无分块数据（可能正在索引中，或向量后端不支持按文档检索）
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

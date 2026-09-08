@@ -12,6 +12,7 @@ import { PlanCard } from "./message/PlanCard";
 import { ActivityChip } from "./message/ActivityChip";
 import { A2aDelegationBlock } from "./message/A2aDelegationBlock";
 import { UserContent } from "./message/UserContent";
+import { generateFollowups } from "../lib/api";
 
 function formatTimeAgo(ts: number): string {
   const diff = Date.now() - ts;
@@ -36,10 +37,12 @@ export default memo(function MessageBubble({
   msg,
   index,
   isLast = false,
+  highlight = false,
 }: {
   msg: ChatMessage;
   index: number;
   isLast?: boolean;
+  highlight?: boolean;
 }) {
   const openLightbox = useUi((s) => s.openLightbox);
 
@@ -62,7 +65,7 @@ export default memo(function MessageBubble({
     const cancelEdit = () => setEditing(false);
 
     return (
-      <div className="msg user">
+      <div className={"msg user" + (highlight ? " search-highlight" : "")}>
         <div className="avatar">🐾</div>
         <div className="msg-col">
           <div className={"bubble" + (editing ? " editing" : "")}>
@@ -111,7 +114,7 @@ export default memo(function MessageBubble({
   /* ---- bot ---- */
   if (msg.pending) {
     return (
-      <div className="msg bot">
+      <div className={"msg bot" + (highlight ? " search-highlight" : "")}>
         <div className="avatar">🌸</div>
         <div className="bubble">
           <ApprovalCard toolCall={msg.tool_call as Record<string, unknown>} />
@@ -126,7 +129,7 @@ export default memo(function MessageBubble({
   const hasDelegations = Array.isArray(msg.a2a_delegations) && msg.a2a_delegations.length > 0;
 
   return (
-    <div className="msg bot">
+    <div className={"msg bot" + (highlight ? " search-highlight" : "")}>
       <div className="avatar">🌸</div>
       <div className="msg-col">
         <div className="bubble">
@@ -195,9 +198,59 @@ export default memo(function MessageBubble({
         <div className="msg-meta">
           {msg.ts && <span className="msg-time" title={formatExactTime(msg.ts)}>{formatTimeAgo(msg.ts)}</span>}
           <MsgActions msg={msg} index={index} isLast={isLast} isUser={false} />
+          {isLast && !msg.streaming && (
+            <FollowupQuestions threadId={useConsole.getState().active || ''} context={text} />
+          )}
         </div>
       </div>
     </div>
   );
 });
 
+
+
+/* 后续问题建议：点击按钮生成，点击问题直接发送 */
+function FollowupQuestions({ threadId, context }: { threadId: string; context: string }) {
+  const [questions, setQuestions] = useState<string[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [show, setShow] = useState(false);
+  const send = useConsole((s) => s.send);
+
+  const generate = async () => {
+    setLoading(true);
+    setShow(true);
+    const qs = await generateFollowups(threadId, context);
+    setQuestions(qs);
+    setLoading(false);
+  };
+
+  if (!show) {
+    return (
+      <button className="followup-toggle" onClick={generate}>
+        💡 建议后续问题
+      </button>
+    );
+  }
+
+  return (
+    <div className="followup-box">
+      <div className="followup-title">
+        💡 你可能还想问
+        <button className="followup-close" onClick={() => { setShow(false); setQuestions([]); }}>✕</button>
+      </div>
+      {loading ? (
+        <div className="followup-loading">生成中…</div>
+      ) : questions.length > 0 ? (
+        <div className="followup-list">
+          {questions.map((q, i) => (
+            <button key={i} className="followup-item" onClick={() => { void send(q); setShow(false); setQuestions([]); }}>
+              {q}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div className="followup-empty">暂无建议</div>
+      )}
+    </div>
+  );
+}

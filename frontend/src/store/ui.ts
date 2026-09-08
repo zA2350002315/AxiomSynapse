@@ -17,9 +17,9 @@ export type SettingsTab =
 
 interface UiState {
   /* toast */
-  toastMsg: string;
+  toastMsg: string | { msg: string; actionLabel?: string; actionCb?: () => void };
   toastSeq: number;
-  toast: (msg: string) => void;
+  toast: (msg: string | { msg: string; actionLabel?: string; actionCb?: () => void }) => void;
 
   /* 自定义确认框 */
   confirmMsg: string | null;
@@ -56,6 +56,18 @@ interface UiState {
   openLightbox: (src: string) => void;
   closeLightbox: () => void;
 
+  /* 产物库（独立全屏视图） */
+  artifactsOpen: boolean;
+  openArtifacts: () => void;
+  closeArtifacts: () => void;
+  focusMode: boolean;
+  toggleFocusMode: () => void;
+
+  /* 多智能体协作（独立全屏视图） */
+  collabOpen: boolean;
+  openCollab: () => void;
+  closeCollab: () => void;
+
   /* 运行时错误条（免开 F12 排查） */
   errMsg: string | null;
   showErr: (msg: string) => void;
@@ -64,6 +76,8 @@ interface UiState {
   /* 右栏视图：轨迹 / 运行日志 / 产物 / 程序 / 收件箱 */
   rightView: "trace" | "artifacts" | "programs" | "inbox";
   setRightView: (v: "trace" | "artifacts" | "programs" | "inbox") => void;
+  panelWidth: number;
+  setPanelWidth: (w: number) => void;
 
   /* 移动端会话抽屉（≤760px 时侧栏变抽屉，桌面端 CSS 忽略该状态） */
   sbOpen: boolean;
@@ -141,12 +155,24 @@ export const useUi = create<UiState>((set, get) => ({
   openLightbox: (src) => set({ lightboxSrc: src }),
   closeLightbox: () => set({ lightboxSrc: null }),
 
+  artifactsOpen: false,
+  openArtifacts: () => set({ artifactsOpen: true }),
+  closeArtifacts: () => set({ artifactsOpen: false }),
+  focusMode: false,
+  toggleFocusMode: () => set((s) => { const v = !s.focusMode; document.body.classList.toggle("focus-mode", v); return { focusMode: v }; }),
+
+  collabOpen: false,
+  openCollab: () => set({ collabOpen: true }),
+  closeCollab: () => set({ collabOpen: false }),
+
   errMsg: null,
   showErr: (msg) => set({ errMsg: msg }),
   clearErr: () => set({ errMsg: null }),
 
-  rightView: "trace",
-  setRightView: (v) => set({ rightView: v }),
+  rightView: (localStorage.getItem("axiom_rightView") as "trace" | "programs" | "inbox") || "trace",
+  setRightView: (v) => { localStorage.setItem("axiom_rightView", v); set({ rightView: v }); },
+  panelWidth: parseInt(localStorage.getItem("axiom_panelWidth") || "340", 10),
+  setPanelWidth: (w) => { localStorage.setItem("axiom_panelWidth", String(w)); set({ panelWidth: w }); },
 
   sbOpen: false,
   toggleSb: () => set((s) => ({ sbOpen: !s.sbOpen })),
@@ -158,7 +184,7 @@ export const useUi = create<UiState>((set, get) => ({
 }));
 
 /** 非组件环境（store / lib）里直接弹 toast */
-export const toast = (msg: string) => useUi.getState().toast(msg);
+export const toast = (msg: string | { msg: string; actionLabel?: string; actionCb?: () => void }) => useUi.getState().toast(msg);
 
 /** 非组件环境里唤起确认框 */
 export const askConfirm = (msg: string, onOk: () => void) =>

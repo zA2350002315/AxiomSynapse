@@ -31,16 +31,16 @@ MODE="${1:-local}"
 case "$MODE" in
   local)
     echo ">> [local]  127.0.0.1:$PORT  (本机免 token)"
-    SA_PORT=$PORT .venv/Scripts/python.exe -m app.server
+    SA_PORT=$PORT .venv/Scripts/python.exe -m app.fastapi_server
     ;;
   public)
     echo ">> [public] 0.0.0.0:$PORT    (局域网可连, 非回环访问需 Bearer token)"
-    SA_HOST=0.0.0.0 SA_PORT=$PORT .venv/Scripts/python.exe -m app.server
+    SA_HOST=0.0.0.0 SA_PORT=$PORT .venv/Scripts/python.exe -m app.fastapi_server
     ;;
   ip)
     detect_ip
     echo ">> [ip]     $MY_IP:$PORT  (仅该网卡可达, 非回环访问需 Bearer token)"
-    SA_HOST="$MY_IP" SA_PORT=$PORT .venv/Scripts/python.exe -m app.server
+    SA_HOST="$MY_IP" SA_PORT=$PORT .venv/Scripts/python.exe -m app.fastapi_server
     ;;
   *)
     echo "用法: $0 [local|public|ip]   (默认 local)"

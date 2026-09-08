@@ -61,7 +61,7 @@ SA_LOG_LEVEL=info
 python -m app.fastapi_server
 
 # 或使用旧版 http.server 入口（保留兼容）
-python -m app.server
+python -m app.fastapi_server
 
 # 或使用 Docker
 docker-compose -f deploy/docker-compose.yml up -d

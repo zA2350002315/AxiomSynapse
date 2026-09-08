@@ -83,6 +83,7 @@ def _reg_code_artifacts(thread_id: str, text: str) -> None:
     B（收紧）：仅收**带语言标签**且 **≥5 行**的围栏——无标签的示意图/伪代码
     （如 '第 1 轮: [Sys] → 算 KV' 这类讲解用 ASCII 图）不再当产物。
     A（落盘）：snippet 同步写入 artifacts/code/ 实体文件，可下载（不再 DB-only）。
+    app 类型：```app 代码块登记为「应用」产物，meta 保存完整 HTML 供前端 iframe 渲染。
     """
     seen = set()
     seq = 0
@@ -99,12 +100,22 @@ def _reg_code_artifacts(thread_id: str, text: str) -> None:
         seen.add(key)
         seq += 1
         first = code.splitlines()[0].strip()[:48] if code.splitlines() else lang
-        rel = artifacts.stage_code_text(code, thread_id, lang, first, seq)
-        artifacts.add(
-            thread_id=thread_id, type="code",
-            name=first or lang, uri=rel or "", source="reply",
-            meta={"lang": lang, "snippet": code[:3000]},
-        )
+        if lang == "app":
+            # HTML 应用：提取标题，完整 HTML 存 meta，供前端 AppRenderer 直接渲染
+            title_m = re.search(r"<title[^>]*>([^<]+)</title>", code, re.I)
+            app_title = title_m.group(1).strip() if title_m else (first or "可交互应用")
+            artifacts.add(
+                thread_id=thread_id, type="app",
+                name=app_title, uri="", source="reply",
+                meta={"html": code, "title": app_title},
+            )
+        else:
+            rel = artifacts.stage_code_text(code, thread_id, lang, first, seq)
+            artifacts.add(
+                thread_id=thread_id, type="code",
+                name=first or lang, uri=rel or "", source="reply",
+                meta={"lang": lang, "snippet": code[:3000]},
+            )
 
 
 from app.structured import (

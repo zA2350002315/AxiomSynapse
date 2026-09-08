@@ -139,3 +139,6 @@ programs/*.json
 
 # 启动脚本运行时日志
 start_with_integrations.log
+
+# 接口测试运行时产物
+test_results/

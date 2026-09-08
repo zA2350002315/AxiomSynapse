@@ -38,15 +38,18 @@ _SELF_NARRATIVE_RE = re.compile(
     r"^\s*(?:我|本助手|本agent|小e)[^。]{0,40}"
     r"(?:沙箱|运行在|无法|不能|可以获取|的能力|的环境|拿到的是)")
 
-_CAPACITY = 500          # 活跃记忆容量上限（LRU 淘汰最低衰减分）
-_TTL_DAYS = 90           # 低分 agent/tool 记忆休眠期上限
-_RETRACT_TTL_DAYS = 7    # 已撤回条目物理清理周期
-_DECAY_HALF_LIFE_DAYS = 30.0  # M1 衰减半衰期
+from app.config import get_config as _get_config
+_mem_cfg = _get_config().memory
+
+_CAPACITY = _mem_cfg.capacity          # 活跃记忆容量上限（LRU 淘汰最低衰减分）
+_TTL_DAYS = _mem_cfg.ttl_days           # 低分 agent/tool 记忆休眠期上限
+_RETRACT_TTL_DAYS = _mem_cfg.retract_ttl_days    # 已撤回条目物理清理周期
+_DECAY_HALF_LIFE_DAYS = _mem_cfg.decay_half_life_days  # M1 衰减半衰期
 # 情景语义检索相关性下限（2026-09-05 T3 实测校准，4 样本：相关 0.761/0.641、
 # 无关 0.380/0.361 → gap(0.38, 0.64] 取 0.50 留余量）：sim≥此值才视为"相似任务"
 # 允许注入；低于它零注入（与 relevance<=0 不注入的注入纪律同源，防语义路放松成
 # 无差别召回——bge 对长 digest 相似度饱和偏高，无关也常达 0.35+，阈值不宜低于 0.45）。
-_SCENE_SIM_CUTOFF = 0.50
+_SCENE_SIM_CUTOFF = _mem_cfg.scene_sim_cutoff
 
 
 def _now() -> float:

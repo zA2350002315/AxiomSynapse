@@ -4,6 +4,7 @@ import type { AbBenchState, AmortizeCurve, ProgramDetail, ProgramSummary, RunPro
 import { Badge, Button, Empty, Skeleton, Switch } from "./ui";
 import Markdown from "./Markdown";
 import { Trash2, AlertTriangle } from "../lib/icons";
+import ProgramFlowChart from "./program/ProgramFlowChart";
 
 /* ================= 程序面板（Agent 即编译器的脸面） =================
    程序卡片：版本/验收徽标/触发词 + 摊销曲线（程序 vs loop 累计成本，交叉点标注）。
@@ -305,18 +306,27 @@ function ProgramManage({ p, detail, detailErr, busy, onToggle, onDelete, onClose
             {art.provenance?.source_task && (
               <div className="pm-src-task">📋 任务原文：{art.provenance.source_task}</div>
             )}
-            <div className="pm-nodes">
-              {art.nodes.map((n) => (
-                <div className="pm-node" key={n.id}>
-                  <span className="pm-node-id">{n.id}</span>
-                  <span className="pm-node-kind">
-                    {n.kind === "tool" ? `🔧 tool:${n.tool}` : n.kind === "llm" ? `🧠 llm${n.tier ? ` · tier:${n.tier}` : ""}` : n.kind}
-                  </span>
-                  {n.kind === "llm" && n.prompt && <span className="pm-node-prompt">{n.prompt.slice(0, 90)}{n.prompt.length > 90 ? "…" : ""}</span>}
-                  {n.retry ? <span className="pm-node-retry">重试×{n.retry}</span> : null}
-                </div>
-              ))}
+            {/* 程序流程图 */}
+            <div className="pm-flow-section">
+              <div className="pm-flow-title">📊 执行流程图</div>
+              <ProgramFlowChart detail={detail} />
             </div>
+            {/* 节点详情列表（折叠式，保留原始信息） */}
+            <details className="pm-nodes-detail">
+              <summary>节点详情（{art.nodes.length} 个）</summary>
+              <div className="pm-nodes">
+                {art.nodes.map((n) => (
+                  <div className="pm-node" key={n.id}>
+                    <span className="pm-node-id">{n.id}</span>
+                    <span className="pm-node-kind">
+                      {n.kind === "tool" ? `🔧 tool:${n.tool}` : n.kind === "llm" ? `🧠 llm${n.tier ? ` · tier:${n.tier}` : ""}` : n.kind}
+                    </span>
+                    {n.kind === "llm" && n.prompt && <span className="pm-node-prompt">{n.prompt.slice(0, 90)}{n.prompt.length > 90 ? "…" : ""}</span>}
+                    {n.retry ? <span className="pm-node-retry">重试×{n.retry}</span> : null}
+                  </div>
+                ))}
+              </div>
+            </details>
             {art.acceptance && art.acceptance.tests.length > 0 && (
               <div className="pm-tests">
                 <span className="pm-label">验收命令</span>

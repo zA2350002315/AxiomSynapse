@@ -14,11 +14,11 @@ services:
     container_name: axiom-synapse
     restart: unless-stopped
     ports:
-      - "${APP_PORT:-8000}:8000"
+      - "${APP_PORT:-8765}:8765"
     environment:
       # 基础配置
       - SA_HOST=0.0.0.0
-      - SA_PORT=8000
+      - SA_PORT=8765
       - SA_LOG_LEVEL=${LOG_LEVEL:-info}
       # Redis 配置
       - SA_REDIS_URL=redis://redis:6379/0
@@ -43,7 +43,7 @@ services:
       chroma:
         condition: service_started
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/healthz"]
+      test: ["CMD", "curl", "-f", "http://localhost:8765/api/health"]
       interval: 30s
       timeout: 10s
       retries: 3

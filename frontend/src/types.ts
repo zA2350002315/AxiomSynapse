@@ -709,7 +709,7 @@ export interface ArtifactMeta {
   [k: string]: unknown;
 }
 
-export type ArtifactType = "image" | "file" | "code" | "text";
+export type ArtifactType = "image" | "file" | "code" | "app" | "text";
 
 export interface ArtifactCategory {
   type: string;

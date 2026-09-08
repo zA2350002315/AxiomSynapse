@@ -165,10 +165,45 @@ export default function InputArea() {
   const [slashIdx, setSlashIdx] = useState(0);
   const histRef = useRef<string[]>([]);
   const histIdxRef = useRef(-1);
+  const draftTimerRef = useRef<number | null>(null);
+
+  /* ---------- 草稿自动保存：按会话 ID 存 localStorage，切换会话恢复 ---------- */
+  const draftKey = () => "axiom_draft_" + (active || "new");
+  const saveDraft = (text: string) => {
+    if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = window.setTimeout(() => {
+      try {
+        if (text.trim()) localStorage.setItem(draftKey(), text);
+        else localStorage.removeItem(draftKey());
+      } catch { /* ignore */ }
+    }, 500);
+  };
+  const restoreDraft = () => {
+    const ta = taRef.current;
+    if (!ta) return;
+    try {
+      const d = localStorage.getItem(draftKey());
+      if (d) {
+        ta.value = d;
+        autoSize();
+        setFootHint("已恢复上次未发送的内容");
+        setTimeout(() => setFootHint(""), 3000);
+      } else {
+        ta.value = "";
+        autoSize();
+      }
+    } catch { /* ignore */ }
+  };
   useEffect(() => {
     try { histRef.current = JSON.parse(localStorage.getItem("xe_input_history") || "[]"); }
     catch { histRef.current = []; }
   }, []);
+
+  /* 切换会话时恢复草稿 */
+  useEffect(() => {
+    restoreDraft();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active]);
   const pushHistory = (text: string) => {
     const h = histRef.current.filter((t) => t !== text);
     h.push(text);
@@ -203,6 +238,7 @@ export default function InputArea() {
     }
     void send(text);
     pushHistory(text);
+    try { localStorage.removeItem(draftKey()); } catch { /* ignore */ }
     ta.value = "";
     autoSize();
   };
@@ -327,6 +363,23 @@ export default function InputArea() {
     onFiles(e.dataTransfer.files);
   };
 
+  /** 粘贴上传：Ctrl+V 粘贴图片自动作为附件 */
+  const onPaste = (e: React.ClipboardEvent) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (const item of items) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length > 0) {
+      e.preventDefault();
+      void addFiles(files as unknown as FileList);
+    }
+  };
+
   return (
     <div
       id="inputArea"
@@ -443,15 +496,16 @@ export default function InputArea() {
         <textarea
           id="msgInput"
           ref={taRef}
-          placeholder="发消息给 Synapse…（Enter 发送，/ 唤起命令，Shift+Enter 换行）"
+          placeholder="发消息…（Enter 发送，/ 命令，Ctrl+V 粘贴图片，拖文件到此处）"
           aria-label="消息输入框"
-          onInput={(e) => { setSlashDraft((e.target as HTMLTextAreaElement).value); setSlashIdx(0); autoSize(); }}
+          onInput={(e) => { const v = (e.target as HTMLTextAreaElement).value; setSlashDraft(v); setSlashIdx(0); autoSize(); saveDraft(v); }}
           onKeyDown={onKeyDown}
+          onPaste={onPaste}
           rows={1}
         />
         <Button variant="ghost" size="icon" icon={<Paperclip />} onClick={() => fileRef.current?.click()} title="添加附件" />
         {busy ? (
-          <Button variant="danger" size="icon" icon={<Square />} onClick={() => void stop()} title="停止生成" />
+          <Button variant="danger" size="icon" icon={<Square />} onClick={() => void stop()} title="停止" />
         ) : (
           <Button variant="primary" size="icon" icon={<Send />} onClick={doSend} title="发送" />
         )}

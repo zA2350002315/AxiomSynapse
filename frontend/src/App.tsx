@@ -1,9 +1,10 @@
-﻿import { useEffect, lazy, Suspense } from "react";
+﻿import { useEffect, lazy, Suspense, useState } from "react";
 import Sidebar from "./components/Sidebar";
 import ChatArea from "./components/ChatArea";
 // 设置弹窗（含 10 个设置面板，~80KB）懒加载：用户点设置按钮才下载
 const SettingsModal = lazy(() => import("./components/SettingsModal"));
 const TracePanel = lazy(() => import("./components/TracePanel"));
+const ArtifactsView = lazy(() => import("./components/ArtifactsView"));
 import StarField from "./components/StarField";
 import Toast from "./components/Toast";
 import ConfirmDialog from "./components/ConfirmDialog";
@@ -12,6 +13,8 @@ import ErrorBar from "./components/ErrorBar";
 import ErrorBoundary from "./components/ErrorBoundary";
 import DirPicker from "./components/DirPicker";
 import { CommandPalette } from "./components/CommandPalette";
+import { CollabRoom } from "./components/collab-v2";
+import "./components/collab-v2/collab-v2.css";
 import { useConsole } from "./store/console";
 import { useTrace } from "./store/trace";
 import { useUi, syncSettingsFromHash, toast } from "./store/ui";
@@ -27,6 +30,18 @@ export default function App() {
   const sessions = useConsole((s) => s.sessions);
   const newSession = useConsole((s) => s.newSession);
   const loadForThread = useTrace((s) => s.loadForThread);
+
+  /* 全局快捷键：Ctrl+Shift+F 切换专注模式 */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        useUi.getState().toggleFocusMode();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   useEffect(() => {
     // 首屏把聊天实际模型同步为配置里的 default_model（避免仍走硬编码 deepseek）
@@ -167,6 +182,8 @@ export default function App() {
     }
   }, []);
 
+  const [collabV2Open, setCollabV2Open] = useState(false);
+
   const sbOpen = useUi((s) => s.sbOpen);
   const closeSb = useUi((s) => s.closeSb);
 
@@ -182,12 +199,33 @@ export default function App() {
       <Suspense fallback={null}>
         <SettingsModal />
       </Suspense>
+      <Suspense fallback={null}>
+        <ArtifactsView />
+      </Suspense>
       <DirPicker />
       <Toast />
       <ConfirmDialog />
       <Lightbox />
       <ErrorBar />
       <CommandPalette />
+
+      {/* v2 多智能体协作浮动按钮 */}
+      {!collabV2Open && (
+        <button
+          className="collab-v2-fab"
+          onClick={() => setCollabV2Open(true)}
+          title="多智能体协作"
+        >
+          🤝
+        </button>
+      )}
+
+      {/* v2 多智能体协作全屏覆盖层 */}
+      {collabV2Open && (
+        <div className="collab-v2-overlay">
+          <CollabRoom onClose={() => setCollabV2Open(false)} />
+        </div>
+      )}
     </ErrorBoundary>
   );
 }

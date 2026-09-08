@@ -53,36 +53,116 @@ import type {
   ReplaySession,
 } from "../types";
 
+/** 把技术错误信息转成人话（C 端用户友好） */
+export function friendlyError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const lower = msg.toLowerCase();
+  if (lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('load failed')) {
+    return '无法连接到后端服务，请确认服务已启动';
+  }
+  if (lower.includes('timeout') || lower.includes('408') || lower.includes('504')) {
+    return '请求超时，请稍后重试';
+  }
+  if (lower.includes('401') || lower.includes('unauthorized')) {
+    return '登录已过期，请重新登录';
+  }
+  if (lower.includes('403') || lower.includes('forbidden')) {
+    return '没有权限执行此操作';
+  }
+  if (lower.includes('404') || lower.includes('not found')) {
+    return '请求的资源不存在';
+  }
+  if (lower.includes('500') || lower.includes('internal server error')) {
+    return '服务器内部错误，请稍后重试';
+  }
+  if (lower.includes('502') || lower.includes('bad gateway')) {
+    return '服务器暂时不可用，请稍后重试';
+  }
+  if (lower.includes('503') || lower.includes('service unavailable')) {
+    return '服务暂时不可用，请稍后重试';
+  }
+  if (lower.includes('abort') || lower.includes('cancelled')) {
+    return '请求已取消';
+  }
+  return msg.replace(/^error:\s*/i, '') || '发生未知错误';
+}
+
+/** 判断错误是否可重试（网络错误、超时、5xx 等） */
+export function isRetryable(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('timeout') ||
+    lower.includes('408') ||
+    lower.includes('502') ||
+    lower.includes('503') ||
+    lower.includes('504') ||
+    lower.includes('500')
+  );
+}
+
 /** 统一 JSON GET：自动解包 {ok, request_id, data} 包裹，失败时抛错（含 error_code）。
  *  兼容旧格式：无 ok 字段时直接返回整个响应体。 */
 async function getJson<T>(url: string): Promise<T> {
-  const r = await fetch(url);
-  const d = (await r.json()) as ApiResponse<T>;
+  let r: Response;
+  try {
+    r = await fetch(url);
+  } catch (e) {
+    throw new Error(friendlyError(e));
+  }
+  let d: ApiResponse<T>;
+  try {
+    d = (await r.json()) as ApiResponse<T>;
+  } catch {
+    throw new Error(`服务器返回了无法解析的响应（HTTP ${r.status}）`);
+  }
   // 旧格式兼容：无 ok 字段直接返回
   if (typeof d.ok !== "boolean") return d as unknown as T;
-  if (!d.ok) throw new Error(d.error || d.message || "Unknown error");
+  if (!d.ok) throw new Error(friendlyError(d.error || d.message || "Unknown error"));
   return d.data as T;
 }
 
 /** 统一 JSON POST：自动解包 {ok, request_id, data}，失败时抛错。兼容旧格式。 */
 async function postJson<T>(url: string, body: unknown): Promise<T> {
-  const r = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const d = (await r.json()) as ApiResponse<T>;
+  let r: Response;
+  try {
+    r = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch (e) {
+    throw new Error(friendlyError(e));
+  }
+  let d: ApiResponse<T>;
+  try {
+    d = (await r.json()) as ApiResponse<T>;
+  } catch {
+    throw new Error(`服务器返回了无法解析的响应（HTTP ${r.status}）`);
+  }
   if (typeof d.ok !== "boolean") return d as unknown as T;
-  if (!d.ok) throw new Error(d.error || d.message || "Unknown error");
+  if (!d.ok) throw new Error(friendlyError(d.error || d.message || "Unknown error"));
   return d.data as T;
 }
 
 /** 统一 JSON DELETE：自动解包 {ok, request_id, data}，失败时抛错。兼容旧格式。 */
 async function delJson<T>(url: string): Promise<T> {
-  const r = await fetch(url, { method: "DELETE" });
-  const d = (await r.json()) as ApiResponse<T>;
+  let r: Response;
+  try {
+    r = await fetch(url, { method: "DELETE" });
+  } catch (e) {
+    throw new Error(friendlyError(e));
+  }
+  let d: ApiResponse<T>;
+  try {
+    d = (await r.json()) as ApiResponse<T>;
+  } catch {
+    throw new Error(`服务器返回了无法解析的响应（HTTP ${r.status}）`);
+  }
   if (typeof d.ok !== "boolean") return d as unknown as T;
-  if (!d.ok) throw new Error(d.error || d.message || "Unknown error");
+  if (!d.ok) throw new Error(friendlyError(d.error || d.message || "Unknown error"));
   return d.data as T;
 }
 
@@ -487,6 +567,10 @@ export const deleteRagDocument = (docId: string) =>
 /** 重新向量化文档 */
 export const reindexRagDocument = (docId: string) =>
   postJson<RagReindexResponse>(`/api/rag/documents/${encodeURIComponent(docId)}/reindex`, {});
+
+/** 获取文档详情（含分块列表） */
+export const fetchRagDocumentDetail = (docId: string) =>
+  safeGet<any>(`/api/rag/documents/${encodeURIComponent(docId)}`, { document: null, chunks: [] });
 /* ---------------- 多智能体编排 ---------------- */
 
 /** 获取可用的预定义角色列表 */
@@ -583,3 +667,32 @@ export const fetchReplays = (page = 1, pageSize = 50, q = "") => {
 /** 获取单个会话回放详情 */
 export const fetchReplayDetail = (threadId: string) =>
   getJson<ReplaySession>(`/api/replays/${encodeURIComponent(threadId)}`);
+
+
+/* ---------------- AI 建议后续问题 ---------------- */
+/** 根据当前会话上下文生成 2-3 个推荐的后续问题（独立请求，不污染当前会话） */
+export async function generateFollowups(threadId: string, lastMessage: string): Promise<string[]> {
+  if (!lastMessage.trim()) return [];
+  try {
+    const r = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        thread_id: threadId + "_followup",
+        message: "基于以上对话，生成 3 个用户可能想问的后续问题，每个问题一行，不要编号，不要解释，直接输出问题：\n\n" + lastMessage.slice(-500),
+        stream: false,
+      }),
+    });
+    if (!r.ok) return [];
+    const d = await r.json();
+    const text = d?.reply || d?.data?.reply || d?.message || "";
+    if (!text) return [];
+    return text
+      .split("\n")
+      .map((s: string) => s.replace(/^[\d.\-\*]+\s*/, "").trim())
+      .filter((s: string) => s.length > 4 && s.length < 80)
+      .slice(0, 3);
+  } catch {
+    return [];
+  }
+}

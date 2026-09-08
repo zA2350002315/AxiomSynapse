@@ -428,19 +428,35 @@ export const useConsole = create<ConsoleState>()(
         deleteMessage: (index: number) => {
           const t = get().active;
           if (!t) return;
-          updateSession(t, (s) => {
-            const msgs = s.messages.slice();
-            if (index < 0 || index >= msgs.length) return s;
-            // 删除用户消息时同时删除后面的 AI 回复（配对删除）
-            if (msgs[index].role === "user" && index + 1 < msgs.length && msgs[index + 1].role === "assistant") {
-              msgs.splice(index, 2);
-            } else {
-              msgs.splice(index, 1);
-            }
-            return { ...s, messages: msgs };
-          });
+          const sess = get().sessions[t];
+          if (!sess) return;
+          const msgs = sess.messages.slice();
+          if (index < 0 || index >= msgs.length) return;
+          // 保存被删除的消息用于撤销
+          const removed: typeof msgs = [];
+          // 删除用户消息时同时删除后面的 AI 回复（配对删除）
+          if (msgs[index].role === "user" && index + 1 < msgs.length && msgs[index + 1].role === "assistant") {
+            removed.push(msgs[index], msgs[index + 1]);
+            msgs.splice(index, 2);
+          } else {
+            removed.push(msgs[index]);
+            msgs.splice(index, 1);
+          }
+          updateSession(t, (s) => ({ ...s, messages: msgs }));
           get().syncThread(t);
-          toast("已删除消息");
+          toast({
+            msg: removed.length > 1 ? "已删除 2 条消息" : "已删除消息",
+            actionLabel: "撤销",
+            actionCb: () => {
+              const cur = get().sessions[t];
+              if (!cur) return;
+              const restored = cur.messages.slice();
+              restored.splice(index, 0, ...removed);
+              updateSession(t, (s) => ({ ...s, messages: restored }));
+              get().syncThread(t);
+              toast("已恢复");
+            },
+          });
         },
 
         editAndResend: (index, newText) => {

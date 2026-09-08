@@ -33,8 +33,9 @@ LABEL version="1.0.0"
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
-    PORT=8000 \
-    WORKERS=1 \
+    PORT=8765 \
+    SA_HOST=0.0.0.0 \
+    SA_PORT=8765 \
     LOG_LEVEL=info
 
 # 创建非 root 用户
@@ -62,12 +63,12 @@ RUN mkdir -p /app/data /app/logs /app/cache \
 # 切换到非 root 用户
 USER appuser
 
-# 健康检查
+# 健康检查（后端健康检查接口为 /api/health）
 HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
-    CMD curl -f http://localhost:${PORT}/healthz || exit 1
+    CMD curl -f http://localhost:${SA_PORT}/api/health || exit 1
 
 # 暴露端口
-EXPOSE ${PORT}
+EXPOSE ${SA_PORT}
 
-# 启动命令
-CMD ["sh", "-c", "python -m app.server --host 0.0.0.0 --port ${PORT} --workers ${WORKERS}"]
+# 启动命令（fastapi_server 通过 SA_HOST/SA_PORT 环境变量配置监听地址）
+CMD ["python", "-m", "app.fastapi_server"]

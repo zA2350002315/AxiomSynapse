@@ -25,7 +25,7 @@ ARTIFACTS_ROOT = DB_PATH.parent / "artifacts"
 _LOCK = threading.Lock()
 
 # 类型大类（稳定 code -> 中文展示标签）
-_TYPE_LABELS = {"image": "图片", "file": "文档", "code": "代码", "text": "其他"}
+_TYPE_LABELS = {"image": "图片", "file": "文档", "code": "代码", "app": "应用", "text": "其他"}
 _VALID_TYPES = set(_TYPE_LABELS)
 
 

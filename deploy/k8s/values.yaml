@@ -1,6 +1,5 @@
-# ============================================================================
-# AxiomSynapse Helm Chart - values.yaml
-# ============================================================================
+# AxiomSynapse Kubernetes Helm Chart Values
+# 生产部署配置
 
 # 副本数
 replicaCount: 2
@@ -14,8 +13,8 @@ image:
 # 服务配置
 service:
   type: ClusterIP
-  port: 8000
-  targetPort: 8000
+  port: 8765
+  targetPort: 8765
 
 # 资源配置
 resources:
@@ -26,16 +25,16 @@ resources:
     cpu: 2000m
     memory: 2Gi
 
-# 健康检查
+# 健康检查（后端健康检查接口为 /api/health）
 healthCheck:
   liveness:
-    path: /healthz
+    path: /api/health
     initialDelaySeconds: 40
     periodSeconds: 30
     timeoutSeconds: 10
     failureThreshold: 3
   readiness:
-    path: /readyz
+    path: /api/health
     initialDelaySeconds: 20
     periodSeconds: 10
     timeoutSeconds: 5
@@ -58,7 +57,7 @@ podDisruptionBudget:
 env:
   SA_LOG_LEVEL: info
   SA_HOST: 0.0.0.0
-  SA_PORT: "8000"
+  SA_PORT: "8765"
 
 # Secret（敏感配置）
 secret:
@@ -73,21 +72,21 @@ persistence:
   storageClass: ""
   accessMode: ReadWriteOnce
   size: 10Gi
+  mountPath: /app/data
 
-# Redis 依赖
-redis:
-  enabled: true
-  image: redis:7-alpine
-  port: 6379
-  persistence:
-    enabled: true
-    size: 5Gi
+# Ingress 配置
+ingress:
+  enabled: false
+  className: nginx
+  annotations: {}
+  hosts:
+    - host: axiom-synapse.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
 
-# 节点选择器
+# 节点选择器/容忍度/亲和性
 nodeSelector: {}
-
-# 容忍度
 tolerations: []
-
-# 亲和性
 affinity: {}

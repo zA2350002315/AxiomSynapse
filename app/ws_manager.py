@@ -6,12 +6,15 @@ WebSocketManager 订阅后推送到所有匹配的 WS 客户端。
 """
 import asyncio
 import json
+import logging
 import threading
 import time
 import uuid
 from typing import Any, Dict, Optional, Set
 
 from fastapi import WebSocket
+
+logger = logging.getLogger(__name__)
 
 
 class EventBus:
@@ -54,8 +57,8 @@ class EventBus:
             return  # 未初始化（旧 http.server 模式下不报错）
         try:
             asyncio.run_coroutine_threadsafe(self._queue.put((topic, event)), self._loop)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"[EventBus] publish failed: topic={topic}, error={e}")
 
     async def _dispatch_loop(self):
         """后台协程：从队列取事件，分发给订阅者。"""
@@ -64,16 +67,17 @@ class EventBus:
                 topic, event = await self._queue.get()
                 with self._lock:
                     subs = list(self._subscribers.get(topic, set()))
-                for _, cb in subs:
+                for sub_id, cb in subs:
                     try:
                         if asyncio.iscoroutinefunction(cb):
                             await cb(topic, event)
                         else:
                             cb(topic, event)
-                    except Exception:
-                        pass
-            except Exception:
-                pass
+                    except Exception as e:
+                        logger.warning(f"[EventBus] subscriber callback error: sub_id={sub_id}, topic={topic}, error={e}")
+            except Exception as e:
+                logger.error(f"[EventBus] dispatch loop error: {e}", exc_info=True)
+                await asyncio.sleep(0.1)  # 避免死循环打爆 CPU
 
 
 # 全局单例
@@ -127,13 +131,15 @@ class WebSocketManager:
     def _on_bus_event(self, conn_id: str):
         """EventBus 回调：检查该连接是否订阅了 topic，是则推送。"""
         async def callback(topic: str, event: Dict[str, Any]):
+            # 只在锁内读取状态，不持有锁做 IO
             with self._lock:
                 subscribed = topic in self._subs.get(conn_id, set()) or "*" in self._subs.get(conn_id, set())
                 ws = self._connections.get(conn_id)
             if subscribed and ws:
                 try:
                     await ws.send_json({"type": topic, "data": event, "ts": time.time()})
-                except Exception:
+                except Exception as e:
+                    logger.debug(f"[ws] send failed, disconnecting conn={conn_id}: {e}")
                     self.disconnect(conn_id)
         return callback
 
@@ -143,7 +149,8 @@ class WebSocketManager:
         if ws:
             try:
                 await ws.send_json(message)
-            except Exception:
+            except Exception as e:
+                logger.debug(f"[ws] _send failed, disconnecting conn={conn_id}: {e}")
                 self.disconnect(conn_id)
 
     async def broadcast(self, topic: str, event: Dict[str, Any], exclude: Optional[str] = None):
@@ -153,8 +160,9 @@ class WebSocketManager:
                 cid for cid, topics in self._subs.items()
                 if (topic in topics or "*" in topics) and cid != exclude
             ]
-        for cid in targets:
-            await self._send(cid, {"type": topic, "data": event, "ts": time.time()})
+        # 并行发送，避免某个慢连接阻塞其他连接
+        message = {"type": topic, "data": event, "ts": time.time()}
+        await asyncio.gather(*[self._send(cid, message) for cid in targets], return_exceptions=True)
 
     async def handle_message(self, conn_id: str, message: Dict[str, Any]):
         """处理客户端发来的消息。
@@ -206,18 +214,18 @@ class WebSocketManager:
     def _stop_agent(thread_id: str):
         """停止指定 thread 的 agent（调用 server.py 的全局状态）。"""
         try:
-            from app.server import _RUNNING
+            from app.bootstrap import _RUNNING
             fut = _RUNNING.get(thread_id)
             if fut:
                 fut.cancel()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"[ws] _stop_agent failed: thread={thread_id}, error={e}")
 
     @staticmethod
     def _hitl_decision(thread_id: str, decision: str, note: str):
         """HITL 审批决定（调用现有 resume 逻辑）。"""
         try:
-            from app.server import _LOOP
+            from app.bootstrap import _LOOP
             from app.api_chat import handle_resume
             # 构造一个最小 adapter 来调用 handle_resume
             # 直接走事件循环执行 resume
@@ -228,7 +236,7 @@ class WebSocketManager:
             class _MiniH:
                 def __init__(self):
                     self.request_id = uuid.uuid4().hex[:16]
-                    from app.server import _SVC
+                    from app.bootstrap import _SVC
                     self.svc = _SVC
                 def _json(self, code, data):
                     pass

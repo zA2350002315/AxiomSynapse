@@ -13,7 +13,7 @@ from typing import Any, Dict, TYPE_CHECKING
 from app.chat_history import delete_thread, list_threads, save_thread
 
 if TYPE_CHECKING:
-    from app.server import Handler
+    from app.legacy_server import Handler
 
 
 def handle_sessions_list(h: Handler) -> None:

@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useUi } from "../store/ui";
+import { isRetryable } from "../lib/api";
 
 const NOISE = ["favicon", "404"];
 const isNoise = (s: string) => NOISE.some((n) => s.includes(n));
@@ -30,9 +31,25 @@ export default function ErrorBar() {
   }, [showErr]);
 
   if (!errMsg) return null;
+
+  const retryable = isRetryable(errMsg);
+
+  const handleRetry = () => {
+    clearErr();
+    setTimeout(() => window.location.reload(), 300);
+  };
+
   return (
-    <div id="errBar" title="点击关闭" onClick={clearErr}>
-      ⚠ {errMsg}
+    <div id="errBar" className="err-bar-friendly">
+      <span className="err-bar-msg" title={errMsg}>⚠ {errMsg}</span>
+      <div className="err-bar-actions">
+        {retryable && (
+          <button className="err-bar-retry" onClick={handleRetry}>
+            重试
+          </button>
+        )}
+        <button className="err-bar-close" onClick={clearErr} title="关闭">✕</button>
+      </div>
     </div>
   );
 }

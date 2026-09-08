@@ -1,44 +1,34 @@
-"""启动脚本：所有集成模块默认启用，无需环境变量。"""
+"""启动脚本：所有集成模块默认启用，无需环境变量。
+
+用法：
+    python start_with_integrations.py
+
+等价于设置 SA_ENABLE_*=true 后运行 python -m app.fastapi_server
+"""
 import os
 import sys
 
-# 导入 server 模块
-sys.path.insert(0, ".")
-from app.server import (
-    HOST, PORT, AGENT, run_async,
-    QuietServer, Handler, ensure_agent,
-)
-from app.models_config import configured_default_base_url, configured_default_model
-from app.scheduler import AutomationScheduler
+# 启用所有集成模块（无需环境变量）
+os.environ.setdefault("SA_ENABLE_RAG", "true")
+os.environ.setdefault("SA_ENABLE_ORCHESTRATION", "true")
+os.environ.setdefault("SA_ENABLE_INTEGRATIONS", "true")
+os.environ.setdefault("SA_ENABLE_PLUGINS", "true")
+os.environ.setdefault("SA_ENABLE_DURABLE", "true")
+os.environ.setdefault("SA_ENABLE_SECURITY", "true")
 
-# 先初始化 Agent（确保集成工具注册完成）
-print("[startup] 初始化 Agent 引擎（含全部集成模块）...", flush=True)
-err = ensure_agent()
-if err:
-    print(f"[startup] Agent 初始化失败: {err}", flush=True)
-else:
-    print(f"[startup] Agent 初始化成功，工具数: {len(AGENT.registry.list_tools())}", flush=True)
-    # 检查新增工具
-    new_tools = [t.name for t in AGENT.registry.list_tools() if t.name in ['rag_search', 'orchestrate', 'fetch_webpage']]
-    print(f"[startup] 集成工具: {new_tools}", flush=True)
+# 确保项目根目录在 path 中
+sys.path.insert(0, ".")
+
+import uvicorn
+from app.fastapi_server import app
+from app.bootstrap import HOST, PORT, init
+
+# 初始化全局状态
+init()
 
 # 启动横幅
-print(f"\n✦ AxiomSynapse Console → http://{HOST}:{PORT}")
-model_line = configured_default_model() or "(未配置 default_model)"
-base_line = configured_default_base_url() or "-"
-print(f"  model = {model_line} · base = {base_line}")
+print(f"\n✦ AxiomSynapse Console（全集成模式）→ http://{HOST}:{PORT}", flush=True)
+print("  已启用：RAG / 多智能体编排 / 集成工具 / 插件 / 持久化任务 / 安全合规", flush=True)
 
-# 定时任务调度器
-AutomationScheduler(
-    get_agent=lambda: AGENT,
-    run_async_fn=run_async,
-).start()
-
-# 启动服务器
-server = QuietServer((HOST, PORT), Handler)
-try:
-    server.serve_forever()
-except KeyboardInterrupt:
-    print("\n[server] 收到中断信号，正在关闭…")
-finally:
-    server.server_close()
+# 启动 FastAPI 服务器
+uvicorn.run(app, host=HOST, port=PORT, log_level="info")

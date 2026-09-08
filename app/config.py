@@ -74,6 +74,13 @@ class HITLConfig(BaseModel):
     hitl_mode: str = "default"  # default / strict / off
 
 
+class AutomationConfig(BaseModel):
+    """定时任务调度配置。"""
+    scan_interval: float = 20.0  # 扫描间隔（秒）
+    run_timeout: float = 900.0  # 单次执行超时（秒）
+    default_budget: int = 24  # 默认步数预算
+
+
 class StorageConfig(BaseModel):
     """存储配置。"""
     workdir: str = "./workspace"
@@ -105,6 +112,12 @@ class MemoryConfig(BaseModel):
     embed_url: Optional[str] = None
     embed_timeout: int = 30
     fastembed_cache_path: Optional[str] = None
+    # 记忆容量与生命周期
+    capacity: int = 500  # 活跃记忆容量上限（LRU 淘汰）
+    ttl_days: int = 90  # 低分记忆休眠期上限
+    retract_ttl_days: int = 7  # 已撤回条目物理清理周期
+    decay_half_life_days: float = 30.0  # M1 衰减半衰期
+    scene_sim_cutoff: float = 0.50  # 情景语义检索相关性下限
 
 
 class ProgramConfig(BaseModel):
@@ -157,6 +170,9 @@ class Settings(BaseSettings):
 
     # HITL
     hitl: HITLConfig = Field(default_factory=HITLConfig)
+
+    # 定时任务
+    automation: AutomationConfig = Field(default_factory=AutomationConfig)
 
     # 存储
     storage: StorageConfig = Field(default_factory=StorageConfig)

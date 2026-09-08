@@ -1,0 +1,62 @@
+{
+  "session_id": "collab_1aafd057d0b5",
+  "user_request": "测试任务",
+  "status": "stopped",
+  "created_at": 1788807848.638607,
+  "completed_at": 1788807863.6439717,
+  "message_count": 2,
+  "agents": [
+    {
+      "agent_id": "agent_leader_7b55b56b",
+      "name": "Leader",
+      "avatar": "👑",
+      "color": "#e07aa0",
+      "role": "leader",
+      "state": "idle",
+      "current_action": null,
+      "speech_count": 0,
+      "last_active_at": 1788807863.6440308
+    },
+    {
+      "agent_id": "agent_researcher_c061f5bb",
+      "name": "研究员",
+      "avatar": "🔍",
+      "color": "#7c9eff",
+      "role": "researcher",
+      "state": "idle",
+      "current_action": null,
+      "speech_count": 0,
+      "last_active_at": 1788807848.6386335
+    }
+  ],
+  "messages": [
+    {
+      "msg_id": "msg_95f144422d8e",
+      "session_id": "collab_1aafd057d0b5",
+      "timestamp": 1788807848.6386554,
+      "sender_type": "system",
+      "sender_id": "",
+      "sender_name": "系统",
+      "sender_avatar": "",
+      "sender_color": "",
+      "content": "🚀 协作会话开始\n\n**用户请求**：测试任务\n\n参与成员：Leader, 研究员",
+      "msg_type": "system",
+      "metadata": {},
+      "status": "sent"
+    },
+    {
+      "msg_id": "msg_3451afbcea85",
+      "session_id": "collab_1aafd057d0b5",
+      "timestamp": 1788807863.644123,
+      "sender_type": "system",
+      "sender_id": "",
+      "sender_name": "系统",
+      "sender_avatar": "",
+      "sender_color": "",
+      "content": "⏹️ 协作会话已停止",
+      "msg_type": "system",
+      "metadata": {},
+      "status": "sent"
+    }
+  ]
+}

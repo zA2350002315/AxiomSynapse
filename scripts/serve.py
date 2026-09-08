@@ -285,7 +285,7 @@ def cmd_prepare() -> int:
     用于 Windows / 受限环境：这些场合下 spawn 出去的子进程常随父进程退出被回收，
     真正可靠的存活方式是 shell 级 exec（bash 内建，替换 shell 进程本身）::
 
-        python scripts/serve.py prepare && exec .venv/Scripts/python.exe -u -m app.server
+        python scripts/serve.py prepare && exec .venv/Scripts/python.exe -u -m app.fastapi_server
 
     代价：此模式没有 PID 文件（PID 由 shell 决定，脚本无法预知）。但 ``status``
     会提示"端口有响应但无 PID"，``stop`` 会按端口兜底定位，功能不受影响。
@@ -305,7 +305,7 @@ def cmd_prepare() -> int:
         return 1
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     print("准备就绪 ✓（旧实例已停 + 配置预检通过）")
-    print("下一步：exec .venv/Scripts/python.exe -u -m app.server")
+    print("下一步：exec .venv/Scripts/python.exe -u -m app.fastapi_server")
     return 0
 
 
@@ -333,7 +333,7 @@ def cmd_run() -> int:
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     PID_FILE.write_text(str(os.getpid()), encoding="utf-8")  # exec 后 PID 不变
     py = _python()
-    print(f"[serve] 前台运行 → exec {py} -u -m app.server（PID {os.getpid()}）",
+    print(f"[serve] 前台运行 → exec {py} -u -m app.fastapi_server（PID {os.getpid()}）",
           flush=True)
     os.execv(py, [py, "-u", "-m", "app.server"])  # noqa: S606 - 有意的 exec 替换
     return 0  # 不可达

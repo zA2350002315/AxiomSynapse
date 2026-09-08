@@ -1,4 +1,4 @@
-"""AxiomSynapse FastAPI 服务入口。
+﻿"""AxiomSynapse FastAPI 服务入口。
 
 用适配器把旧 http.server Handler 接口套进 FastAPI 路由，handler 逻辑零改动。
 SSE 走 queue + StreamingResponse，普通响应走 Response，静态文件 SPA 回退。
@@ -8,11 +8,14 @@ SSE 走 queue + StreamingResponse，普通响应走 Response，静态文件 SPA 
 """
 import asyncio
 import json
+import logging
 import os
 import threading
 import time
 from pathlib import Path
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect, HTTPException, Depends
@@ -23,19 +26,25 @@ from fastapi.responses import Response, JSONResponse
 
 from app.ws_manager import bus, ws_manager
 
-# 复用 server.py 的全部全局状态（AGENT / _LOOP / _SVC / 路由表 / 日志环等）
-# import 时会初始化事件循环线程、stdout 拦截、AGENT 实例等
-from app.server import (
-    AGENT, HOST, PORT, _SVC, _SELF_IPS, SA_A2A_TOKEN, WEB_DIR,
+# 全局状态从 bootstrap.py 导入（统一初始化入口）
+import app.bootstrap
+app.bootstrap.init()
+from app.bootstrap import (
+    AGENT, HOST, PORT, _SELF_IPS, SA_A2A_TOKEN, WEB_DIR,
+    _SVC, _static_ctype, run_async,
+)
+# 遗留 HTTP 服务器实现从 legacy_server.py 导入（DEPRECATED）
+from app.legacy_server import (
     Handler,
     _GET_ROUTES, _GET_PREFIX, _POST_ROUTES, _POST_PREFIX,
     _DELETE_ROUTES, _DELETE_PREFIX, _POST_ALLOWED,
-    api_chat, api_models, api_files, api_a2a, api_skills, api_system,
-    api_sessions, api_artifacts, api_mcp, api_market,
     serve_artifacts_static,
-    _static_ctype,
 )
+# API 模块
+from app import api_chat, api_models, api_files, api_a2a, api_skills, api_system
+from app import api_sessions, api_artifacts, api_mcp, api_market
 from app.fastapi_adapter import HandlerAdapter
+from app.collaboration_v2.api import router as collab_v2_router
 
 WELL_KNOWN_PATHS = {"/.well-known/agent-card.json", "/.well-known/agent.json"}
 
@@ -69,13 +78,22 @@ app.add_middleware(
 
 @app.middleware("http")
 async def request_timing(request: Request, call_next):
-    """请求计时 + 慢请求日志（>2s 标记）。"""
+    """请求计时 + 完整请求日志（慢请求 >2s 标记 warning）。"""
     start = time.perf_counter()
-    response = await call_next(request)
+    try:
+        response = await call_next(request)
+    except Exception as e:
+        elapsed = (time.perf_counter() - start) * 1000
+        logger.error(f"[req] {request.method} {request.url.path} {elapsed:.0f}ms ERROR: {e}")
+        raise
     elapsed = (time.perf_counter() - start) * 1000
     response.headers["X-Response-Time"] = f"{elapsed:.1f}ms"
-    if elapsed > 2000 and not request.url.path.startswith("/api/chat"):
-        print(f"[slow] {request.method} {request.url.path} {elapsed:.0f}ms", flush=True)
+    # 静态文件和 SSE 不记日志（太频繁）
+    if not request.url.path.startswith("/assets/") and not request.url.path.startswith("/api/chat"):
+        if elapsed > 2000:
+            logger.warning(f"[req] SLOW {request.method} {request.url.path} {elapsed:.0f}ms status={response.status_code}")
+        else:
+            logger.debug(f"[req] {request.method} {request.url.path} {elapsed:.0f}ms status={response.status_code}")
     return response
 
 
@@ -86,6 +104,7 @@ async def request_timing(request: Request, call_next):
 @app.exception_handler(404)
 async def not_found_handler(request: Request, exc):
     if request.url.path.startswith("/api/"):
+        logger.debug(f"[404] {request.method} {request.url.path}")
         return JSONResponse({"ok": False, "error": "not found", "path": request.url.path}, status_code=404)
     # 非 API 路径交给 SPA 回退（静态 catch-all 处理）
     from fastapi.responses import FileResponse
@@ -97,6 +116,7 @@ async def not_found_handler(request: Request, exc):
 
 @app.exception_handler(500)
 async def server_error_handler(request: Request, exc):
+    logger.error(f"[500] {request.method} {request.url.path}: {type(exc).__name__}: {exc}")
     return JSONResponse(
         {"ok": False, "error": "internal server error", "detail": str(exc)[:200]},
         status_code=500,
@@ -105,10 +125,23 @@ async def server_error_handler(request: Request, exc):
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc):
-    print(f"[500] {request.method} {request.url.path}: {type(exc).__name__}: {exc}", flush=True)
+    logger.error(f"[500] {request.method} {request.url.path}: {type(exc).__name__}: {exc}", exc_info=True)
     return JSONResponse(
         {"ok": False, "error": "internal server error", "type": type(exc).__name__},
         status_code=500,
+    )
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    """HTTPException 统一处理（401/403/422 等）。"""
+    if exc.status_code >= 500:
+        logger.error(f"[http] {exc.status_code} {request.method} {request.url.path}: {exc.detail}")
+    elif exc.status_code >= 400:
+        logger.warning(f"[http] {exc.status_code} {request.method} {request.url.path}: {exc.detail}")
+    return JSONResponse(
+        {"ok": False, "error": str(exc.detail), "status_code": exc.status_code},
+        status_code=exc.status_code,
     )
 
 
@@ -147,8 +180,13 @@ async def websocket_endpoint(websocket: WebSocket):
             await ws_manager.handle_message(conn_id, message)
     except WebSocketDisconnect:
         ws_manager.disconnect(conn_id)
-    except Exception:
+    except Exception as e:
+        logger.warning(f"[ws] connection error: {e}")
         ws_manager.disconnect(conn_id)
+
+
+# 注册完整体多智能体协作 v2 API
+app.include_router(collab_v2_router)
 
 
 def get_adapter(request: Request) -> HandlerAdapter:
@@ -368,7 +406,8 @@ if __name__ == "__main__":
     print("  Agent 引擎懒启动：首次 /api/chat 时连接 MCP Servers…")
 
     # 定时任务调度器（与旧 server 一致）
-    from app.server import AGENT_STARTED, run_async
+    from app.bootstrap import AGENT_STARTED
+    # run_async 已在顶部从 bootstrap.py 导入
     AutomationScheduler(
         get_agent=lambda: AGENT if AGENT_STARTED else None,
         run_async_fn=run_async,

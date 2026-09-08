@@ -29,7 +29,7 @@ def _server_up() -> bool:
         return False
 
 
-@pytest.mark.skipif(not _server_up(), reason=f"服务未运行（{BASE}），跳过 e2e；先启动 server.py")
+@pytest.mark.skipif(not _server_up(), reason=f"服务未运行（{BASE}），跳过 e2e；先启动 fastapi_server.py")
 def test_frontend_e2e():
     """全量前端回归：气泡/轨迹/tab 可见性/会话删除/工具组开关/JS 错误。"""
     proc = subprocess.run(

@@ -81,7 +81,7 @@ class TestStreamRoundResetContract:
         assert 'cb("")' in text, "llm_node 必须在每轮生成前发轮次重置标记"
 
     def test_done_event_carries_authoritative_reply(self):
-        src = Path(__file__).resolve().parent.parent / "app" / "server.py"
+        src = Path(__file__).resolve().parent.parent / "app" / "legacy_server.py"
         text = src.read_text(encoding="utf-8")
         assert '"reply": result.get("reply")' in text, "done 事件必须携带权威 reply"
         assert "token_reset" in text, "SSE pump 必须支持 token_reset"

@@ -1,0 +1,452 @@
+"""AxiomSynapse 全局状态初始化 —— 从 server.py 抽离（2026-09-08）。
+
+所有全局状态（AGENT / _LOOP / 配置等）统一在这里初始化，
+server.py 和 fastapi_server.py 从这里导入，避免重复初始化。
+
+_SVC 和路由表注册仍在 server.py 中（依赖 Handler 类，避免循环依赖）。
+
+初始化顺序（敏感，不能乱）：
+1. 加载 .env 配置
+2. 配置和环境变量（HOST / PORT / WEB_DIR / ...）
+3. 日志环初始化（sys.stdout/stderr 拦截）
+4. 事件循环初始化（_LOOP / _IO_WORKERS）
+5. 并发状态（_RUNNING / _REQUEST_CACHE）
+6. AGENT 初始化（_RT_SETTINGS / AGENT / WORKERS）
+7. 集成模块初始化
+"""
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import hashlib
+import json
+import os
+import socket
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, Optional
+import urllib.error
+import urllib.request
+
+from app.a2a_server import build_agent_card, dispatch
+from app.a2a_registry import A2ARegistry
+from app.integration import init_all_integrations
+from app.log_ring import _LOG_RING, _RING_LOCK, _mask_log
+from app.workers_mgr import load_workers, save_workers
+
+# ============================================================================
+# 全局变量声明（初始化为 None / 空值，由 init() 赋值）
+# ============================================================================
+
+# 配置和环境变量
+HOST: str = "127.0.0.1"
+PORT: int = 8765
+_SELF_IPS: set = set()
+WEB_DIR: Path = Path(".")
+DEEPSEEK_API_KEY: Optional[str] = None
+DEEPSEEK_BASE_URL: str = "https://api.deepseek.com/v1"
+SA_A2A_TOKEN: str = ""
+FALLBACK_PROMPT: str = ""
+
+# 事件循环和并发
+_LOOP: Optional[asyncio.AbstractEventLoop] = None
+_IO_WORKERS: int = 8
+_RUNNING: Dict[str, Any] = {}
+_REQUEST_CACHE: Dict[str, Any] = {}
+_REQUEST_CACHE_MAX: int = 32
+
+# AGENT 相关
+_RT_SETTINGS: Dict[str, Any] = {}
+AGENT = None  # ToolAgent 实例
+WORKERS = None  # WorkerManager 实例
+AGENT_STARTED: bool = False
+AGENT_START_ERROR: Optional[str] = None
+_AGENT_LOCK = threading.Lock()
+
+# 静态文件 Content-Type
+_STATIC_CTYPE: Dict[str, str] = {}
+
+# 服务容器（在 init() 中初始化）
+_SVC = None
+
+# 初始化标记
+_initialized: bool = False
+
+
+# ============================================================================
+# 工具函数
+# ============================================================================
+
+def _get_self_ips() -> set:
+    """获取本机全部网卡 IP（用于自访问鉴权豁免）。"""
+    ips = {"127.0.0.1", "::1"}
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None):
+            ips.add(info[4][0])
+    except Exception:
+        pass
+    return ips
+
+
+def _init_static_ctype() -> Dict[str, str]:
+    """初始化静态文件 Content-Type 映射。"""
+    return {
+        ".html": "text/html; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".js": "application/javascript; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+        ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".ico": "image/x-icon",
+        ".txt": "text/plain; charset=utf-8",
+    }
+
+
+# ============================================================================
+# 主初始化函数
+# ============================================================================
+
+def init(force: bool = False) -> None:
+    """初始化全部全局状态（不含 _SVC 和路由表，那些在 server.py 中）。
+
+    Args:
+        force: 强制重新初始化（默认只初始化一次）
+    """
+    global _initialized
+    if _initialized and not force:
+        return
+
+    # ------------------------------------------------------------------
+    # 1. 加载 .env 配置
+    # ------------------------------------------------------------------
+    from app.mcp_servers import load_env
+    for _k, _v in load_env().items():
+        os.environ.setdefault(_k, _v)
+
+    # ------------------------------------------------------------------
+    # 2. 配置和环境变量
+    # ------------------------------------------------------------------
+    global HOST, PORT, _SELF_IPS, WEB_DIR, DEEPSEEK_API_KEY, DEEPSEEK_BASE_URL
+    global SA_A2A_TOKEN, FALLBACK_PROMPT
+
+    HOST = os.environ.get("SA_HOST", "127.0.0.1")
+    PORT = int(os.environ.get("SA_PORT", "8765"))
+    _SELF_IPS = _get_self_ips()
+    WEB_DIR = Path(__file__).resolve().parents[1] / "web"
+    os.makedirs(WEB_DIR / "generated", exist_ok=True)
+    DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY")
+    DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com/v1"
+    SA_A2A_TOKEN = os.environ.get("SA_A2A_TOKEN", "")
+
+    # 降级纯聊天用 prompt
+    from app.prompts import build_fallback_prompt as _build
+    FALLBACK_PROMPT = _build()
+
+    # ------------------------------------------------------------------
+    # 3. 日志环初始化（sys.stdout/stderr 拦截）
+    # ------------------------------------------------------------------
+    from app.log_ring import _TeeStream
+    if not isinstance(sys.stdout, _TeeStream):
+        sys.stdout = _TeeStream(sys.stdout)
+    if not isinstance(sys.stderr, _TeeStream):
+        sys.stderr = _TeeStream(sys.stderr)
+
+    # ------------------------------------------------------------------
+    # 4. 事件循环初始化
+    # ------------------------------------------------------------------
+    global _LOOP, _IO_WORKERS
+
+    _LOOP = asyncio.new_event_loop()
+    _IO_WORKERS = int(os.environ.get("SA_IO_WORKERS") or max(8, min(32, (os.cpu_count() or 4) * 4)))
+    _LOOP.set_default_executor(concurrent.futures.ThreadPoolExecutor(
+        max_workers=_IO_WORKERS, thread_name_prefix="synapse-io"))
+    threading.Thread(target=_LOOP.run_forever, name="synapse-loop", daemon=True).start()
+
+    # ------------------------------------------------------------------
+    # 5. 并发状态（已在全局声明时初始化为空，这里无需额外操作）
+    # ------------------------------------------------------------------
+
+    # ------------------------------------------------------------------
+    # 6. AGENT 初始化
+    # ------------------------------------------------------------------
+    global _RT_SETTINGS, AGENT, WORKERS, AGENT_STARTED, AGENT_START_ERROR
+
+    from app.settings_store import load_runtime_settings
+    from app.hitl_config import load_hitl
+    from app.models_config import configured_default_model
+    from app.agent_engine import ToolAgent
+
+    _RT_SETTINGS = load_runtime_settings()
+
+    AGENT = ToolAgent(
+        which="all",
+        model=configured_default_model(),
+        echo=os.environ.get("SA_TRACE_ECHO") == "1",
+        api_key=DEEPSEEK_API_KEY,
+        active_groups=_RT_SETTINGS.get("active_tool_groups"),
+        hitl_mode=os.environ.get("SA_HITL_MODE") or load_hitl(),
+        max_steps=int(os.environ.get("SA_MAX_STEPS", _RT_SETTINGS["max_steps"])),
+        max_empty_yields=int(os.environ.get("SA_MAX_EMPTY_YIELDS", "3")),
+        max_context_tokens=int(os.environ.get("SA_MAX_CONTEXT_TOKENS", _RT_SETTINGS["max_context_tokens"])),
+        memory_path=os.environ.get("SA_MEMORY_PATH"),
+        checkpoint_path=os.environ.get("SA_CHECKPOINT_DB"),
+    )
+
+    # 子 Agent 动态管理器
+    from app.workers_mgr import WorkerManager
+    WORKERS = WorkerManager()
+    import app.runtime
+    app.runtime.WORKERS = WORKERS
+
+    AGENT_STARTED = False
+    AGENT_START_ERROR = None
+
+    # ------------------------------------------------------------------
+    # 7. 静态文件 Content-Type
+    # ------------------------------------------------------------------
+    global _STATIC_CTYPE
+    _STATIC_CTYPE = _init_static_ctype()
+
+    # ------------------------------------------------------------------
+    # 8. 集成模块初始化在 ensure_agent() 中调用（需要 AGENT.registry）
+    # ------------------------------------------------------------------
+
+    # 初始化服务容器
+    global _SVC
+    _SVC = _Services()
+
+    _initialized = True
+    print(f"[bootstrap] 全局状态初始化完成（{HOST}:{PORT}）", flush=True)
+
+
+def is_initialized() -> bool:
+    """检查是否已初始化。"""
+    return _initialized
+
+
+# ============================================================================
+# 工具函数（从 server.py 迁移）
+# ============================================================================
+
+def build_fallback_prompt(model_name: str = "") -> str:
+    """兼容转发：真身在 app/prompts.py（提示词唯一真源）。"""
+    from app.prompts import build_fallback_prompt as _build
+    return _build(model_name)
+
+
+def _get_request_id(body: dict) -> str:
+    """生成请求幂等 ID：优先用 message_id，否则用 user_msg 的 hash。"""
+    message_id = body.get("message_id")
+    if message_id:
+        return f"msg:{message_id}"
+    messages = body.get("messages", [])
+    user_msg = ""
+    for m in reversed(messages):
+        if m.get("role") == "user":
+            user_msg = m.get("content", "")
+            if isinstance(user_msg, list):
+                user_msg = " ".join(c.get("text", "") for c in user_msg if isinstance(c, dict))
+            break
+    return f"hash:{hashlib.md5(user_msg.encode('utf-8')).hexdigest()[:16]}"
+
+
+def _get_cached_request(thread_id: str, request_id: str) -> Optional[dict]:
+    """获取缓存的请求结果（正在进行或已完成）。"""
+    thread_cache = _REQUEST_CACHE.get(thread_id)
+    if not thread_cache:
+        return None
+    return thread_cache.get(request_id)
+
+
+def _cache_request(thread_id: str, request_id: str, entry: dict) -> None:
+    """缓存请求结果。"""
+    if thread_id not in _REQUEST_CACHE:
+        _REQUEST_CACHE[thread_id] = {}
+    thread_cache = _REQUEST_CACHE[thread_id]
+    if len(thread_cache) >= _REQUEST_CACHE_MAX:
+        oldest = next(iter(thread_cache))
+        del thread_cache[oldest]
+    thread_cache[request_id] = entry
+
+
+def run_async(coro, timeout: float = 300.0):
+    """在常驻事件循环上执行协程并同步等待结果。
+    超时即放弃等待并取消底层协程。
+    """
+    fut = asyncio.run_coroutine_threadsafe(coro, _LOOP)
+    try:
+        return fut.result(timeout=timeout)
+    except concurrent.futures.TimeoutError:
+        fut.cancel()
+        raise
+
+
+class _ClientGone(Exception):
+    """SSE 客户端提前断开：写入 wfile 失败。"""
+
+
+def _sse_frame(payload: dict) -> bytes:
+    """SSE 事件帧：data: {json}\n\n"""
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
+
+
+def _static_ctype(file: Path) -> str:
+    """按扩展名返回静态文件 Content-Type。"""
+    return _STATIC_CTYPE.get(file.suffix.lower(), "application/octet-stream")
+
+
+# ============================================================================
+# 服务容器 / Agent 懒启动 / 降级直连（从 server.py 迁移）
+# ============================================================================
+
+class _Services:
+    """server 共享服务 / 全局状态快照，供外置路由处理器访问。"""
+
+    def __init__(self):
+        self.AGENT = AGENT
+        self.WORKERS = WORKERS
+        self.ensure_agent = ensure_agent
+        self.run_async = run_async
+        self.call_deepseek = call_deepseek
+        self._RUNNING = _RUNNING
+        self.A2ARegistry = A2ARegistry
+        self.build_agent_card = build_agent_card
+        self.dispatch = dispatch
+        self.HOST = HOST
+        self.PORT = PORT
+        self._LOG_RING = _LOG_RING
+        self._RING_LOCK = _RING_LOCK
+        self._mask_log = _mask_log
+        self.load_workers = load_workers
+        self.save_workers = save_workers
+        self.build_fallback_prompt = build_fallback_prompt
+        self.replay_manager = None
+        self._REQUEST_CACHE = _REQUEST_CACHE
+        self.get_request_id = _get_request_id
+        self.get_cached_request = _get_cached_request
+        self.cache_request = _cache_request
+
+
+def ensure_agent() -> str:
+    """确保 Agent 引擎就绪；失败返回错误信息（调用方降级纯聊天）。
+
+    线程安全：ThreadingHTTPServer 下多请求并发首调时，用锁保证
+    start + 子 Agent sync 只执行一次（否则 worker 的 delegate 工具会重复注册）。
+    """
+    global AGENT_STARTED, AGENT_START_ERROR
+    if AGENT_STARTED:
+        return ""
+    if AGENT_START_ERROR is not None:
+        return AGENT_START_ERROR
+    with _AGENT_LOCK:
+        if AGENT_STARTED:
+            return ""
+        if AGENT_START_ERROR is not None:
+            return AGENT_START_ERROR
+        try:
+            names = run_async(AGENT.start("all"))
+            AGENT_STARTED = True
+            print(f"[agent] 引擎就绪，注册 {len(names)} 个真实 MCP 工具", flush=True)
+            try:
+                from app.ws_manager import bus
+                bus.publish("agent", {"status": "ready", "tools": len(names), "ts": time.time()})
+            except Exception:
+                pass
+            # 初始化新模块集成（RAG / 多智能体 / 预构建工具集 / 可观测性）
+            # 所有集成都通过环境变量控制，默认禁用，不影响现有功能
+            try:
+                _integration_result = init_all_integrations(AGENT.registry, agent_getter=lambda: AGENT)
+                _total_extra = (len(_integration_result.get("extra_tools", []))
+                               + len(_integration_result.get("rag_tools", []))
+                               + len(_integration_result.get("orchestration_tools", [])))
+                if _total_extra > 0:
+                    print(f"[integration] 额外工具注册完成: {_total_extra} 个", flush=True)
+                # 保存会话回放管理器到共享状态
+                _obs = _integration_result.get("observability", {})
+                if "replay_manager" in _obs:
+                    _SVC.replay_manager = _obs["replay_manager"]
+            except Exception as exc:  # noqa: BLE001 - 集成失败不影响主引擎
+                print(f"[integration] 集成初始化失败（不影响主引擎）: {exc}", flush=True)
+            # 初始化插件管理器（配置插件目录 + 发现插件 + 加载启用的插件）
+            try:
+                from app.plugins import get_plugin_manager
+                plugin_mgr = get_plugin_manager(plugins_dir="data/plugins")
+                plugin_mgr.set_registry(AGENT.registry)
+                manifests = plugin_mgr.discover()
+                loaded = 0
+                for manifest in manifests:
+                    if plugin_mgr.install(manifest):
+                        if manifest.enabled:
+                            if plugin_mgr.enable(manifest.name):
+                                loaded += 1
+                print(f"[plugins] 插件管理器初始化完成：发现 {len(manifests)} 个，加载 {loaded} 个", flush=True)
+            except Exception as exc:  # noqa: BLE001 - 插件初始化失败不影响主引擎
+                print(f"[plugins] 插件管理器初始化失败（不影响主引擎）: {exc}", flush=True)
+            # 引擎就绪后同步子 Agent（workers.json 配置驱动，可动态启停）
+            try:
+                run_async(WORKERS.sync(AGENT, load_workers()))
+                print(f"[agent] 子 Agent 同步完成：{WORKERS.running()}", flush=True)
+            except Exception as exc:  # noqa: BLE001 - 子 Agent 失败不影响主引擎
+                print(f"[agent] 子 Agent 同步失败: {exc}", flush=True)
+            # 启动扫描程序目录（重启不丢注册表：ProgramRegistry 内存态会因重启归零，
+            # 这里把 programs/*.json 重新逐个过验收门注册；fail-closed 语义不变）
+            try:
+                AGENT.scan_programs_dir()
+            except Exception as exc:  # noqa: BLE001 - 程序扫描失败不影响主引擎
+                print(f"[agent] 程序目录扫描失败: {exc}", flush=True)
+            # 自注册到 A2A 生态（供本机其他实例通过 a2a_registry 发现本实例，同机用）
+            # 引擎就绪后写入真实 AgentCard（含工具技能），避免伙伴目录里本机卡片技能为空
+            # 本机 registry 自注册卡片 base 跟随 HOST：回环模式->127.0.0.1，真实IP模式->真实IP；
+            # 跨机发现仍走 /.well-known 端点（按 Host 头动态生成 url）。
+            try:
+                _self_host = HOST if HOST not in ("0.0.0.0", "") else "127.0.0.1"
+                base = f"http://{_self_host}:{PORT}"
+                A2ARegistry().register(
+                    f"{HOST}:{PORT}",
+                    f"{base}/.well-known/agent-card.json",
+                    name="AxiomSynapse",
+                    card=build_agent_card(AGENT, base),
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            return ""
+        except Exception as exc:  # noqa: BLE001
+            AGENT_START_ERROR = f"{type(exc).__name__}: {exc}"
+            print(f"[agent] 引擎启动失败（/api/chat 降级为纯聊天）: {AGENT_START_ERROR}", flush=True)
+            try:
+                from app.ws_manager import bus
+                bus.publish("agent", {"status": "failed", "error": AGENT_START_ERROR, "ts": time.time()})
+            except Exception:
+                pass
+            return AGENT_START_ERROR
+
+
+def call_deepseek(messages: list, model: str, temperature: float = 0.7) -> str:
+    """降级路径：同步调用 DeepSeek /chat/completions。"""
+    payload = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": 4096,
+        "stream": False,
+    }
+    req = urllib.request.Request(
+        f"{DEEPSEEK_BASE_URL}/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {DEEPSEEK_API_KEY}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data["choices"][0]["message"]["content"]
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"LLM HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')[:300]}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"DeepSeek 网络错误: {exc.reason}") from exc

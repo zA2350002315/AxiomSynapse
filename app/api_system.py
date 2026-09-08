@@ -40,12 +40,28 @@ def handle_health(h):
         _plugin_count = len(_pm.discover()) if _pm.plugins_dir else 0
     except Exception:
         _plugin_count = 0
+    # 运行时状态
+    try:
+        from app.ws_manager import ws_manager
+        ws_connections = ws_manager.connection_count
+    except Exception:
+        ws_connections = 0
+    try:
+        active_sessions = len(getattr(agent, "sessions", {})) if agent else 0
+    except Exception:
+        active_sessions = 0
+    import os as _os
     h._success({
         "ok": True,
         "engine": engine,
         "has_default_model": has_model,
         "port": getattr(h.svc, "PORT", None),
         "ts": time.time(),
+        "pid": _os.getpid(),
+        "runtime": {
+            "ws_connections": ws_connections,
+            "active_sessions": active_sessions,
+        },
         "integrations": {
             "replay_manager": getattr(h.svc, "replay_manager", None) is not None,
             "rag_pipeline": _int_state.get("rag_pipeline") is not None,
@@ -147,7 +163,7 @@ def handle_memory_brief_regen(h, body=None):
         h._error(503, "agent 未就绪", "SERVICE_UNAVAILABLE", details={"detail": err})
         return
     import asyncio as _aio
-    from app.server import _LOOP
+    from app.bootstrap import _LOOP
     # 2026-09-05 修复：原先从不取 future 结果，LLM 抛错被静默吞掉（摘要空白且无反馈）。
     # 现加 done-callback 记录异常，便于观测。
     def _on_regen_done(fut):
@@ -503,6 +519,7 @@ def handle_eval_run(h, body):
     - max_samples: 最大样本数（可选，默认全部）
     - max_concurrent: 最大并发数（默认 4）
     """
+    import json
     import time
     from pathlib import Path
     try:
@@ -525,9 +542,7 @@ def handle_eval_run(h, body):
         else:
             dataset = create_example_dataset()
 
-        # 限制样本数
-        if max_samples and max_samples > 0:
-            dataset.samples = dataset.samples[:max_samples]
+        # 限制样本数（通过 run_evaluation 的 limit 参数传递）
 
         # 选择 agent
         if agent_type == "echo":
@@ -555,6 +570,7 @@ def handle_eval_run(h, body):
             dataset=dataset,
             scorer_type=scorer_type,
             max_concurrent=max_concurrent,
+            limit=max_samples if max_samples and max_samples > 0 else None,
         )
 
         # 自动保存报告
@@ -567,7 +583,7 @@ def handle_eval_run(h, body):
             "dataset_name": dataset_name or "example",
             "scorer_type": scorer_type,
             "agent_type": agent_type,
-            "sample_count": len(dataset.samples),
+            "sample_count": dataset.sample_count,
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime()),
         }
         with open(report_path, "w", encoding="utf-8") as f:
@@ -606,6 +622,7 @@ def handle_eval_dataset_create(h, body):
     - description: 描述（可选）
     - samples: 样本列表 [{id, input, expected_output, category, tags}]
     """
+    import json
     from pathlib import Path
     try:
         name = body.get("name", "")
@@ -1040,10 +1057,29 @@ def handle_schema_validate(h, body):
     try:
         from app.schema.validator import validate_json
         result = validate_json(data if isinstance(data, str) else str(data), schema)
+        # 将 ValidationError 对象转换为可序列化的字典
+        errors = []
+        if hasattr(result, "errors") and result.errors:
+            for e in result.errors:
+                if hasattr(e, "field") and hasattr(e, "message"):
+                    errors.append({"field": e.field, "message": e.message})
+                elif isinstance(e, dict):
+                    errors.append(e)
+                else:
+                    errors.append(str(e))
+        warnings = []
+        if hasattr(result, "warnings") and result.warnings:
+            for w in result.warnings:
+                if hasattr(w, "field") and hasattr(w, "message"):
+                    warnings.append({"field": w.field, "message": w.message})
+                elif isinstance(w, dict):
+                    warnings.append(w)
+                else:
+                    warnings.append(str(w))
         h._success({
             "valid": result.valid if hasattr(result, "valid") else True,
-            "errors": result.errors if hasattr(result, "errors") else [],
-            "warnings": result.warnings if hasattr(result, "warnings") else [],
+            "errors": errors,
+            "warnings": warnings,
         })
     except Exception as exc:  # noqa: BLE001
         h._error(500, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")

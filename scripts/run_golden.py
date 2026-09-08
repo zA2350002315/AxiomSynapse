@@ -58,10 +58,8 @@ def create_golden_dataset():
 
 async def run_agent(query: str) -> str:
     """调用真实 agent 运行查询。"""
-    from app.server import create_app
     import httpx
 
-    # 启动服务器（在子进程中）
     # 这里简化：直接调用 agent
     from app.integration import get_agent
     agent = get_agent()

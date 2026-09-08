@@ -3,7 +3,7 @@ import { useConsole } from "../store/console";
 import { useUi, askConfirm } from "../store/ui";
 import { XiaoE, useXiaoEState } from "./XiaoE";
 import { Button } from "./ui";
-import { Plus, X, Pin, Settings } from "../lib/icons";
+import { Plus, X, Pin, Settings, Archive } from "../lib/icons";
 import type { Session } from "../types";
 import { SessionItem } from "./sidebar/SessionItem";
 import { SearchBar } from "./sidebar/SearchBar";
@@ -63,6 +63,7 @@ export default function Sidebar() {
   const setSessionTag = useConsole((s) => s.setSessionTag);
   const batchDel = useConsole((s) => s.batchDel);
   const openSettings = useUi((s) => s.openSettings);
+  const openArtifacts = useUi((s) => s.openArtifacts);
 
   const [query, setQuery] = useState("");
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -226,6 +227,7 @@ export default function Sidebar() {
       )}
 
       <div className="sb-foot">
+        <Button variant="ghost" icon={<Archive />} onClick={tap(openArtifacts)}>产物库</Button>
         <Button variant="ghost" icon={<Settings />} onClick={tap(openSettings)}>设置</Button>
       </div>
     </aside>

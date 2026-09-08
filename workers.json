@@ -1,24 +1,32 @@
 [
- {
-  "id": "researcher",
-  "name": "研究员",
-  "prompt": "你是研究员子 Agent，负责联网查证与数据查询。只做被委托子任务。",
-  "tools": [
-   "http_get",
-   "db_query"
-  ],
-  "enabled": false,
-  "model": "deepseek-v4-flash"
- },
- {
-  "id": "coder",
-  "name": "代码工",
-  "prompt": "你是「代码工」子 Agent。擅长分析代码、查数据、给实现建议。只做被委托的子任务，输出可执行的结论或代码片段，不要臆测。",
-  "tools": [
-   "http_get",
-   "db_query"
-  ],
-  "enabled": false,
-  "model": ""
- }
+  {
+    "id": "researcher",
+    "name": "研究员",
+    "prompt": "你是研究员子 Agent，负责联网查证与数据查询。只做被委托子任务。",
+    "tools": [
+      "http_get",
+      "db_query"
+    ],
+    "enabled": false,
+    "model": "deepseek-v4-flash"
+  },
+  {
+    "id": "coder",
+    "name": "代码工",
+    "prompt": "你是「代码工」子 Agent。擅长分析代码、查数据、给实现建议。只做被委托的子任务，输出可执行的结论或代码片段，不要臆测。",
+    "tools": [
+      "http_get",
+      "db_query"
+    ],
+    "enabled": false,
+    "model": ""
+  },
+  {
+    "id": "test-worker-001",
+    "name": "Test Worker",
+    "prompt": "You are a test worker.",
+    "tools": [],
+    "enabled": true,
+    "model": "ark/glm-5.3-flash"
+  }
 ]

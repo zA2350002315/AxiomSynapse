@@ -4,6 +4,36 @@ All notable changes to AxiomSynapse will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased] - 2026-09-08
+
+### 里程碑：P3-3 统一 HTTP 层完成 + 全量接口测试 + E2E 测试
+
+### Added
+- **全量接口测试脚本**：`scripts/test_all_apis.py`，覆盖 66 个接口（GET/POST/DELETE），自动校验返回字段，输出 JSON 报告
+- **核心聊天流程 E2E 测试**：`tests/e2e_chat_flow.py`，7 个测试覆盖完整用户流程（健康检查→模型列表→创建会话→发送消息→会话列表→删除会话→设置往返），11 秒完成
+- **日志环独立模块**：`app/log_ring.py`，从 server.py 拆分出 170 行日志环代码
+- **全局状态初始化模块**：`app/bootstrap.py`，从 server.py 拆分出 450 行全局状态、工具函数、_Services 类
+- **标准库 HTTP 服务器模块**：`app/legacy_server.py`，从 server.py 拆分出 998 行 Handler 类、路由表、QuietServer 类（DEPRECATED，仅作参考保留）
+
+### Fixed
+- **`/api/eval/run` 500 错误**：`EvalDataset` 对象无 `samples` 属性（改用 `list_samples(limit=)`）+ 缺少 `json` 导入
+- **`/api/eval/datasets` (POST) 500 错误**：缺少 `json` 导入，`json.dumps` 报 NameError
+- **`/api/schema/validate` (POST) 500 错误**：`ValidationError` 对象不能被 JSON 序列化，转换为 `{"field", "message"}` 字典
+
+### Changed
+- **P3-3 统一 HTTP 层完成**：删除 `app/server.py`（原 1523 行），`app/fastapi_server.py` 成为唯一 HTTP 入口
+  - 全局状态初始化移到 `app/bootstrap.py`（`bootstrap.init()` 在 fastapi_server 启动时调用）
+  - 标准库 HTTP 实现移到 `app/legacy_server.py`（标记为 DEPRECATED）
+  - 日志环移到 `app/log_ring.py`
+  - 所有模块的导入已更新（`from app.server import` → `from app.bootstrap import` / `from app.legacy_server import`）
+- **后端启动命令**：`python -m app.server` → `python -m app.fastapi_server`
+- **接口响应格式**：全部统一为 `{ok: true, request_id: "...", data: {...}}`，前端 `api.ts` 已自动解包，零改动
+
+### 测试验证
+- **全量接口测试**：66 个接口，64 个通过（97%），2 个失败为测试数据重复（正常校验）
+- **核心聊天流程 E2E**：7 个测试全部通过，运行时间 11.21 秒
+- **无迁移引入的接口故障**：所有接口 URL、请求体、响应格式保持不变
+
 ## [Unreleased] - 2026-09-07
 
 ### 里程碑：FastAPI 迁移 + WebSocket 实时总线 + 前端深度优化

@@ -36,6 +36,56 @@ export default function ChatArea() {
   const msgAreaRef = useRef<HTMLDivElement>(null);
   const [showJump, setShowJump] = useState(false);
 
+  /* ---------- 会话内搜索 ---------- */
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchIdx, setSearchIdx] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const matches = useMemo(() => {
+    if (!searchQuery.trim()) return [];
+    const q = searchQuery.toLowerCase();
+    return allMsgs
+      .map((m, i) => ({ i, text: typeof m.content === "string" ? m.content.toLowerCase() : "" }))
+      .filter((m) => m.text.includes(q))
+      .map((m) => m.i);
+  }, [searchQuery, allMsgs]);
+
+  const scrollToMsg = (idx: number) => {
+    const el = document.getElementById("msg-" + idx);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
+
+  const searchPrev = () => {
+    if (!matches.length) return;
+    const next = (searchIdx - 1 + matches.length) % matches.length;
+    setSearchIdx(next);
+    scrollToMsg(matches[next]);
+  };
+  const searchNext = () => {
+    if (!matches.length) return;
+    const next = (searchIdx + 1) % matches.length;
+    setSearchIdx(next);
+    scrollToMsg(matches[next]);
+  };
+
+  /* Ctrl+F 打开搜索，Esc 关闭 */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setSearchOpen(true);
+        setTimeout(() => searchInputRef.current?.focus(), 50);
+      }
+      if (e.key === "Escape" && searchOpen) {
+        setSearchOpen(false);
+        setSearchQuery("");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [searchOpen]);
+
 
 
 
@@ -164,6 +214,27 @@ export default function ChatArea() {
         busyTitle={busyTitle}
         onJumpToBusy={jumpToBusy}
       />
+
+      {searchOpen && (
+        <div className="chat-search-bar">
+          <input
+            ref={searchInputRef}
+            className="chat-search-input"
+            placeholder="搜索当前会话…"
+            value={searchQuery}
+            onChange={(e) => { setSearchQuery(e.target.value); setSearchIdx(0); }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") { e.shiftKey ? searchPrev() : searchNext(); }
+            }}
+          />
+          <span className="chat-search-count">
+            {matches.length > 0 ? searchIdx + 1 + "/" + matches.length : "0/0"}
+          </span>
+          <button className="chat-search-btn" onClick={searchPrev} disabled={!matches.length} title="上一个">▲</button>
+          <button className="chat-search-btn" onClick={searchNext} disabled={!matches.length} title="下一个">▼</button>
+          <button className="chat-search-btn" onClick={() => { setSearchOpen(false); setSearchQuery(""); }} title="关闭">✕</button>
+        </div>
+      )}
 
       <div id="msgArea" ref={msgAreaRef} onScroll={onScroll}>
         {showJump && (
