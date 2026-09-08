@@ -1,24 +1,4 @@
 {
-  "sequential-thinking": {
-    "command": "C:\\Users\\Administrator\\.workbuddy\\binaries\\node\\versions\\22.22.2-2\\node.exe",
-    "args": [
-      "D:/Agent/AxiomSynapse/mcp-runtime/node_modules/@modelcontextprotocol/server-sequential-thinking/dist/index.js"
-    ],
-    "source": "plugin",
-    "enabled": true,
-    "added_at": 1788412578.5671608
-  },
-  "test": {
-    "command": "test",
-    "args": [],
-    "url": null,
-    "env": {},
-    "include_tools": [],
-    "enabled": true,
-    "description": "",
-    "source": "custom",
-    "added_at": 1788811768.5784624
-  },
   "test-mcp": {
     "command": "echo",
     "args": [
