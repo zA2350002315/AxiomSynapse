@@ -10,6 +10,8 @@ interface MessageListProps {
   totalCount: number;
   xeState: XiaoEState;
   onLoadEarlier: () => void;
+  matchIndices?: number[];
+  currentMatchIdx?: number;
 }
 
 /**
@@ -25,7 +27,12 @@ export const MessageList = memo(function MessageList({
   totalCount,
   xeState,
   onLoadEarlier,
+  matchIndices,
+  currentMatchIdx,
 }: MessageListProps) {
+  const isMatch = (realIndex: number) => matchIndices?.includes(realIndex) ?? false;
+  const isCurrentMatch = (realIndex: number) => currentMatchIdx === realIndex;
+
   return (
     <>
       {totalCount === 0 && <EmptyState xeState={xeState} />}
@@ -36,13 +43,24 @@ export const MessageList = memo(function MessageList({
       )}
       {msgs.map((m, i) => {
         const realIndex = hiddenCount + i;
+        const match = isMatch(realIndex);
+        const current = isCurrentMatch(realIndex);
         return (
-          <MessageBubble
+          <div
             key={m.id || realIndex}
-            msg={m}
-            index={realIndex}
-            isLast={realIndex === totalCount - 1}
-          />
+            id={"msg-" + realIndex}
+            className={
+              "msg-wrapper" +
+              (match ? " msg-match" : "") +
+              (current ? " msg-match-current" : "")
+            }
+          >
+            <MessageBubble
+              msg={m}
+              index={realIndex}
+              isLast={realIndex === totalCount - 1}
+            />
+          </div>
         );
       })}
     </>

@@ -307,6 +307,10 @@ body{
 #chat{position:relative}
 .jump-bottom{position:absolute;right:26px;bottom:120px;z-index:20;width:38px;height:38px;border-radius:50%;border:1px solid var(--border-strong);background:var(--surface-strong);color:var(--pink);font-size:16px;cursor:pointer;box-shadow:0 4px 16px rgba(160,112,143,.22);display:flex;align-items:center;justify-content:center;transition:all .15s;animation:min .25s ease}
 .jump-bottom:hover{background:var(--surface);transform:translateY(-2px);box-shadow:0 6px 20px rgba(160,112,143,.3)}
+.jump-badge{position:absolute;top:-4px;right:-4px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--pink);color:#fff;font-size:10px;font-weight:600;line-height:18px;text-align:center;box-shadow:0 2px 6px rgba(160,112,143,.4)}
+.msg-wrapper{transition:all .2s ease}
+.msg-match{background:rgba(255,193,7,.08);border-radius:12px;margin:0 -8px;padding:4px 8px}
+.msg-match-current{background:rgba(255,193,7,.18);border:1px solid rgba(255,193,7,.5);border-radius:12px;margin:0 -8px;padding:4px 8px;box-shadow:0 0 0 3px rgba(255,193,7,.15)}
 /* 上下文水位药丸（产品化：机制在后台，水位一眼可见） */
 .ctx-pill{font-size:11.5px;padding:3px 10px;border-radius:20px;background:var(--chip-bg);color:var(--purple);white-space:nowrap}
 .ctx-pill.warm{background:rgba(239,159,39,.16);color:var(--amber)}

@@ -69,7 +69,7 @@ export default function InputArea() {
     { cmd: "/clear", desc: "清空当前会话", run: () => askConfirm("确定清空当前会话的全部消息吗？", () => clearThread()) },
     { cmd: "/model", desc: "切换模型", run: () => openModels() },
     { cmd: "/memory", desc: "打开记忆与人格设置", run: () => { openSettings(); switchTab("memory"); } },
-    { cmd: "/logs", desc: "打开运行健康面板", run: () => openSettings() },
+    { cmd: "/logs", desc: "打开运行健康面板", run: () => { openSettings(); switchTab("diagnosis"); } },
     { cmd: "/trace", desc: "打开执行轨迹", run: () => setRightView("trace") },
     { cmd: "/artifacts", desc: "打开产物面板", run: () => setRightView("artifacts") },
     { cmd: "/stop", desc: "停止当前生成", run: () => void stop() },
@@ -92,7 +92,8 @@ export default function InputArea() {
   const [mCfg, setMCfg] = useState<ModelsConfig | null>(null);
 
   const openModels = () => {
-    if (!mOpen && !mCfg) {
+    // 每次打开时刷新配置（设置页添加新模型后能立即看到）
+    if (!mOpen) {
       fetchModelsConfig()
         .then(setMCfg)
         .catch(() => setMCfg({ providers: {}, models: [] }));
@@ -137,7 +138,7 @@ export default function InputArea() {
       const ta = taRef.current;
       if (!ta) return;
       ta.style.height = "auto";
-      ta.style.height = Math.min(ta.scrollHeight, 190) + "px";
+      ta.style.height = Math.min(ta.scrollHeight, 260) + "px";
     });
   };
   const autoSizeNow = () => {
@@ -145,7 +146,7 @@ export default function InputArea() {
     const ta = taRef.current;
     if (!ta) return;
     ta.style.height = "auto";
-    ta.style.height = Math.min(ta.scrollHeight, 190) + "px";
+    ta.style.height = Math.min(ta.scrollHeight, 260) + "px";
   };
 
   /* 快捷指令 chips（空状态欢迎屏）预填：订阅 ui store 的 prefillText */
@@ -330,8 +331,17 @@ export default function InputArea() {
       }
     }
     if (e.key === "Escape") {
+      // busy 状态下 Esc 优先停止生成，同时关闭弹层
+      if (busy) {
+        e.preventDefault();
+        void stop();
+        setMOpen(false);
+        setHelpOpen(false);
+        setFootHint("已停止生成");
+        setTimeout(() => setFootHint(""), 2500);
+        return;
+      }
       if (mOpen || helpOpen) { setMOpen(false); setHelpOpen(false); e.preventDefault(); return; }
-      if (busy) { e.preventDefault(); void stop(); setFootHint("已停止生成"); setTimeout(() => setFootHint(""), 2500); }
       return;
     }
     // 输入历史：↑ 召回（空输入或已在导航中），↓ 前进到末尾回空

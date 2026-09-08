@@ -35,6 +35,8 @@ export default function ChatArea() {
   const jumpToBusy = () => { if (busyThread) switchSession(busyThread); };
   const msgAreaRef = useRef<HTMLDivElement>(null);
   const [showJump, setShowJump] = useState(false);
+  const isAtBottomRef = useRef(true);  // 用户是否在底部，用于决定是否自动滚动
+  const [unreadCount, setUnreadCount] = useState(0);  // 未读新消息数
 
   /* ---------- 会话内搜索 ---------- */
   const [searchOpen, setSearchOpen] = useState(false);
@@ -104,24 +106,53 @@ export default function ChatArea() {
 
 
 
-  // 切换会话时重置渲染数量
+  // 切换会话时重置渲染数量、未读计数、滚动位置
   useEffect(() => {
     setRenderCount(100);
+    setUnreadCount(0);
+    isAtBottomRef.current = true;
   }, [active]);
 
   const onScroll = () => {
     const el = msgAreaRef.current;
     if (!el) return;
-    setShowJump(el.scrollHeight - el.scrollTop - el.clientHeight > 300);
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const atBottom = distFromBottom < 50;
+    isAtBottomRef.current = atBottom;
+    setShowJump(distFromBottom > 300);
+    if (atBottom && unreadCount > 0) setUnreadCount(0);
+    // 滚动到顶部时自动加载更多历史消息
+    if (el.scrollTop < 80 && hiddenCount > 0) {
+      const prevHeight = el.scrollHeight;
+      const prevScroll = el.scrollTop;
+      setRenderCount((c) => c + VISIBLE_STEP);
+      // 加载后保持滚动位置（避免跳动）
+      requestAnimationFrame(() => {
+        if (msgAreaRef.current) {
+          const newHeight = msgAreaRef.current.scrollHeight;
+          msgAreaRef.current.scrollTop = prevScroll + (newHeight - prevHeight);
+        }
+      });
+    }
   };
   const jumpBottom = () => {
     const el = msgAreaRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    if (el) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      isAtBottomRef.current = true;
+      setUnreadCount(0);
+    }
   };
 
   useEffect(() => {
     const el = msgAreaRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    // 只有用户在底部时才自动滚动；否则计数未读消息，提示用户
+    if (isAtBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    } else {
+      setUnreadCount((c) => c + 1);
+    }
   }, [msgs.length, active]);
 
   // 主题切换（暗色/亮色）：持久化 localStorage，配合 index.html 防 FOUC 脚本
@@ -237,9 +268,10 @@ export default function ChatArea() {
       )}
 
       <div id="msgArea" ref={msgAreaRef} onScroll={onScroll}>
-        {showJump && (
-          <button className="jump-bottom" onClick={jumpBottom} title="回到底部">
+        {(showJump || unreadCount > 0) && (
+          <button className="jump-bottom" onClick={jumpBottom} title={unreadCount > 0 ? `${unreadCount} 条新消息` : "回到底部"}>
             <ArrowDown size={14} />
+            {unreadCount > 0 && <span className="jump-badge">{unreadCount > 99 ? "99+" : unreadCount}</span>}
           </button>
         )}
         <MessageList
@@ -248,6 +280,8 @@ export default function ChatArea() {
           totalCount={allMsgs.length}
           xeState={xeState}
           onLoadEarlier={() => setRenderCount((c) => c + VISIBLE_STEP)}
+          matchIndices={matches}
+          currentMatchIdx={matches[searchIdx]}
         />
       </div>
 
