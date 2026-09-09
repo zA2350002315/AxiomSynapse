@@ -1,5 +1,5 @@
-﻿"""
-瀹屾暣浣撳鏅鸿兘浣撳崗浣?v2 - 鍗忎綔浼氳瘽鏍稿績
+"""
+完整体多智能体协作 v2 - 协作会话核心
 """
 
 import asyncio
@@ -29,14 +29,14 @@ logger = logging.getLogger(__name__)
 
 
 class CollaborationSession:
-    """鍗忎綔浼氳瘽
+    """协作会话
 
-    鏁村悎鎵€鏈夌粍浠讹細
-    - Agent 姹狅細绠＄悊鎵€鏈?Agent 瀹炰緥
-    - 娑堟伅鎬荤嚎锛氭秷鎭殑鎺ユ敹銆佸箍鎾€佹寔涔呭寲
-    - 鍙戣█璋冨害鍣細鍐冲畾鍝釜 Agent 鍙戣█
-    - 浼氳瘽鐘舵€侊細杩愯/鏆傚仠/瀹屾垚/鍋滄
-    - 缁堟鏉′欢锛氶潤榛樿秴鏃躲€佹渶澶ц疆娆°€佷汉绫诲仠姝?
+    整合所有组件：
+    - Agent 池：管理所有 Agent 实例
+    - 消息总线：消息的接收、广播、持久化
+    - 发言调度器：决定哪个 Agent 发言
+    - 会话状态：运行/暂停/完成/停止
+    - 终止条件：静默超时、最大轮次、人类停止
     """
 
     def __init__(
@@ -49,33 +49,33 @@ class CollaborationSession:
         self.config = config or SessionConfig()
         self.status: SessionStatus = SessionStatus.RUNNING
 
-        # 鏍稿績缁勪欢
+        # 核心组件
         self.message_bus = MessageBus(self.session_id)
         self.speech_scheduler = SpeechScheduler()
         self.agents: Dict[str, AgentInstance] = {}
 
-        # 鍙戣█璋冨害
+        # 发言调度
         self._speech_task: Optional[asyncio.Task] = None
         self._silence_timer: Optional[asyncio.Task] = None
         self._last_message_time: float = time.time()
 
-        # 浜嬩欢鍥炶皟锛堢敱 API 灞傝缃紝鐢ㄤ簬 WebSocket 鎺ㄩ€侊級
+        # 事件回调（由 API 层设置，用于 WebSocket 推送）
         self.on_message: Optional[Callable] = None
         self.on_agent_state: Optional[Callable] = None
         self.on_tool_call_start: Optional[Callable] = None
         self.on_tool_call_end: Optional[Callable] = None
         self.on_session_state: Optional[Callable] = None
 
-        # 鍏冩暟鎹?
+        # 元数据
         self.created_at: float = time.time()
         self.completed_at: Optional[float] = None
         self.user_request: str = ""
 
-        # 鍒濆鍖?Agent
+        # 初始化 Agent
         self._init_agents(roles or self.config.default_roles)
 
     def _init_agents(self, role_ids: List[str]) -> None:
-        """鍒濆鍖?Agent 瀹炰緥"""
+        """初始化 Agent 实例"""
         for role_id in role_ids:
             if role_id not in PRESET_ROLES:
                 logger.warning(f"[collab-v2] Unknown role: {role_id}")
@@ -91,7 +91,7 @@ class CollaborationSession:
                 working_memory_limit=self.config.working_memory_limit,
             )
 
-            # 璁剧疆鍥炶皟
+            # 设置回调
             agent.on_state_change = self._on_agent_state_change
             agent.on_tool_call_start = self._on_tool_call_start
             agent.on_tool_call_end = self._on_tool_call_end
@@ -101,49 +101,49 @@ class CollaborationSession:
             logger.info(f"[collab-v2] Agent initialized: {agent.name} ({agent_id})")
 
     # ========================================================================
-    # 浼氳瘽鎺у埗
+    # 会话控制
     # ========================================================================
 
     async def start(self, user_request: str) -> None:
-        """鍚姩鍗忎綔浼氳瘽
+        """启动协作会话
 
         Args:
-            user_request: 鐢ㄦ埛璇锋眰
+            user_request: 用户请求
         """
         self.user_request = user_request
         self.status = SessionStatus.RUNNING
         self._last_message_time = time.time()
 
-        # 鍏堣闃呮秷鎭€荤嚎锛堢‘淇濈郴缁熸秷鎭兘琚?Agent 鏀跺埌锛?
+        # 先订阅消息总线（确保系统消息能被 Agent 收到）
         self.message_bus.subscribe(self._on_message)
 
-        # 鍙戝竷绯荤粺娑堟伅锛氫細璇濆紑濮?
+        # 发布系统消息：会话开始
         await self.message_bus.publish(
-            content=f"馃殌 鍗忎綔浼氳瘽寮€濮媆n\n**鐢ㄦ埛璇锋眰**锛歿user_request}\n\n鍙備笌鎴愬憳锛歿', '.join(a.name for a in self.agents.values())}",
+            content=f"🚀 协作会话开始\n\n**用户请求**：{user_request}\n\n参与成员：{', '.join(a.name for a in self.agents.values())}",
             sender_type=SenderType.SYSTEM.value,
-            sender_name="绯荤粺",
+            sender_name="系统",
             msg_type=MessageType.SYSTEM.value,
         )
 
-        # 鍚姩鍙戣█璋冨害寰幆
+        # 启动发言调度循环
         self._speech_task = asyncio.create_task(self._speech_loop())
 
-        # 鍚姩闈欓粯瓒呮椂妫€娴?
+        # 启动静默超时检测
         self._silence_timer = asyncio.create_task(self._silence_watchdog())
 
-        # 涓诲姩璁?Leader 棣栧厛鍙戣█锛堝洖搴旂敤鎴疯姹傦級
+        # 主动让 Leader 首先发言（回应用户请求）
         leader_agent = next((a for a in self.agents.values() if a.role.role_id == 'leader'), None)
         if leader_agent:
             await self.speech_scheduler.request_speech(leader_agent.agent_id, priority=10)
             logger.info(f'[collab-v2] Leader triggered to speak first')
 
-        # 鎺ㄩ€佷細璇濈姸鎬?
+        # 推送会话状态
         await self._push_session_state()
 
         logger.info(f"[collab-v2] Session started: {self.session_id}")
 
     def _cleanup_agents(self) -> None:
-        """娓呯悊鎵€鏈?agent 鍦ㄤ富寮曟搸涓婄殑绾跨▼绾ч厤缃紙宸ュ叿缁勮繃婊?+ no_plan锛夛紝闃插唴瀛樻硠婕忋€?""
+        """清理所有 agent 在主引擎上的线程级配置（工具组过滤 + no_plan），防内存泄漏。"""
         for agent in self.agents:
             try:
                 agent.cleanup_engine_thread()
@@ -151,77 +151,76 @@ class CollaborationSession:
                 pass
 
     def _cancel_background_tasks(self) -> None:
-        """瀹夊叏鍙栨秷鍚庡彴浠诲姟锛坰peech_task / silence_timer锛夈€?
+        """安全取消后台任务（speech_task / silence_timer）
 
-        璺宠繃褰撳墠姝ｅ湪鎵ц鐨勪换鍔★紝閬垮厤鑷彇娑堝鑷?RecursionError锛?
-        璋冪敤鏂归渶鍦ㄤ箣鍚?await asyncio.gather(..., return_exceptions=True) 绛夊緟缁撴潫銆?
+        取消时跳过当前正在执行的任务，避免在协程内部 cancel 自己导致 RecursionError。
         """
-        try:
-            current = asyncio.current_task()
-        except RuntimeError:
-            current = None
-
+        current_task = asyncio.current_task()
         for task_attr in ("_speech_task", "_silence_timer"):
             task = getattr(self, task_attr, None)
-            if task and not task.done() and task is not current:
+            if task and task is not current_task and not task.done():
                 task.cancel()
 
     async def stop(self) -> None:
-        """鍋滄鍗忎綔浼氳瘽"""
+        """停止协作会话"""
         self.status = SessionStatus.STOPPED
         self.completed_at = time.time()
 
-        # 鍙栨秷鍚庡彴浠诲姟锛堣烦杩囧綋鍓嶄换鍔★紝閬垮厤鑷彇娑堥€掑綊锛?
+        # 安全取消后台任务（跳过当前任务，避免 RecursionError）
         self._cancel_background_tasks()
-        tasks_to_wait = [t for t in (self._speech_task, self._silence_timer) if t and not t.done()]
-        if tasks_to_wait:
-            await asyncio.gather(*tasks_to_wait, return_exceptions=True)
+        tasks_to_cancel = []
+        if self._speech_task and not self._speech_task.done():
+            tasks_to_cancel.append(self._speech_task)
+        if self._silence_timer and not self._silence_timer.done():
+            tasks_to_cancel.append(self._silence_timer)
+        if tasks_to_cancel:
+            await asyncio.gather(*tasks_to_cancel, return_exceptions=True)
 
-        # 鍙戝竷绯荤粺娑堟伅
+        # 发布系统消息
         await self.message_bus.publish(
-            content="鈴癸笍 鍗忎綔浼氳瘽宸插仠姝?,
+            content="⏹️ 协作会话已停止",
             sender_type=SenderType.SYSTEM.value,
-            sender_name="绯荤粺",
+            sender_name="系统",
             msg_type=MessageType.SYSTEM.value,
         )
 
         await self._push_session_state()
 
-        # 淇濆瓨鍒板巻鍙诧紙寮傛锛屼笉闃诲浜嬩欢寰幆锛?
+        # 保存到历史（异步，不阻塞事件循环）
         await asyncio.to_thread(self._save_to_history)
 
         self._cleanup_agents()
         logger.info(f"[collab-v2] Session stopped: {self.session_id}")
 
     async def pause(self) -> None:
-        """鏆傚仠鍗忎綔浼氳瘽"""
+        """暂停协作会话"""
         if self.status == SessionStatus.RUNNING:
             self.status = SessionStatus.PAUSED
             await self.message_bus.publish(
-                content="鈴革笍 鍗忎綔浼氳瘽宸叉殏鍋?,
+                content="⏸️ 协作会话已暂停",
                 sender_type=SenderType.SYSTEM.value,
-                sender_name="绯荤粺",
+                sender_name="系统",
                 msg_type=MessageType.SYSTEM.value,
             )
             await self._push_session_state()
             logger.info(f"[collab-v2] Session paused: {self.session_id}")
 
     async def resume(self) -> None:
-        """鎭㈠鍗忎綔浼氳瘽"""
+        """恢复协作会话"""
         if self.status == SessionStatus.PAUSED:
             self.status = SessionStatus.RUNNING
             self._last_message_time = time.time()
             await self.message_bus.publish(
-                content="鈻讹笍 鍗忎綔浼氳瘽宸叉仮澶?,
+                content="▶️ 协作会话已恢复",
                 sender_type=SenderType.SYSTEM.value,
-                sender_name="绯荤粺",
+                sender_name="系统",
                 msg_type=MessageType.SYSTEM.value,
             )
             await self._push_session_state()
             logger.info(f"[collab-v2] Session resumed: {self.session_id}")
 
     # ========================================================================
-    # 浜虹被娑堟伅
+    # 人类消息
     # ========================================================================
 
     async def send_user_message(
@@ -229,21 +228,21 @@ class CollaborationSession:
         content: str,
         mentions: Optional[List[str]] = None,
     ) -> CollabMessage:
-        """鍙戦€佺敤鎴锋秷鎭?
+        """发送用户消息
 
         Args:
-            content: 娑堟伅鍐呭
-            mentions: @鎻愬強鐨?Agent ID 鍒楄〃
+            content: 消息内容
+            mentions: @提及的 Agent ID 列表
 
         Returns:
-            鍒涘缓鐨勬秷鎭?
+            创建的消息
         """
         message = await self.message_bus.publish(
             content=content,
             sender_type=SenderType.HUMAN.value,
             sender_id="user",
-            sender_name="浣?,
-            sender_avatar="馃懁",
+            sender_name="你",
+            sender_avatar="👤",
             sender_color="#6b7280",
             msg_type=MessageType.TEXT.value,
             metadata={"mentions": mentions or []},
@@ -251,38 +250,38 @@ class CollaborationSession:
 
         self._last_message_time = time.time()
 
-        # 濡傛灉鏄仠姝㈡寚浠わ紙瀹芥澗鍖归厤锛?
+        # 如果是停止指令（宽松匹配）
         content_lower = content.strip().lower()
-        stop_keywords = ("鍋?, "鍋滄", "stop", "缁撴潫", "缁堟", "quit", "exit")
+        stop_keywords = ("停", "停止", "stop", "结束", "终止", "quit", "exit")
         if any(content_lower.startswith(kw) for kw in stop_keywords) and len(content_lower) <= 10:
             await self.stop()
 
         return message
 
     async def interrupt(self) -> None:
-        """鎵撴柇褰撳墠鍙戣█鑰?""
+        """打断当前发言者"""
         current_speaker = self.speech_scheduler.get_current_speaker()
         if current_speaker:
             agent = self.agents.get(current_speaker)
             if agent:
-                # 鍙栨秷 Agent 鐨?LLM 璋冪敤
+                # 取消 Agent 的 LLM 调用
                 agent.cancel()
                 await self.message_bus.publish(
-                    content=f"鈴癸笍 {agent.name} 琚墦鏂?,
+                    content=f"⏹️ {agent.name} 被打断",
                     sender_type=SenderType.SYSTEM.value,
-                    sender_name="绯荤粺",
+                    sender_name="系统",
                     msg_type=MessageType.SYSTEM.value,
                 )
                 await self.speech_scheduler.release_speech_lock(current_speaker)
                 logger.info(f"[collab-v2] Agent {agent.name} interrupted")
 
     # ========================================================================
-    # 娑堟伅澶勭悊
+    # 消息处理
     # ========================================================================
 
     async def _on_message(self, message: CollabMessage) -> None:
-        """鏀跺埌鏂版秷鎭椂鐨勫鐞?""
-        # 鎺ㄩ€佸埌 WebSocket
+        """收到新消息时的处理"""
+        # 推送到 WebSocket
         if self.on_message:
             try:
                 result = self.on_message(message)
@@ -291,7 +290,7 @@ class CollaborationSession:
             except Exception as e:
                 logger.error(f"[collab-v2] on_message callback error: {e}")
 
-        # 骞惰閫氱煡鎵€鏈?Agent
+        # 并行通知所有 Agent
         async def _safe_agent_msg(agent, msg):
             try:
                 await agent.on_message(msg)
@@ -302,21 +301,21 @@ class CollaborationSession:
         self._last_message_time = time.time()
 
     # ========================================================================
-    # 鍙戣█璋冨害
+    # 发言调度
     # ========================================================================
 
     async def _on_agent_request_speech(self, agent_id: str, priority: int) -> None:
-        """Agent 璇锋眰鍙戣█"""
+        """Agent 请求发言"""
         if self.status != SessionStatus.RUNNING:
             return
 
         await self.speech_scheduler.request_speech(agent_id, priority)
 
     async def _speech_loop(self) -> None:
-        """鍙戣█璋冨害寰幆 - 骞惰鍒嗗伐妯″紡
+        """发言调度循环 - 并行分工模式
 
-        闃熷垪涓墍鏈夌瓑寰呯殑 Agent 鍚屾椂璋冪敤 LLM锛屽悇鑷畬鎴愬悗绔嬪嵆鎺ㄩ€佹秷鎭€?
-        涓嶅啀浣跨敤鍙戣█閿侊紙缇よ亰涓茶锛夛紝鏀逛负鐪熸鐨勫苟琛屽崗浣溿€?
+        队列中所有等待的 Agent 同时调用 LLM，各自完成后立即推送消息。
+        不再使用发言锁（群聊串行），改为真正的并行协作。
         """
         while self.status == SessionStatus.RUNNING:
             try:
@@ -325,7 +324,7 @@ class CollaborationSession:
                     await self.speech_scheduler.wait_for_speech_opportunity(timeout=1.0)
                     continue
 
-                # 鏀堕泦鎵€鏈夊彲鍙戣█鐨?Agent锛堣烦杩囧凡鍦ㄥ鐞嗕腑/瓒呴檺/涓嶅瓨鍦ㄧ殑锛?
+                # 收集所有可发言的 Agent（跳过已在处理中/超限/不存在的）
                 agents_to_speak = []
                 for req in queue:
                     agent = self.agents.get(req.agent_id)
@@ -337,14 +336,14 @@ class CollaborationSession:
                         self.speech_scheduler.cancel_request(agent.agent_id)
                         continue
                     if getattr(agent, "_is_processing", False):
-                        continue  # 宸插湪骞惰鎵ц涓紝璺宠繃
+                        continue  # 已在并行执行中，跳过
                     agents_to_speak.append(agent)
 
                 if not agents_to_speak:
                     await asyncio.sleep(0.5)
                     continue
 
-                # 骞惰鎵ц鎵€鏈?Agent 鐨勫彂瑷€
+                # 并行执行所有 Agent 的发言
                 published_count = 0
                 async def _speak(agent):
                     nonlocal published_count
@@ -369,17 +368,17 @@ class CollaborationSession:
                 logger.info(f"[collab-v2] Parallel speech: {len(agents_to_speak)} agents -> {[a.name for a in agents_to_speak]}")
                 await asyncio.gather(*[_speak(a) for a in agents_to_speak])
 
-                # 鏀舵暃锛氭暣鎵归兘娌℃湁瀹炶川鍙戣█锛堝叏 PASS锛夛紝涓旈槦鍒楀凡绌?-> 瀹屾垚
+                # 收敛：整批都没有实质发言（全 PASS），且队列已空 -> 完成
                 if published_count == 0 and self.speech_scheduler.get_waiting_count() == 0:
                     logger.info("[collab-v2] Whole batch PASSed, converging -> complete")
                     await self._complete()
-                    return  # 鐩存帴杩斿洖锛岃浠诲姟鑷劧缁撴潫锛坃complete 涓凡璺宠繃鑷彇娑堬級
+                    return
 
-                # 妫€鏌ユ€诲彂瑷€杞
+                # 检查总发言轮次
                 if self.speech_scheduler.get_total_speeches() >= self.config.max_speech_rounds:
                     logger.info("[collab-v2] Reached max speech rounds, completing")
                     await self._complete()
-                    return  # 鐩存帴杩斿洖
+                    return
 
             except asyncio.CancelledError:
                 break
@@ -388,24 +387,24 @@ class CollaborationSession:
                 await asyncio.sleep(1)
 
     # ========================================================================
-    # 闈欓粯瓒呮椂妫€娴?
+    # 静默超时检测
     # ========================================================================
 
     async def _silence_watchdog(self) -> None:
-        """闈欓粯瓒呮椂妫€娴?
+        """静默超时检测
 
-        濡傛灉杩炵画 silence_timeout 绉掓病鏈夋柊娑堟伅锛岃涓轰换鍔″畬鎴愩€?
+        如果连续 silence_timeout 秒没有新消息，认为任务完成。
         """
         while self.status == SessionStatus.RUNNING:
             try:
-                await asyncio.sleep(5)  # 姣?绉掓鏌ヤ竴娆?
+                await asyncio.sleep(5)  # 每5秒检查一次
 
                 if self.status != SessionStatus.RUNNING:
                     break
 
                 elapsed = time.time() - self._last_message_time
                 if elapsed >= self.config.silence_timeout:
-                    # 妫€鏌ユ槸鍚﹁繕鏈?Agent 鍦ㄥ彂瑷€鎴栫瓑寰?
+                    # 检查是否还有 Agent 在发言或等待
                     if (
                         not self.speech_scheduler.is_speaking()
                         and self.speech_scheduler.get_waiting_count() == 0
@@ -413,7 +412,7 @@ class CollaborationSession:
                     ):
                         logger.info(f"[collab-v2] Silence timeout ({elapsed:.1f}s), completing")
                         await self._complete()
-                        return  # 鐩存帴杩斿洖
+                        return
 
             except asyncio.CancelledError:
                 break
@@ -421,44 +420,48 @@ class CollaborationSession:
                 logger.error(f"[collab-v2] Silence watchdog error: {e}")
 
     # ========================================================================
-    # 浼氳瘽瀹屾垚
+    # 会话完成
     # ========================================================================
 
     async def _complete(self) -> None:
-        """瀹屾垚鍗忎綔浼氳瘽"""
+        """完成协作会话"""
         self.status = SessionStatus.COMPLETED
         self.completed_at = time.time()
 
-        # 鍙戝竷绯荤粺娑堟伅
+        # 发布系统消息
         await self.message_bus.publish(
-            content="鉁?鍗忎綔浼氳瘽瀹屾垚",
+            content="✅ 协作会话完成",
             sender_type=SenderType.SYSTEM.value,
-            sender_name="绯荤粺",
+            sender_name="系统",
             msg_type=MessageType.SYSTEM.value,
         )
 
-        # 鍙栨秷鍚庡彴浠诲姟锛堣烦杩囧綋鍓嶄换鍔★紝閬垮厤鑷彇娑堥€掑綊锛?
+        # 安全取消后台任务（跳过当前任务，避免 RecursionError）
         self._cancel_background_tasks()
-        tasks_to_wait = [t for t in (self._speech_task, self._silence_timer) if t and not t.done()]
-        if tasks_to_wait:
-            await asyncio.gather(*tasks_to_wait, return_exceptions=True)
+        tasks_to_cancel = []
+        if self._speech_task and not self._speech_task.done():
+            tasks_to_cancel.append(self._speech_task)
+        if self._silence_timer and not self._silence_timer.done():
+            tasks_to_cancel.append(self._silence_timer)
+        if tasks_to_cancel:
+            await asyncio.gather(*tasks_to_cancel, return_exceptions=True)
 
         await self._push_session_state()
 
-        # 鎸佷箙鍖栵紙寮傛锛屼笉闃诲浜嬩欢寰幆锛?
+        # 持久化（异步，不阻塞事件循环）
         await asyncio.to_thread(self._save_to_history)
 
         self._cleanup_agents()
         logger.info(f"[collab-v2] Session completed: {self.session_id}")
 
     # ========================================================================
-    # Agent 鐘舵€佸洖璋?
+    # Agent 状态回调
     # ========================================================================
 
     async def _on_agent_state_change(
         self, agent_id: str, state: AgentState, action: Optional[str]
     ) -> None:
-        """Agent 鐘舵€佸彉鍖栧洖璋?""
+        """Agent 状态变化回调"""
         if self.on_agent_state:
             try:
                 result = self.on_agent_state(agent_id, state, action)
@@ -470,7 +473,7 @@ class CollaborationSession:
     async def _on_tool_call_start(
         self, agent_id: str, tool_name: str, tool_args: Dict[str, Any]
     ) -> None:
-        """宸ュ叿璋冪敤寮€濮嬪洖璋?""
+        """工具调用开始回调"""
         if self.on_tool_call_start:
             try:
                 result = self.on_tool_call_start(agent_id, tool_name, tool_args)
@@ -486,7 +489,7 @@ class CollaborationSession:
         result: Any,
         success: bool,
     ) -> None:
-        """宸ュ叿璋冪敤缁撴潫鍥炶皟"""
+        """工具调用结束回调"""
         if self.on_tool_call_end:
             try:
                 result_coro = self.on_tool_call_end(agent_id, tool_name, result, success)
@@ -496,7 +499,7 @@ class CollaborationSession:
                 logger.error(f"[collab-v2] on_tool_call_end callback error: {e}")
 
     async def _push_session_state(self) -> None:
-        """鎺ㄩ€佷細璇濈姸鎬?""
+        """推送会话状态"""
         if self.on_session_state:
             try:
                 state_data = self.get_status()
@@ -507,11 +510,11 @@ class CollaborationSession:
                 logger.error(f"[collab-v2] on_session_state callback error: {e}")
 
     # ========================================================================
-    # 鎸佷箙鍖?
+    # 持久化
     # ========================================================================
 
     def _save_to_history(self) -> None:
-        """淇濆瓨浼氳瘽鍒板巻鍙?""
+        """保存会话到历史"""
         try:
             history_dir = "data/collab_v2"
             os.makedirs(history_dir, exist_ok=True)
@@ -536,11 +539,11 @@ class CollaborationSession:
             logger.error(f"[collab-v2] Save history error: {e}")
 
     # ========================================================================
-    # 鏌ヨ鏂规硶
+    # 查询方法
     # ========================================================================
 
     def get_status(self) -> Dict[str, Any]:
-        """鑾峰彇浼氳瘽鐘舵€?""
+        """获取会话状态"""
         return {
             "session_id": self.session_id,
             "status": self.status.value,
@@ -556,15 +559,10 @@ class CollaborationSession:
         }
 
     def get_agents(self) -> List[Dict[str, Any]]:
-        """鑾峰彇鎵€鏈?Agent 鐘舵€?""
+        """获取所有 Agent 状态"""
         return [a.get_status() for a in self.agents.values()]
 
     def get_messages(self, limit: int = 50, offset: int = 0) -> List[Dict[str, Any]]:
-        """鑾峰彇娑堟伅鍒楄〃"""
+        """获取消息列表"""
         messages = self.message_bus.get_messages(limit=limit, offset=offset)
         return [m.to_dict() for m in messages]
-
-# fix: 2026-09-09 鍗忎綔鍔熻兘 RecursionError 淇鈥斺€斾换鍔¤嚜鍙栨秷瀵艰嚧鏃犻檺閫掑綊
-
-
-# end of file
