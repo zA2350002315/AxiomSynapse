@@ -8,6 +8,7 @@ import logging
 import os
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from .agent import AgentInstance
@@ -24,6 +25,10 @@ from .types import (
     SessionStatus,
     SpeechPriority,
 )
+
+# 项目根目录（app/collaboration_v2/session.py -> parents[2] = 项目根）
+_COLLAB_ROOT = Path(__file__).resolve().parents[2]
+_COLLAB_HISTORY_DIR = _COLLAB_ROOT / "data" / "collab_v2"
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +149,7 @@ class CollaborationSession:
 
     def _cleanup_agents(self) -> None:
         """清理所有 agent 在主引擎上的线程级配置（工具组过滤 + no_plan），防内存泄漏。"""
-        for agent in self.agents:
+        for agent in self.agents.values():
             try:
                 agent.cleanup_engine_thread()
             except Exception:
@@ -343,12 +348,10 @@ class CollaborationSession:
                     await asyncio.sleep(0.5)
                     continue
 
-                # 并行执行所有 Agent 的发言
-                published_count = 0
+                # 并行执行所有 Agent 的发言（每个协程返回是否发布成功，避免 nonlocal 竞态）
                 async def _speak(agent):
-                    nonlocal published_count
                     self.speech_scheduler.cancel_request(agent.agent_id)
-                    self.speech_scheduler._total_speeches += 1
+                    self.speech_scheduler.increment_total_speeches()
                     try:
                         content = await agent.generate_speech()
                         if content and content.strip():
@@ -361,12 +364,14 @@ class CollaborationSession:
                                 sender_color=agent.color,
                                 msg_type=MessageType.TEXT.value,
                             )
-                            published_count += 1
+                            return 1
                     except Exception as e:
                         logger.error(f"[collab-v2] Agent {agent.name} speech error: {e}")
+                    return 0
 
                 logger.info(f"[collab-v2] Parallel speech: {len(agents_to_speak)} agents -> {[a.name for a in agents_to_speak]}")
-                await asyncio.gather(*[_speak(a) for a in agents_to_speak])
+                results = await asyncio.gather(*[_speak(a) for a in agents_to_speak])
+                published_count = sum(results)
 
                 # 收敛：整批都没有实质发言（全 PASS），且队列已空 -> 完成
                 if published_count == 0 and self.speech_scheduler.get_waiting_count() == 0:
@@ -516,8 +521,7 @@ class CollaborationSession:
     def _save_to_history(self) -> None:
         """保存会话到历史"""
         try:
-            history_dir = "data/collab_v2"
-            os.makedirs(history_dir, exist_ok=True)
+            os.makedirs(_COLLAB_HISTORY_DIR, exist_ok=True)
 
             data = {
                 "session_id": self.session_id,
@@ -530,7 +534,7 @@ class CollaborationSession:
                 "messages": [m.to_dict() for m in self.message_bus.get_messages(limit=500)],
             }
 
-            filepath = os.path.join(history_dir, f"{self.session_id}.json")
+            filepath = _COLLAB_HISTORY_DIR / f"{self.session_id}.json"
             with open(filepath, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
 

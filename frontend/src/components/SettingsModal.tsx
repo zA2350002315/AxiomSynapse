@@ -17,10 +17,10 @@ import OrchestrationPane from "./settings/OrchestrationPane";
 import EvalPane from "./settings/EvalPane";
 import ApiKeysPane from "./settings/ApiKeysPane";
 import ReplaysPane from "./settings/ReplaysPane";
+import ArtifactsPanel from "./ArtifactsPanel";
 import SkillsPane from "./settings/SkillsPane";
 import PluginsPane from "./settings/PluginsPane";
 import { UsagePane } from "./settings/UsagePane";
-import LocalLlmPane from "./settings/LocalLlmPane";
 import {
   Brain,
   Plug,
@@ -45,6 +45,8 @@ import {
   AlertCircle,
   Sparkles,
   FileText,
+  Network,
+  Archive,
   Terminal,
 } from "../lib/icons";
 import type { ReactNode } from "react";
@@ -78,11 +80,11 @@ const SUB: Partial<Record<SettingsTab, { id: string; label: string; icon: ReactN
   model: [
     { id: "models", label: "模型列表", icon: <Brain size={14} />, desc: "已启用模型，设默认/删除" },
     { id: "connections", label: "连接管理", icon: <Key size={14} />, desc: "API 连接与密钥管理" },
-    { id: "local-llm", label: "本地推理", icon: <Brain size={14} />, desc: "llama-server 本地大模型" },
   ],
 
   memory: [
     { id: "memories", label: "长期记忆", icon: <Dna size={14} />, desc: "偏好、事实、经验记忆" },
+    { id: "graph", label: "记忆图谱", icon: <Network size={14} />, desc: "场景时间线 + 记忆关系图谱" },
     { id: "brief", label: "记忆摘要", icon: <FileText size={14} />, desc: "AI 蒸馏的长期记忆档案" },
     { id: "advanced", label: "高级操作", icon: <Settings size={14} />, desc: "关联图重建、画像合成" },
   ],
@@ -103,6 +105,7 @@ const SUB: Partial<Record<SettingsTab, { id: string; label: string; icon: ReactN
     { id: "general", label: "通用", icon: <Settings size={14} />, desc: "全局参数配置" },
     { id: "workers", label: "子 Agent", icon: <Bot size={14} />, desc: "专用子 Agent 管理" },
     { id: "api-keys", label: "API 密钥", icon: <Key size={14} />, desc: "API 密钥管理" },
+    { id: "artifacts", label: "产出物", icon: <Archive size={14} />, desc: "图片/文档/代码/应用管理" },
   ],
   diagnosis: [
     { id: "runtime", label: "运行日志", icon: <Terminal size={14} />, desc: "引擎实时日志（WS 推送）" },
@@ -135,10 +138,6 @@ const SEARCH_INDEX: SearchEntry[] = [
     keywords: ["连接", "connection", "api key", "密钥", "provider", "厂商", "base url", "接口地址"],
   },
   {
-    tab: "model", sub: "local-llm", label: "本地推理", icon: <Brain size={14} />,
-    keywords: ["本地", "local", "llm", "大模型", "推理", "llama", "gguf", "离线"],
-  },
-  {
     tab: "connectors", sub: "installed", label: "已接入连接器", icon: <Plug size={14} />,
     keywords: ["连接器", "mcp", "已接入", "工具", "tool", "服务器", "挂载", "可见"],
   },
@@ -161,6 +160,10 @@ const SEARCH_INDEX: SearchEntry[] = [
   {
     tab: "memory", sub: "memories", label: "长期记忆", icon: <Dna size={14} />,
     keywords: ["记忆", "memory", "长期记忆", "偏好", "事实", "preference", "fact", "反馈", "撤回", "删除"],
+  },
+  {
+    tab: "memory", sub: "graph", label: "记忆图谱", icon: <Network size={14} />,
+    keywords: ["图谱", "graph", "关系图", "场景", "时间线", "关联", "记忆网络", "scenes", "links"],
   },
   {
     tab: "memory", sub: "brief", label: "记忆摘要", icon: <FileText size={14} />,
@@ -246,11 +249,11 @@ function renderContent(tab: SettingsTab, sub: string) {
   if (tab === "model") {
     if (sub === "models") return <ModelPane view="models" />;
     if (sub === "connections") return <ModelPane view="connections" />;
-    if (sub === "local-llm") return <LocalLlmPane />;
   }
 
   if (tab === "memory") {
     if (sub === "memories") return <MemoriesPane view="memories" />;
+    if (sub === "graph") return <MemoriesPane view="graph" />;
     if (sub === "brief") return <MemoriesPane view="brief" />;
     if (sub === "advanced") return <MemoriesPane view="advanced" />;
   }
@@ -271,6 +274,7 @@ function renderContent(tab: SettingsTab, sub: string) {
     if (sub === "general") return <GeneralPane />;
     if (sub === "workers") return <WorkersPane />;
     if (sub === "api-keys") return <ApiKeysPane />;
+    if (sub === "artifacts") return <div style={{ height: "100%", minHeight: 500 }}><ArtifactsPanel /></div>;
   }
   if (tab === "diagnosis") {
     if (sub === "runtime") return <RuntimeLogsPane />;

@@ -1,4 +1,4 @@
-﻿"""本地大模型推理管理器。
+"""本地大模型推理管理器。
 
 职责：
 - 下载 llama-server 二进制（Windows，免编译）
@@ -6,6 +6,9 @@
 - 启停 llama-server 子进程（OpenAI 兼容 API）
 - 健康检查 + 自动注册到 models.json
 - 支持远程模式（只填 URL，不下载二进制/模型）
+
+配置统一到 models.json：本地模型使用 provider == "local-llm"，
+下载信息存放在模型条目的 "local" 扩展字段中。
 """
 import json
 import os
@@ -33,44 +36,109 @@ LLAMA_SERVER_URL = (
 )
 LLAMA_SERVER_EXE = BIN_DIR / "llama-server.exe"
 
-# 模型配置文件（预置 + 自定义）
-MODELS_CONFIG = DATA_DIR / "local_llm_models.json"
+# 模型配置文件（统一到 models.json）
+MODELS_JSON = ROOT / "models.json"
+LOCAL_PROVIDER_ID = "local-llm"
 
-_DEFAULT_MODELS = [
-    {"id": "qwen2.5-3b-instruct", "name": "Qwen2.5 3B Instruct", "size": "1.9 GB",
-     "desc": "轻量通用，CPU 可跑，适合日常对话", "preset": True,
-     "url": "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf",
-     "filename": "qwen2.5-3b-instruct-q4_k_m.gguf"},
-    {"id": "qwen2.5-7b-instruct", "name": "Qwen2.5 7B Instruct", "size": "4.7 GB",
-     "desc": "均衡之选，需 8GB+ 内存/显存", "preset": True,
-     "url": "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF/resolve/main/qwen2.5-7b-instruct-q4_k_m.gguf",
-     "filename": "qwen2.5-7b-instruct-q4_k_m.gguf"},
-    {"id": "glm-4-9b-chat", "name": "GLM-4 9B Chat", "size": "5.5 GB",
-     "desc": "智谱开源，中文能力强，需 10GB+", "preset": True,
-     "url": "https://huggingface.co/THUDM/glm-4-9b-chat-GGUF/resolve/main/glm-4-9b-chat-q4_k_m.gguf",
-     "filename": "glm-4-9b-chat-q4_k_m.gguf"},
-    {"id": "deepseek-r1-7b", "name": "DeepSeek-R1 7B Distill", "size": "4.7 GB",
-     "desc": "推理模型，适合复杂任务，需 8GB+", "preset": True,
-     "url": "https://huggingface.co/deepseek-ai/DeepSeek-R1-Distill-Qwen-7B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf",
-     "filename": "deepseek-r1-distill-qwen-7b-q4_k_m.gguf"},
-]
+DEFAULT_PORT = 18080
+
+
+def _to_legacy_format(model: dict) -> dict:
+    """将 models.json 中的新格式转换为旧格式（兼容现有代码）。"""
+    local = model.get("local", {})
+    model_id = model.get("id", "")
+    # 去掉 local/ 前缀
+    if model_id.startswith("local/"):
+        model_id = model_id[6:]
+    label = model.get("label", model.get("name", ""))
+    # 去掉"（本地）"后缀
+    if label.endswith("（本地）"):
+        label = label[:-4]
+    return {
+        "id": model_id,
+        "name": label,
+        "size": local.get("size", "?"),
+        "desc": local.get("desc", ""),
+        "preset": local.get("preset", False),
+        "url": local.get("download_url", ""),
+        "filename": local.get("filename", model.get("model", "")),
+    }
+
+
+def _to_new_format(model: dict) -> dict:
+    """将旧格式转换为 models.json 中的新格式。"""
+    model_id = model.get("id", "")
+    # 确保没有 local/ 前缀
+    if model_id.startswith("local/"):
+        model_id = model_id[6:]
+    name = model.get("name", "")
+    # 确保有"（本地）"后缀
+    if not name.endswith("（本地）"):
+        label = f"{name}（本地）"
+    else:
+        label = name
+    filename = model.get("filename", "")
+    return {
+        "id": f"local/{model_id}",
+        "label": label,
+        "provider": LOCAL_PROVIDER_ID,
+        "model": filename,
+        "purpose": "chat",
+        "local": {
+            "size": model.get("size", "?"),
+            "desc": model.get("desc", "自定义模型"),
+            "preset": model.get("preset", False),
+            "download_url": model.get("url", ""),
+            "filename": filename,
+        },
+    }
 
 
 def _load_models() -> list:
-    """从配置文件加载模型列表，不存在则写入默认预置。"""
-    if MODELS_CONFIG.exists():
-        try:
-            return json.loads(MODELS_CONFIG.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    MODELS_CONFIG.write_text(json.dumps(_DEFAULT_MODELS, ensure_ascii=False, indent=2), encoding="utf-8")
-    return list(_DEFAULT_MODELS)
+    """从 models.json 加载本地模型列表（provider == local-llm）。"""
+    try:
+        cfg = json.loads(MODELS_JSON.read_text(encoding="utf-8"))
+        local_models = [
+            _to_legacy_format(m)
+            for m in cfg.get("models", [])
+            if m.get("provider") == LOCAL_PROVIDER_ID
+        ]
+        if local_models:
+            return local_models
+    except Exception:
+        pass
+    return []
 
 
 def _save_models(models: list):
-    MODELS_CONFIG.write_text(json.dumps(models, ensure_ascii=False, indent=2), encoding="utf-8")
+    """将本地模型列表保存回 models.json（替换所有 local-llm 模型）。"""
+    try:
+        cfg = json.loads(MODELS_JSON.read_text(encoding="utf-8"))
+    except Exception:
+        cfg = {"providers": {}, "models": [], "wire_apis": []}
 
-DEFAULT_PORT = 18080
+    # 确保 local-llm provider 存在
+    providers = cfg.setdefault("providers", {})
+    if LOCAL_PROVIDER_ID not in providers:
+        providers[LOCAL_PROVIDER_ID] = {
+            "id": LOCAL_PROVIDER_ID,
+            "name": "本地 llama-server",
+            "base_url": f"http://127.0.0.1:{DEFAULT_PORT}/v1",
+            "env_key": "",
+            "api_key": "local",
+            "wire_api": "chat",
+            "type": "local",
+        }
+
+    # 移除所有 local-llm 模型，然后添加新的
+    non_local = [
+        m for m in cfg.get("models", [])
+        if m.get("provider") != LOCAL_PROVIDER_ID
+    ]
+    new_local = [_to_new_format(m) for m in models]
+    cfg["models"] = new_local + non_local
+
+    MODELS_JSON.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 class LocalLLMManager:
@@ -211,8 +279,12 @@ class LocalLLMManager:
     # ------------------------------------------------------------------ server
 
     def start(self, model_filename: str, port: int = DEFAULT_PORT,
-              n_gpu_layers: int = -1, n_ctx: int = 4096) -> dict:
-        """启动 llama-server。n_gpu_layers=-1 表示全部卸载到 GPU。"""
+              n_gpu_layers: int = -1, n_ctx: int = 4096,
+              cache_type_k: str = "f16", cache_type_v: str = "f16") -> dict:
+        """启动 llama-server。n_gpu_layers=-1 表示全部卸载到 GPU。
+
+        cache_type_k/v: KV Cache 量化类型（f16/q8_0/q4_0），大上下文可省显存。
+        """
         if self._proc is not None and self._proc.poll() is None:
             return {"ok": False, "error": "服务已在运行"}
 
@@ -231,6 +303,8 @@ class LocalLLMManager:
             "-ngl", str(n_gpu_layers),
             "-c", str(n_ctx),
             "-t", "8",  # CPU 线程数
+            "--cache-type-k", cache_type_k,
+            "--cache-type-v", cache_type_v,
         ]
 
         try:
@@ -250,7 +324,11 @@ class LocalLLMManager:
         for _ in range(60):
             time.sleep(0.5)
             if self._health_check():
-                self._saved = {"model": model_filename, "port": port, "n_gpu_layers": n_gpu_layers}
+                self._saved = {
+                    "model": model_filename, "port": port,
+                    "n_gpu_layers": n_gpu_layers, "n_ctx": n_ctx,
+                    "cache_type_k": cache_type_k, "cache_type_v": cache_type_v,
+                }
                 self._save_status()
                 self._register_provider(port, model_filename)
                 return {"ok": True, "message": "服务已启动", "port": port, "model": model_filename}
@@ -284,36 +362,33 @@ class LocalLLMManager:
     # ------------------------------------------------------------------ provider
 
     def _register_provider(self, port: int, model_filename: str):
-        """把本地 llama-server 注册到 models.json，模型列表自动可见。"""
-        models_json = ROOT / "models.json"
+        """更新 models.json 中 local-llm provider 的 base_url（端口可能变化）。
+
+        模型条目已预先存在于 models.json，此处只更新 provider 配置。
+        """
         try:
-            cfg = json.loads(models_json.read_text(encoding="utf-8"))
+            cfg = json.loads(MODELS_JSON.read_text(encoding="utf-8"))
         except Exception:
             cfg = {"providers": {}, "models": [], "wire_apis": []}
 
-        provider_id = "local-llm"
         base_url = f"http://127.0.0.1:{port}/v1"
-        model_name = model_filename.replace(".gguf", "")
 
         # 更新/新增 provider
-        cfg.setdefault("providers", {})[provider_id] = {
-            "base_url": base_url,
-            "api_key": "local",
-            "type": "openai",
-        }
+        providers = cfg.setdefault("providers", {})
+        if LOCAL_PROVIDER_ID in providers:
+            providers[LOCAL_PROVIDER_ID]["base_url"] = base_url
+        else:
+            providers[LOCAL_PROVIDER_ID] = {
+                "id": LOCAL_PROVIDER_ID,
+                "name": "本地 llama-server",
+                "base_url": base_url,
+                "env_key": "",
+                "api_key": "local",
+                "wire_api": "chat",
+                "type": "local",
+            }
 
-        # 更新/新增模型条目
-        models = cfg.setdefault("models", [])
-        exists = any(m.get("id") == f"local/{model_name}" for m in models)
-        if not exists:
-            models.append({
-                "id": f"local/{model_name}",
-                "name": f"本地: {model_name}",
-                "provider": provider_id,
-                "context_window": 4096,
-            })
-
-        models_json.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        MODELS_JSON.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def add_custom_model(self, model: dict) -> dict:
         """添加自定义模型。model: {id, name, size, desc, url, filename}"""

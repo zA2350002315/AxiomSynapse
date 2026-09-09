@@ -3,11 +3,11 @@ import { useTrace } from "../store/trace";
 import type { TraceEvent } from "../types";
 
 /* ================= 精致版 Agent 执行 Trace =================
+   - 双视图：时间线 / 耗时瀑布图
+   - 类型筛选：全部/思考/工具/验证/回答
+   - 统计仪表盘：总耗时/总token/工具数/LLM数/缓存命中率
    - 浅色卡片 + 左侧彩色边条（按类型）
    - 发光时间线圆点 + 渐变连线
-   - 图标化状态（✓/✗/spinner），无文字徽章
-   - 简洁元信息行（耗时/token/模型）
-   - 顶部概览：状态 + 3 核心指标
    - 展开详情：规划步骤/参数/Token/LLM输入输出 */
 
 interface ExecStep {
@@ -30,12 +30,12 @@ interface ExecStep {
   output?: string;
 }
 
-const TYPE_COLORS: Record<string, { bar: string; glow: string; icon: string }> = {
-  think:  { bar: "#b48ead", glow: "rgba(180,142,173,.35)",  icon: "🧠" },
-  tool:   { bar: "#7c9eff", glow: "rgba(124,158,255,.35)",  icon: "🔧" },
-  verify: { bar: "#1f9d61", glow: "rgba(31,157,97,.35)",    icon: "🛡️" },
-  answer: { bar: "#e07aa0", glow: "rgba(224,122,160,.4)",   icon: "💬" },
-  other:  { bar: "#9b8a92", glow: "rgba(155,138,146,.3)",   icon: "⚡" },
+const TYPE_COLORS: Record<string, { bar: string; glow: string; icon: string; label: string }> = {
+  think:  { bar: "#b48ead", glow: "rgba(180,142,173,.35)",  icon: "🧠", label: "思考" },
+  tool:   { bar: "#7c9eff", glow: "rgba(124,158,255,.35)",  icon: "🔧", label: "工具" },
+  verify: { bar: "#1f9d61", glow: "rgba(31,157,97,.35)",    icon: "🛡️", label: "验证" },
+  answer: { bar: "#e07aa0", glow: "rgba(224,122,160,.4)",   icon: "💬", label: "回答" },
+  other:  { bar: "#9b8a92", glow: "rgba(155,138,146,.3)",   icon: "⚡", label: "其他" },
 };
 
 function classifyNode(node: string, ev?: TraceEvent): { type: ExecStep["type"]; title: string } {
@@ -61,7 +61,6 @@ function summarizeArgs(args: unknown): string {
 
 function buildSteps(events: TraceEvent[]): ExecStep[] {
   const steps: ExecStep[] = [];
-  // node名 -> 运行中步骤栈（同一节点多次执行时，node_end 匹配最近一个 running）
   const runningStack = new Map<string, ExecStep[]>();
   let seq = 0;
 
@@ -113,27 +112,115 @@ function fmtDur(ms?: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
+/* ================= 耗时瀑布图 ================= */
+function WaterfallView({ steps, onSelect }: { steps: ExecStep[]; onSelect: (id: string) => void }) {
+  const maxDur = Math.max(...steps.map((s) => s.duration ?? 0), 1);
+  const completed = steps.filter((s) => s.duration != null);
+
+  return (
+    <div style={{ padding: "8px 4px" }}>
+      {/* 瀑布图统计 */}
+      <div style={{
+        display: "flex", gap: 12, padding: "8px 12px", marginBottom: 12,
+        background: "var(--bg-secondary, #f9fafb)", borderRadius: 8, fontSize: 12, flexWrap: "wrap",
+      }}>
+        <span>📊 <b>{completed.length}</b> 步已完成</span>
+        <span>⏱ 总耗时 <b>{fmtDur(completed.reduce((s, x) => s + (x.duration ?? 0), 0))}</b></span>
+        <span>🐢 最慢 <b>{completed.length > 0 ? fmtDur(Math.max(...completed.map((s) => s.duration ?? 0))) : "-"}</b></span>
+        <span>⚡ 最快 <b>{completed.length > 0 ? fmtDur(Math.min(...completed.map((s) => s.duration ?? 0))) : "-"}</b></span>
+      </div>
+
+      {/* 瀑布条 */}
+      <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        {steps.map((step) => {
+          const color = TYPE_COLORS[step.type] ?? TYPE_COLORS.other;
+          const dur = step.duration ?? 0;
+          const pct = Math.max((dur / maxDur) * 100, step.status === "running" ? 30 : 2);
+          return (
+            <div
+              key={step.id}
+              onClick={() => onSelect(step.id)}
+              style={{
+                display: "flex", alignItems: "center", gap: 8, padding: "4px 6px",
+                borderRadius: 4, cursor: "pointer", transition: "background 0.15s",
+              }}
+              onMouseEnter={(e) => (e.currentTarget.style.background = "var(--bg-secondary, #f3f4f6)")}
+              onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
+            >
+              <span style={{ fontSize: 14, width: 20, textAlign: "center", flexShrink: 0 }}>{color.icon}</span>
+              <span style={{
+                fontSize: 12, fontWeight: 500, width: 100, overflow: "hidden",
+                textOverflow: "ellipsis", whiteSpace: "nowrap", flexShrink: 0,
+              }} title={step.title}>
+                {step.title}
+              </span>
+              <div style={{ flex: 1, height: 18, background: "var(--border, #e5e7eb)", borderRadius: 4, overflow: "hidden", position: "relative" }}>
+                <div
+                  style={{
+                    height: "100%", width: `${pct}%`,
+                    background: step.status === "running"
+                      ? `linear-gradient(90deg, ${color.bar}80, ${color.bar})`
+                      : step.status === "failed" ? "#ef4444" : color.bar,
+                    borderRadius: 4, transition: "width 0.3s",
+                    animation: step.status === "running" ? "fp-pulse 1.5s ease-in-out infinite" : undefined,
+                  }}
+                />
+                {step.status === "running" && (
+                  <span style={{ position: "absolute", left: 8, top: "50%", transform: "translateY(-50%)", fontSize: 10, color: "#fff", fontWeight: 600 }}>
+                    执行中…
+                  </span>
+                )}
+              </div>
+              <span style={{ fontSize: 11, opacity: 0.7, width: 50, textAlign: "right", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
+                {step.duration != null ? fmtDur(step.duration) : step.status === "running" ? "…" : "-"}
+              </span>
+              <span style={{ width: 16, textAlign: "center", flexShrink: 0 }}>
+                {step.status === "success" && <span style={{ color: "#22c55e", fontSize: 12 }}>✓</span>}
+                {step.status === "failed" && <span style={{ color: "#ef4444", fontSize: 12 }}>✗</span>}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+
+      <style>{`
+        @keyframes fp-pulse {
+          0%, 100% { opacity: 1; }
+          50% { opacity: 0.6; }
+        }
+      `}</style>
+    </div>
+  );
+}
+
+/* ================= 主组件 ================= */
 export default function FlowPanel() {
   const { events, loading } = useTrace();
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [view, setView] = useState<"timeline" | "waterfall">("timeline");
+  const [typeFilter, setTypeFilter] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const prevCount = useRef(0);
 
-  const steps = useMemo(() => buildSteps(events), [events]);
+  const allSteps = useMemo(() => buildSteps(events), [events]);
+  const steps = useMemo(() => typeFilter ? allSteps.filter((s) => s.type === typeFilter) : allSteps, [allSteps, typeFilter]);
   const runningStep = steps.find((s) => s.status === "running");
   const failedCount = steps.filter((s) => s.status === "failed").length;
-  const toolCount = steps.filter((s) => s.type === "tool").length;
-  const totalTokens = steps.reduce((sum, s) => sum + (s.tokens ?? 0), 0);
-  const totalDuration = steps.reduce((sum, s) => sum + (s.duration ?? 0), 0);
+  const toolCount = allSteps.filter((s) => s.type === "tool").length;
+  const llmCount = allSteps.filter((s) => s.type === "think").length;
+  const totalTokens = allSteps.reduce((sum, s) => sum + (s.tokens ?? 0), 0);
+  const totalDuration = allSteps.reduce((sum, s) => sum + (s.duration ?? 0), 0);
+  const cacheHits = allSteps.filter((s) => s.cacheHit).length;
+  const cacheRate = llmCount > 0 ? Math.round((cacheHits / llmCount) * 100) : 0;
   const isRunning = !!runningStep;
   const isFailed = failedCount > 0 && !isRunning;
 
   useEffect(() => {
-    if (steps.length > prevCount.current && scrollRef.current) {
+    if (steps.length > prevCount.current && scrollRef.current && view === "timeline") {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
     prevCount.current = steps.length;
-  }, [steps.length]);
+  }, [steps.length, view]);
 
   if (loading && steps.length === 0) {
     return (
@@ -157,6 +244,11 @@ export default function FlowPanel() {
     );
   }
 
+  const handleWaterfallSelect = (id: string) => {
+    setView("timeline");
+    setExpandedId(id);
+  };
+
   return (
     <div className="fp-wrap">
       {/* ===== 顶部概览 ===== */}
@@ -168,135 +260,233 @@ export default function FlowPanel() {
           </span>
         </div>
         <div className="fp-header-right">
-          <span className="fp-header-metric"><b>{steps.length}</b>步</span>
+          <span className="fp-header-metric"><b>{allSteps.length}</b>步</span>
           {toolCount > 0 && <span className="fp-header-metric"><b>{toolCount}</b>工具</span>}
           <span className="fp-header-metric"><b>{fmtDur(totalDuration)}</b></span>
           {totalTokens > 0 && <span className="fp-header-metric"><b>{totalTokens.toLocaleString()}</b>tok</span>}
         </div>
       </div>
 
-      {/* ===== 时间线 ===== */}
-      <div className="fp-timeline" ref={scrollRef}>
-        {steps.map((step, i) => {
-          const color = TYPE_COLORS[step.type] ?? TYPE_COLORS.other;
-          const isRunning = step.status === "running";
-          const isFailed = step.status === "failed";
-          const isExpanded = expandedId === step.id;
-          const isLast = i === steps.length - 1;
-          const subtitle = step.type === "tool"
-            ? (summarizeArgs(step.toolArgs) || "工具调用")
-            : step.type === "think" ? "推理" : step.type === "answer" ? "输出" : step.type === "verify" ? "校验" : "";
+      {/* ===== 统计仪表盘 ===== */}
+      <div className="fp-stats" style={{
+        display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6,
+        padding: "8px 10px", borderBottom: "1px solid var(--border, #e5e7eb)",
+      }}>
+        <StatItem icon="⏱" label="总耗时" value={fmtDur(totalDuration) || "-"} />
+        <StatItem icon="📊" label="总 Token" value={totalTokens > 0 ? totalTokens.toLocaleString() : "-"} />
+        <StatItem icon="🔧" label="工具调用" value={String(toolCount)} />
+        <StatItem icon="⚡" label="缓存命中" value={llmCount > 0 ? `${cacheRate}%` : "-"} hint={llmCount > 0 ? `${cacheHits}/${llmCount} 次` : undefined} />
+      </div>
 
-          return (
-            <div key={step.id} className={"fp-step" + (isRunning ? " running" : "") + (isFailed ? " failed" : "")}>
-              {/* 时间线 */}
-              <div className="fp-step-rail">
-                <div
-                  className={"fp-step-dot" + (isRunning ? " pulse" : isFailed ? " err" : " done")}
-                  style={{ background: isRunning || isFailed ? undefined : color.bar, boxShadow: `0 0 8px ${color.glow}` }}
-                />
-                {!isLast && <div className="fp-step-line" style={{ background: `linear-gradient(to bottom, ${color.bar}40, transparent)` }} />}
-              </div>
+      {/* ===== 工具栏：视图切换 + 类型筛选 ===== */}
+      <div className="fp-toolbar" style={{
+        display: "flex", alignItems: "center", gap: 8, padding: "6px 10px",
+        borderBottom: "1px solid var(--border, #e5e7eb)", flexWrap: "wrap",
+      }}>
+        {/* 视图切换 */}
+        <div style={{ display: "flex", gap: 2, background: "var(--bg-secondary, #f3f4f6)", borderRadius: 6, padding: 2 }}>
+          <button
+            onClick={() => setView("timeline")}
+            style={{
+              padding: "3px 10px", fontSize: 11, borderRadius: 4, border: "none", cursor: "pointer",
+              background: view === "timeline" ? "var(--bg, #fff)" : "transparent",
+              fontWeight: view === "timeline" ? 600 : 400,
+              boxShadow: view === "timeline" ? "0 1px 2px rgba(0,0,0,0.1)" : "none",
+            }}
+          >
+            📋 时间线
+          </button>
+          <button
+            onClick={() => setView("waterfall")}
+            style={{
+              padding: "3px 10px", fontSize: 11, borderRadius: 4, border: "none", cursor: "pointer",
+              background: view === "waterfall" ? "var(--bg, #fff)" : "transparent",
+              fontWeight: view === "waterfall" ? 600 : 400,
+              boxShadow: view === "waterfall" ? "0 1px 2px rgba(0,0,0,0.1)" : "none",
+            }}
+          >
+            📊 瀑布图
+          </button>
+        </div>
 
-              {/* 卡片 */}
-              <div
-                className={"fp-card" + (isExpanded ? " open" : "")}
-                style={{ borderLeftColor: color.bar }}
-                onClick={() => setExpandedId(isExpanded ? null : step.id)}
-              >
-                <div className="fp-card-main">
-                  <span className="fp-card-icon">{color.icon}</span>
-                  <div className="fp-card-content">
-                    <div className="fp-card-title">
-                      {step.title}
-                      {step.cacheHit && <span className="fp-card-cache" title="前缀缓存命中">⚡</span>}
-                    </div>
-                    <div className="fp-card-sub">
-                      {subtitle && <span>{subtitle}</span>}
-                      {step.duration != null && <span className="fp-card-dur">{fmtDur(step.duration)}</span>}
-                      {step.tokens != null && <span>{step.tokens} tok</span>}
-                      {step.model && <span className="fp-card-model">{step.model.split("/").pop()?.slice(0, 10)}</span>}
-                    </div>
-                  </div>
-                  <div className="fp-card-state">
-                    {step.status === "success" && <span className="fp-state-ok">✓</span>}
-                    {step.status === "failed" && <span className="fp-state-err">✗</span>}
-                    {isRunning && <span className="fp-state-spinner" />}
-                  </div>
+        {/* 类型筛选 */}
+        <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+          <FilterChip active={typeFilter === null} onClick={() => setTypeFilter(null)} label="全部" count={allSteps.length} />
+          {(["think", "tool", "verify", "answer"] as const).map((t) => {
+            const count = allSteps.filter((s) => s.type === t).length;
+            if (count === 0) return null;
+            return (
+              <FilterChip
+                key={t}
+                active={typeFilter === t}
+                onClick={() => setTypeFilter(typeFilter === t ? null : t)}
+                label={TYPE_COLORS[t].label}
+                count={count}
+                color={TYPE_COLORS[t].bar}
+                icon={TYPE_COLORS[t].icon}
+              />
+            );
+          })}
+        </div>
+      </div>
+
+      {/* ===== 内容区 ===== */}
+      {view === "waterfall" ? (
+        <WaterfallView steps={steps} onSelect={handleWaterfallSelect} />
+      ) : (
+        <div className="fp-timeline" ref={scrollRef}>
+          {steps.map((step, i) => {
+            const color = TYPE_COLORS[step.type] ?? TYPE_COLORS.other;
+            const isRunning = step.status === "running";
+            const isFailed = step.status === "failed";
+            const isExpanded = expandedId === step.id;
+            const isLast = i === steps.length - 1;
+            const subtitle = step.type === "tool"
+              ? (summarizeArgs(step.toolArgs) || "工具调用")
+              : step.type === "think" ? "推理" : step.type === "answer" ? "输出" : step.type === "verify" ? "校验" : "";
+
+            return (
+              <div key={step.id} className={"fp-step" + (isRunning ? " running" : "") + (isFailed ? " failed" : "")}>
+                <div className="fp-step-rail">
+                  <div
+                    className={"fp-step-dot" + (isRunning ? " pulse" : isFailed ? " err" : " done")}
+                    style={{ background: isRunning || isFailed ? undefined : color.bar, boxShadow: `0 0 8px ${color.glow}` }}
+                  />
+                  {!isLast && <div className="fp-step-line" style={{ background: `linear-gradient(to bottom, ${color.bar}40, transparent)` }} />}
                 </div>
 
-                {/* 执行中进度条 */}
-                {isRunning && <div className="fp-card-progress"><div style={{ background: color.bar }} /></div>}
-
-                {/* 展开详情 */}
-                {isExpanded && (
-                  <div className="fp-card-detail">
-                    {step.planSteps && step.planSteps.length > 0 && (
-                      <div className="fp-detail-sec">
-                        <div className="fp-detail-h">规划步骤</div>
-                        <div className="fp-plan-list">
-                          {step.planSteps.map((p, pi) => (
-                            <div className="fp-plan-item" key={pi}>
-                              <span className="fp-plan-no">{pi + 1}</span>
-                              <span>{p}</span>
-                            </div>
-                          ))}
-                        </div>
+                <div
+                  className={"fp-card" + (isExpanded ? " open" : "")}
+                  style={{ borderLeftColor: color.bar }}
+                  onClick={() => setExpandedId(isExpanded ? null : step.id)}
+                >
+                  <div className="fp-card-main">
+                    <span className="fp-card-icon">{color.icon}</span>
+                    <div className="fp-card-content">
+                      <div className="fp-card-title">
+                        {step.title}
+                        {step.cacheHit && <span className="fp-card-cache" title="前缀缓存命中">⚡</span>}
                       </div>
-                    )}
-                    {step.toolArgs != null && (
-                      <div className="fp-detail-sec">
-                        <div className="fp-detail-h">参数</div>
-                        <pre className="fp-detail-pre">{JSON.stringify(step.toolArgs, null, 2)}</pre>
+                      <div className="fp-card-sub">
+                        {subtitle && <span>{subtitle}</span>}
+                        {step.duration != null && <span className="fp-card-dur">{fmtDur(step.duration)}</span>}
+                        {step.tokens != null && <span>{step.tokens} tok</span>}
+                        {step.model && <span className="fp-card-model">{step.model.split("/").pop()?.slice(0, 10)}</span>}
                       </div>
-                    )}
-                    {step.toolError && (
-                      <div className="fp-detail-sec">
-                        <div className="fp-detail-h err">工具错误</div>
-                        <pre className="fp-detail-pre err">{step.toolError}</pre>
-                      </div>
-                    )}
-                    {step.error && (
-                      <div className="fp-detail-sec">
-                        <div className="fp-detail-h err">错误</div>
-                        <pre className="fp-detail-pre err">{step.error}</pre>
-                      </div>
-                    )}
-                    {step.promptTokens != null && (
-                      <div className="fp-detail-sec">
-                        <div className="fp-detail-h">Token</div>
-                        <div className="fp-token-row">
-                          <span>输入 <b>{step.promptTokens}</b></span>
-                          <span>输出 <b>{step.completionTokens ?? 0}</b></span>
-                          <span>总计 <b>{step.tokens}</b></span>
-                        </div>
-                      </div>
-                    )}
-                    {step.input && (
-                      <div className="fp-detail-sec">
-                        <div className="fp-detail-h">LLM 输入</div>
-                        <pre className="fp-detail-pre">{step.input.length > 600 ? step.input.slice(0, 600) + "…" : step.input}</pre>
-                      </div>
-                    )}
-                    {step.output && (
-                      <div className="fp-detail-sec">
-                        <div className="fp-detail-h">LLM 输出</div>
-                        <pre className="fp-detail-pre">{step.output.length > 600 ? step.output.slice(0, 600) + "…" : step.output}</pre>
-                      </div>
-                    )}
+                    </div>
+                    <div className="fp-card-state">
+                      {step.status === "success" && <span className="fp-state-ok">✓</span>}
+                      {step.status === "failed" && <span className="fp-state-err">✗</span>}
+                      {isRunning && <span className="fp-state-spinner" />}
+                    </div>
                   </div>
-                )}
-              </div>
-            </div>
-          );
-        })}
 
-        {isRunning && (
-          <div className="fp-waiting">
-            <span className="fp-waiting-dots"><i /><i /><i /></span>
-          </div>
-        )}
-      </div>
+                  {isRunning && <div className="fp-card-progress"><div style={{ background: color.bar }} /></div>}
+
+                  {isExpanded && (
+                    <div className="fp-card-detail">
+                      {step.planSteps && step.planSteps.length > 0 && (
+                        <div className="fp-detail-sec">
+                          <div className="fp-detail-h">规划步骤</div>
+                          <div className="fp-plan-list">
+                            {step.planSteps.map((p, pi) => (
+                              <div className="fp-plan-item" key={pi}>
+                                <span className="fp-plan-no">{pi + 1}</span>
+                                <span>{p}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {step.toolArgs != null && (
+                        <div className="fp-detail-sec">
+                          <div className="fp-detail-h">参数</div>
+                          <pre className="fp-detail-pre">{JSON.stringify(step.toolArgs, null, 2)}</pre>
+                        </div>
+                      )}
+                      {step.toolError && (
+                        <div className="fp-detail-sec">
+                          <div className="fp-detail-h err">工具错误</div>
+                          <pre className="fp-detail-pre err">{step.toolError}</pre>
+                        </div>
+                      )}
+                      {step.error && (
+                        <div className="fp-detail-sec">
+                          <div className="fp-detail-h err">错误</div>
+                          <pre className="fp-detail-pre err">{step.error}</pre>
+                        </div>
+                      )}
+                      {step.promptTokens != null && (
+                        <div className="fp-detail-sec">
+                          <div className="fp-detail-h">Token</div>
+                          <div className="fp-token-row">
+                            <span>输入 <b>{step.promptTokens}</b></span>
+                            <span>输出 <b>{step.completionTokens ?? 0}</b></span>
+                            <span>总计 <b>{step.tokens}</b></span>
+                          </div>
+                        </div>
+                      )}
+                      {step.input && (
+                        <div className="fp-detail-sec">
+                          <div className="fp-detail-h">LLM 输入</div>
+                          <pre className="fp-detail-pre">{step.input.length > 600 ? step.input.slice(0, 600) + "…" : step.input}</pre>
+                        </div>
+                      )}
+                      {step.output && (
+                        <div className="fp-detail-sec">
+                          <div className="fp-detail-h">LLM 输出</div>
+                          <pre className="fp-detail-pre">{step.output.length > 600 ? step.output.slice(0, 600) + "…" : step.output}</pre>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+
+          {isRunning && (
+            <div className="fp-waiting">
+              <span className="fp-waiting-dots"><i /><i /><i /></span>
+            </div>
+          )}
+        </div>
+      )}
     </div>
+  );
+}
+
+/* ================= 小组件 ================= */
+function StatItem({ icon, label, value, hint }: { icon: string; label: string; value: string; hint?: string }) {
+  return (
+    <div style={{ textAlign: "center", padding: "2px 4px" }}>
+      <div style={{ fontSize: 10, opacity: 0.5, marginBottom: 2 }}>{icon} {label}</div>
+      <div style={{ fontSize: 13, fontWeight: 600, fontVariantNumeric: "tabular-nums" }} title={hint}>{value}</div>
+    </div>
+  );
+}
+
+function FilterChip({ active, onClick, label, count, color, icon }: {
+  active: boolean; onClick: () => void; label: string; count: number; color?: string; icon?: string;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      style={{
+        display: "flex", alignItems: "center", gap: 4, padding: "2px 8px", fontSize: 11,
+        borderRadius: 10, border: "1px solid", cursor: "pointer", transition: "all 0.15s",
+        background: active ? (color || "var(--accent, #3b82f6)") : "transparent",
+        borderColor: active ? (color || "var(--accent, #3b82f6)") : "var(--border, #d1d5db)",
+        color: active ? "#fff" : "inherit",
+        opacity: active ? 1 : 0.7,
+      }}
+    >
+      {icon && <span>{icon}</span>}
+      <span>{label}</span>
+      <span style={{
+        fontSize: 10, padding: "0 4px", borderRadius: 8,
+        background: active ? "rgba(255,255,255,0.25)" : "var(--bg-secondary, #f3f4f6)",
+      }}>{count}</span>
+    </button>
   );
 }

@@ -262,6 +262,9 @@ class HandlerAdapter:
             except GeneratorExit:
                 # 客户端断开：标记 _client_gone，让 handler 侧 wfile.write 抛异常
                 self._client_gone = True
+            except (ConnectionResetError, BrokenPipeError, OSError):
+                # 客户端强制断开连接（刷新页面、关闭标签页等），正常现象，静默处理
+                self._client_gone = True
 
         ctype = self._resp_headers.get("Content-Type", "text/event-stream; charset=utf-8")
         return StreamingResponse(gen(), media_type=ctype, headers=headers)

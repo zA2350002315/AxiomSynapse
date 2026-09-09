@@ -222,6 +222,8 @@ async def local_llm_start(request: Request):
         body.get("port", 18080),
         body.get("n_gpu_layers", -1),
         body.get("n_ctx", 4096),
+        body.get("cache_type_k", "f16"),
+        body.get("cache_type_v", "f16"),
     )
     return JSONResponse({"ok": result.get("ok", False), "data": result})
 
@@ -465,5 +467,20 @@ if __name__ == "__main__":
         get_agent=lambda: AGENT if AGENT_STARTED else None,
         run_async_fn=run_async,
     ).start()
+
+    # 全局异常处理器：忽略客户端断开连接导致的 ConnectionResetError
+    # （Windows ProactorEventLoop 在客户端强制断开 SSE/WebSocket 时会抛出此异常）
+    import asyncio
+    def _global_exception_handler(loop, context):
+        exc = context.get("exception")
+        if isinstance(exc, (ConnectionResetError, BrokenPipeError)):
+            return  # 客户端断开连接，正常现象，静默忽略
+        # 其他异常按默认方式处理
+        loop.default_exception_handler(context)
+
+    # 创建事件循环并设置异常处理器（uvicorn 会复用此循环）
+    _loop = asyncio.new_event_loop()
+    _loop.set_exception_handler(_global_exception_handler)
+    asyncio.set_event_loop(_loop)
 
     uvicorn.run(app, host=HOST, port=PORT, log_level="warning")

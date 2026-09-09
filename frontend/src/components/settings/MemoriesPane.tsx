@@ -8,6 +8,7 @@ import {
 import type { MemoryItem } from "../../types";
 import { toast, askConfirm } from "../../store/ui";
 import { Segmented, Skeleton, EmptyGuide, ErrorState } from "../ui";
+import MemoryGraph from "./MemoryGraph";
 
 /* ===== 后端操作 ===== */
 const retractMemory = (id: number) =>
@@ -36,9 +37,10 @@ const STATUS_LABEL: Record<string, string> = {
 const CLAMP_LEN = 100;
 
 /* ================= 记忆面板（按 view 拆分） ================= */
-export default function MemoriesPane({ view = "memories" }: { view?: "memories" | "brief" | "advanced" }) {
+export default function MemoriesPane({ view = "memories" }: { view?: "memories" | "brief" | "advanced" | "graph" }) {
   if (view === "brief") return <MemoryBrief />;
   if (view === "advanced") return <MemoryAdvanced />;
+  if (view === "graph") return <MemoryGraph />;
   return <MemoryList />;
 }
 

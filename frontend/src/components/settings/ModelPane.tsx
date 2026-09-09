@@ -3,9 +3,11 @@ import { fetchModelsConfig } from "../../lib/api";
 import type { ModelsConfig, ProviderDef } from "../../types";
 import ConnectionModal from "../ConnectionModal";
 import { Card, Chip, Empty, Skeleton } from "../ui";
+import { LocalLlmStatusBar, LocalLlmManager } from "./LocalLlmPane";
 
 /* ================= 模型设置 =================
    模型列表：已启用模型，设默认/删除
+   本地推理：顶部紧凑状态栏，点击「管理」弹窗操作
    连接管理：API 连接与密钥，编辑/删除
    新增模型/连接统一走弹窗 */
 export default function ModelPane({ view = "models" }: { view?: "models" | "connections" }) {
@@ -13,6 +15,7 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
   const [loading, setLoading] = useState(true);
   const [connOpen, setConnOpen] = useState(false);
   const [connEditing, setConnEditing] = useState<ProviderDef | null>(null);
+  const [localMgrOpen, setLocalMgrOpen] = useState(false);
 
   const load = () => {
     setLoading(true);
@@ -49,6 +52,9 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
     <div className="set-pane">
       {view === "models" && (
         <>
+          {/* 本地推理紧凑状态栏 */}
+          <LocalLlmStatusBar onOpenManager={() => setLocalMgrOpen(true)} />
+
           <Card
             title="已启用模型"
             desc={`共 ${chatModels.length} 个对话模型${imageModels.length > 0 ? `，${imageModels.length} 个生图模型` : ""}`}
@@ -142,6 +148,60 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
             void load();
           }}
         />
+      )}
+
+      {/* 本地推理管理弹窗 */}
+      {localMgrOpen && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.5)",
+            zIndex: 1000,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+          onClick={() => setLocalMgrOpen(false)}
+        >
+          <div
+            style={{
+              background: "var(--bg, #fff)",
+              borderRadius: 12,
+              width: "min(560px, 90vw)",
+              maxHeight: "85vh",
+              overflow: "hidden",
+              boxShadow: "0 20px 60px rgba(0,0,0,0.3)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              padding: "14px 18px",
+              borderBottom: "1px solid var(--border, #e5e7eb)",
+            }}>
+              <span style={{ fontWeight: 600, fontSize: 15 }}>本地推理管理</span>
+              <button
+                onClick={() => setLocalMgrOpen(false)}
+                style={{
+                  background: "none",
+                  border: "none",
+                  fontSize: 18,
+                  cursor: "pointer",
+                  opacity: 0.5,
+                  padding: "4px 8px",
+                }}
+              >
+                ✕
+              </button>
+            </div>
+            <div style={{ padding: "14px 18px", overflowY: "auto", maxHeight: "calc(85vh - 52px)" }}>
+              <LocalLlmManager />
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

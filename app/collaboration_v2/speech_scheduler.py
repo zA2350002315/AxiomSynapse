@@ -16,9 +16,13 @@ class SpeechScheduler:
     """发言调度器
 
     决定哪个 Agent 在什么时候发言。
-    - 发言锁：同一时间只能有一个 Agent 发言（群聊规则）
     - 优先级队列：被@的 > 直接相关的 > 有增量信息的 > 想补充的
     - 冷却时间：防止某个 Agent 连续发言
+
+    注意：发言锁（acquire_speech_lock / release_speech_lock / _speech_lock）
+    是 v1 串行模式的遗留代码。v2 并行模式（session.py 的 _speech_loop）
+    不使用发言锁，而是直接并行执行所有待发言 Agent。
+    这些方法保留仅为 API 兼容性，新代码不应使用。
     """
 
     def __init__(self):
@@ -153,6 +157,10 @@ class SpeechScheduler:
     def get_total_speeches(self) -> int:
         """获取总发言次数"""
         return self._total_speeches
+
+    def increment_total_speeches(self) -> None:
+        """增加总发言次数（公共方法，避免外部直接访问私有属性）"""
+        self._total_speeches += 1
 
     def is_speaking(self) -> bool:
         """是否有人正在发言"""

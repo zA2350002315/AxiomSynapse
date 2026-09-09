@@ -8,6 +8,7 @@ import logging
 import os
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
@@ -15,6 +16,10 @@ from pydantic import BaseModel
 
 from .session import CollaborationSession
 from .types import SessionConfig, SessionStatus
+
+# 项目根目录（app/collaboration_v2/api.py -> parents[2] = 项目根）
+_COLLAB_ROOT = Path(__file__).resolve().parents[2]
+_COLLAB_HISTORY_DIR = _COLLAB_ROOT / "data" / "collab_v2"
 
 logger = logging.getLogger(__name__)
 
@@ -177,8 +182,7 @@ async def get_session(session_id: str):
 async def delete_session(session_id: str):
     """删除会话"""
     session = _get_session(session_id)
-    if session.status == SessionStatus.RUNNING:
-        await session.stop()
+    await session.stop()  # 总是清理（stop() 内部有状态判断，PAUSED/终态都安全）
     del _sessions[session_id]
     return _make_response({"deleted": True})
 
@@ -257,14 +261,11 @@ async def get_agent(session_id: str, agent_id: str):
 @router.get("/history")
 async def list_history():
     """列出历史会话"""
-    history_dir = "data/collab_v2"
-    if not os.path.exists(history_dir):
+    if not _COLLAB_HISTORY_DIR.exists():
         return _make_response([])
 
     history = []
-    for filename in sorted(os.listdir(history_dir), reverse=True):
-        if filename.endswith(".json"):
-            filepath = os.path.join(history_dir, filename)
+    for filepath in sorted(_COLLAB_HISTORY_DIR.glob("*.json"), reverse=True):
             try:
                 with open(filepath, "r", encoding="utf-8") as f:
                     data = json.load(f)
@@ -285,8 +286,8 @@ async def list_history():
 @router.get("/history/{session_id}")
 async def get_history(session_id: str):
     """获取历史会话详情"""
-    filepath = f"data/collab_v2/{session_id}.json"
-    if not os.path.exists(filepath):
+    filepath = _COLLAB_HISTORY_DIR / f"{session_id}.json"
+    if not filepath.exists():
         raise HTTPException(status_code=404, detail="History not found")
 
     with open(filepath, "r", encoding="utf-8") as f:

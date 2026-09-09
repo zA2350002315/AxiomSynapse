@@ -172,9 +172,12 @@ class AgentInstance:
         Returns:
             0 = 不需要响应，>0 = 需要响应（数字越大优先级越高）
         """
-        # 系统消息不响应（除非是任务分配，用中文名字匹配）
+        # 系统消息不响应（除非是任务分配，同时匹配显示名和角色ID，支持中英文关键词）
         if message.sender_type == SenderType.SYSTEM.value:
-            if "任务" in message.content and self.name in message.content:
+            content_lower = message.content.lower()
+            is_task_msg = any(kw in content_lower for kw in ("任务", "task", "分配", "assign", "分工"))
+            is_named = (self.name in message.content) or (self.role.role_id in message.content)
+            if is_task_msg and is_named:
                 return SpeechPriority.DIRECTLY_RELATED
             return 0
 
@@ -212,7 +215,7 @@ class AgentInstance:
                     return SpeechPriority.REPLIED
 
             # Leader 的消息：其他 Agent 应该考虑响应
-            if message.sender_id and "leader" in message.sender_id.lower():
+            if message.sender_id and message.sender_id.startswith("agent_leader_"):
                 if self.role.role_id != "leader":
                     return self._role_relevance(message.content)
 
