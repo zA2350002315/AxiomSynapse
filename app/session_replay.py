@@ -139,20 +139,20 @@ class SessionRecord:
 
     @property
     def total_duration(self) -> float:
-        return sum(turn.duration for turn in self.turns)
+        return sum(t["duration"] if isinstance(t, dict) else t.duration for t in self.turns)
 
     @property
     def total_tokens(self) -> int:
-        return sum(turn.total_tokens for turn in self.turns)
+        return sum(t["total_tokens"] if isinstance(t, dict) else t.total_tokens for t in self.turns)
 
     @property
     def total_cost(self) -> float:
-        return sum(turn.total_cost for turn in self.turns)
+        return sum(t["total_cost"] if isinstance(t, dict) else t.total_cost for t in self.turns)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "session_id": self.session_id,
-            "turns": [turn.to_dict() for turn in self.turns],
+            "turns": [t if isinstance(t, dict) else t.to_dict() for t in self.turns],
             "metadata": self.metadata,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
@@ -359,11 +359,13 @@ class SessionReplayManager:
                         created_at=data.get("created_at", time.time()),
                         updated_at=data.get("updated_at", time.time()),
                     )
-                    # 简化：不重建 turn 对象，只存原始数据
+                    # 直接存原始 dict（不重建嵌套对象，避免构造异常被静默吞掉）
+                    # to_dict() 会自动处理 dict vs 对象
+                    session.turns = data.get("turns", [])
                     self._sessions[session_id] = session
                     return session
-                except Exception:
-                    pass
+                except Exception as _e:
+                    print(f"[replay] load session {session_id} failed: {_e}", flush=True)
 
         return None
 

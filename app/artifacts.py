@@ -246,7 +246,8 @@ def _artifact_present(art: dict) -> bool:
     - 落在统一产物目录 artifacts/ 内 -> 按副本文件是否存在判定；
     - 其它本地路径 -> 直接校验文件是否存在。
     """
-    if art.get("type") == "code" and not (art.get("uri") or ""):
+    # 内联型产物（code 旧片段 / app 完整 HTML）：uri 为空但内容在 meta 里，始终视为存在
+    if art.get("type") in ("code", "app") and not (art.get("uri") or ""):
         return True
     uri = art.get("uri") or ""
     if not uri:

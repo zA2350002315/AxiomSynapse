@@ -222,15 +222,15 @@ export const saveQuickModel = (model: {
   api_key?: string;
   model: string;
   label?: string;
-}) => postJson<ModelsConfig>("/api/models-config", { model });
+}) => postJson<ModelsConfig>("/api/models-config", { model }).then((r) => { invalidateCache("/api/models-config"); return r; });
 
 /** 删除一个「连接」（仅删 chat 模型，保留生图后端） */
 export const deleteConnection = (id: string) =>
-  delJson<{ ok?: boolean }>(`/api/models-config?kind=connection&id=${encodeURIComponent(id)}`);
+  delJson<{ ok?: boolean }>(`/api/models-config?kind=connection&id=${encodeURIComponent(id)}`).then((r) => { invalidateCache("/api/models-config"); return r; });
 
 /** 删除单个模型条目（平铺列表用） */
 export const deleteModel = (id: string) =>
-  delJson<{ ok?: boolean }>(`/api/models-config?kind=model&id=${encodeURIComponent(id)}`);
+  delJson<{ ok?: boolean }>(`/api/models-config?kind=model&id=${encodeURIComponent(id)}`).then((r) => { invalidateCache("/api/models-config"); return r; });
 
 /** 调 /v1/models 自动发现模型列表（body={url,key}） */
 export const discoverModels = (url: string, key: string) =>
@@ -277,13 +277,13 @@ export const createSkill = (name: string, body: string) =>
   postJson<{ skill?: SkillMeta }>("/api/skills", { name, body }).then((r) => { invalidateCache("/api/skills"); return r; });
 
 export const updateSkill = (name: string, body: string) =>
-  postJson<{ skill?: SkillMeta }>(`/api/skills/${encodeURIComponent(name)}`, { body });
+  postJson<{ skill?: SkillMeta }>(`/api/skills/${encodeURIComponent(name)}`, { body }).then((r) => { invalidateCache("/api/skills"); return r; });
 
 export const deleteSkill = (name: string) =>
-  delJson<{ ok?: boolean }>(`/api/skills/${encodeURIComponent(name)}`);
+  delJson<{ ok?: boolean }>(`/api/skills/${encodeURIComponent(name)}`).then((r) => { invalidateCache("/api/skills"); return r; });
 
 export const importSkill = (url: string, name?: string) =>
-  postJson<{ imported: string[] }>("/api/skills/import", { url, name: name || undefined });
+  postJson<{ imported: string[] }>("/api/skills/import", { url, name: name || undefined }).then((r) => { invalidateCache("/api/skills"); return r; });
 
 /* ---------------- Agent Plugins 1.0 ---------------- */
 
@@ -696,3 +696,35 @@ export async function generateFollowups(threadId: string, lastMessage: string): 
     return [];
   }
 }
+
+
+/* ---------------- 本地大模型推理 ---------------- */
+export interface LocalLlmStatus {
+  running: boolean;
+  port: number | null;
+  model: string | null;
+  binary_exists: boolean;
+  models_dir: string;
+  preset_models: Array<{ id: string; name: string; size: string; desc: string; url: string; filename: string }>;
+  local_models: Array<{ filename: string; path: string; size_mb: number; size: string }>;
+  downloads: Record<string, { total: number; downloaded: number; status: string; filename: string; error?: string }>;
+}
+
+export const fetchLocalLlmStatus = () => safeGet<LocalLlmStatus>("/api/local-llm/status", {
+  running: false, port: null, model: null, binary_exists: false,
+  models_dir: "", preset_models: [], local_models: [], downloads: {},
+});
+
+export const downloadLocalModel = (model_id: string) =>
+  postJson<{ ok: boolean; message?: string; error?: string }>("/api/local-llm/download", { model_id });
+
+export const startLocalLlm = (model: string, port = 18080, n_gpu_layers = -1, n_ctx = 4096) =>
+  postJson<{ ok: boolean; message?: string; error?: string; port?: number }>("/api/local-llm/start", { model, port, n_gpu_layers, n_ctx });
+
+export const stopLocalLlm = () => postJson<{ ok: boolean; message?: string }>("/api/local-llm/stop", {});
+
+export const addLocalModel = (model: { id: string; name: string; url: string; filename: string; size?: string; desc?: string }) =>
+  postJson<{ ok: boolean; message?: string; error?: string }>("/api/local-llm/models/add", model);
+
+export const removeLocalModel = (model_id: string) =>
+  delJson<{ ok: boolean; message?: string; error?: string }>(`/api/local-llm/models/${encodeURIComponent(model_id)}`);

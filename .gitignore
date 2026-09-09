@@ -142,3 +142,8 @@ start_with_integrations.log
 
 # 接口测试运行时产物
 test_results/
+
+# 调试文件
+.sa_400_debug.json
+# 运行时数据
+data/collab_v2/

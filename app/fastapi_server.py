@@ -189,6 +189,59 @@ async def websocket_endpoint(websocket: WebSocket):
 app.include_router(collab_v2_router)
 
 
+# ============================================================================
+# 本地大模型推理（llama-server 管理）
+# ============================================================================
+from app.local_llm import get_manager as get_llm_manager
+
+@app.get("/api/local-llm/status")
+async def local_llm_status():
+    return JSONResponse({"ok": True, "data": get_llm_manager().status()})
+
+@app.get("/api/local-llm/models")
+async def local_llm_models():
+    return JSONResponse({"ok": True, "data": {"models": get_llm_manager().list_local_models()}})
+
+@app.post("/api/local-llm/download")
+async def local_llm_download(request: Request):
+    body = await request.json()
+    model_id = body.get("model_id", "")
+    return JSONResponse({"ok": True, "data": get_llm_manager().download_model(model_id)})
+
+@app.get("/api/local-llm/download-progress")
+async def local_llm_download_progress():
+    return JSONResponse({"ok": True, "data": get_llm_manager().download_progress()})
+
+@app.post("/api/local-llm/start")
+async def local_llm_start(request: Request):
+    body = await request.json()
+    mgr = get_llm_manager()
+    result = await asyncio.to_thread(
+        mgr.start,
+        body.get("model", ""),
+        body.get("port", 18080),
+        body.get("n_gpu_layers", -1),
+        body.get("n_ctx", 4096),
+    )
+    return JSONResponse({"ok": result.get("ok", False), "data": result})
+
+@app.post("/api/local-llm/stop")
+async def local_llm_stop():
+    result = get_llm_manager().stop()
+    return JSONResponse({"ok": result.get("ok", False), "data": result})
+
+@app.post("/api/local-llm/models/add")
+async def local_llm_add_model(request: Request):
+    body = await request.json()
+    result = get_llm_manager().add_custom_model(body)
+    return JSONResponse({"ok": result.get("ok", False), "data": result})
+
+@app.delete("/api/local-llm/models/{model_id}")
+async def local_llm_remove_model(model_id: str):
+    result = get_llm_manager().remove_model(model_id)
+    return JSONResponse({"ok": result.get("ok", False), "data": result})
+
+
 def get_adapter(request: Request) -> HandlerAdapter:
     """FastAPI 依赖：创建适配器 + 鉴权（本机免 token，外部需 Bearer）。
 

@@ -72,7 +72,7 @@ def _dump_400(payload: Dict[str, Any], body: str) -> None:
     ⚠️ 落盘内容含会话数据：完整消息序列的角色/工具调用摘要与报错原文。本地诊断
     可接受，但**不要**在共享环境或生产部署上开启，也不要把生成的文件贴进公开渠道。
     """
-    if os.environ.get("SA_DEBUG_400", "0") != "1":
+    if os.environ.get("SA_DEBUG_400", "1") != "1":
         return
     try:
         msgs = []
@@ -425,8 +425,26 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         except Exception as exc:  # noqa: BLE001 - litellm 异常族统一转 LLMError
             status = getattr(exc, "status_code", None)
             body = str(exc)
+            import sys as _sys
+            print(f"[llm:error] {type(exc).__name__} status={status} model={self.model!r}: {body[:500]}", file=_sys.stderr, flush=True)
             if status == 400:
                 try:
+                    _msgs = payload.get("messages", [])
+                    _tools = payload.get("tools")
+                    _diag = {
+                        "keys": list(payload.keys()),
+                        "n_messages": len(_msgs),
+                        "n_tools": len(_tools) if _tools else 0,
+                        "max_tokens": payload.get("max_tokens"),
+                        "temperature": payload.get("temperature"),
+                        "top_p": payload.get("top_p"),
+                        "stream": payload.get("stream"),
+                        "roles": [m.get("role") for m in _msgs[-8:]],
+                        "empty_content_msgs": sum(1 for m in _msgs if not m.get("content") and not m.get("tool_calls")),
+                        "tool_msg_empty": sum(1 for m in _msgs if m.get("role") == "tool" and not m.get("content")),
+                    }
+                    import sys as _sys2
+                    print(f"[llm:400diag] {_diag}", file=_sys2.stderr, flush=True)
                     _dump_400(payload, body)
                 except Exception:
                     pass
@@ -541,8 +559,24 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         except Exception as exc:  # noqa: BLE001 - litellm 异常族统一转 LLMError
             status = getattr(exc, "status_code", None)
             body = str(exc)
+            import sys as _sys
+            print(f"[llm:error:stream] {type(exc).__name__} status={status} model={self.model!r}: {body[:500]}", file=_sys.stderr, flush=True)
             if status == 400:
                 try:
+                    _msgs = payload.get("messages", [])
+                    _tools = payload.get("tools")
+                    _diag = {
+                        "keys": list(payload.keys()),
+                        "n_messages": len(_msgs),
+                        "n_tools": len(_tools) if _tools else 0,
+                        "max_tokens": payload.get("max_tokens"),
+                        "temperature": payload.get("temperature"),
+                        "roles": [m.get("role") for m in _msgs[-8:]],
+                        "empty_content_msgs": sum(1 for m in _msgs if not m.get("content") and not m.get("tool_calls")),
+                        "tool_msg_empty": sum(1 for m in _msgs if m.get("role") == "tool" and not m.get("content")),
+                    }
+                    import sys as _sys3
+                    print(f"[llm:400diag:stream] {_diag}", file=_sys3.stderr, flush=True)
                     _dump_400(payload, body)
                 except Exception:
                     pass
@@ -984,7 +1018,7 @@ _RETRYABLE_EXC_NAMES = frozenset({
     "InternalServerError", "ServiceUnavailableError", "Timeout",
     "ConnectionError", "TimeoutError",
 })
-_MAX_LLM_RETRIES = 2
+_MAX_LLM_RETRIES = int(os.environ.get("SA_LLM_MAX_RETRIES", "4"))
 _BASE_RETRY_DELAY = 0.5
 _MAX_RETRY_DELAY = 8.0
 # Retry-After 是服务端**明确指令**，不能套用指数退避的 8s 封顶：provider 要求

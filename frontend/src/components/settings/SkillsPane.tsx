@@ -59,7 +59,12 @@ export default function SkillsPane() {
       toast("请填写技能名称");
       return;
     }
-    await createSkill(newName.trim(), newBody);
+    // 自动补 SKILL.md frontmatter（后端要求 description 必填）
+    let body = newBody.trim();
+    if (!body.startsWith("---")) {
+      body = `---\ndescription: ${newName.trim()}\n---\n\n${body}`;
+    }
+    await createSkill(newName.trim(), body);
     toast("已创建技能");
     setNewName("");
     setNewBody("");

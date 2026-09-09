@@ -420,6 +420,14 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
             else:
+                # 会话回放：SSE 流式路径也记录（之前只有非流式 api_chat.py 记录）
+                try:
+                    from app.integration import record_chat_request
+                    if self.svc.replay_manager:
+                        record_chat_request(self.svc.replay_manager, thread_id, user_msg,
+                                            assistant_output=result.get("reply", ""))
+                except Exception:
+                    pass
                 emit({"type": "done",
                       "reply": result.get("reply"),  # 权威最终回复（流式累积只是展示）
                       "tools_used": result.get("tools_used", []),

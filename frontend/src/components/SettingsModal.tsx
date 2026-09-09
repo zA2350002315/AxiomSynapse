@@ -20,6 +20,7 @@ import ReplaysPane from "./settings/ReplaysPane";
 import SkillsPane from "./settings/SkillsPane";
 import PluginsPane from "./settings/PluginsPane";
 import { UsagePane } from "./settings/UsagePane";
+import LocalLlmPane from "./settings/LocalLlmPane";
 import {
   Brain,
   Plug,
@@ -77,6 +78,7 @@ const SUB: Partial<Record<SettingsTab, { id: string; label: string; icon: ReactN
   model: [
     { id: "models", label: "模型列表", icon: <Brain size={14} />, desc: "已启用模型，设默认/删除" },
     { id: "connections", label: "连接管理", icon: <Key size={14} />, desc: "API 连接与密钥管理" },
+    { id: "local-llm", label: "本地推理", icon: <Brain size={14} />, desc: "llama-server 本地大模型" },
   ],
 
   memory: [
@@ -131,6 +133,10 @@ const SEARCH_INDEX: SearchEntry[] = [
   {
     tab: "model", sub: "connections", label: "连接管理", icon: <Key size={14} />,
     keywords: ["连接", "connection", "api key", "密钥", "provider", "厂商", "base url", "接口地址"],
+  },
+  {
+    tab: "model", sub: "local-llm", label: "本地推理", icon: <Brain size={14} />,
+    keywords: ["本地", "local", "llm", "大模型", "推理", "llama", "gguf", "离线"],
   },
   {
     tab: "connectors", sub: "installed", label: "已接入连接器", icon: <Plug size={14} />,
@@ -240,6 +246,7 @@ function renderContent(tab: SettingsTab, sub: string) {
   if (tab === "model") {
     if (sub === "models") return <ModelPane view="models" />;
     if (sub === "connections") return <ModelPane view="connections" />;
+    if (sub === "local-llm") return <LocalLlmPane />;
   }
 
   if (tab === "memory") {

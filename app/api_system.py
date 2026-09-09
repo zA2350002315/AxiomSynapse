@@ -398,6 +398,22 @@ def handle_feedback_get(h):
 # 可观测性 - 会话回放接口
 # ============================================================================
 
+def _get_replay_manager():
+    """获取回放管理器：优先集成状态，都没有则按需初始化（不依赖首次聊天触发 ensure_agent）。"""
+    from app.integration import get_integration_state
+    mgr = get_integration_state().get("replay_manager")
+    if mgr is not None:
+        return mgr
+    try:
+        from app.session_replay import get_replay_manager
+        import os
+        mgr = get_replay_manager(storage_dir=os.environ.get("SA_REPLAY_DIR", "./data/replays"))
+        get_integration_state()["replay_manager"] = mgr
+        return mgr
+    except Exception:
+        return None
+
+
 def handle_replays(h):
     """GET /api/replays —— 列出会话回放记录（支持分页和搜索）。
 
@@ -407,8 +423,7 @@ def handle_replays(h):
     - q: 搜索关键词（可选）
     - limit: 兼容旧参数（默认 50）
     """
-    from app.integration import get_integration_state
-    replay_mgr = get_integration_state().get("replay_manager")
+    replay_mgr = _get_replay_manager()
     if replay_mgr is None:
         h._error(503, "会话回放未启用", "SERVICE_UNAVAILABLE")
         return
@@ -443,32 +458,31 @@ def handle_replays(h):
         h._error(500, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
 
 
-def handle_replay_detail(h):
-    """GET /api/replays/{thread_id} —— 获取单个会话回放详情。"""
-    from app.integration import get_integration_state
-    replay_mgr = get_integration_state().get("replay_manager")
+def handle_replay_detail(h, rest=""):
+    """GET /api/replays/{thread_id} —— 获取单个会话回放详情。
+    rest: FastAPI 前缀路由传入的路径后缀（legacy server 不传，兼容默认空）。"""
+    replay_mgr = _get_replay_manager()
     if replay_mgr is None:
         h._error(503, "会话回放未启用", "SERVICE_UNAVAILABLE")
         return
-    thread_id = h.path.rsplit("/", 1)[-1]
+    thread_id = rest or h.path.rsplit("/", 1)[-1]
     try:
         session = replay_mgr.get_session(thread_id)
         if session is None:
             h._error(404, "会话不存在", "NOT_FOUND")
             return
-        h._success(session)
+        h._success(session.to_dict() if hasattr(session, "to_dict") else session)
     except Exception as exc:  # noqa: BLE001
         h._error(500, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
 
 
-def handle_replay_delete(h):
+def handle_replay_delete(h, rest=""):
     """DELETE /api/replays/{thread_id} —— 删除会话回放记录。"""
-    from app.integration import get_integration_state
-    replay_mgr = get_integration_state().get("replay_manager")
+    replay_mgr = _get_replay_manager()
     if replay_mgr is None:
         h._error(503, "会话回放未启用", "SERVICE_UNAVAILABLE")
         return
-    thread_id = h.path.rsplit("/", 1)[-1]
+    thread_id = rest or h.path.rsplit("/", 1)[-1]
     try:
         success = replay_mgr.delete_session(thread_id)
         if not success:

@@ -7,6 +7,9 @@
 """
 import os
 import sys
+import time
+import traceback
+from datetime import datetime
 
 # 启用所有集成模块（无需环境变量）
 os.environ.setdefault("SA_ENABLE_RAG", "true")
@@ -19,6 +22,58 @@ os.environ.setdefault("SA_ENABLE_SECURITY", "true")
 # 确保项目根目录在 path 中
 sys.path.insert(0, ".")
 
+# 崩溃日志：带时间戳，不被覆盖
+_crash_log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "crash.log")
+os.makedirs(os.path.dirname(_crash_log), exist_ok=True)
+
+def _log_crash(msg: str):
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[{ts}] {msg}\n"
+    try:
+        with open(_crash_log, "a", encoding="utf-8") as f:
+            f.write(line)
+    except Exception:
+        pass
+    print(line, file=sys.stderr, flush=True)
+
+# 全局未捕获异常钩子
+def _global_excepthook(exc_type, exc_value, exc_tb):
+    _log_crash(f"UNCAUGHT EXCEPTION: {exc_type.__name__}: {exc_value}")
+    _log_crash("".join(traceback.format_exception(exc_type, exc_value, exc_tb)))
+    sys.__excepthook__(exc_type, exc_value, exc_tb)
+
+sys.excepthook = _global_excepthook
+
+# asyncio 后台任务未捕获异常钩子
+def _install_asyncio_excepthook():
+    try:
+        import asyncio
+        orig = asyncio.get_event_loop_policy()
+        class CrashLogPolicy(type(orig)):
+            def new_event_loop(self):
+                loop = super().new_event_loop()
+                loop.set_exception_handler(self._handle)
+                return loop
+            def get_event_loop(self):
+                loop = super().get_event_loop()
+                if loop.get_exception_handler() is None:
+                    loop.set_exception_handler(self._handle)
+                return loop
+            @staticmethod
+            def _handle(loop, context):
+                msg = context.get("exception", context.get("message", "unknown"))
+                _log_crash(f"ASYNCIO UNHANDLED: {msg}")
+                if "exception" in context:
+                    _log_crash("".join(traceback.format_exception(
+                        type(context["exception"]), context["exception"],
+                        context["exception"].__traceback__)))
+                loop.default_exception_handler(context)
+        asyncio.set_event_loop_policy(CrashLogPolicy())
+    except Exception as e:
+        _log_crash(f"failed to install asyncio hook: {e}")
+
+_install_asyncio_excepthook()
+
 import uvicorn
 from app.fastapi_server import app
 from app.bootstrap import HOST, PORT, init
@@ -29,6 +84,11 @@ init()
 # 启动横幅
 print(f"\n✦ AxiomSynapse Console（全集成模式）→ http://{HOST}:{PORT}", flush=True)
 print("  已启用：RAG / 多智能体编排 / 集成工具 / 插件 / 持久化任务 / 安全合规", flush=True)
+print(f"  崩溃日志：{_crash_log}", flush=True)
 
-# 启动 FastAPI 服务器
-uvicorn.run(app, host=HOST, port=PORT, log_level="info")
+try:
+    uvicorn.run(app, host=HOST, port=PORT, log_level="info")
+except Exception as e:
+    _log_crash(f"UVICORN CRASH: {type(e).__name__}: {e}")
+    _log_crash(traceback.format_exc())
+    raise

@@ -28,5 +28,13 @@
     "tools": [],
     "enabled": true,
     "model": "ark/glm-5.3-flash"
+  },
+  {
+    "id": "test-w",
+    "name": "Test W",
+    "prompt": "test",
+    "tools": [],
+    "enabled": true,
+    "model": ""
   }
 ]

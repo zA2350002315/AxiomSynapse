@@ -13,6 +13,7 @@ import { ActivityChip } from "./message/ActivityChip";
 import { A2aDelegationBlock } from "./message/A2aDelegationBlock";
 import { UserContent } from "./message/UserContent";
 import { generateFollowups } from "../lib/api";
+import { useThrottledValue } from "../hooks/useThrottledValue";
 
 function formatTimeAgo(ts: number): string {
   const diff = Date.now() - ts;
@@ -31,6 +32,19 @@ function formatTimeAgo(ts: number): string {
 function formatExactTime(ts: number): string {
   const d = new Date(ts);
   return `${d.getFullYear()}-${(d.getMonth() + 1).toString().padStart(2, "0")}-${d.getDate().toString().padStart(2, "0")} ${d.toTimeString().slice(0, 8)}`;
+}
+
+/** 流式 Markdown：每 150ms 节流重渲染（≈7fps），兼顾实时格式与性能。
+ *  纯文本光标保留在末尾，给用户"正在打字"的感知。 */
+function StreamingMarkdown({ text }: { text: string }) {
+  const mdText = useThrottledValue(text, 150, true);
+  return (
+    <>
+      <Markdown text={mdText} />
+      {text && <span className="s-caret" />}
+      <ActivityChip streaming />
+    </>
+  );
 }
 
 export default memo(function MessageBubble({
@@ -145,13 +159,7 @@ export default memo(function MessageBubble({
             />
           )}
           {msg.streaming ? (
-            <>
-              {/* 流式期间用纯文本：避免每帧重新跑 react-markdown 全文解析（60fps × 解析 = 卡顿主因）。
-                  结束后 replaceLast 把 streaming 置 false，自动切回 Markdown 渲染。 */}
-              <div className="stream-text">{text}</div>
-              {text && <span className="s-caret" />}
-              <ActivityChip streaming={!!msg.streaming} />
-            </>
+            <StreamingMarkdown text={text} />
           ) : (
             <Markdown text={text} />
           )}
