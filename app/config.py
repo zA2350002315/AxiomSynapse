@@ -6,7 +6,7 @@
 使用方式：
     from app.config import get_config
     config = get_config()
-    print(config.graph.max_steps)
+    logger.info(config.graph.max_steps)
 """
 from __future__ import annotations
 
@@ -16,6 +16,9 @@ from typing import Any, Dict, List, Optional, Set
 
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 # ============================================================================

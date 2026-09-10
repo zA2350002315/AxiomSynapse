@@ -1,4 +1,4 @@
-﻿"""prompts —— 全部 LLM 提示词常量与构建器（P1.4 解耦第一刀：从 tools_builtin 抽离）。
+"""prompts —— 全部 LLM 提示词常量与构建器（P1.4 解耦第一刀：从 tools_builtin 抽离）。
 
 tools_builtin.py 只保留「工具实现 + 机制判定」；本模块是提示词唯一真源，
 tools_builtin / server 经 re-export 兼容旧引用。

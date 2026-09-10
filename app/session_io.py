@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import logging
 from typing import Any, Dict, List, Optional
 
@@ -343,6 +344,10 @@ async def maybe_compress_budget(agent, state: SynapseState,
     total = estimate_tokens(json.dumps(msgs, ensure_ascii=False))
     if total <= budget:
         return msgs
+    logger.info(
+        f"[compress] 触发压缩: 当前~{total} token > 预算{budget}, "
+        f"消息数={len(msgs)}, compress_count={state.scratchpad.get('_compress_count', 0) if state else 0}"
+    )
     # 缺口1（2026-09-04）：同一任务内已连续压缩 ≥2 次仍超限 = 长任务信号——
     # 与其反复原地压缩（治不了 context anxiety），不如按 Anthropic harness 方案
     # 做一次 context reset：生成结构化交接产物（目标/已完成/关键事实/产物/下一步），
@@ -435,11 +440,29 @@ async def maybe_compress_budget(agent, state: SynapseState,
     if state is not None:
         state.messages = repaired
         state.scratchpad.pop("history_summary", None)  # 摘要已入历史，避免与 llm_node 注入重复
+        _after = estimate_tokens(json.dumps(repair_tool_pairs(head + new_body), ensure_ascii=False))
         state.scratchpad["_last_compress"] = {
             "dropped": len(cleaned), "summary_len": len(summary),
+            "before_tokens": total, "after_tokens": _after,
         }
+        # 压缩历史：记录每次压缩的时间、前后token、压缩条数
+        _hist = state.scratchpad.setdefault("_compress_history", [])
+        _hist.append({
+            "ts": time.time(),
+            "before_tokens": total,
+            "after_tokens": _after,
+            "dropped_msgs": len(cleaned),
+            "summary_len": len(summary),
+            "compress_count": state.scratchpad.get("_compress_count", 0) + 1,
+        })
+        if len(_hist) > 20:
+            _hist[:] = _hist[-20:]
         state.scratchpad["_compress_count"] = \
             state.scratchpad.get("_compress_count", 0) + 1
+        logger.info(
+            f"[compress] 压缩完成: {total}→{_after} token, "
+            f"压缩{len(cleaned)}条消息, 摘要{len(summary)}字"
+        )
     return repair_tool_pairs(head + new_body)
 
 
@@ -501,7 +524,7 @@ async def _context_reset(agent, state: SynapseState,
         "handoff_len": len(handoff),
         "dropped_msgs": len(body) - (1 if last_user else 0),
     }
-    print(f"[ctx-reset:{state.thread_id[-8:]}] 上下文重置：交接产物 {len(handoff)} 字，"
+    logger.info(f"[ctx-reset:{state.thread_id[-8:]}] 上下文重置：交接产物 {len(handoff)} 字，"
           f"丢弃 {len(body) - (1 if last_user else 0)} 条历史（当前输入保留）", flush=True)
     return repair_tool_pairs(head + [handoff_msg] + ([last_user] if last_user else []))
 

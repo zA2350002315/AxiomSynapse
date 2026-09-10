@@ -17,7 +17,11 @@ from app.graph_export import export_graph
 from app.errors import (
     ErrorContext, make_error_response, log_error,
     classify_error, is_retryable,
+
 )
+
+import logging
+logger = logging.getLogger(__name__)
 
 # 引擎 run 的 API 层等待上限（秒）。仅为兜底安全网——真正的执行预算在引擎侧
 # （max_steps / token 熔断 / 回合收集预算）。此前硬编码 300s 会腰斩合法的长编排
@@ -100,7 +104,7 @@ def handle_golden_draft(h, body):
     data.setdefault("cases", []).append(draft)
     _DRAFTS_PATH.write_text(
         json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"[golden] 起草用例 {draft['id']}（{fields.get('tag') or 'log'}）", flush=True)
+    logger.info(f"[golden] 起草用例 {draft['id']}（{fields.get('tag') or 'log'}）")
     h._success({"ok": True, "draft": draft, "total_drafts": len(data["cases"])})
 def handle_golden_draft_action(h, body):
     """POST /api/golden/draft-action —— {id, action: "promote"|"delete"}。
@@ -160,7 +164,7 @@ def handle_golden_draft_action(h, body):
     drafts["cases"] = cases
     _DRAFTS_PATH.write_text(
         json.dumps(drafts, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"[golden] 草稿 {did} -> {action}", flush=True)
+    logger.info(f"[golden] 草稿 {did} -> {action}")
     h._success({"ok": True, "action": action, "promoted": promoted,
                   "total_drafts": len(cases)})
 
@@ -236,7 +240,7 @@ def handle_chat(h, body):
             # 缓存最终结果
             h.svc.cache_request(thread_id, request_id, {"result": result})
         except Exception as exc:  # noqa: BLE001 - 引擎异常降级纯聊天
-            print(f"[agent] run 异常，降级纯聊天: {exc}")
+            logger.info(f"[agent] run 异常，降级纯聊天: {exc}")
             fut.set_exception(exc)
         if result is not None:
             # 会话回放：记录对话轮次
@@ -251,7 +255,7 @@ def handle_chat(h, body):
                 h._success(result)
             except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
                 # 客户端断开（刷新/关页/测试管道截断）：引擎已正常完成，仅丢弃响应，不降级
-                print(f"[agent] 客户端已断开，响应丢弃（引擎已正常完成）: {thread_id}")
+                logger.info(f"[agent] 客户端已断开，响应丢弃（引擎已正常完成）: {thread_id}")
             return
 
     # 降级：纯聊天（保留小E人设）；若路由器已注册该模型则走对应适配器（多模型感知）
@@ -313,7 +317,7 @@ def handle_groups(h, body):
     # null = 用户显式选择全量注入（tool_groups_given 区分「未传」与「传 null」）。
     from app.settings_store import save_runtime_settings
     saved = save_runtime_settings(active_tool_groups=groups, tool_groups_given=True)
-    print(f"[groups] 白名单已更新并持久化: {active or 'all'}", flush=True)
+    logger.info(f"[groups] 白名单已更新并持久化: {active or 'all'}")
     h._success({"active_groups": active or "all", "persisted": saved["active_tool_groups"]})
 def handle_trace(h):
     """GET /api/trace —— 节点级轨迹事件。"""

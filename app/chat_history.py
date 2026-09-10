@@ -13,6 +13,9 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+import logging
+
+logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[1]
 # SA_HISTORY_FILE（体验副本/隔离实例用）：不设则默认项目根，避免双实例互写串台
@@ -39,11 +42,11 @@ def _load() -> Optional[Dict[str, Any]]:
     try:
         _bak = HISTORY_FILE.with_name(f"{HISTORY_FILE.name}.corrupt-{int(time.time())}")
         HISTORY_FILE.replace(_bak)
-        print(f"[history] 聊天历史解析失败，原文件已备份为 {_bak.name}，本次以空历史启动",
+        logger.info(f"[history] 聊天历史解析失败，原文件已备份为 {_bak.name}，本次以空历史启动",
               flush=True)
         return {"threads": {}}
     except Exception:  # noqa: BLE001 - 备份失败：拒绝以空数据覆盖原文件
-        print("[history] 聊天历史解析失败且备份失败：拒绝覆盖写（原文件保留待人工处理）",
+        logger.info("[history] 聊天历史解析失败且备份失败：拒绝覆盖写（原文件保留待人工处理）",
               flush=True)
         return None
 

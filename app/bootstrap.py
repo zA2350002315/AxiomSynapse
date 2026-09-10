@@ -35,6 +35,9 @@ from app.a2a_registry import A2ARegistry
 from app.integration import init_all_integrations
 from app.log_ring import _LOG_RING, _RING_LOCK, _mask_log
 from app.workers_mgr import load_workers, save_workers
+import logging
+
+logger = logging.getLogger(__name__)
 
 # ============================================================================
 # 全局变量声明（初始化为 None / 空值，由 init() 赋值）
@@ -219,7 +222,16 @@ def init(force: bool = False) -> None:
     _SVC = _Services()
 
     _initialized = True
-    print(f"[bootstrap] 全局状态初始化完成（{HOST}:{PORT}）", flush=True)
+
+    # 数据库维护：TTL 清理旧 transcripts/ledger/checkpoints + VACUUM
+    try:
+        from app.db_maintenance import run_all_maintenance
+        _maint = run_all_maintenance()
+        logger.info(f"[bootstrap] 数据库维护完成: {_maint}")
+    except Exception as _e:
+        logger.info(f"[bootstrap] 数据库维护跳过: {_e}")
+
+    logger.info(f"[bootstrap] 全局状态初始化完成（{HOST}:{PORT}）")
 
 
 def is_initialized() -> bool:
@@ -349,7 +361,7 @@ def ensure_agent() -> str:
         try:
             names = run_async(AGENT.start("all"))
             AGENT_STARTED = True
-            print(f"[agent] 引擎就绪，注册 {len(names)} 个真实 MCP 工具", flush=True)
+            logger.info(f"[agent] 引擎就绪，注册 {len(names)} 个真实 MCP 工具")
             try:
                 from app.ws_manager import bus
                 bus.publish("agent", {"status": "ready", "tools": len(names), "ts": time.time()})
@@ -363,13 +375,13 @@ def ensure_agent() -> str:
                                + len(_integration_result.get("rag_tools", []))
                                + len(_integration_result.get("orchestration_tools", [])))
                 if _total_extra > 0:
-                    print(f"[integration] 额外工具注册完成: {_total_extra} 个", flush=True)
+                    logger.info(f"[integration] 额外工具注册完成: {_total_extra} 个")
                 # 保存会话回放管理器到共享状态
                 _obs = _integration_result.get("observability", {})
                 if "replay_manager" in _obs:
                     _SVC.replay_manager = _obs["replay_manager"]
             except Exception as exc:  # noqa: BLE001 - 集成失败不影响主引擎
-                print(f"[integration] 集成初始化失败（不影响主引擎）: {exc}", flush=True)
+                logger.info(f"[integration] 集成初始化失败（不影响主引擎）: {exc}")
             # 初始化插件管理器（配置插件目录 + 发现插件 + 加载启用的插件）
             try:
                 from app.plugins import get_plugin_manager
@@ -382,21 +394,21 @@ def ensure_agent() -> str:
                         if manifest.enabled:
                             if plugin_mgr.enable(manifest.name):
                                 loaded += 1
-                print(f"[plugins] 插件管理器初始化完成：发现 {len(manifests)} 个，加载 {loaded} 个", flush=True)
+                logger.info(f"[plugins] 插件管理器初始化完成：发现 {len(manifests)} 个，加载 {loaded} 个")
             except Exception as exc:  # noqa: BLE001 - 插件初始化失败不影响主引擎
-                print(f"[plugins] 插件管理器初始化失败（不影响主引擎）: {exc}", flush=True)
+                logger.info(f"[plugins] 插件管理器初始化失败（不影响主引擎）: {exc}")
             # 引擎就绪后同步子 Agent（workers.json 配置驱动，可动态启停）
             try:
                 run_async(WORKERS.sync(AGENT, load_workers()))
-                print(f"[agent] 子 Agent 同步完成：{WORKERS.running()}", flush=True)
+                logger.info(f"[agent] 子 Agent 同步完成：{WORKERS.running()}")
             except Exception as exc:  # noqa: BLE001 - 子 Agent 失败不影响主引擎
-                print(f"[agent] 子 Agent 同步失败: {exc}", flush=True)
+                logger.info(f"[agent] 子 Agent 同步失败: {exc}")
             # 启动扫描程序目录（重启不丢注册表：ProgramRegistry 内存态会因重启归零，
             # 这里把 programs/*.json 重新逐个过验收门注册；fail-closed 语义不变）
             try:
                 AGENT.scan_programs_dir()
             except Exception as exc:  # noqa: BLE001 - 程序扫描失败不影响主引擎
-                print(f"[agent] 程序目录扫描失败: {exc}", flush=True)
+                logger.info(f"[agent] 程序目录扫描失败: {exc}")
             # 自注册到 A2A 生态（供本机其他实例通过 a2a_registry 发现本实例，同机用）
             # 引擎就绪后写入真实 AgentCard（含工具技能），避免伙伴目录里本机卡片技能为空
             # 本机 registry 自注册卡片 base 跟随 HOST：回环模式->127.0.0.1，真实IP模式->真实IP；
@@ -415,7 +427,7 @@ def ensure_agent() -> str:
             return ""
         except Exception as exc:  # noqa: BLE001
             AGENT_START_ERROR = f"{type(exc).__name__}: {exc}"
-            print(f"[agent] 引擎启动失败（/api/chat 降级为纯聊天）: {AGENT_START_ERROR}", flush=True)
+            logger.info(f"[agent] 引擎启动失败（/api/chat 降级为纯聊天）: {AGENT_START_ERROR}")
             try:
                 from app.ws_manager import bus
                 bus.publish("agent", {"status": "failed", "error": AGENT_START_ERROR, "ts": time.time()})

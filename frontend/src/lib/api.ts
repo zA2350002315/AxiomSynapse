@@ -255,6 +255,30 @@ export const fetchSettings = () => safeGet<RuntimeSettings>("/api/settings", {})
 export const saveSettings = (patch: Partial<RuntimeSettings>) =>
   postJson<RuntimeSettings>("/api/settings", patch);
 
+/* ---------------- 上下文统计 ---------------- */
+
+export interface ContextStats {
+  thread_id: string;
+  budget: number;
+  current_tokens: number;
+  usage_pct: number;
+  message_count: number;
+  compress_count: number;
+  last_compress: { dropped: number; summary_len: number; before_tokens: number; after_tokens: number } | null;
+  compress_history: Array<{
+    ts: number; before_tokens: number; after_tokens: number;
+    dropped_msgs: number; summary_len: number; compress_count: number;
+  }>;
+  near_budget: boolean;
+}
+
+export const getContextStats = (threadId: string) =>
+  safeGet<ContextStats>(`/api/context/stats?thread_id=${encodeURIComponent(threadId)}`, {
+    thread_id: threadId, budget: 60000, current_tokens: 0, usage_pct: 0,
+    message_count: 0, compress_count: 0, last_compress: null,
+    compress_history: [], near_budget: false,
+  });
+
 /* ---------------- 子 Agent ---------------- */
 
 export const fetchWorkers = () =>

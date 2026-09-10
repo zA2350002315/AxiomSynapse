@@ -5,11 +5,9 @@ import { useConsole } from "../store/console";
 import Markdown from "./Markdown";
 import { Clock, Wrench, BookOpen, AlertTriangle, XCircle } from "../lib/icons";
 import { MsgActions } from "./message/MsgActions";
-import { ThinkingBlock } from "./message/ThinkingBlock";
-import { ToolSteps } from "./message/ToolSteps";
+import { ExecutionTimeline } from "./message/ExecutionTimeline";
 import { ApprovalCard } from "./message/ApprovalCard";
 import { PlanCard } from "./message/PlanCard";
-import { ActivityChip } from "./message/ActivityChip";
 import { A2aDelegationBlock } from "./message/A2aDelegationBlock";
 import { UserContent } from "./message/UserContent";
 import { generateFollowups } from "../lib/api";
@@ -42,7 +40,6 @@ function StreamingMarkdown({ text }: { text: string }) {
     <>
       <Markdown text={mdText} />
       {text && <span className="s-caret" />}
-      <ActivityChip streaming />
     </>
   );
 }
@@ -148,16 +145,12 @@ export default memo(function MessageBubble({
       <div className="msg-col">
         <div className="bubble">
           <PlanCard plan={Array.isArray(msg.plan) ? msg.plan : []} />
-          <ThinkingBlock
-            lines={Array.isArray(msg.thinking) ? msg.thinking : []}
+          <ExecutionTimeline
+            thinking={Array.isArray(msg.thinking) ? msg.thinking : []}
+            tools={msg.tools as { name: string; ok?: boolean; dur?: number }[]}
+            isLast={isLast}
             streaming={!!msg.streaming}
           />
-          {hasTools && (
-            <ToolSteps
-              tools={msg.tools as { name: string; ok?: boolean; dur?: number }[]}
-              isLast={isLast}
-            />
-          )}
           {msg.streaming ? (
             <StreamingMarkdown text={text} />
           ) : (

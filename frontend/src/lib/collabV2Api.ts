@@ -200,7 +200,6 @@ export class CollabV2WsClient {
     this.ws = new WebSocket(wsUrl);
 
     this.ws.onopen = () => {
-      console.log("[collab-v2] WebSocket connected");
       this.reconnectAttempts = 0;
     };
 
@@ -214,7 +213,6 @@ export class CollabV2WsClient {
     };
 
     this.ws.onclose = () => {
-      console.log("[collab-v2] WebSocket disconnected");
       this.tryReconnect();
     };
 

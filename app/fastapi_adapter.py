@@ -11,6 +11,9 @@ from typing import Optional
 
 from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 class _ClientGone(Exception):
@@ -116,7 +119,7 @@ class HandlerAdapter:
         try:
             payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
         except (TypeError, ValueError) as exc:
-            print(f"[adapter] _json 序列化失败: {exc} | data={repr(data)[:200]}", flush=True)
+            logger.info(f"[adapter] _json 序列化失败: {exc} | data={repr(data)[:200]}")
             payload = json.dumps(
                 {"error": "响应序列化失败", "detail": f"{type(exc).__name__}: {exc}"},
                 ensure_ascii=False,

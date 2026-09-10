@@ -99,6 +99,18 @@ class MemoryMixin:
         '[{"ids": [原编号...], "topic": "主题词", "content": "合并后内容"}]。'
         "无法归类的条目放进 topic=\"未归档\" 并保留原内容。只输出 JSON。")
 
+    @staticmethod
+    def _distill_log(msg: str) -> None:
+        """蒸馏调试日志——写文件，pythonw 无 stdout 也能看到。"""
+        try:
+            import os as _os
+            _path = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))), "data", "distill_debug.log")
+            _ts = __import__("datetime").datetime.now().strftime("%H:%M:%S")
+            with open(_path, "a", encoding="utf-8") as _f:
+                _f.write("[" + _ts + "] " + msg + "\n")
+        except Exception:
+            pass
+
     async def _maybe_distill_conversation(self, thread_id: str, user_text: str,
                                           reply: str) -> None:
         """会话提炼（P0 记忆漏斗·治"记不住"）：收尾后台抽 0~2 条事实/偏好。
@@ -114,17 +126,21 @@ class MemoryMixin:
         任何失败静默——后台任务，提炼失败绝不影响主流程。
         """
         if not get_config().memory.mem_conv_distill:
+            self._distill_log(f"SKIP config_off thread={thread_id[-8:]}")
             return
         text = (user_text or "").strip()
         if len(text) < 8 or not self._CONV_DISTILL_TRIGGER.search(text):
+            self._distill_log(f"SKIP no_trigger len={len(text)} thread={thread_id[-8:]} text={text[:50]!r}")
             return
         ts = getattr(self, "_distill_ts", None)
         if ts is None:
             ts = self._distill_ts = {}
         now = time.time()
         if now - ts.get(thread_id, 0.0) < 300.0:  # 同线程 5 分钟内不重复提炼
+            self._distill_log(f"SKIP throttle thread={thread_id[-8:]} elapsed={now - ts.get(thread_id,0):.0f}s")
             return
         ts[thread_id] = now
+        self._distill_log(f"TRIGGER thread={thread_id[-8:]} text={text[:80]!r}")
         material = (f"用户消息：{text[:600]}\n"
                     f"AI 回复：{(reply or '').strip()[:400]}")
         try:
@@ -133,9 +149,12 @@ class MemoryMixin:
                  {"role": "user", "content": material}],
                 model=self._active_model() or configured_default_model())
             raw = (r.content or "").strip()
+            self._distill_log(f"LLM_RAW thread={thread_id[-8:]} resp={raw[:300]!r}")
             m = re.search(r"\[.*\]", raw, re.S)
             items = json.loads(m.group(0)) if m else []
+            self._distill_log(f"PARSE thread={thread_id[-8:]} items={len(items) if items else 0}")
         except Exception as exc:  # noqa: BLE001 - 提炼失败静默（后台零损害）
+            self._distill_log(f"ERROR thread={thread_id[-8:]} {type(exc).__name__}: {exc}")
             logger.debug("conv distill skipped: %s", exc)
             return
         added = cand = 0
@@ -165,8 +184,11 @@ class MemoryMixin:
             except Exception as exc:  # noqa: BLE001 - 单条落库失败不影响其余
                 logger.debug("conv distill store: %s", exc)
         if added or cand:
+            self._distill_log(f"RESULT thread={thread_id[-8:]} added={added} cand={cand}")
             print(f"[conv-distill:{thread_id[-8:]}] 提炼 {added} 条直入 + {cand} 条候选",
                   flush=True)
+        else:
+            self._distill_log(f"RESULT thread={thread_id[-8:]} added=0 cand=0 (LLM returned nothing usable)")
 
     async def _distill_memories(self) -> None:
         """记忆主题归档（M5.5）：闲置 user 事实 → 主题条目（consolidate 同频）。
@@ -244,6 +266,11 @@ class MemoryMixin:
         facts = [mm for mm in self._memory.all()
                  if mm.get("source") == "user" and mm.get("status") == "active"]
         if not facts:
+            # 无 active user 事实时清掉旧摘要，避免过期内容残留
+            try:
+                self._memory.set_doc("")
+            except Exception:
+                pass
             return ""
         facts.sort(key=lambda mm: mm.get("score") or 0, reverse=True)
         listing = "\n".join(

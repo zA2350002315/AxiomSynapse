@@ -270,6 +270,10 @@ class ToolRegistry:
             raise SynapseError(f"Unknown tool '{name}' (registered: {sorted(self._tools)})")
         return self._tools[name]
 
+    def get_param_model(self, name: str):
+        """返回工具的 pydantic 参数校验模型（未注册返回 None）。"""
+        return self._param_models.get(name)
+
     def tool_source(self, name: str) -> Optional[str]:
         """返回工具所属的 source 组（未注册返回 None）。剪枝兜底用：模型请求了未注入
         Schema 但注册表存在的工具时，据此反查其组并自动激活。"""

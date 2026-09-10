@@ -31,6 +31,7 @@ DEFAULT_TOOL_GROUPS = ["filesystem", "tavily", "context7", "local"]
 _DEFAULT: Dict[str, Any] = {
     "max_steps": DEFAULT_MAX_STEPS,
     "max_context_tokens": DEFAULT_MAX_CONTEXT_TOKENS,
+    "tool_lock_tier": "medium",
 }
 
 
@@ -87,9 +88,15 @@ def load_runtime_settings() -> Dict[str, int]:
         except Exception:  # noqa: BLE001 - 写失败不影响内存态
             pass
 
+    # tool_lock_tier：weak/medium/strict，非法值回退 medium
+    _tier = str(data.get("tool_lock_tier", "medium")).lower()
+    if _tier not in ("weak", "medium", "strict"):
+        _tier = "medium"
+
     return {
         "max_steps": max(1, max_steps),
         "max_context_tokens": max(2000, max_context_tokens),
+        "tool_lock_tier": _tier,
         # 缺失（旧配置文件）→ 默认核心组；显式 null → 全量语义，二者必须区分
         "active_tool_groups": _sanitize_tool_groups(
             data.get("active_tool_groups"),
@@ -102,6 +109,7 @@ def save_runtime_settings(
     max_steps: int | None = None,
     max_context_tokens: int | None = None,
     active_tool_groups: list | None = None,
+    tool_lock_tier: str | None = None,
     *,
     tool_groups_given: bool = False,
 ) -> Dict[str, Any]:
@@ -116,6 +124,9 @@ def save_runtime_settings(
         current["max_steps"] = max(1, int(max_steps))
     if max_context_tokens is not None:
         current["max_context_tokens"] = max(2000, int(max_context_tokens))
+    if tool_lock_tier is not None:
+        _t = str(tool_lock_tier).lower()
+        current["tool_lock_tier"] = _t if _t in ("weak", "medium", "strict") else "medium"
     if tool_groups_given:
         current["active_tool_groups"] = _sanitize_tool_groups(active_tool_groups)
     try:

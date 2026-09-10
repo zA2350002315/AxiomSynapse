@@ -124,6 +124,7 @@ export async function runTurn(
     handlers.onThinking?.(rCur ? [...rSegs, rCur] : rSegs);
   };
 
+  try {
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -169,6 +170,14 @@ export async function runTurn(
         }
       }
     }
+  }
+  } catch (e) {
+    if (heartbeatTimer) clearTimeout(heartbeatTimer);
+    // 用户主动停止：AbortError 不算错误，返回 stopped 结果
+    if (e instanceof DOMException && e.name === "AbortError") {
+      return { kind: "done", reply: full, step_count: 0, degraded: false, memories_used: 0, images: [], stopped: true, thinking: rSegs, skills_used: [], engine_warns: [], plan: [], a2a_delegations: [] };
+    }
+    throw e;
   }
 
   if (heartbeatTimer) clearTimeout(heartbeatTimer);

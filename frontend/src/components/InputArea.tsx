@@ -8,6 +8,7 @@ import type { ModelsConfig } from "../types";
 import { ModelSelector } from "./input/ModelSelector";
 import { AttachmentBar } from "./input/AttachmentBar";
 import { SlashMenu, type SlashCmd } from "./input/SlashMenu";
+import { useConnectionStatus } from "../hooks/useConnectionStatus";
 
 /* ================= 底部输入区 =================
    文本框（Enter 发送 / Shift+Enter 换行）+ 附件 + 工作目录按钮 + 发送/停止 + 拖拽上传。
@@ -24,6 +25,7 @@ export default function InputArea() {
   const openDirPicker = useUi((s) => s.openDirPicker);
   const model = useConsole((s) => s.settings.model);
   const modelLabel = useConsole((s) => s.modelLabel);
+  const { isConnected } = useConnectionStatus();
 
   /* ---------- 斜杠命令（2026-09-04，对标 Codex/CC 的效率入口） ----------
      产品判据：命令是"动作的名字"，不是新按钮——全部映射到已有能力。 */
@@ -230,6 +232,7 @@ export default function InputArea() {
     if (!ta) return;
     const text = ta.value;
     if ((!text.trim() && attachments.length === 0) || busy) return;
+    if (!isConnected) { return; }
     if (text.trim().startsWith("/")) {
       runSlash(text);
       ta.value = "";
@@ -506,7 +509,7 @@ export default function InputArea() {
         <textarea
           id="msgInput"
           ref={taRef}
-          placeholder="发消息…（Enter 发送，/ 命令，Ctrl+V 粘贴图片，拖文件到此处）"
+          placeholder={isConnected ? "发消息…（Enter 发送，/ 命令，Ctrl+V 粘贴图片，拖文件到此处）" : "服务连接中…请稍候再发送"}
           aria-label="消息输入框"
           onInput={(e) => { const v = (e.target as HTMLTextAreaElement).value; setSlashDraft(v); setSlashIdx(0); autoSize(); saveDraft(v); }}
           onKeyDown={onKeyDown}
@@ -517,7 +520,7 @@ export default function InputArea() {
         {busy ? (
           <Button variant="danger" size="icon" icon={<Square />} onClick={() => void stop()} title="停止" />
         ) : (
-          <Button variant="primary" size="icon" icon={<Send />} onClick={doSend} title="发送" />
+          <Button variant="primary" size="icon" icon={<Send />} onClick={doSend} disabled={!isConnected} title={isConnected ? "发送" : "服务未连接"} />
         )}
       </div>
     </div>

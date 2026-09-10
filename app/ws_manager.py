@@ -249,7 +249,7 @@ class WebSocketManager:
             # handle_resume 是同步函数，内部用 run_async 桥接
             handle_resume(h, body)
         except Exception as exc:
-            print(f"[ws] hitl_decision failed: {exc}", flush=True)
+            logger.info(f"[ws] hitl_decision failed: {exc}")
 
     @property
     def connection_count(self) -> int:

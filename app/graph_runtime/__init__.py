@@ -1,4 +1,4 @@
-﻿"""graph_runtime.py — 状态-突触图装配（从 agent_engine.py 解耦）。
+"""graph_runtime.py — 状态-突触图装配（从 agent_engine.py 解耦）。
 
 build_graph(agent) 把 planner/llm/tool/verify/fan/final 节点与 router 注册到
 SynapseGraph。闭包深度引用 ToolAgent 状态，故统一以 agent 参数透传（self. -> agent.）。
@@ -184,7 +184,7 @@ from app.tools_builtin import (
     _offload_tool_output, _extract_citable_tokens, PlannerOutput,
     _PATH_PAT, _CITE_URL,
 )
-from app.tool_args import parse_tool_args
+from app.tool_args import parse_tool_args, validate_and_coerce
 
 def _record_rollback_snapshot(agent, node_name: str, state: "SynapseState") -> None:
     """on_node_end 钩子：每节点结束深拷贝存档到 agent._rollback_history，供回滚用。
@@ -396,6 +396,7 @@ def build_graph(agent) -> None:
             "_EXPLORE_TOOLS": _EXPLORE_TOOLS,
             "_is_retrieval_tool": _is_retrieval_tool,
             "_RETRIEVAL_COUNT": _RETRIEVAL_COUNT,
+            "validate_and_coerce": validate_and_coerce,
         })
 
     async def route_tool(state: SynapseState) -> str:

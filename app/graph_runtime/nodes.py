@@ -518,6 +518,15 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
             f"⚠ 你已经用**完全相同的参数**连续调用 {_dup_tool} 三次——再调一次也不会有新结果。\n"
             "立刻改道：① 换参数（更精确的关键词/路径/范围）；② 换工具；③ 如果已有足够信息，"
             "直接给出阶段性结论，不要继续探索。")})
+    # 思考循环打破：同一段思考连续3次相同 -> 强制模型停止重复、立即行动
+    if state.scratchpad.get("_break_thinking_loop"):
+        state.scratchpad.pop("_break_thinking_loop", None)
+        print(f"[think-loop:{state.thread_id[-8:]}] 注入打破循环指令", flush=True)
+        msgs.append({"role": "system", "content": (
+            "[警告] 你已经连续重复了相同的思考内容，继续思考不会产生新结果。"
+            "立刻行动：1) 如果已有可用信息，直接调用工具执行；"
+            "2) 如果工具被锁定，换用其他可用工具；"
+            "3) 如果信息足够，直接给出最终回答。不要再次重复刚才的思考。")})
     # ② 剩余步数提示：末段预算显式告知，让模型自己收敛（弱模型尤其吃这一套）。
     # 只注入一次，避免每步重复占用上下文。
     try:
@@ -708,6 +717,8 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
             thoughts = [result.reasoning] + thoughts
         if thoughts:
             state.scratchpad.setdefault("thinking_logs", []).extend(thoughts)
+            # 思考重复循环检测：同一段思考连续2次 -> 清理上下文重复模式+标记打破循环
+            ctx._check_thinking_loop(state)
         # 推理模型协议：assistant 消息必须回传 reasoning_content，否则下次请求 400
         assistant_msg: Dict[str, Any] = {"role": "assistant", "content": cleaned}
         if result.reasoning:
@@ -891,6 +902,7 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
     _EXPLORE_TOOLS = deps["_EXPLORE_TOOLS"]
     _is_retrieval_tool = deps["_is_retrieval_tool"]
     _RETRIEVAL_COUNT = deps["_RETRIEVAL_COUNT"]
+    validate_and_coerce = deps["validate_and_coerce"]
     import asyncio, os, time, json
     """执行单个工具调用（并行批次与串行路径共用）。
 
@@ -910,6 +922,15 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
         })
         return state
     args = dict(call.get("args", {}))
+    # 结构化输出强校验：按工具 pydantic schema 校验参数，常见类型错误自动修复，
+    # 无法修复时返回明确错误（带期望 schema），引导模型下一轮修正。
+    _param_model = ctx.registry.get_param_model(call["action"])
+    if _param_model is not None:
+        args, _verr = validate_and_coerce(args, _param_model, call["action"])
+        if _verr and "校验失败" in _verr:
+            return ToolResult(ok=False, name=call["action"], error=_verr)
+        elif _verr:
+            logger.info(f"[tool-validate] {call['action']}: {_verr}")
     # 工具边界路径契约：归一化 + 输入类工具的存在性前置检查（错误可行动）
     _perr = _normalize_path_args(call["action"], args)
     if _perr:
@@ -1019,9 +1040,17 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
         if result.name in _WRITE_ACTIONS:
             _art_reg_file(state.thread_id, result.name, _res_txt)
     # 评测指标：逐次工具调用明细（成功/失败 + 错误），供 eval 统计「工具调用成功率」
+    # 提取 error_code（参数校验错误不算工具失败，不触发硬锁）
+    _err_code = None
+    if not result.ok and result.error:
+        try:
+            _err_code = json.loads(str(result.error)).get("error_code")
+        except (json.JSONDecodeError, ValueError, TypeError):
+            pass
     state.scratchpad.setdefault("tool_calls_log", []).append({
         "name": result.name, "ok": result.ok,
         "error": result.error if not result.ok else None,
+        "error_code": _err_code,
         "args_key": _args_key(args),
     })
     state.scratchpad[LAST_TOOL_CALL_KEY] = {
@@ -1076,6 +1105,11 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
             state.scratchpad["_stop_lock"] = None
             if not state.scratchpad.get("_subgraph"):  # 子图：只清 per-state 锁，不碰共享字段
                 ctx._tool_stop_locks.pop(state.thread_id, None)
+            # 锁清除度量：记录哪个工具的锁被解除、由哪个工具换路触发
+            from app.agent_engine.guard_mixin import _tool_lock_metrics
+            _m = _tool_lock_metrics.setdefault(lock, {"failure": 0, "repeat": 0, "semantic": 0, "cleared": 0})
+            _m["cleared"] += 1
+            logger.info("[tool-lock] 工具「%s」锁已解除（换路工具=%s）thread=%s", lock, call["action"], state.thread_id[-8:])
         text = str(result.result)
         # 大结果工具放大截断：filesystem 来源（目录/文件列表天然大）放宽到至少 4000，
         # 避免反复分批读取烧 token；按 source 匹配——该来源新增工具自动生效。
@@ -1211,7 +1245,8 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
         for _i in range(_anomaly_log_n, len(_log)):
             _e = _log[_i]
             ctx._check_anomaly(state, _e["name"], ok=bool(_e.get("ok")),
-                                 args=_e.get("args_key"), at=_i)
+                                 args=_e.get("args_key"), at=_i,
+                                 error_code=_e.get("error_code"))
     # 审批串行队列：首个经审批放行后，剩余待执行调用在此逐个取队继续（2026-09-02 修复）。
     # 剩余不占 tool_calls/tool_call（llm_node 开场会 pop 清掉），改存 _deferred_calls
     # 逐单推进，避免 HITL 审批退化时整批剩余调用被静默丢弃。

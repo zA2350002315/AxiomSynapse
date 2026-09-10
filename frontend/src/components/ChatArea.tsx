@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useRef, useState, useDeferredValue } from "react";
+﻿import { useEffect, useLayoutEffect, useMemo, useRef, useState, useDeferredValue } from "react";
 import { useConsole } from "../store/console";
 import { useTrace } from "../store/trace";
 import { useUi, askConfirm } from "../store/ui";
@@ -7,6 +7,8 @@ import InputArea from "./InputArea";
 import { useXiaoEState } from "./XiaoE";
 import { ArrowDown } from "../lib/icons";
 import { ChatTop } from "./chat/ChatTop";
+import { getContextStats, type ContextStats } from "../lib/api";
+import { useConnectionStatus } from "../hooks/useConnectionStatus";
 
 
 /* ================= 中间聊天区 =================
@@ -23,6 +25,7 @@ export default function ChatArea() {
   const clearThread = useConsole((s) => s.clearThread);
   const toggleSb = useUi((s) => s.toggleSb);
   const xeState = useXiaoEState();
+  const { isConnected, status, reconnect } = useConnectionStatus();
 
   const [renderCount, setRenderCount] = useState(100);
   const VISIBLE_STEP = 50;
@@ -43,6 +46,22 @@ export default function ChatArea() {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchIdx, setSearchIdx] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  /* ---------- 上下文用量统计（轮询） ---------- */
+  const [ctxStats, setCtxStats] = useState<ContextStats | null>(null);
+  useEffect(() => {
+    if (!active) { setCtxStats(null); return; }
+    let cancelled = false;
+    const fetchCtx = async () => {
+      try {
+        const s = await getContextStats(active);
+        if (!cancelled) setCtxStats(s);
+      } catch { /* 静默失败，不影响聊天 */ }
+    };
+    fetchCtx();
+    const timer = setInterval(fetchCtx, 5000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [active]);
 
   const matches = useMemo(() => {
     if (!searchQuery.trim()) return [];
@@ -155,6 +174,22 @@ export default function ChatArea() {
     }
   }, [msgs.length, active]);
 
+  // 流式输出自动跟随：patchLast 原地更新内容时 msgs.length 不变，
+  // 需监听最后一条消息的内容/思考长度，在底部时逐帧滚动（useLayoutEffect 避免闪烁）
+  const lastMsg = msgs[msgs.length - 1];
+  const lastContentLen = lastMsg?.content?.length ?? 0;
+  const lastThinkingLen = Array.isArray(lastMsg?.thinking)
+    ? lastMsg.thinking.reduce((s: number, t: unknown) => s + (typeof t === "string" ? t.length : JSON.stringify(t ?? "").length), 0)
+    : 0;
+  const lastToolsLen = Array.isArray(lastMsg?.tools) ? lastMsg.tools.length : 0;
+  useLayoutEffect(() => {
+    const el = msgAreaRef.current;
+    if (!el) return;
+    if (isAtBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [lastContentLen, lastThinkingLen, lastToolsLen]);
+
   // 主题切换（暗色/亮色）：持久化 localStorage，配合 index.html 防 FOUC 脚本
   const _initTheme = document.documentElement.dataset.theme;
   const [theme, setTheme] = useState<'light' | 'dark'>(_initTheme === 'dark' ? 'dark' : 'light');
@@ -234,7 +269,7 @@ export default function ChatArea() {
       <ChatTop
         title={session?.title || "新会话"}
         xeState={xeState}
-
+        ctxStats={ctxStats}
         cost={cost}
         theme={theme}
         onToggleSb={toggleSb}
@@ -245,6 +280,14 @@ export default function ChatArea() {
         busyTitle={busyTitle}
         onJumpToBusy={jumpToBusy}
       />
+
+      {!isConnected && (
+        <div className="conn-banner">
+          <span className="conn-dot" />
+          服务连接中断{status === "checking" ? "，正在重连…" : "，后端可能正在重启"}
+          <button className="conn-retry" onClick={() => void reconnect()}>立即重连</button>
+        </div>
+      )}
 
       {searchOpen && (
         <div className="chat-search-bar">

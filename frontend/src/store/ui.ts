@@ -12,6 +12,7 @@ export type SettingsTab =
   | "knowledge"
   | "tasks"
   | "multi-agent"
+  | "a2a"
   | "system"
   | "diagnosis";
 

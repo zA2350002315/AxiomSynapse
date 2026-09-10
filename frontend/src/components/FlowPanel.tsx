@@ -154,19 +154,19 @@ function WaterfallView({ steps, onSelect }: { steps: ExecStep[]; onSelect: (id: 
               }} title={step.title}>
                 {step.title}
               </span>
-              <div style={{ flex: 1, height: 18, background: "var(--border, #e5e7eb)", borderRadius: 4, overflow: "hidden", position: "relative" }}>
+              <div style={{ flex: 1, height: 18, background: "var(--surface-hover)", borderRadius: 4, overflow: "hidden", position: "relative" }}>
                 <div
                   style={{
                     height: "100%", width: `${pct}%`,
                     background: step.status === "running"
                       ? `linear-gradient(90deg, ${color.bar}80, ${color.bar})`
-                      : step.status === "failed" ? "#ef4444" : color.bar,
+                      : step.status === "failed" ? "var(--danger)" : color.bar,
                     borderRadius: 4, transition: "width 0.3s",
                     animation: step.status === "running" ? "fp-pulse 1.5s ease-in-out infinite" : undefined,
                   }}
                 />
                 {step.status === "running" && (
-                  <span style={{ position: "absolute", left: 8, top: "50%", transform: "translateY(-50%)", fontSize: 10, color: "#fff", fontWeight: 600 }}>
+                  <span style={{ position: "absolute", left: 8, top: "50%", transform: "translateY(-50%)", fontSize: 10, color: "var(--on-accent)", fontWeight: 600 }}>
                     执行中…
                   </span>
                 )}
@@ -175,8 +175,8 @@ function WaterfallView({ steps, onSelect }: { steps: ExecStep[]; onSelect: (id: 
                 {step.duration != null ? fmtDur(step.duration) : step.status === "running" ? "…" : "-"}
               </span>
               <span style={{ width: 16, textAlign: "center", flexShrink: 0 }}>
-                {step.status === "success" && <span style={{ color: "#22c55e", fontSize: 12 }}>✓</span>}
-                {step.status === "failed" && <span style={{ color: "#ef4444", fontSize: 12 }}>✗</span>}
+                {step.status === "success" && <span style={{ color: "var(--success)", fontSize: 12 }}>✓</span>}
+                {step.status === "failed" && <span style={{ color: "var(--danger)", fontSize: 12 }}>✗</span>}
               </span>
             </div>
           );
@@ -284,7 +284,7 @@ export default function FlowPanel() {
         borderBottom: "1px solid var(--border, #e5e7eb)", flexWrap: "wrap",
       }}>
         {/* 视图切换 */}
-        <div style={{ display: "flex", gap: 2, background: "var(--bg-secondary, #f3f4f6)", borderRadius: 6, padding: 2 }}>
+        <div style={{ display: "flex", gap: 2, background: "var(--surface-2)", borderRadius: 6, padding: 2 }}>
           <button
             onClick={() => setView("timeline")}
             style={{

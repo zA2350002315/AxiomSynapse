@@ -486,7 +486,7 @@ export default function ConnectionModal({
               {testing ? "测试中…" : "🧪 测试连接"}
             </Button>
             {testResult && (
-              <span style={{ fontSize: 12, color: testResult.ok ? "#7bd88a" : "#ff7a85" }}>
+              <span style={{ fontSize: 12, color: testResult.ok ? "var(--success)" : "var(--danger)" }}>
                 {testResult.text}
               </span>
             )}

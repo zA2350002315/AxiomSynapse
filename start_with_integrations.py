@@ -74,6 +74,20 @@ def _install_asyncio_excepthook():
 
 _install_asyncio_excepthook()
 
+# 线程未捕获异常钩子
+def _thread_excepthook(args):
+    _log_crash(f"THREAD UNCAUGHT: {args.exc_type.__name__}: {args.exc_value} in {args.thread}")
+    _log_crash("".join(__import__("traceback").format_exception(args.exc_type, args.exc_value, args.exc_traceback)))
+
+import threading
+threading.excepthook = _thread_excepthook
+
+# 退出日志
+import atexit
+@atexit.register
+def _log_exit():
+    _log_crash(f"PROCESS EXIT (atexit), code={getattr(sys, 'exitcode', 'unknown')}")
+
 import uvicorn
 from app.fastapi_server import app
 from app.bootstrap import HOST, PORT, init

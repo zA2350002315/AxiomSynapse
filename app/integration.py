@@ -8,6 +8,9 @@ from __future__ import annotations
 import os
 import time
 from typing import Any, Dict, List, Optional
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 # ============================================================================
@@ -60,9 +63,9 @@ def init_observability(service_name: str = "axiom-synapse") -> Dict[str, Any]:
         )
         result["tracer"] = tracer
         _integration_state["tracer"] = tracer
-        print(f"[observability] 分布式追踪已启用" + (f"，OTLP 端点: {otlp_endpoint}" if otlp_endpoint else ""))
+        logger.info(f"[observability] 分布式追踪已启用" + (f"，OTLP 端点: {otlp_endpoint}" if otlp_endpoint else ""))
     except Exception as exc:
-        print(f"[observability] 分布式追踪初始化失败（不影响主流程）: {exc}")
+        logger.info(f"[observability] 分布式追踪初始化失败（不影响主流程）: {exc}")
 
     # 结构化日志（可选，默认关闭）
     if os.environ.get("SA_JSON_LOGGING") == "1":
@@ -77,9 +80,9 @@ def init_observability(service_name: str = "axiom-synapse") -> Dict[str, Any]:
                 log_file=log_file,
             )
             result["json_logging"] = True
-            print(f"[observability] JSON 格式日志已启用，级别: {log_level}")
+            logger.info(f"[observability] JSON 格式日志已启用，级别: {log_level}")
         except Exception as exc:
-            print(f"[observability] JSON 日志初始化失败: {exc}")
+            logger.info(f"[observability] JSON 日志初始化失败: {exc}")
 
     # 会话回放（默认启用）
     try:
@@ -88,9 +91,9 @@ def init_observability(service_name: str = "axiom-synapse") -> Dict[str, Any]:
         replay_manager = get_replay_manager(storage_dir=replay_dir)
         result["replay_manager"] = replay_manager
         _integration_state["replay_manager"] = replay_manager
-        print(f"[observability] 会话回放已启用，存储目录: {replay_dir}")
+        logger.info(f"[observability] 会话回放已启用，存储目录: {replay_dir}")
     except Exception as exc:
-        print(f"[observability] 会话回放初始化失败（不影响主流程）: {exc}")
+        logger.info(f"[observability] 会话回放初始化失败（不影响主流程）: {exc}")
 
     return result
 
@@ -118,7 +121,7 @@ def record_chat_request(
         replay_manager.start_turn(thread_id, user_input)
         replay_manager.end_turn(thread_id, assistant_output=assistant_output, error=error)
     except Exception as exc:
-        print(f"[observability] 会话回放记录失败: {exc}")
+        logger.info(f"[observability] 会话回放记录失败: {exc}")
 
 # ============================================================================
 # 预构建工具集集成
@@ -151,10 +154,10 @@ def register_extra_tools(registry: Any) -> List[str]:
         from app.tools_extra import register_all_extra_tools
         results = register_all_extra_tools(registry, enable=enabled_groups)
         total = sum(len(v) for v in results.values())
-        print(f"[tools_extra] 已注册 {total} 个额外工具: {list(results.keys())}")
+        logger.info(f"[tools_extra] 已注册 {total} 个额外工具: {list(results.keys())}")
         return [t for tools in results.values() for t in tools]
     except Exception as exc:
-        print(f"[tools_extra] 注册失败: {exc}")
+        logger.info(f"[tools_extra] 注册失败: {exc}")
         return []
 
 
@@ -241,11 +244,11 @@ def register_rag_tools(registry: Any) -> List[str]:
             },
         )
 
-        print(f"[rag] RAG 工具已启用，存储后端: {store_type}")
+        logger.info(f"[rag] RAG 工具已启用，存储后端: {store_type}")
         return ["rag_search", "rag_add_document"]
 
     except Exception as exc:
-        print(f"[rag] RAG 工具注册失败: {exc}")
+        logger.info(f"[rag] RAG 工具注册失败: {exc}")
         return []
 
 
@@ -333,11 +336,11 @@ def register_orchestration_tools(registry: Any, agent_getter: Optional[Any] = No
             },
         )
 
-        print("[orchestration] 多智能体编排工具已启用")
+        logger.info("[orchestration] 多智能体编排工具已启用")
         return ["orchestrate"]
 
     except Exception as exc:
-        print(f"[orchestration] 编排工具注册失败: {exc}")
+        logger.info(f"[orchestration] 编排工具注册失败: {exc}")
         return []
 
 

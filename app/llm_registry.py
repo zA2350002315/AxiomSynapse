@@ -18,6 +18,8 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, List, Optional
 
+import logging
+
 from synapse_agent import (
     ClaudeAdapter,
     DeepSeekAdapter,
@@ -27,6 +29,8 @@ from synapse_agent import (
     OpenAICompatibleAdapter,
     QwenAdapter,
 )
+
+logger = logging.getLogger(__name__)
 
 from app.models_config import load_models, seed_defaults
 
@@ -139,7 +143,7 @@ def register_custom_models(router: LLMRouter, data) -> List[str]:
             router.register(entry["id"], adapter)
             registered.append(entry["id"])
         except Exception as exc:  # noqa: BLE001 - 单条错误不影响其它模型
-            print(f"[models] 注册自定义模型失败 {entry.get('id')}: {exc}", flush=True)
+            logger.info(f"[models] 注册自定义模型失败 {entry.get('id')}: {exc}")
     return registered
 
 
@@ -158,12 +162,12 @@ def build_router_from_env(
     try:
         seed_defaults(env)
     except Exception as exc:  # noqa: BLE001
-        print(f"[models] seed 默认模型失败: {exc}", flush=True)
+        logger.info(f"[models] seed 默认模型失败: {exc}")
     # 2) 统一注册路径：chat + image 全部来自 models.json
     try:
         register_custom_models(router, load_models())
     except Exception as exc:  # noqa: BLE001
-        print(f"[models] 加载自定义模型失败: {exc}", flush=True)
+        logger.info(f"[models] 加载自定义模型失败: {exc}")
     # 3) 默认模型显式化（模型路由治理）：router._default_model 必须等于配置的
     #    default_model，而非「第一个注册的模型」——注册顺序曾让 model=None 的调用
     #    静默落到 openrouter image 模型（401 User not found，2026-09-05 实测）。

@@ -32,6 +32,9 @@ from typing import Any, Dict, List, Optional
 
 from app.mcp_adapter import MCPToolAdapter
 from synapse_agent import ToolRegistry
+import logging
+
+logger = logging.getLogger(__name__)
 
 ENV_PATH = Path(__file__).resolve().parents[1] / ".env"
 
@@ -79,14 +82,18 @@ def _pkg_entry(pkg_dir: Path) -> Optional[Path]:
 
 
 def _mcp_cmd(pkg: str, args: List[str]) -> List[str]:
-    """MCP server 启动命令：npx 缓存或全局安装命中 → node 直连入口（离线秒起）；未命中 → npx 联网兜底。"""
+    """MCP server 启动命令：优先全局安装（可控可靠）→ npx 缓存 → npx 联网兜底。"""
     node = shutil.which("node")
-    entry = _npx_cache_entry(pkg)
-    if not entry and node:
+    entry = None
+    if node:
+        # 优先全局安装（npm i -g，版本可控、不随缓存清理失效）
         global_dir = Path(shutil.which("node")).resolve().parent / "node_modules"
         entry = _pkg_entry(global_dir / pkg)
+    if not entry:
+        # 兜底：npx 缓存（之前 npx -y 留下的，可能版本陈旧）
+        entry = _npx_cache_entry(pkg)
     if node and entry:
-        print(f"[mcp] {pkg} → 直连已安装入口 {entry}")
+        logger.info(f"[mcp] {pkg} → 直连已安装入口 {entry}")
         return [node, str(entry), *args]
     return ["npx", "-y", pkg, *args]
 
@@ -141,11 +148,12 @@ def build_adapters(env: Dict[str, str], which: str = "all") -> List[MCPToolAdapt
             dirs = roots
         existing = [d for d in dirs if Path(d).is_dir()]
         if dirs and not existing:
-            print(f"[filesystem] 目录均不存在（{dirs}），跳过该 server；请在 .env 配置本机存在的目录")
+            logger.info(f"[filesystem] 目录均不存在（{dirs}），跳过该 server；请在 .env 配置本机存在的目录")
         elif existing:
             adapters.append(MCPToolAdapter(
                 _mcp_cmd("@modelcontextprotocol/server-filesystem", existing),
                 name="filesystem",
+                timeout=60.0,  # unrestricted 模式传多盘符，server 启动扫描可能慢
             ))
 
     if which in ("all", "tavily") and env.get("TAVILY_API_KEY"):
@@ -197,7 +205,7 @@ def build_adapters(env: Dict[str, str], which: str = "all") -> List[MCPToolAdapt
         if uvx:
             adapters.append(MCPToolAdapter([uvx, "mcp-server-fetch"], name="fetch", timeout=60.0))
         else:
-            print("[fetch] 未找到 uvx（建议 .venv/Scripts/pip install uv），跳过该 server")
+            logger.info("[fetch] 未找到 uvx（建议 .venv/Scripts/pip install uv），跳过该 server")
 
     # 生图不再走独立 MCP server（2026-08-29 统一）：image_gen 收编为主代理内建工具
     #（tools_builtin.image_gen，async + to_thread 防阻塞事件循环），配置仍单一源自
@@ -227,14 +235,14 @@ def build_adapters(env: Dict[str, str], which: str = "all") -> List[MCPToolAdapt
         # 逐-server try/except 之外——一旦 comfyui 组启用，None 会拖垮整套
         # MCP 启动而不是给出可读的「缺失」提示。故先判 None、再判路径文件性。
         if not comfy_mcp:
-            print("[comfyui] 未找到 comfy-mcp（未安装或 COMFY_MCP_BIN 未配置），跳过该 server"
+            logger.info("[comfyui] 未找到 comfy-mcp（未安装或 COMFY_MCP_BIN 未配置），跳过该 server"
                   f"；安装：.venv/Scripts/python.exe -m pip install comfy-mcp")
         elif not Path(comfy_mcp).is_file():
-            print(f"[comfyui] comfy-mcp 路径不存在（{comfy_mcp}），跳过该 server；请检查 COMFY_MCP_BIN")
+            logger.info(f"[comfyui] comfy-mcp 路径不存在（{comfy_mcp}），跳过该 server；请检查 COMFY_MCP_BIN")
         elif not comfy_bin:
             # comfy-mcp 需与 comfy-cli 同环境才能定位本地安装；缺 comfy 时若把
             # str(None) 当 COMFY_BIN 传给子进程，会得到坏路径 "None"，工具调用必失败。
-            print("[comfyui] 未找到 comfy（comfy-cli），跳过该 server"
+            logger.info("[comfyui] 未找到 comfy（comfy-cli），跳过该 server"
                   f"；comfy-mcp 需与 comfy-cli 装在同一环境，或设 COMFY_BIN")
         else:
             # COMFY_BIN 必传：MCP 客户端起子进程时 PATH 不含 comfy 所在 venv，
@@ -337,34 +345,34 @@ async def main() -> None:
     env = load_env()
     adapters = build_adapters(env, which)
     if not adapters:
-        print("⚠️  没有可用 server：请检查 .env 中的凭据配置")
+        logger.info("⚠️  没有可用 server：请检查 .env 中的凭据配置")
         return
 
     registry = ToolRegistry()
-    print(f"=== 连接 {len(adapters)} 个 MCP Server（stdio · npx 首次启动需下载）===")
+    logger.info(f"=== 连接 {len(adapters)} 个 MCP Server（stdio · npx 首次启动需下载）===")
 
     async with open_adapters(adapters):
         for adapter in adapters:
             try:
                 names = adapter.register_to_synapse(registry)
                 info = adapter._server_info
-                print(f"\n[{adapter.name}] {info.get('name', '?')} v{info.get('version', '?')}")
-                print(f"    注册 {len(names)} 个工具: {names}")
+                logger.info(f"\n[{adapter.name}] {info.get('name', '?')} v{info.get('version', '?')}")
+                logger.info(f"    注册 {len(names)} 个工具: {names}")
             except Exception as exc:  # noqa: BLE001 - 单个 server 失败不影响整体
-                print(f"\n[{adapter.name}] 连接/注册失败: {type(exc).__name__}: {exc}")
+                logger.info(f"\n[{adapter.name}] 连接/注册失败: {type(exc).__name__}: {exc}")
 
         # 调用演示
         if call_tool:
-            print(f"\n=== 调用 {call_tool} {call_args} ===")
+            logger.info(f"\n=== 调用 {call_tool} {call_args} ===")
             result = await registry.acall_with(call_tool, call_args)
             if result.ok:
-                print("OK:", json.dumps(result.result, ensure_ascii=False, indent=2)[:2000])
+                logger.info("OK:", json.dumps(result.result, ensure_ascii=False, indent=2)[:2000])
             else:
-                print("ERROR:", result.error)
+                logger.info("ERROR:", result.error)
         else:
-            print("\n=== 全部已注册工具 ===")
+            logger.info("\n=== 全部已注册工具 ===")
             for spec in registry.list_tools():
-                print(f"  · {spec.name} — {spec.description[:60]}")
+                logger.info(f"  · {spec.name} — {spec.description[:60]}")
 
 
 if __name__ == "__main__":

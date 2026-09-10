@@ -1,13 +1,14 @@
-﻿import { Button } from "../ui";
+import { Button } from "../ui";
 import { XiaoE, XIAOE_STATE_LABEL } from "../XiaoE";
-import { Menu, Trash2, Sun, Moon, Zap, Database, FileText, Download } from "../../lib/icons";
+import { Menu, Trash2, Sun, Moon, Zap, Database, Download, HardDrive } from "../../lib/icons";
 import type { XiaoEState } from "../XiaoE";
+import type { ContextStats } from "../../lib/api";
 
-/* 聊天顶栏：菜单按钮 + XiaoE 状态 + 会话标题 + 上下文水位 + 成本水印 + 主题切换 + 清空 */
+/* 聊天顶栏：菜单按钮 + XiaoE 状态 + 会话标题 + 上下文用量进度条 + 成本水印 + 主题切换 + 清空 */
 export function ChatTop({
   title,
   xeState,
-  ctx,
+  ctxStats,
   cost,
   theme,
   onToggleSb,
@@ -20,14 +21,13 @@ export function ChatTop({
 }: {
   title: string;
   xeState: XiaoEState;
-  ctx?: { used: number; ref: number; pct: number } | null;
+  ctxStats?: ContextStats | null;
   cost: { tok: number; rounds: number; pct: number | null };
   theme: "light" | "dark";
   onToggleSb: () => void;
   onToggleTheme: () => void;
   onClear: () => void;
   canClear: boolean;
-  /** 其他会话正在生成时的标题（非当前会话）；为 null 表示当前会话在生成或无生成 */
   busyTitle?: string | null;
   onJumpToBusy?: () => void;
   onExport?: () => void;
@@ -37,6 +37,15 @@ export function ChatTop({
       ? XIAOE_STATE_LABEL[xeState]
       : XIAOE_STATE_LABEL[xeState] + "…";
   const fmtTok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+
+  // 上下文用量进度条颜色
+  const pct = ctxStats?.usage_pct ?? 0;
+  const ctxLevel = pct >= 90 ? "hot" : pct >= 70 ? "warm" : pct >= 40 ? "cool" : "ok";
+  const ctxTitle = ctxStats
+    ? `上下文用量：${ctxStats.current_tokens.toLocaleString()} / ${ctxStats.budget.toLocaleString()} token（${pct}%）` +
+      (ctxStats.compress_count > 0 ? `\n已压缩 ${ctxStats.compress_count} 次` : "") +
+      (ctxStats.last_compress ? `\n上次压缩：${ctxStats.last_compress.before_tokens.toLocaleString()}→${ctxStats.last_compress.after_tokens.toLocaleString()} token` : "")
+    : "上下文用量";
 
   return (
     <div className="chat-top">
@@ -59,13 +68,20 @@ export function ChatTop({
             「{busyTitle}」生成中…
           </button>
         )}
-        {ctx && ctx.used > 0 && (
-          <span
-            className={"ctx-pill" + (ctx.pct >= 90 ? " hot" : ctx.pct >= 50 ? " warm" : "")}
-            title={`上下文水位：最近一次输入 ${ctx.used.toLocaleString()} tok / 参考 ${Math.round(ctx.ref / 1000)}k（超过约 75% 会触发历史压缩）`}
-          >
-            <FileText size={12} /> {ctx.pct}%
-          </span>
+        {/* 上下文用量进度条 */}
+        {ctxStats && ctxStats.current_tokens > 0 && (
+          <div className={"ctx-bar " + ctxLevel} title={ctxTitle}>
+            <HardDrive size={12} />
+            <div className="ctx-bar-track">
+              <div className="ctx-bar-fill" style={{ width: `${Math.min(pct, 100)}%` }} />
+            </div>
+            <span className="ctx-bar-text">{pct}%</span>
+            {ctxStats.compress_count > 0 && (
+              <span className="ctx-bar-compress" title={`已压缩 ${ctxStats.compress_count} 次`}>
+                🗜{ctxStats.compress_count}
+              </span>
+            )}
+          </div>
         )}
         {cost.tok > 0 && (
           <span

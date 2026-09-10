@@ -8,6 +8,10 @@ LLM 大概率又产出同样的坏 tool call，最终任务失败。
 
 这里统一做容错解析：尽量修复，失败回退空参数并给告警，交由工具执行报错 +
 模型下一轮自愈（self-heal loop），不再让单次坏参数拖垮整轮。
+
+validate_and_coerce：在 JSON 解析之后、工具执行之前，按工具的 pydantic schema
+做强校验。常见类型错误（str→int、str→bool、缺省值）自动修复；无法修复时返回
+带字段级错误和期望 schema 的明确信息，引导模型下一轮修正。
 """
 from __future__ import annotations
 
@@ -47,6 +51,258 @@ def parse_tool_args(raw: Any, action: str = "") -> Tuple[Dict[str, Any], Optiona
         "参数 JSON 解析失败，已回退空参数"
     )
     return {}, warn
+
+
+def validate_and_coerce(
+    args: Dict[str, Any],
+    param_model,
+    action: str = "",
+) -> Tuple[Dict[str, Any], Optional[str]]:
+    """按 pydantic 模型校验并自动修复常见参数错误。
+
+    返回 ``(fixed_args, error_or_None)``。error 为 None 表示校验通过（可能有自动修复）。
+
+    自动修复策略：
+    1. 字符串数字 → int/float（如 "5" → 5）
+    2. 字符串布尔 → bool（如 "true"/"false"/"1"/"0"）
+    3. 缺省值填充：pydantic model_validate 会自动填默认值
+    4. 多余字段：pydantic 默认忽略 extra（model_config 默认）
+
+    无法修复时返回带字段级错误的明确信息，包含期望类型，引导模型修正。
+    """
+    if param_model is None:
+        return args, None  # 无 schema 的工具（透传型）跳过校验
+
+    # 第一轮：直接校验（pydantic v2 会做基础类型转换）
+    try:
+        validated = param_model.model_validate(args)
+        fixed = validated.model_dump(exclude_unset=False)
+        # 检查是否有自动转换发生
+        if _has_coercion(args, fixed):
+            warn = f"工具「{action}」参数已自动类型修正"
+            return fixed, warn
+        return fixed, None
+    except Exception:
+        pass
+
+    # 第二轮：手动修复常见类型错误后再校验
+    fixed_args = _coerce_types(args, param_model)
+    # 移除被别名映射为 None 的参数（如 time_range="all" → 不传该参数）
+    fixed_args = {k: v for k, v in fixed_args.items() if v is not _REMOVE_SENTINEL}
+    try:
+        validated = param_model.model_validate(fixed_args)
+        result = validated.model_dump(exclude_unset=False)
+        warn = f"工具「{action}」参数已自动类型修正（{_describe_fixes(args, result)}）"
+        return result, warn
+    except Exception as e:
+        # 校验失败：返回明确的字段级错误
+        error_msg = _format_validation_error(e, param_model, action)
+        return args, error_msg
+
+
+def _coerce_types(args: Dict[str, Any], param_model) -> Dict[str, Any]:
+    """根据 pydantic 模型的字段类型，手动修复常见类型错误。"""
+    if not hasattr(param_model, 'model_fields'):
+        return args
+    result = dict(args)
+    for field_name, field_info in param_model.model_fields.items():
+        if field_name not in result:
+            continue
+        value = result[field_name]
+        annotation = field_info.annotation
+        # 枚举（Literal）自动匹配：先于 actual_type 检查（Literal 不是 type，actual_type 为 None）
+        enum_vals = _get_enum_values(annotation)
+        if enum_vals and value is not None:
+            fixed = _match_enum(value, enum_vals, field_name)
+            if fixed is not None:
+                result[field_name] = fixed
+            continue  # 枚举字段已处理，跳过下面的基础类型转换
+        # 获取实际类型（处理 Optional[X] = Union[X, None]）
+        actual_type = _get_actual_type(annotation)
+        if actual_type is None:
+            continue
+        # str → int
+        if actual_type is int and isinstance(value, str):
+            try:
+                result[field_name] = int(value.strip())
+            except (ValueError, TypeError):
+                pass
+        # str → float
+        elif actual_type is float and isinstance(value, str):
+            try:
+                result[field_name] = float(value.strip())
+            except (ValueError, TypeError):
+                pass
+        # str → bool
+        elif actual_type is bool and isinstance(value, str):
+            low = value.strip().lower()
+            if low in ('true', '1', 'yes', 'y'):
+                result[field_name] = True
+            elif low in ('false', '0', 'no', 'n'):
+                result[field_name] = False
+        # int → str（字段期望字符串但传了数字）
+        elif actual_type is str and isinstance(value, (int, float)):
+            result[field_name] = str(value)
+    return result
+
+
+# 常见参数别名映射（LLM 常传的变体 → 标准枚举值）
+_ENUM_ALIASES = {
+    "time_range": {
+        "24h": "day", "1d": "day", "1day": "day", "past_day": "day", "last_day": "day",
+        "last_24_hours": "day", "24_hours": "day", "today": "day",
+        "7d": "week", "1w": "week", "1week": "week", "past_week": "week", "last_week": "week",
+        "7_days": "week", "this_week": "week",
+        "30d": "month", "1m": "month", "1month": "month", "past_month": "month",
+        "last_month": "month", "30_days": "month", "this_month": "month",
+        "1y": "year", "1year": "year", "past_year": "year", "last_year": "year",
+        "12m": "year", "this_year": "year",
+        "all": None, "any": None, "": None, "none": None,  # None 表示移除参数
+    },
+    "search_depth": {
+        "basic": "basic", "simple": "basic", "shallow": "basic", "fast": "basic",
+        "advanced": "advanced", "deep": "advanced", "thorough": "advanced",
+    },
+    "topic": {
+        "general": "general", "news": "news", "finance": "finance",
+    },
+}
+
+
+def _get_enum_values(annotation) -> Optional[tuple]:
+    """从类型注解中提取 Literal 枚举值。"""
+    import typing
+    origin = typing.get_origin(annotation)
+    if origin is typing.Literal:
+        return typing.get_args(annotation)
+    if origin is typing.Union:
+        for a in typing.get_args(annotation):
+            if typing.get_origin(a) is typing.Literal:
+                return typing.get_args(a)
+    return None
+
+
+def _match_enum(value: Any, enum_vals: tuple, field_name: str) -> Optional[Any]:
+    """尝试将值匹配到枚举值。返回匹配值或 None（不移除参数）。
+
+    匹配优先级：精确匹配 → 大小写不敏感 → 别名映射 → 模糊包含。
+    返回 _REMOVE 哨兵表示应移除该参数（别名映射到 None 时）。
+    """
+    # 已经是合法值
+    if value in enum_vals:
+        return None
+    if not isinstance(value, str):
+        return None
+    low = value.strip().lower()
+    # 大小写不敏感精确匹配
+    for ev in enum_vals:
+        if isinstance(ev, str) and ev.lower() == low:
+            return ev
+    # 别名映射
+    aliases = _ENUM_ALIASES.get(field_name, {})
+    if low in aliases:
+        mapped = aliases[low]
+        if mapped is None:
+            return _REMOVE_SENTINEL
+        if mapped in enum_vals:
+            return mapped
+    # 模糊包含匹配（如 "past_week" 包含 "week"）
+    for ev in enum_vals:
+        if isinstance(ev, str) and ev.lower() in low:
+            return ev
+    return None
+
+
+# 哨兵：表示应移除该参数
+_REMOVE_SENTINEL = object()
+
+
+def _get_actual_type(annotation) -> Optional[type]:
+    """从类型注解中提取实际类型（处理 Optional/Union）。"""
+    import typing
+    origin = typing.get_origin(annotation)
+    if origin is typing.Union:
+        args = typing.get_args(annotation)
+        # 取第一个非 None 的类型
+        for a in args:
+            if a is not type(None):
+                return a if isinstance(a, type) else None
+    if isinstance(annotation, type):
+        return annotation
+    return None
+
+
+def _has_coercion(original: Dict[str, Any], validated: Dict[str, Any]) -> bool:
+    """检查 pydantic 校验是否发生了类型转换。"""
+    for k, v in original.items():
+        if k in validated and type(v) != type(validated[k]):
+            return True
+    return False
+
+
+def _describe_fixes(original: Dict[str, Any], fixed: Dict[str, Any]) -> str:
+    """描述自动修复了哪些字段。"""
+    fixes = []
+    for k, v in original.items():
+        if k in fixed and type(v) != type(fixed[k]):
+            fixes.append(f"{k}: {type(v).__name__}→{type(fixed[k]).__name__}")
+    return ", ".join(fixes) if fixes else "类型修正"
+
+
+def _format_validation_error(exc: Exception, param_model, action: str) -> str:
+    """格式化校验错误，包含字段级问题和期望 schema，引导模型修正。"""
+    parts = []
+    action_label = f"工具「{action}」" if action else "工具"
+
+    # 提取 pydantic ValidationError 的字段错误
+    errors = getattr(exc, 'errors', None)
+    if callable(errors):
+        try:
+            for err in errors():
+                loc = ".".join(str(x) for x in err.get('loc', ()))
+                msg = err.get('msg', 'invalid')
+                input_val = err.get('input', '')
+                parts.append(f"字段[{loc}] {msg}（传入={input_val!r}）")
+        except Exception:
+            pass
+
+    if not parts:
+        parts.append(str(exc))
+
+    # 附加期望的必填字段（帮助模型修正）
+    required = []
+    optional = []
+    if hasattr(param_model, 'model_fields'):
+        for fname, finfo in param_model.model_fields.items():
+            type_name = _type_name(finfo.annotation)
+            if finfo.is_required():
+                required.append(f"{fname}: {type_name}")
+            else:
+                default = finfo.default
+                optional.append(f"{fname}?: {type_name}（默认={default!r}")
+
+    schema_hint = ""
+    if required:
+        schema_hint += f"\n必填参数: {', '.join(required)}"
+    if optional:
+        schema_hint += f"\n可选参数: {', '.join(optional)}"
+
+    return (f"{action_label}参数校验失败，请修正后重试：\n"
+            + "; ".join(parts)
+            + schema_hint)
+
+
+def _type_name(annotation) -> str:
+    """获取类型的可读名称。"""
+    import typing
+    origin = typing.get_origin(annotation)
+    if origin is typing.Union:
+        args = typing.get_args(annotation)
+        names = [_type_name(a) for a in args if a is not type(None)]
+        return " | ".join(names) if names else "any"
+    if hasattr(annotation, '__name__'):
+        return annotation.__name__
+    return str(annotation)
 
 
 def _repair_json(s: str) -> Optional[Dict[str, Any]]:

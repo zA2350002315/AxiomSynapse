@@ -332,6 +332,9 @@ export interface RuntimeSettings {
   hitl_mode?: HitlMode;
   workdir?: string;
   max_context_tokens?: number;
+  tool_lock_tier?: "weak" | "medium" | "strict";
+  tool_lock_thresholds?: { failure_n: number; repeat_n: number; semantic_n: number; tier: string };
+  tool_lock_presets?: Record<string, { failure_n: number; repeat_n: number; semantic_n: number }>;
   error?: string;
 }
 

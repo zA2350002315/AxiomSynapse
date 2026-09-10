@@ -19,6 +19,7 @@ export default function GeneralPane() {
   const [hitl, setHitl] = useState<HitlMode>("default");
   const [maxSteps, setMaxSteps] = useState(120);
   const [maxCtx, setMaxCtx] = useState(24000);
+  const [lockTier, setLockTier] = useState<"weak" | "medium" | "strict">("medium");
   const [saving, setSaving] = useState(false);
   const dirOpen = useUi((s) => s.dirPickerOpen);
   const openDir = useUi((s) => s.openDirPicker);
@@ -30,6 +31,7 @@ export default function GeneralPane() {
     setHitl(d.hitl_mode || "default");
     setMaxSteps(d.max_steps ?? 120);
     setMaxCtx(d.max_context_tokens ?? 24000);
+    setLockTier((d.tool_lock_tier as "weak" | "medium" | "strict") || "medium");
   }).catch(() => setData({}));
   useEffect(() => { void load(); }, []);
   useEffect(() => { if (!dirOpen) void load(); }, [dirOpen]);
@@ -210,6 +212,42 @@ export default function GeneralPane() {
 
       <div className="grp-card plain">
         <div className="g-head">
+          <span className="g-ic">🔒</span>
+          <div className="g-info">
+            <div className="g-name">工具保护</div>
+            <div className="g-desc">工具反复出错或原地打转时自动暂停，避免白烧资源。模型反应慢选宽松，反应快可选严格</div>
+          </div>
+        </div>
+        <div className="set-row" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {(["weak", "medium", "strict"] as const).map((tier) => {
+            const labels: Record<string, string> = { weak: "宽松", medium: "推荐", strict: "严格" };
+            const descs: Record<string, string> = {
+              weak: "容错更高",
+              medium: "推荐设置",
+              strict: "快速止损",
+            };
+            const desc = descs[tier];
+            return (
+              <button
+                key={tier}
+                className={"btn " + (lockTier === tier ? "primary" : "")}
+                style={{ flex: 1, minWidth: 100, padding: "8px 12px", display: "flex", flexDirection: "column", gap: 2, alignItems: "center" }}
+                onClick={() => {
+                  setLockTier(tier);
+                  void saveSettings({ tool_lock_tier: tier });
+                  toast(`已切换为${labels[tier]}模式`);
+                }}
+              >
+                <span style={{ fontWeight: 600 }}>{labels[tier]}</span>
+                <span style={{ fontSize: 10, opacity: 0.7 }}>{desc}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="grp-card plain">
+        <div className="g-head">
           <span className="g-ic">💾</span>
           <div className="g-info">
             <div className="g-name">配置管理</div>
@@ -231,6 +269,7 @@ export default function GeneralPane() {
         {" · "}工作目录：{workdir || "（默认）"}
         {" · "}最大步数：{maxSteps}
         {" · "}上下文预算：{maxCtx} tok
+        {" · "}工具保护：{lockTier === "weak" ? "宽松" : lockTier === "strict" ? "严格" : "推荐"}
       </div>
     </div>
   );

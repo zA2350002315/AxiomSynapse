@@ -14,6 +14,7 @@ import LogsPane from "./settings/LogsPane";
 import RuntimeLogsPane from "./settings/RuntimeLogsPane";
 import RagPane from "./settings/RagPane";
 import OrchestrationPane from "./settings/OrchestrationPane";
+import RealtimeCollabPane from "./settings/RealtimeCollabPane";
 import EvalPane from "./settings/EvalPane";
 import ApiKeysPane from "./settings/ApiKeysPane";
 import ReplaysPane from "./settings/ReplaysPane";
@@ -40,15 +41,13 @@ import {
   Key,
   UserRound,
   Wrench,
-  Globe,
-  Plus,
   AlertCircle,
   Sparkles,
   FileText,
   Network,
+  Handshake,
   Archive,
-  Terminal,
-} from "../lib/icons";
+  Terminal} from "../lib/icons";
 import type { ReactNode } from "react";
 
 /* ================= 一级 Tab（9个域，连接器/知识库提升为一级） ================= */
@@ -60,18 +59,13 @@ const TABS: { id: SettingsTab; icon: ReactNode; label: string }[] = [
   { id: "knowledge", icon: <Database size={14} />, label: "知识库" },
   { id: "tasks", icon: <Clock size={14} />, label: "任务" },
   { id: "multi-agent", icon: <UserRound size={14} />, label: "多智能体" },
+  { id: "a2a", icon: <Link size={14} />, label: "A2A 互联" },
   { id: "system", icon: <Wrench size={14} />, label: "系统" },
   { id: "diagnosis", icon: <AlertCircle size={14} />, label: "诊断" },
 ];
 
 /* ================= 二级导航（左侧垂直，仅多面板域有） ================= */
 const SUB: Partial<Record<SettingsTab, { id: string; label: string; icon: ReactNode; desc?: string }[]>> = {
-  connectors: [
-    { id: "installed", label: "已接入", icon: <Plug size={14} />, desc: "已安装的 MCP 服务器" },
-    { id: "market", label: "连接器市场", icon: <Globe size={14} />, desc: "浏览并安装连接器" },
-    { id: "custom", label: "手动添加", icon: <Plus size={14} />, desc: "自定义 MCP 服务器" },
-  ],
-
   knowledge: [
     { id: "documents", label: "文档管理", icon: <Database size={14} />, desc: "上传、删除、向量化文档" },
     { id: "search", label: "语义搜索", icon: <Search size={14} />, desc: "测试知识库检索效果" },
@@ -98,8 +92,11 @@ const SUB: Partial<Record<SettingsTab, { id: string; label: string; icon: ReactN
     { id: "automations", label: "定时任务", icon: <Clock size={14} />, desc: "自动化排程" },
   ],
   "multi-agent": [
-    { id: "a2a", label: "A2A 伙伴", icon: <Link size={14} />, desc: "远程 Agent 协作" },
-    { id: "orchestration", label: "编排", icon: <Layers size={14} />, desc: "多智能体编排" },
+    { id: "realtime", label: "实时协作", icon: <Handshake size={14} />, desc: "多智能体并行分工，实时协作房间" },
+    { id: "orchestration", label: "预定义编排", icon: <Layers size={14} />, desc: "顺序/并行/辩论/投票/层级编排" },
+  ],
+  a2a: [
+    { id: "a2a", label: "A2A 互联", icon: <Link size={14} />, desc: "连接其他 AI，帮你干活" },
   ],
   system: [
     { id: "general", label: "通用", icon: <Settings size={14} />, desc: "全局参数配置" },
@@ -138,16 +135,8 @@ const SEARCH_INDEX: SearchEntry[] = [
     keywords: ["连接", "connection", "api key", "密钥", "provider", "厂商", "base url", "接口地址"],
   },
   {
-    tab: "connectors", sub: "installed", label: "已接入连接器", icon: <Plug size={14} />,
-    keywords: ["连接器", "mcp", "已接入", "工具", "tool", "服务器", "挂载", "可见"],
-  },
-  {
-    tab: "connectors", sub: "market", label: "连接器市场", icon: <Globe size={14} />,
-    keywords: ["市场", "market", "连接器", "安装", "浏览", "mcp"],
-  },
-  {
-    tab: "connectors", sub: "custom", label: "手动添加连接器", icon: <Plus size={14} />,
-    keywords: ["手动添加", "自定义", "custom", "mcp", "stdio", "命令", "连接器"],
+    tab: "connectors", sub: "", label: "连接器管理", icon: <Plug size={14} />,
+    keywords: ["连接器", "mcp", "已接入", "工具", "tool", "服务器", "挂载", "市场", "安装", "自定义", "stdio"],
   },
   {
     tab: "extensions", sub: "skills", label: "技能", icon: <BookOpen size={14} />,
@@ -190,7 +179,7 @@ const SEARCH_INDEX: SearchEntry[] = [
     keywords: ["自动化", "automation", "定时任务", "排程", "schedule", "触发器", "cron", "每天", "每小时", "立即执行"],
   },
   {
-    tab: "multi-agent", sub: "a2a", label: "A2A 伙伴", icon: <Link size={14} />,
+    tab: "a2a", sub: "a2a", label: "A2A 互联", icon: <Link size={14} />,
     keywords: ["a2a", "伙伴", "partner", "远程agent", "agent card", "收件箱", "inbox", "实例", "端点", "token"],
   },
   {
@@ -235,11 +224,7 @@ const SEARCH_INDEX: SearchEntry[] = [
 function renderContent(tab: SettingsTab, sub: string) {
   // 无二级导航的域
   // 有二级导航的域
-  if (tab === "connectors") {
-    if (sub === "installed") return <AbilityPane view="installed" />;
-    if (sub === "market") return <AbilityPane view="market" />;
-    if (sub === "custom") return <AbilityPane view="custom" />;
-  }
+  if (tab === "connectors") return <AbilityPane />;
 
   if (tab === "knowledge") {
     if (sub === "documents") return <RagPane view="documents" />;
@@ -267,8 +252,11 @@ function renderContent(tab: SettingsTab, sub: string) {
     if (sub === "automations") return <AutomationPane />;
   }
   if (tab === "multi-agent") {
-    if (sub === "a2a") return <A2aPane />;
+    if (sub === "realtime") return <RealtimeCollabPane />;
     if (sub === "orchestration") return <OrchestrationPane />;
+  }
+  if (tab === "a2a") {
+    if (sub === "a2a") return <A2aPane />;
   }
   if (tab === "system") {
     if (sub === "general") return <GeneralPane />;

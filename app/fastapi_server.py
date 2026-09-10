@@ -1,4 +1,4 @@
-﻿"""AxiomSynapse FastAPI 服务入口。
+"""AxiomSynapse FastAPI 服务入口。
 
 用适配器把旧 http.server Handler 接口套进 FastAPI 路由，handler 逻辑零改动。
 SSE 走 queue + StreamingResponse，普通响应走 Response，静态文件 SPA 回退。
@@ -57,9 +57,9 @@ WELL_KNOWN_PATHS = {"/.well-known/agent-card.json", "/.well-known/agent.json"}
 async def lifespan(app: FastAPI):
     """启动/关闭生命周期（替代 deprecated on_event）。"""
     bus.init(asyncio.get_running_loop())
-    print("[ws] 事件总线已初始化", flush=True)
+    logger.info("[ws] 事件总线已初始化")
     yield
-    print("[server] shutting down…", flush=True)
+    logger.info("[server] shutting down…")
 
 
 app = FastAPI(title="AxiomSynapse", docs_url="/api/docs", redoc_url=None, lifespan=lifespan)

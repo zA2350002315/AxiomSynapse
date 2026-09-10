@@ -111,7 +111,7 @@ def _block_resume(agent, state, q: str) -> List[Tuple[str, str]]:
     state.scratchpad["plan"] = plan
     state.scratchpad["plan_origin"] = goal or q
     state.scratchpad["_resumed_task"] = task["id"]
-    print(f"[resume:{state.thread_id[-8:]}] 续跑任务 {task['id']}："
+    logger.info(f"[resume:{state.thread_id[-8:]}] 续跑任务 {task['id']}："
           f"剩余 {len(plan)} 步（已完成 {task.get('done_steps')}）", flush=True)
     return [("resume", _tasks.resume_text(task["id"]))]
 
@@ -125,7 +125,7 @@ def _block_plan(agent, state, q: str) -> List[Tuple[str, str]]:
     if q and origin and q != origin:
         if retrieval.relevance(q, _plan_text(plan)) == 0.0:
             _archive_plan(state, "新请求与计划无词项重叠")
-            print("[pipeline] 旧计划已归档（新请求无关），不再注入", flush=True)
+            logger.info("[pipeline] 旧计划已归档（新请求无关），不再注入")
             return []
     return [("plan", _format_plan(plan))]
 
@@ -180,7 +180,7 @@ def _block_memory(agent, state, q: str) -> List[Tuple[str, str]]:
     if not parts:
         return []
     _mode = "摘要文档" if doc else "派生速览"
-    print(f"[memory:{state.thread_id[-8:]}] 注入偏好 {len(memories)} 条 + 相关记忆 {len(refs)} 条 + {_mode}（仅 user 来源）", flush=True)
+    logger.info(f"[memory:{state.thread_id[-8:]}] 注入偏好 {len(memories)} 条 + 相关记忆 {len(refs)} 条 + {_mode}（仅 user 来源）")
     return [("memory", "\n\n".join(parts))]
 
 

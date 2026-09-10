@@ -198,3 +198,32 @@ class TranscriptStore(BaseTranscriptStore):
         with self._conn() as c:
             c.execute("DELETE FROM transcripts")
             c.execute("DELETE FROM transcripts_fts")
+
+    def prune(self, max_age_days: float = 30.0, max_rows: int = 500) -> int:
+        """TTL 清理：删超过 max_age_days 的旧存档；超 max_rows 时删最旧的。返回删除条数。"""
+        now = time.time()
+        cutoff = now - max_age_days * 86400
+        deleted = 0
+        with self._conn() as c:
+            # 按时间删
+            old_ids = [r[0] for r in c.execute(
+                "SELECT id FROM transcripts WHERE ts < ?", (cutoff,)).fetchall()]
+            if old_ids:
+                c.executemany("DELETE FROM transcripts_fts WHERE rowid=?", [(i,) for i in old_ids])
+                c.executemany("DELETE FROM transcripts WHERE id=?", [(i,) for i in old_ids])
+                deleted += len(old_ids)
+            # 超行数上限时删最旧的
+            cnt = c.execute("SELECT COUNT(*) FROM transcripts").fetchone()[0]
+            if cnt > max_rows:
+                drop_ids = [r[0] for r in c.execute(
+                    "SELECT id FROM transcripts ORDER BY ts ASC LIMIT ?", (cnt - max_rows,)).fetchall()]
+                c.executemany("DELETE FROM transcripts_fts WHERE rowid=?", [(i,) for i in drop_ids])
+                c.executemany("DELETE FROM transcripts WHERE id=?", [(i,) for i in drop_ids])
+                deleted += len(drop_ids)
+        if deleted:
+            try:
+                with self._conn() as c:
+                    c.execute("VACUUM")
+            except Exception:
+                pass
+        return deleted

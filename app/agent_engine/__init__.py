@@ -552,12 +552,23 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
             self._adapters = build_adapters(self._env, which)
             ok: List[MCPToolAdapter] = []
             for adapter in self._adapters:
-                try:
-                    await adapter.initialize()
-                    adapter.register_to_synapse(self.registry)
-                    ok.append(adapter)
-                except Exception as exc:  # noqa: BLE001 - 单 server 失败跳过
-                    print(f"[agent] server '{adapter.name}' 启动失败，跳过: {type(exc).__name__}: {str(exc)[:120]}")
+                # stdio server 偶发启动慢（子进程 spawn / Node 冷启动），重试一次
+                max_attempts = 1 if adapter._url else 2
+                last_exc = None
+                for attempt in range(max_attempts):
+                    try:
+                        await adapter.initialize()
+                        adapter.register_to_synapse(self.registry)
+                        ok.append(adapter)
+                        last_exc = None
+                        break
+                    except Exception as exc:  # noqa: BLE001 - 单 server 失败跳过
+                        last_exc = exc
+                        if attempt < max_attempts - 1:
+                            print(f"[agent] server '{adapter.name}' 第{attempt+1}次启动失败，2s后重试: {type(exc).__name__}: {str(exc)[:80]}")
+                            await asyncio.sleep(2)
+                if last_exc:
+                    print(f"[agent] server '{adapter.name}' 启动失败，跳过: {type(last_exc).__name__}: {str(last_exc)[:120]}")
             self._adapters = ok
             if not ok:
                 raise SynapseError("所有 MCP Server 均启动失败，Agent 引擎不可用")
@@ -1043,14 +1054,19 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
             logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
         # 会话提炼（P0 记忆漏斗）：后台 cheap LLM 抽 0~2 条事实/偏好——用户断言直入
         # user 事实、推断走候选，节流+信号闸控成本，失败零损害（绝不阻塞返回）。
-        try:
-            _loop = asyncio.get_running_loop()
-            _t = _loop.create_task(self._maybe_distill_conversation(
-                thread_id, _last_req or "", state.final_output or ""))
-            self._bg_tasks.add(_t)
-            _t.add_done_callback(self._bg_tasks.discard)
-        except RuntimeError:
-            pass
+        # 去重：本轮 AI 已主动调用 remember 工具写入记忆 → 跳过后台蒸馏，避免重复/conflict。
+        _used_remember = "remember" in (state.scratchpad.get("tools_used") or [])
+        if not _used_remember:
+            try:
+                _loop = asyncio.get_running_loop()
+                _t = _loop.create_task(self._maybe_distill_conversation(
+                    thread_id, _last_req or "", state.final_output or ""))
+                self._bg_tasks.add(_t)
+                _t.add_done_callback(self._bg_tasks.discard)
+            except RuntimeError:
+                pass
+        else:
+            self._distill_log(f"SKIP remember_already_used thread={thread_id[-8:]}")
         # 产物登记：终回复中的代码块（type=code）
         try:
             _reg_code_artifacts(thread_id, state.final_output or "")

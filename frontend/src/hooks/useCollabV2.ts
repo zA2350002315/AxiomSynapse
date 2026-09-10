@@ -58,7 +58,6 @@ function bindWsListeners() {
   const store = useCollabStore.getState;
 
   wsClient.on("connected", () => {
-    console.log("[collab-v2] WS connected");
   });
 
   wsClient.on("message", (msg: CollabMessage) => {

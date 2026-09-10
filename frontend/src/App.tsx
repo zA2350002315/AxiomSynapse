@@ -1,4 +1,4 @@
-﻿import { useEffect, lazy, Suspense, useState } from "react";
+﻿import { useEffect, lazy, Suspense } from "react";
 import Sidebar from "./components/Sidebar";
 import ChatArea from "./components/ChatArea";
 // 设置弹窗（含 10 个设置面板，~80KB）懒加载：用户点设置按钮才下载
@@ -18,6 +18,7 @@ import "./components/collab-v2/collab-v2.css";
 import { useConsole } from "./store/console";
 import { useTrace } from "./store/trace";
 import { useUi, syncSettingsFromHash, toast } from "./store/ui";
+import { useCollabStore } from "./store/collab";
 import { ws } from "./lib/ws";
 import { notify, requestNotifyPermission } from "./lib/notify";
 
@@ -182,10 +183,10 @@ export default function App() {
     }
   }, []);
 
-  const [collabV2Open, setCollabV2Open] = useState(false);
-
   const sbOpen = useUi((s) => s.sbOpen);
   const closeSb = useUi((s) => s.closeSb);
+  const collabRoomOpen = useCollabStore((s) => s.roomOpen);
+  const setCollabRoomOpen = useCollabStore((s) => s.setRoomOpen);
 
   return (
     <ErrorBoundary>
@@ -209,24 +210,13 @@ export default function App() {
       <ErrorBar />
       <CommandPalette />
 
-      {/* v2 多智能体协作浮动按钮 */}
-      {!collabV2Open && (
-        <button
-          className="collab-v2-fab"
-          onClick={() => setCollabV2Open(true)}
-          title="多智能体协作"
-        >
-          🤝
-        </button>
-      )}
-
       {/* v2 多智能体协作弹出卡片（常驻挂载，关闭时 CSS 隐藏，保留会话状态） */}
       <div
-        className={"collab-v2-overlay" + (collabV2Open ? "" : " collab-v2-overlay-hidden")}
-        onClick={(e) => { if (e.target === e.currentTarget) setCollabV2Open(false); }}
+        className={"collab-v2-overlay" + (collabRoomOpen ? "" : " collab-v2-overlay-hidden")}
+        onClick={(e) => { if (e.target === e.currentTarget) setCollabRoomOpen(false); }}
       >
         <div className="collab-v2-popup">
-          <CollabRoom onClose={() => setCollabV2Open(false)} />
+          <CollabRoom onClose={() => setCollabRoomOpen(false)} />
         </div>
       </div>
     </ErrorBoundary>

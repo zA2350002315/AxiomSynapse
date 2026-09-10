@@ -402,10 +402,10 @@
 .think-wrap{margin:0 0 8px}
 .think-toggle{background:rgba(120,120,160,.08);border:1px solid var(--line);color:var(--txt-dim,#888);border-radius:10px;padding:3px 10px;font-size:12px;cursor:pointer}
 .think-toggle:hover{background:rgba(120,120,160,.15)}
-.think-body{margin-top:6px;padding:8px 12px;background:rgba(120,120,160,.05);border-left:2px solid rgba(120,120,160,.35);border-radius:0 8px 8px 0;font-size:13px;color:#6b6b80;line-height:1.7;max-height:40vh;overflow-y:auto;overscroll-behavior:contain}
+.think-body{margin-top:6px;padding:8px 12px;background:rgba(120,120,160,.05);border-left:2px solid rgba(120,120,160,.35);border-radius:0 8px 8px 0;font-size:13px;color:var(--txt3, #6b6b80);line-height:1.7;max-height:40vh;overflow-y:auto;overscroll-behavior:contain}
 .think-seg{display:flex;gap:8px;padding:7px 0;border-top:1px dashed rgba(120,120,160,.22)}
 .think-seg:first-child{padding-top:0;border-top:none}
-.think-tag{flex:none;align-self:flex-start;margin-top:2px;font-size:11px;color:#8a6fb0;background:rgba(138,111,176,.13);border-radius:6px;padding:1px 7px;white-space:nowrap}
+.think-tag{flex:none;align-self:flex-start;margin-top:2px;font-size:11px;color:var(--purple, #8a6fb0);background:rgba(143,134,216,.13);border-radius:6px;padding:1px 7px;white-space:nowrap}
 .think-line{margin:0;white-space:pre-wrap;word-break:break-word}
 
 /* ============ 轨迹内联 LLM 输入/决策输出（替代详情抽屉，单一详情家） ============ */
@@ -2707,7 +2707,7 @@ button:active:not(:disabled), .ui-btn:active:not(:disabled), .c-ok:active:not(:d
   &:last-child { border-bottom: none; }
 }
 .tool-step-card.tool-step-err {
-  background: rgba(239,68,68,.06);
+  background: rgba(217,106,112,.08);
 }
 .tool-step-head {
   display: flex;
@@ -2720,7 +2720,7 @@ button:active:not(:disabled), .ui-btn:active:not(:disabled), .c-ok:active:not(:d
   cursor: pointer;
   text-align: left;
   color: inherit;
-  &:hover { background: rgba(255,255,255,.04); }
+  &:hover { background: var(--surface-hover, rgba(255,255,255,.04)); }
 }
 .tool-step-idx {
   display: inline-flex;
@@ -2738,10 +2738,10 @@ button:active:not(:disabled), .ui-btn:active:not(:disabled), .c-ok:active:not(:d
 .tool-step-status {
   display: flex;
   align-items: center;
-  color: #22c55e;
+  color: var(--green, #6cb58f);
   flex-shrink: 0;
 }
-.tool-step-card.tool-step-err .tool-step-status { color: #ef4444; }
+.tool-step-card.tool-step-err .tool-step-status { color: var(--red, #d96a70); }
 .tool-step-name {
   font-family: 'Cascadia Code', 'Fira Code', monospace;
   font-size: 12px;
@@ -2777,7 +2777,7 @@ button:active:not(:disabled), .ui-btn:active:not(:disabled), .c-ok:active:not(:d
 .tool-step-error {
   padding: 0 10px 6px 36px;
   font-size: 11px;
-  color: #ef4444;
+  color: var(--red, #d96a70);
 }
 .tool-step-args {
   margin: 0 10px 8px 36px;
@@ -3824,3 +3824,159 @@ body.focus-mode .chat-area{
     font-size: 10px !important;
   }
 }
+
+/* ================= 执行过程（豆包工作风格） ================= */
+.exec-process {
+  margin: 6px 0 10px;
+  border: 1px solid var(--border, rgba(255,255,255,.08));
+  border-radius: var(--radius-sm, 8px);
+  background: var(--surface-hover, rgba(201,100,145,.04));
+  overflow: hidden;
+}
+.exec-process-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 10px;
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: inherit;
+  font-size: 12px;
+}
+.exec-process-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.exec-process-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--surface, #fff);
+  color: var(--txt2, #7d6472);
+  border: 1px solid var(--border, rgba(255,255,255,.1));
+}
+.exec-process-chip.err {
+  color: var(--red, #d96a70);
+  border-color: rgba(217,106,112,.3);
+}
+.exec-process-live {
+  font-size: 11px;
+  color: var(--green, #6cb58f);
+  animation: pulse 1.5s ease-in-out infinite;
+}
+@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+.exec-process-toggle {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--txt3, #8a7583);
+}
+.exec-process-list {
+  padding: 4px 10px 8px;
+  border-top: 1px solid var(--border, rgba(255,255,255,.06));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.exec-proc-step {
+  padding: 4px 0;
+}
+.exec-proc-step.err .exec-proc-name { color: var(--red, #d96a70); }
+.exec-proc-step-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.exec-proc-icon {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.exec-proc-icon.thinking {
+  background: rgba(143,134,216,.12);
+  color: var(--purple, #8f86d8);
+}
+.exec-proc-icon.tool {
+  background: rgba(124,158,255,.12);
+  color: #7c9eff;
+}
+.exec-proc-name {
+  font-weight: 500;
+  font-family: 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 11.5px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.exec-proc-dur {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 10px;
+  color: var(--txt3, #8a7583);
+  flex: none;
+}
+.exec-proc-status { flex: none; display: flex; }
+.exec-proc-status.ok { color: var(--green, #6cb58f); }
+.exec-proc-status.err { color: var(--red, #d96a70); }
+.exec-proc-expand {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  color: var(--txt3, #8a7583);
+  display: flex;
+  flex: none;
+}
+.exec-proc-preview {
+  padding: 2px 0 2px 24px;
+  font-size: 11px;
+  color: var(--txt3, #8a7583);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.exec-proc-error {
+  padding: 2px 0 2px 24px;
+  font-size: 10.5px;
+  color: var(--red, #d96a70);
+}
+.exec-proc-detail {
+  margin: 4px 0 4px 24px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--border, rgba(255,255,255,.08));
+}
+.exec-proc-thinking {
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--txt2, #7d6472);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.exec-proc-args {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.5;
+  overflow-x: auto;
+  color: var(--txt, #43222f);
+}
+.exec-proc-args code { background: none; padding: 0; }
+

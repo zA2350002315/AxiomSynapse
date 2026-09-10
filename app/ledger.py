@@ -392,3 +392,23 @@ class GraphLedger:
             "loop_cumulative": loop_curve,
             "crossover_run": cross,
         }
+
+    def prune(self, max_age_days: float = 30.0) -> int:
+        """TTL 清理：删超过 max_age_days 的旧账本事件。返回删除条数。"""
+        from datetime import datetime, timedelta, timezone
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=max_age_days)).isoformat()
+        deleted = 0
+        try:
+            with self._lock, sqlite3.connect(self._db) as c:
+                cur = c.execute("DELETE FROM ledger_events WHERE ts < ?", (cutoff,))
+                deleted = cur.rowcount
+                c.execute("DELETE FROM ledger_compiles WHERE ts < ?", (cutoff,))
+            if deleted:
+                try:
+                    with sqlite3.connect(self._db) as c:
+                        c.execute("VACUUM")
+                except Exception:
+                    pass
+        except Exception as e:
+            logger.warning("ledger prune failed: %s", e)
+        return deleted

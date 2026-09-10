@@ -72,6 +72,101 @@ def handle_health(h):
     })
 
 
+
+
+def handle_context_stats(h):
+    """GET /api/context/stats?thread_id=xxx —— 当前会话上下文 token 用量 + 压缩历史。
+
+    返回：预算、当前估算 token、消息数、压缩次数、每次压缩的前后 token/压缩条数。
+    无 thread_id 时返回全局预算和所有活跃会话的概览。
+    """
+    from app.session_io import estimate_tokens
+    import json as _json
+    agent = getattr(h.svc, "AGENT", None)
+    budget = getattr(agent, "max_context_tokens", 60000) if agent else 60000
+
+    _qs = parse_qs(urlparse(h.path).query)
+    thread_id = _qs.get("thread_id", [""])[0]
+    if not thread_id:
+        # 无指定会话：返回全局概览
+        sessions = getattr(agent, "sessions", {}) if agent else {}
+        overview = []
+        for tid, state in list(sessions.items())[:20]:
+            msgs = getattr(state, "messages", []) or []
+            tokens = estimate_tokens(_json.dumps(msgs, ensure_ascii=False)) if msgs else 0
+            overview.append({
+                "thread_id": tid[:16] + "..." if len(tid) > 16 else tid,
+                "messages": len(msgs),
+                "tokens": tokens,
+                "compress_count": state.scratchpad.get("_compress_count", 0) if hasattr(state, "scratchpad") else 0,
+            })
+        h._success({
+            "budget": budget,
+            "active_sessions": len(sessions),
+            "sessions": overview,
+        })
+        return
+
+    # 指定会话：返回详细状态
+    state = None
+    if agent and hasattr(agent, "sessions"):
+        state = agent.sessions.get(thread_id)
+    if state is None:
+        h._success({
+            "thread_id": thread_id,
+            "budget": budget,
+            "current_tokens": 0,
+            "usage_pct": 0,
+            "message_count": 0,
+            "compress_count": 0,
+            "last_compress": None,
+            "compress_history": [],
+            "session_loaded": False,
+        })
+        return
+
+    msgs = getattr(state, "messages", []) or []
+    current_tokens = estimate_tokens(_json.dumps(msgs, ensure_ascii=False)) if msgs else 0
+    scratch = getattr(state, "scratchpad", {}) or {}
+    h._success({
+        "thread_id": thread_id,
+        "budget": budget,
+        "current_tokens": current_tokens,
+        "usage_pct": round(current_tokens / budget * 100, 1) if budget else 0,
+        "message_count": len(msgs),
+        "compress_count": scratch.get("_compress_count", 0),
+        "last_compress": scratch.get("_last_compress"),
+        "compress_history": scratch.get("_compress_history", []),
+        "near_budget": current_tokens >= budget * 0.8,
+    })
+
+
+def handle_tool_locks(h):
+    """GET /api/tool-locks —— 当前工具锁状态 + 历史度量。
+
+    返回：当前被锁的工具（per-thread）、锁触发历史计数（failure/repeat/semantic/cleared）。
+    用于诊断"工具被锁定"问题，前端诊断面板可展示。
+    """
+    from app.agent_engine.guard_mixin import _tool_lock_metrics
+    agent = getattr(h.svc, "AGENT", None)
+    current_locks = {}
+    if agent and hasattr(agent, "_tool_stop_locks"):
+        for tid, tool in agent._tool_stop_locks.items():
+            current_locks[tid[:16] + "..." if len(tid) > 16 else tid] = tool
+    # 汇总 metrics
+    total_triggered = sum(m.get("failure", 0) + m.get("repeat", 0) + m.get("semantic", 0)
+                          for m in _tool_lock_metrics.values())
+    total_cleared = sum(m.get("cleared", 0) for m in _tool_lock_metrics.values())
+    h._success({
+        "current_locks": current_locks,
+        "locked_count": len(current_locks),
+        "metrics": _tool_lock_metrics,
+        "total_triggered": total_triggered,
+        "total_cleared": total_cleared,
+        "active_locks": total_triggered - total_cleared,
+    })
+
+
 def handle_tasks(h):
     """GET /api/tasks —— 长程任务列表（multi-day 编排）。"""
     from app import tasks as tasks_lib
@@ -352,7 +447,7 @@ def handle_synthesize_post(h, body):
             ))
             return (r.content or "") if r else ""
         except Exception as exc:  # noqa: BLE001
-            print(f"[profile] 合成 LLM 失败: {type(exc).__name__}: {exc}")
+            logger.info(f"[profile] 合成 LLM 失败: {type(exc).__name__}: {exc}")
             return ""
 
     try:

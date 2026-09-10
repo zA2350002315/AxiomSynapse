@@ -299,9 +299,19 @@ def handle_settings_get(h):
     if err:
         h._error(503, "agent 未就绪", "SERVICE_UNAVAILABLE", details={"detail": err})
         return
-    h._success({"max_steps": h.svc.AGENT.max_steps, "hitl_mode": h.svc.AGENT.hitl_mode,
-                 "workdir": h._current_workdir(),
-                 "max_context_tokens": getattr(h.svc.AGENT, "max_context_tokens", 24000)})
+    from app.settings_store import load_runtime_settings
+    from app.agent_engine.guard_mixin import get_lock_thresholds, _LOCK_TIER_PRESETS
+    _rs = load_runtime_settings()
+    _th = get_lock_thresholds()
+    h._success({
+        "max_steps": h.svc.AGENT.max_steps,
+        "hitl_mode": h.svc.AGENT.hitl_mode,
+        "workdir": h._current_workdir(),
+        "max_context_tokens": getattr(h.svc.AGENT, "max_context_tokens", 24000),
+        "tool_lock_tier": _rs.get("tool_lock_tier", "medium"),
+        "tool_lock_thresholds": _th,
+        "tool_lock_presets": _LOCK_TIER_PRESETS,
+    })
 
 
 def handle_settings_post(h, body):
@@ -334,14 +344,31 @@ def handle_settings_post(h, body):
         except (TypeError, ValueError):
             h._error(400, "max_context_tokens 必须是整数", "INVALID_PARAM")
             return
+    if body.get("tool_lock_tier") is not None:
+        _tier = str(body["tool_lock_tier"]).lower()
+        if _tier not in ("weak", "medium", "strict"):
+            h._error(400, "tool_lock_tier 必须是 weak/medium/strict", "INVALID_PARAM")
+            return
+        from app.settings_store import save_runtime_settings
+        save_runtime_settings(tool_lock_tier=_tier)
     if body.get("workdir") is not None:
         err2 = h._set_workdir(str(body["workdir"]))
         if err2:
             h._error(400, err2, "INVALID_PARAM")
             return
-    h._success({"max_steps": h.svc.AGENT.max_steps, "hitl_mode": h.svc.AGENT.hitl_mode,
-                 "workdir": h._current_workdir(),
-                 "max_context_tokens": getattr(h.svc.AGENT, "max_context_tokens", 24000)})
+    from app.settings_store import load_runtime_settings
+    from app.agent_engine.guard_mixin import get_lock_thresholds, _LOCK_TIER_PRESETS
+    _rs = load_runtime_settings()
+    _th = get_lock_thresholds()
+    h._success({
+        "max_steps": h.svc.AGENT.max_steps,
+        "hitl_mode": h.svc.AGENT.hitl_mode,
+        "workdir": h._current_workdir(),
+        "max_context_tokens": getattr(h.svc.AGENT, "max_context_tokens", 24000),
+        "tool_lock_tier": _rs.get("tool_lock_tier", "medium"),
+        "tool_lock_thresholds": _th,
+        "tool_lock_presets": _LOCK_TIER_PRESETS,
+    })
 
 
 def handle_workers_get(h):

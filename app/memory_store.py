@@ -743,6 +743,14 @@ class MemoryStore(BaseMemoryStore):
             # 向量表是 facts/scenes 的从表：不清会留下永不回收的孤儿行
             c.execute("DELETE FROM fact_vec")
             c.execute("DELETE FROM scene_vec")
+            c.execute("DELETE FROM facts_fts")  # FTS 索引同步清理
+            c.execute("DELETE FROM memdoc")     # 摘要文档同步清理
+        # VACUUM 回收物理空间（删完大量数据后文件不收缩的问题）
+        try:
+            with self._conn() as c:
+                c.execute("VACUUM")
+        except Exception:
+            pass
 
     # ---------- 反馈 / 生命周期 ----------
 
@@ -796,6 +804,7 @@ class MemoryStore(BaseMemoryStore):
         c.executemany("DELETE FROM fact_vec WHERE fact_id=?", [(i,) for i in ids])
         c.executemany("DELETE FROM links WHERE from_id=? OR to_id=?",
                       [(i, i) for i in ids])
+        c.executemany("DELETE FROM facts_fts WHERE rowid=?", [(i,) for i in ids])
         c.executemany("DELETE FROM facts WHERE id=?", [(i,) for i in ids])
         return len(ids)
 
@@ -939,6 +948,7 @@ class MemoryStore(BaseMemoryStore):
             c.execute("DELETE FROM fact_vec WHERE fact_id NOT IN (SELECT id FROM facts)")
             c.execute(
                 "DELETE FROM scene_vec WHERE scene_id NOT IN (SELECT id FROM scenes)")
+            c.execute("DELETE FROM facts_fts WHERE rowid NOT IN (SELECT id FROM facts)")
         self.rebuild_links()
         return stats
 

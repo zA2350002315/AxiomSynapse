@@ -36,6 +36,9 @@ from mcp.client.streamable_http import (  # mcp 2.x：旧 streamablehttp_client 
     create_mcp_http_client,
     streamable_http_client,
 )
+import logging
+
+logger = logging.getLogger(__name__)
 from mcp.server.mcpserver import Image, MCPServer
 
 # 版本护栏：本适配层按 mcp 2.x 编写（FastMCP→MCPServer、字段 snake_case、
@@ -55,6 +58,7 @@ except Exception:  # noqa: BLE001 - 版本探测失败不阻断启动
 
 from synapse_agent import SynapseError, ToolRegistry
 from synapse_agent.keys import TOOL_CALL_KEY
+import logging
 
 # ============================================================================
 # 适配器层异常与结果包装
@@ -218,7 +222,12 @@ class MCPToolAdapter:
                     env=env,
                     cwd=self._cwd,
                 )
-                self._client_ctx = stdio_client(params)
+                # pythonw.exe 无控制台，sys.stderr 可能为 None，必须显式传 errlog
+                # 否则 server 子进程 stderr 写入失败会导致进程异常退出
+                errlog_path = Path("data") / "mcp_stderr.log"
+                errlog_path.parent.mkdir(parents=True, exist_ok=True)
+                self._errlog = open(errlog_path, "a", encoding="utf-8")
+                self._client_ctx = stdio_client(params, errlog=self._errlog)
                 read, write = await self._client_ctx.__aenter__()
             # 以下握手 / tools/list / call_tool 两种传输完全复用
             self._session_ctx = ClientSession(read, write, read_timeout_seconds=max(self.timeout, 30.0))
@@ -242,7 +251,7 @@ class MCPToolAdapter:
             if wanted is not None:
                 missing = sorted(wanted - set(self._tools))
                 if missing:
-                    print(f"[mcp:{self.name}] 白名单中未找到工具: {missing}", flush=True)
+                    logger.info(f"[mcp:{self.name}] 白名单中未找到工具: {missing}")
             self._initialized = True
             return self
         except asyncio.TimeoutError as exc:
@@ -291,6 +300,14 @@ class MCPToolAdapter:
         self._http_client = None
         self._session = None
         self._initialized = False
+        # 关闭 stderr 日志文件
+        errlog = getattr(self, "_errlog", None)
+        if errlog is not None:
+            try:
+                errlog.close()
+            except Exception:
+                pass
+            self._errlog = None
 
     # ---------- 工具查询 / 调用 ----------
 
@@ -376,7 +393,7 @@ class MCPToolAdapter:
             )
             names.append(tname)
         if skipped:
-            print(f"[mcp:{self.name}] 跳过与内建工具同名的 MCP 工具: {skipped}", flush=True)
+            logger.info(f"[mcp:{self.name}] 跳过与内建工具同名的 MCP 工具: {skipped}")
         return names
 
 

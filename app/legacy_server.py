@@ -32,6 +32,7 @@ from app.a2a_registry import A2ARegistry
 from app import api_chat, api_models, api_skills, api_a2a, api_files, api_system, api_sessions, api_artifacts, api_mcp, api_market
 from app.artifacts import ARTIFACTS_ROOT
 from app.log_ring import (
+
     _SERVER_START_TIME, _LOG_RING, _RING_LOCK, _RING_LINE_MAX,
     _LOG_SUBSCRIBERS, _LOG_SEQ,
     _LEVEL_ERR, _LEVEL_WARN, _LEVEL_OK,
@@ -39,6 +40,9 @@ from app.log_ring import (
     _HIT_RE, _RATE_RE, _TOOLSLEN_RE, _HISTLEN_RE, _TAG_CATEGORY, _LOG_SECRET,
     _parse_log_fields, _infer_level, _broadcast, _ring_append, _mask_log, _TeeStream,
 )
+import logging
+
+logger = logging.getLogger(__name__)
 from app.integration import init_all_integrations, record_chat_request
 
 # 从 bootstrap.py 导入全局状态和函数
@@ -105,7 +109,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
         except (TypeError, ValueError) as exc:
-            print(f"[server] _json 序列化失败（已降级 500）: {type(exc).__name__}: {exc} | "
+            logger.info(f"[server] _json 序列化失败（已降级 500）: {type(exc).__name__}: {exc} | "
                   f"data_repr={repr(data)[:300]}", flush=True)
             payload = json.dumps(
                 {"error": "响应序列化失败（已降级）",
@@ -212,7 +216,7 @@ class Handler(BaseHTTPRequestHandler):
                     name="filesystem",
                 )
                 names = run_async(AGENT.add_mcp_adapter(new_adapter))
-                print(f"[workdir] filesystem MCP 已重启，注册 {len(names)} 个工具，allow_list={existing}", flush=True)
+                logger.info(f"[workdir] filesystem MCP 已重启，注册 {len(names)} 个工具，allow_list={existing}")
         except Exception as exc:
             return f"工作目录已更新，但 filesystem MCP 重启失败（需重启服务）：{exc}"
         return None
@@ -455,7 +459,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001
             # 全栈落盘：只发 str(exc) 曾让根因无法定位（2026-09-04）
             _tb = traceback.format_exc()
-            print(f"[sse-error:{thread_id[-8:]}] {type(exc).__name__}: {exc}\n{_tb}", flush=True)
+            logger.info(f"[sse-error:{thread_id[-8:]}] {type(exc).__name__}: {exc}\n{_tb}")
             emit({"type": "error", "error": str(exc)})
             # 幂等性：设置 future 异常，避免等待的重复请求永远挂起
             if request_id and not _sse_fut.done():
@@ -869,6 +873,8 @@ _GET_ROUTES = {
     "/api/logs": handle_runtime_logs,
     "/api/health": handle_health_stats,
     "/api/performance": api_system.handle_performance_status,
+    "/api/context/stats": api_system.handle_context_stats,
+    "/api/tool-locks": api_system.handle_tool_locks,
     # 安全合规
     "/api/security/rbac": api_system.handle_security_rbac,
     "/api/durable/tasks": api_system.handle_durable_list_tasks,

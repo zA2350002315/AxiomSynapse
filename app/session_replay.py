@@ -9,6 +9,9 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -365,7 +368,7 @@ class SessionReplayManager:
                     self._sessions[session_id] = session
                     return session
                 except Exception as _e:
-                    print(f"[replay] load session {session_id} failed: {_e}", flush=True)
+                    logger.info(f"[replay] load session {session_id} failed: {_e}")
 
         return None
 
