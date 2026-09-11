@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 from app.config import get_config
+from app.state_schema import sp
 
 import asyncio
 import json
@@ -39,22 +40,22 @@ class MemoryMixin:
         `plan_incomplete`）。已完成步数按 plan 的 done 标记统计，续跑时从剩余
         步骤接着跑，进度不再丢失。
         """
-        plan = state.scratchpad.get("plan")
+        plan = state.plan
         if not (isinstance(plan, list) and plan):
             return
-        if not (state.scratchpad.get("_truncated") or state.scratchpad.get("plan_incomplete")):
+        if not (sp.get(state, "_truncated") or state.plan_incomplete):
             return
         try:
             from app import tasks as _tasks
 
             # 步数截断时最后一步多半没产出（模型正要收尾就被掐断）；进度式打勾又可能
             # 已把它提前勾掉 → 这里把最后一步还原为未完成，保证续跑链不断。
-            if state.scratchpad.get("_truncated"):
+            if sp.get(state, "_truncated"):
                 for _s in reversed(plan):
                     if isinstance(_s, dict) and _s.get("done"):
                         _s["done"] = False
                         break
-            goal = str(state.scratchpad.get("plan_origin") or "")
+            goal = str(state.plan_origin or "")
             if not goal:
                 for m in state.messages:
                     if m.get("role") == "user" and m.get("content"):
@@ -136,6 +137,11 @@ class MemoryMixin:
         if ts is None:
             ts = self._distill_ts = {}
         now = time.time()
+        # 防内存泄漏：每次触发时清理超过 10 分钟的过期条目（已结束会话的时间戳）
+        if len(ts) > 100:
+            cutoff = now - 600.0
+            for _k in [k for k, v in ts.items() if v < cutoff]:
+                ts.pop(_k, None)
         if now - ts.get(thread_id, 0.0) < 300.0:  # 同线程 5 分钟内不重复提炼
             self._distill_log(f"SKIP throttle thread={thread_id[-8:]} elapsed={now - ts.get(thread_id,0):.0f}s")
             return
@@ -170,7 +176,8 @@ class MemoryMixin:
                 continue
             asserted = bool(it.get("asserted"))
             # quote 校验：声称 user 断言但原话在用户消息里找不到 → 降级推断（防幻觉造假）
-            if asserted and quote and quote[:24] not in text:
+            # 取 quote 前 40 字（比 24 字更严格），且要求 quote 长度 ≥ 8（太短无校验意义）
+            if asserted and quote and len(quote) >= 8 and quote[:40] not in text:
                 asserted = False
             try:
                 if asserted:
@@ -261,7 +268,7 @@ class MemoryMixin:
         会回落到 router 默认模型（= models.json 首个注册模型 `deepseek/deepseek-v4-flash`，
         该 key 余额不足 402），LLM 调用抛错被 `run_coroutine_threadsafe` 静默吞掉、
         摘要永远空白。现显式回落到 `configured_default_model()`（用户设定的可用默认模型）。
-        LLM 失败则向上抛，由 api_system 的 done_callback 记录，不本地兜底。
+        LLM 失败则向上抛，由 api_memory 的 done_callback 记录，不本地兜底。
         """
         facts = [mm for mm in self._memory.all()
                  if mm.get("source") == "user" and mm.get("status") == "active"]

@@ -15,6 +15,7 @@ import urllib.request
 from typing import Any, Dict, Optional
 
 from app.a2a_server import PROTOCOL_VERSION  # 协议版本常量
+from app.state_schema import sp
 
 # A2A 出站 Bearer Token（与对端共享同一值）：发 SendMessage 时带 Authorization: Bearer <此值>
 A2A_TOKEN = os.environ.get("SA_A2A_TOKEN", "")

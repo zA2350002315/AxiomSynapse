@@ -8,8 +8,6 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import server as sv  # noqa: E402
-
 
 def _browse(path):
     """直接调 handler 的纯逻辑（不启 HTTP）：复刻 GET /api/browse 行为。"""

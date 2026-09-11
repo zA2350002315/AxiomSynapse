@@ -85,7 +85,7 @@ def test_tool_cache_lru_evicts_oldest_not_clear_all(monkeypatch):
     assert len(cache) <= 400, "容量护栏生效"
     # 逐条淘汰：401 → 400，只弹最旧的 1 个 pad；clear 模式下 probe 条目会被清掉
     assert len(cache) == 400, "401 → 400：只溢出 1 条"
-    assert sum(1 for k in cache if k.startswith("probe_")) == 3, "真条目不应被 clear 波及"
+    assert sum(1 for k in cache if "|probe_" in k) == 3, "真条目不应被 clear 波及"
     assert "pad0" not in cache, "最旧的 pad 应被淘汰"
     assert "pad397" in cache, "较新的 pad 应保留"
 
@@ -299,7 +299,7 @@ def test_citation_issue_needs_assertion_strength():
 
     st = SynapseState(thread_id="c1", messages=[])
     st.scratchpad["_tool_tokens"] = {"260000", "D:\\tmp\\run.log"}
-    st.scratchpad["tools_used"] = ["probe"]
+    st.tools_used = ["probe"]  # tools_used 已提升为显式字段（scratchpad 写入不再可见）
     # 低断言：数字 <2 位、无路径/URL → 不拦
     assert _citation_issue(st, "已尽力查询但无结果。") is False
     # 强断言：有 ≥2 位数字但完全未引用工具 token → 拦（正常拦截回归）

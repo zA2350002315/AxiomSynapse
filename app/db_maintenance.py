@@ -12,7 +12,8 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 def prune_checkpoints(db_path: str | None = None, max_age_days: float = 30.0, keep_recent: int = 20) -> int:
     """清理旧会话检查点：超过 max_age_days 的删除；超 keep_recent 个时删最旧的。"""
-    path = db_path or str(_PROJECT_ROOT / "app" / "synapse_checkpoints.db")
+    from app.storage import db_path as _resolve
+    path = db_path or str(_resolve("checkpoint"))
     if not Path(path).exists():
         return 0
     cutoff = (datetime.now(timezone.utc) - timedelta(days=max_age_days)).isoformat()
@@ -43,7 +44,7 @@ def run_all_maintenance() -> dict:
     results = {}
     try:
         from app.transcript_store import TranscriptStore
-        ts = TranscriptStore(str(_PROJECT_ROOT / "transcripts.db"))
+        ts = TranscriptStore()
         results["transcripts"] = ts.prune(max_age_days=30, max_rows=500)
     except Exception as e:
         logger.warning("transcript maintenance failed: %s", e)

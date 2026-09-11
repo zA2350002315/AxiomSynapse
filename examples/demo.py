@@ -86,15 +86,18 @@ async def main() -> None:
     router.register("scripted-demo", ScriptedLLM(script), make_default=True)
 
     # 2b. 真实 DeepSeek 规范接入（生产环境请用环境变量注入 key，勿硬编码）
-    deepseek_key = __import__("os").environ.get("DEEPSEEK_API_KEY") or "sk-d5835a34cf66449aa9cfe14f2845b771"
-    router.register(
-        "deepseek-v4-flash",
-        DeepSeekAdapter(
-            api_key=deepseek_key,
-            model="deepseek-v4-flash",
-            base_url="https://api.deepseek.com/v1",
-        ),
-    )
+    deepseek_key = __import__("os").environ.get("DEEPSEEK_API_KEY")
+    if deepseek_key:
+        router.register(
+            "deepseek-v4-flash",
+            DeepSeekAdapter(
+                api_key=deepseek_key,
+                model="deepseek-v4-flash",
+                base_url="https://api.deepseek.com/v1",
+            ),
+        )
+    else:
+        print("\n[2] 警告：未设置 DEEPSEEK_API_KEY，跳过 DeepSeek 模型注册（仅使用 scripted-demo）")
     print("\n[2] 多模型路由就绪:", router.available_models())
 
     # ---- 3. 功能节点注入（CoT 隔离 + JSONFixer） ----

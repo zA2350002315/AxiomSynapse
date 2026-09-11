@@ -16,6 +16,7 @@ from collections import deque
 
 from app import retrieval  # 相关性计分（_mark_plan_by_text 子图打勾用）
 from app.config import get_config
+from app.state_schema import sp
 from app.errors import (
     ErrorContext, classify_error, is_retryable, log_error,
     make_error_response, transient_error, permanent_error, state_error,
@@ -148,13 +149,20 @@ _EXPLORE_TOOLS = {
 # 节点级超时（2026-09-04 新增）：包裹 LLM 调用（planner/llm_node），避免上游拥堵时
 # 卡死整图。单位秒，0/未设 = 关闭（沿用既有最长 max_steps / token 熔断兜底）。
 # 注意：工具调用已有独立的 SA_TOOL_TIMEOUT 护栏（见 _exec_one）；此处专补 LLM 调用空白。
-_NODE_TIMEOUT = float(get_config().graph.node_timeout)
+#
+# 2026-09-11：改为惰性函数（原模块级常量在 import graph_runtime 时即固化单例，
+# 若该导入早于 bootstrap.init() 注入 .env，值永久停在默认；且 reload_config 不生效）。
+# 下方 deps 字典在每次节点调用时重建，此时单例必已就绪，读取零额外成本。
+def _node_timeout() -> float:
+    return float(get_config().graph.node_timeout)
+
 
 # 规划输出上限（2026-09-06 性能）：planner 只需产出结构化步骤清单（+ expect_tools），
 # 实测却常写出 1464+ tok 的长篇规划文本（perfprobe-1 planner 30s / 1464 tok，纯解码
 # 成本且无用户可见收益）。限长止损——规划 JSON 被截仍可解析（结构化校验兜底），
 # 模型在 llm_node 执行中本就会按需细化。
-_PLANNER_MAX_TOKENS = int(get_config().graph.planner_max_tokens)
+def _planner_max_tokens() -> int:
+    return int(get_config().graph.planner_max_tokens)
 
 
 from synapse_agent import HumanApprovalNode, SynapseGraph, SynapseState, ToolResult
@@ -222,7 +230,18 @@ def _record_rollback_snapshot(agent, node_name: str, state: "SynapseState") -> N
 
 
 
-def build_graph(agent) -> None:
+def build_graph(agent, *, spec: Optional[Dict[str, Any]] = None,
+                assign_global: bool = True) -> "SynapseGraph":
+    """装配图。返回构建出的 SynapseGraph。
+
+    - ``spec``：显式拓扑（程序物化用）。缺省读 ``agent.graph_spec``，仍为空则回落
+      ``_load_graph_spec()`` 默认拓扑。
+    - ``assign_global``：False 时**不写** ``agent.app``——供程序运行构建"局部图"，
+      避免并发会话的默认 loop 被交错切走（2026-09-11 并发污染修复）。调用方把返回的
+      图显式传给 ``_run_impl(app=...)``。局部图挂**克隆的** tracer/ledger：单例观测器
+      换图会摘掉并发默认 loop 的 run 包装（trace 静默丢失），克隆体共享事件缓冲与
+      per-thread 累计态、各自持图。
+    """
     from app.agent_engine import FORCE_APPROVE  # 延迟导入，避免与 agent_engine 循环
     # 图内每节点 checkpoint 用内存 saver（每步快照，快）；SQLite 持久化只在 _finalize 落盘
     # （避免每步写盘 + 并发锁冲突；重启恢复靠 SQLite，见 _restore_session）
@@ -232,6 +251,7 @@ def build_graph(agent) -> None:
     # P0-2 节点闭包解耦：将 agent 的依赖注入到 NodeContext 中
     # 节点函数通过 ctx 访问依赖，不再直接引用 agent
     ctx = NodeContext.from_agent(agent)
+    # ctx.graph_spec 与下方装配消费的 spec 保持同一对象（见 spec 解析块）
 
     # ------------------------------------------------------------------
     # 计划完成度校验（2026-08-28 根治「任务没做完就自己停止」）
@@ -256,7 +276,7 @@ def build_graph(agent) -> None:
            停止打勾放行（原累计 `_plan_loop_watch` 供收尾门判定，但全项目无消费者=
            死计数器，2026-09-06 审查删除累计、保留暂停打勾行为）。
         """
-        plan = state.scratchpad.get("plan")
+        plan = state.plan
         if not isinstance(plan, list):
             return
         pending = [s for s in plan
@@ -272,7 +292,7 @@ def build_graph(agent) -> None:
         if not has_output:
             print(f"[plan:{state.thread_id[-8:]}] ⊘ {tool_name} 无有效产出，跳过兜位打勾", flush=True)
             return
-        sigs = state.scratchpad.get("_recent_tool_sigs") or []
+        sigs = sp.get(state, "_recent_tool_sigs") or []
         same_streak = sum(1 for s in sigs[-4:]
                           if str(s).split("|", 1)[0] == tool_name)
         if same_streak >= 3:  # 最近 4 次里同一工具 ≥3 次 → 疑似无进展循环，暂停打勾
@@ -291,7 +311,7 @@ def build_graph(agent) -> None:
         这里用相关性把子任务文本对回主计划的步骤（goal 命中最高且 >0 者优先，
         全都无关时退回最早待办——与 _mark_plan_step 同一放行优先的取舍）。
         """
-        plan = state.scratchpad.get("plan")
+        plan = state.plan
         if not isinstance(plan, list) or not text:
             return
         pending = [s for s in plan
@@ -316,8 +336,8 @@ def build_graph(agent) -> None:
             "validate_json": validate_json,
             "PlannerOutput": PlannerOutput,
             "StructuredOutputError": StructuredOutputError,
-            "_NODE_TIMEOUT": _NODE_TIMEOUT,
-            "_PLANNER_MAX_TOKENS": _PLANNER_MAX_TOKENS,
+            "_NODE_TIMEOUT": _node_timeout(),
+            "_PLANNER_MAX_TOKENS": _planner_max_tokens(),
             "LAST_MODEL_KEY": LAST_MODEL_KEY,
             "LAST_USAGE_KEY": LAST_USAGE_KEY,
             "NODE_DETAIL_KEY": NODE_DETAIL_KEY,
@@ -339,7 +359,7 @@ def build_graph(agent) -> None:
             "NODE_DETAIL_KEY": NODE_DETAIL_KEY,
             "session_io": session_io,
             "_program_data_sources": _program_data_sources,
-            "_NODE_TIMEOUT": _NODE_TIMEOUT,
+            "_NODE_TIMEOUT": _node_timeout(),
             "LAST_MODEL_KEY": LAST_MODEL_KEY,
             "LAST_USAGE_KEY": LAST_USAGE_KEY,
             "LAST_INPUT_KEY": LAST_INPUT_KEY,
@@ -429,8 +449,15 @@ def build_graph(agent) -> None:
     # 注意：若调用方已显式设置 agent.graph_spec（如程序物化 runner.materialize），
     # 则尊重之——否则无条件回落 _load_graph_spec()（默认/手工拓扑）。
     # 这是"Agent 即编译器"路由前置能接管流量的前提：程序拓扑不再被默认拓扑覆盖。
-    if getattr(agent, "graph_spec", None) is None:
-        agent.graph_spec = agent._load_graph_spec()
+    # 2026-09-11 并发修复：``spec`` 参数显式传入时以其为准（局部图，不读不写
+    # agent.graph_spec 全局）；缺省时沿用 agent.graph_spec / 默认拓扑回落。
+    # 下方装配循环一律消费 ``spec``（而非 agent.graph_spec）——否则局部图会把
+    # 全局默认拓扑装进程序图，spec 参数形同虚设（并发污染的真正根因）。
+    if spec is None:
+        if getattr(agent, "graph_spec", None) is None:
+            agent.graph_spec = agent._load_graph_spec()
+        spec = agent.graph_spec
+    ctx.graph_spec = spec  # 与装配消费的拓扑同源（局部图不污染 agent 全局）
     _HANDLERS = {
         "planner_node": planner_node, "llm_node": llm_node,
         "tool_node": tool_node, "verify_node": verify_node,
@@ -442,7 +469,7 @@ def build_graph(agent) -> None:
         "route_approval": route_approval,
     }
     _HANDLERS["approval_node"] = HumanApprovalNode(task="tool_approval")
-    for n in agent.graph_spec["nodes"]:
+    for n in spec["nodes"]:
         # 条件节点（如验证门）按引擎开关跳过
         if n.get("condition") == "verification" and not agent.enable_verification:
             continue
@@ -458,13 +485,13 @@ def build_graph(agent) -> None:
         rk = n.get("router")
         if rk and rk in _HANDLERS:
             app.add_router(n["id"], _HANDLERS[rk])
-    for e in agent.graph_spec.get("edges", []):
+    for e in spec.get("edges", []):
         app.add_edge(e["from"], e["to"])
     # 程序图可能不含 final_node（其节点都是业务节点），但程序运行需在拓扑尽头收尾
     # （final_node 负责把 messages[-1] 组装成 final_output，直达 __END__ 会让 API reply 为 None）。
     # 默认图已含 final_node；程序图若缺则补一个无路由的终结节点。
-    _node_ids = {n["id"] for n in agent.graph_spec.get("nodes", [])}
-    _edges_next = {e["from"]: e["to"] for e in agent.graph_spec.get("edges", [])}
+    _node_ids = {n["id"] for n in spec.get("nodes", [])}
+    _edges_next = {e["from"]: e["to"] for e in spec.get("edges", [])}
     _has_out = set(_edges_next)
     # —— 程序 llm 节点的 tool_calls 分支（对齐默认 loop 能力面，2026-09-06）——
     # 程序 llm 节点可能自发产出 tool_calls（模型自主决策），而声明式拓扑既没有
@@ -473,7 +500,7 @@ def build_graph(agent) -> None:
     # synthesize 产出 783 tok 的 tool_calls 后 reply=None）。为每个 llm 节点配专属
     # 工具执行节点：tool_calls → 执行 → 回本 llm 节点重汇；完成后 done → final_node，
     # 否则走工件边；无出边也收尾到 final_node。
-    for _n in agent.graph_spec["nodes"]:
+    for _n in spec["nodes"]:
         # 只补**程序节点**（__program__ 标记）：手工 graph_spec 的 llm_node 自带
         # route_llm 语义，重复 add_router 会 SynapseError（实测 falls_back 用例）。
         if _n.get("handler") != "llm_node" or not _n.get("__program__"):
@@ -486,9 +513,9 @@ def build_graph(agent) -> None:
         def _prog_route_llm(state: SynapseState, _back: str = _n["id"],
                             _tn: str = _tn,
                             _next: Optional[str] = _edges_next.get(_n["id"])) -> str:
-            if state.scratchpad.get("tool_calls"):
+            if state.tool_calls:
                 return _tn                      # 有待执行工具调用 → 执行后回本节点
-            if state.scratchpad.get("done") or _next is None:
+            if state.done or _next is None:
                 return "final_node"             # 收尾（含"无出边"的尽头 llm）
             return _next                        # 正常前进：走工件声明的边
 
@@ -504,37 +531,51 @@ def build_graph(agent) -> None:
             if _nid not in _has_out:
                 app.add_edge(_nid, "final_node")
     app.set_entry_point(
-        agent.graph_spec.get("entry_default", "planner_node") if agent.enable_planning
-        else agent.graph_spec.get("entry_no_plan", "llm_node"))
+        spec.get("entry_default", "planner_node") if agent.enable_planning
+        else spec.get("entry_no_plan", "llm_node"))
     # 状态回滚钩子（2026-09-04）：每节点结束深拷贝存档，供「用户反悔」回退。
     # 钩子签名 (node_name, state)，引擎层 on_node_end 已支持。
     app.add_hook("on_node_end", lambda name, st: _record_rollback_snapshot(agent, name, st))
-    # U4: 收集节点闭包引用，供 _parallel_subrun 构建并发子图时复用
-    agent._node_fns = {
-        k: _HANDLERS[k] for k in
-        ("llm_node", "tool_node", "verify_node", "final_node",
-         "route_llm", "route_tool", "route_verify")
-        if k in _HANDLERS
-    }
+    # U4: 收集节点闭包引用，供 _parallel_subrun 构建并发子图时复用。
+    # 仅全局图更新：局部图（程序运行）的 route_verify 闭包绑定程序 spec，写回
+    # agent._node_fns 会让并发默认 loop 的子图误用程序路由（2026-09-11 并发修复）。
+    if assign_global:
+        agent._node_fns = {
+            k: _HANDLERS[k] for k in
+            ("llm_node", "tool_node", "verify_node", "final_node",
+             "route_llm", "route_tool", "route_verify")
+            if k in _HANDLERS
+        }
     # 账本与 tracer 都只**读** scratchpad、不再 pop（tracer 改用 emit-once 的
     # _consume，见 synapse_agent/tracer.py）。此前 tracer 会 pop 掉 last_usage /
     # last_tool_call，而路由函数在 end 钩子**之后**执行，导致 route_tool 恒读到空值、
     # U2 verify-then-commit 验证门被静默旁路。现在二者挂载顺序不再有正确性依赖，
     # 仍保持账本在先（token 归因顺序更直观）。
+    # 局部图（程序运行）：ledger 直接复用单例——attach 不摘旧图钩子、钩子按图挂载、
+    # _starts 以 (thread_id, node) 隔离，并发默认 loop（不同 thread）互不干扰；
+    # tracer 必须用克隆体——单例换图 attach 会 detach 旧图、摘掉并发默认 loop 的
+    # run 包装（trace 事件静默丢失）。克隆体共享事件缓冲，/api/traces 口径不变。
     agent.ledger.attach(app)
-    agent.tracer.attach(app)
-    agent.app = app
+    _tracer = agent.tracer if assign_global else agent.tracer.clone()
+    _tracer.attach(app)
+    if assign_global:
+        agent.app = app
+    return app
 
 
-def _verify_circuit_break(agent, state: SynapseState) -> str:
+def _verify_circuit_break(carrier, state: SynapseState) -> str:
     """验证门路由决策（可离线单测）：客观验证失败的重试计数与熔断。
 
     - 无问题 → llm_node（验证通过，继续）。
     - 有问题且未超 ``max_verifications`` → 注入警告回 llm_node 修正（verify-then-fix）。
     - 超过验证熔断阈值 → **不再回炉重试**，直接降级到 final_node 并附明确失败原因，
       避免验证恒败时烧满全局步数上限（与 MaxStepsExceeded 降级收尾同构）。
+
+    ``carrier``：agent（单测/默认 loop）或 NodeContext（图内路由）。程序拓扑查询经
+    ``carrier.graph_spec`` 读本图 spec——读 agent 全局会被并发程序 run 污染。
     """
-    issue = state.scratchpad.get("_verify_issue")
+    issue = sp.get(state, "_verify_issue")
+    max_verifications = getattr(carrier, "max_verifications", 2)
 
     def _abort(attempts: int) -> str:
         """降级收尾：明确告知失败原因（不烧满全局步数上限），程序/默认共用。"""
@@ -542,8 +583,8 @@ def _verify_circuit_break(agent, state: SynapseState) -> str:
             f"⚠ 工具产出连续 {attempts} 次未通过客观验证（末次问题：{issue}），"
             f"已在验证熔断阈值内降级结束。建议：换用其它工具/参数，或人工确认后重试。"
         )
-        state.scratchpad["_verify_exhausted"] = issue
-        state.scratchpad["_truncated"] = True  # 任务级失败信号：验证熔断 = 未达预期
+        sp.set(state, "_verify_exhausted", issue)
+        sp.set(state, "_truncated", True)  # 任务级失败信号：验证熔断 = 未达预期
         state.messages.append({"role": "assistant", "content": reason})
         return "final_node"
 
@@ -551,30 +592,30 @@ def _verify_circuit_break(agent, state: SynapseState) -> str:
     # - 通过 → 沿后继边前进，无后继则 final_node 收尾；
     # - 未通过且未熔断 → 回炉前驱节点（重试其产出），而非默认 llm_node；
     # - 熔断 → final_node 降级收尾。默认 loop 节点无 _program_current → 走下方原逻辑。
-    cur = state.scratchpad.get("_program_current")
+    cur = sp.get(state, "_program_current")
     if cur is not None:
         if not issue:
-            return _program_successor(agent, cur) or "final_node"
+            return _program_successor(carrier, cur) or "final_node"
         # 工件 on_fail 声明消费（to_graph_spec 已透传）：retry（默认）回前驱重试；
         # abort 直接收尾；recompile 运行期不可做（编译在 agent 层），等同 abort——
         # 校验不过绝不按边继续（否则 verify 门形同虚设：失败也会执行 write_file
         # 之类收尾动作，实测 db-knowledge-report 的风险路径）。
         # _node_cfg 在节点结束后已还原，路由窗口从 graph_spec 查声明。
-        _cfg = _program_node_cfg(agent, cur)
+        _cfg = _program_node_cfg(carrier, cur)
         _on_fail = (_cfg or {}).get("on_fail") or "retry"
         if _on_fail == "retry":
-            attempts = state.scratchpad.get("_verify_attempts", 0)
-            if attempts <= agent.max_verifications:
-                return _program_predecessor(agent, cur) or "final_node"
+            attempts = sp.get(state, "_verify_attempts", 0)
+            if attempts <= max_verifications:
+                return _program_predecessor(carrier, cur) or "final_node"
         # 显式 abort / recompile / 熔断：降级收尾并附失败原因
-        return _abort(state.scratchpad.get("_verify_attempts", 0))
+        return _abort(sp.get(state, "_verify_attempts", 0))
     if not issue:
         return "llm_node"  # 验证通过：继续（回到 llm 决定下一步或收尾）
-    attempts = state.scratchpad.get("_verify_attempts", 0)
-    if attempts <= agent.max_verifications:
+    attempts = sp.get(state, "_verify_attempts", 0)
+    if attempts <= max_verifications:
         # 2026-09-03：verify_warnings 注入已随杂音通道砍除——弹回 llm 不再带警告
         # （模型看不到原因就不会盲目重试）。保留 attempts 递增，超阈值熔断降级收尾。
-        state.scratchpad["verify_warnings"] = []  # 兼容占位：无消费者
+        sp.set(state, "verify_warnings", [])  # 兼容占位：无消费者
         return "llm_node"
     # 超过验证熔断阈值：降级收尾（与程序 abort 路径共用 _abort）
     return _abort(attempts)

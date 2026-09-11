@@ -1,5 +1,5 @@
-﻿import { useEffect, useLayoutEffect, useMemo, useRef, useState, useDeferredValue } from "react";
-import { useConsole } from "../store/console";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useDeferredValue } from "react";
+import { useConsole, _flushSyncRetry } from "../store/console";
 import { useTrace } from "../store/trace";
 import { useUi, askConfirm } from "../store/ui";
 import { MessageList } from "./MessageList";
@@ -8,7 +8,8 @@ import { useXiaoEState } from "./XiaoE";
 import { ArrowDown } from "../lib/icons";
 import { ChatTop } from "./chat/ChatTop";
 import { getContextStats, type ContextStats } from "../lib/api";
-import { useConnectionStatus } from "../hooks/useConnectionStatus";
+import { useConnectionStatus, onReconnected } from "../hooks/useConnectionStatus";
+import { toast } from "../store/ui";
 
 
 /* ================= 中间聊天区 =================
@@ -26,6 +27,49 @@ export default function ChatArea() {
   const toggleSb = useUi((s) => s.toggleSb);
   const xeState = useXiaoEState();
   const { isConnected, status, reconnect } = useConnectionStatus();
+
+  /* ---------- 后端重连恢复 ----------
+     后端重启后：重新加载会话列表 + 当前会话 trace，
+     清除卡住的 busy 状态，标记中断的流式输出。 */
+  useEffect(() => {
+    const off = onReconnected(() => {
+      const st = useConsole.getState();
+      const wasBusy = !!st.busyThread;
+      // 网络恢复：先冲刷断连期间积压的同步重试，再拉服务端列表
+      _flushSyncRetry();
+      // 重新加载会话列表和当前会话
+      void st.hydrate();
+      if (st.active) {
+        void useTrace.getState().loadForThread(st.active);
+      }
+      // 后端重启后进行中的任务已丢失，清除 busy 状态
+      if (wasBusy) {
+        useConsole.setState({ busy: false, busyThread: null, abortController: null });
+        // 给当前会话最后一条 assistant 消息标记"已中断"
+        if (st.active && st.sessions[st.active]) {
+          const msgs = st.sessions[st.active].messages;
+          const lastIdx = msgs.length - 1;
+          if (lastIdx >= 0 && msgs[lastIdx].role === "assistant") {
+            useConsole.setState((prev: any) => ({
+              sessions: {
+                ...prev.sessions,
+                [st.active!]: {
+                  ...prev.sessions[st.active!],
+                  messages: prev.sessions[st.active!].messages.map((m: any, i: number) =>
+                    i === lastIdx ? { ...m, streaming: false, stopped: true } : m
+                  ),
+                },
+              },
+            }));
+          }
+        }
+        toast("后端已重启，进行中的任务已中断");
+      } else {
+        toast("后端连接已恢复");
+      }
+    });
+    return off;
+  }, []);
 
   const [renderCount, setRenderCount] = useState(100);
   const VISIBLE_STEP = 50;

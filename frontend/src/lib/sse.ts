@@ -1,4 +1,4 @@
-﻿/* ================= SSE 流式对话 =================
+/* ================= SSE 流式对话 =================
    /api/chat 与 /api/resume 在 Accept: text/event-stream 下按 `data: {...}\n\n`
    逐帧下发 token / pending / done / error；非 SSE 响应（旧端或降级）走 JSON 回退。 */
 
@@ -106,9 +106,15 @@ export async function runTurn(
   // 后端若发心跳帧（半帧或 :keepalive 注释行）会重置计时；正常 token 帧更会重置。
   const HEARTBEAT_MS = 90_000;
   let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+  // 超时自 cancel 的区分标记：reader.cancel() 在部分浏览器上让 reader.read()
+  // 以 AbortError 拒绝，会与用户主动 abort(signal) 撞同一异常类型。靠此标记
+  // 优先判定为超时，抛错给上层显示"连接超时"，而不是误报"已停止生成"。
+  let timedOut = false;
   const kickHeartbeat = () => {
     if (heartbeatTimer) clearTimeout(heartbeatTimer);
+    timedOut = false; // 有数据到达即解除（防御性：超时后流必已终结，正常路径不会复用）
     heartbeatTimer = setTimeout(() => {
+      timedOut = true;
       errText = `流式连接超时（${HEARTBEAT_MS / 1000}s 无数据），网络可能已断开`;
       try { reader.cancel(); } catch { /* ignore */ }
     }, HEARTBEAT_MS);
@@ -173,6 +179,11 @@ export async function runTurn(
   }
   } catch (e) {
     if (heartbeatTimer) clearTimeout(heartbeatTimer);
+    // 心跳超时主动 cancel：即便底层以 AbortError 拒绝也按超时抛错，
+    // 不能落到下方"用户停止"分支返回 stopped:true（2026-09-11）。
+    if (timedOut) {
+      throw new Error(errText || `流式连接超时（${HEARTBEAT_MS / 1000}s 无数据），网络可能已断开`);
+    }
     // 用户主动停止：AbortError 不算错误，返回 stopped 结果
     if (e instanceof DOMException && e.name === "AbortError") {
       return { kind: "done", reply: full, step_count: 0, degraded: false, memories_used: 0, images: [], stopped: true, thinking: rSegs, skills_used: [], engine_warns: [], plan: [], a2a_delegations: [] };

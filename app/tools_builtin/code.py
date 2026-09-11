@@ -5,6 +5,20 @@ glob_files 按文件名通配查找；delete_file 唯一文件删除通道（沙
 """
 from __future__ import annotations
 
+
+def _read_jail_enabled() -> bool:
+    """访客读隔离：SA_READ_JAIL=1（既有环境变量契约）或配置 misc.read_jail
+    （SA_MISC__READ_JAIL，2026-09-11 接线，原为死配置）任一开启即生效。"""
+    import os as _os
+    if _os.environ.get("SA_READ_JAIL") == "1":
+        return True
+    try:
+        from app.config import get_config
+        return bool(get_config().misc.read_jail)
+    except Exception:  # noqa: BLE001 - 配置层异常不影响读工具可用性
+        return False
+
+
 def grep_code(pattern: str, path: str = ".", glob: str = "", ignore_case: bool = False,
               max_results: int = 60) -> str:
     """在项目文件内容中做正则检索（代码定位专用，等价 ripgrep，优先调用本机 rg.exe）。
@@ -32,8 +46,9 @@ def grep_code(pattern: str, path: str = ".", glob: str = "", ignore_case: bool =
     base = _os.path.abspath(base)
     if not _os.path.exists(base):
         return f"[grep_code] 路径不存在: {path}"
-    # SA_READ_JAIL=1（体验副本）：读检索仅限工作区内，防访客读 .env/models.json 等敏感文件
-    if _os.environ.get("SA_READ_JAIL") == "1":
+    # 访客读隔离（SA_READ_JAIL=1 或 misc.read_jail）：读检索仅限工作区内，
+    # 防访客读 .env/models.json 等敏感文件
+    if _read_jail_enabled():
         _wd = str(_Path(__file__).resolve().parents[1] / "workspace")
         if not (base == _wd or base.startswith(_wd + _os.sep) or base.startswith(_wd + "/")):
             return f"[grep_code] 路径越界（访客模式仅允许工作区内检索）: {path}"
@@ -108,8 +123,9 @@ def read_file_lines(path: str, offset: int = 1, limit: int = 200) -> str:
     fp = _Path(_os.path.abspath(p))
     if not fp.is_file():
         return f"[read_file_lines] 文件不存在: {path}"
-    # SA_READ_JAIL=1（体验副本）：仅允许读工作区内文件，防访客读 .env 等敏感文件
-    if _os.environ.get("SA_READ_JAIL") == "1":
+    # 访客读隔离（SA_READ_JAIL=1 或 misc.read_jail）：仅允许读工作区内文件，
+    # 防访客读 .env 等敏感文件
+    if _read_jail_enabled():
         _wd = str(_Path(__file__).resolve().parents[1] / "workspace")
         if not (str(fp) == _wd or str(fp).startswith(_wd + _os.sep)):
             return f"[read_file_lines] 路径越界（访客模式仅允许工作区内读取）: {path}"

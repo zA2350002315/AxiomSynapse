@@ -11,9 +11,16 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from synapse_agent import SynapseState
+from app import skills_lib
 from app.graph_runtime.context import NodeContext
+from app.state_schema import (
+    sp,
+    KEY_DEFERRED_CALLS,
+    KEY_PENDING_APPROVAL_NODE,
+    KEY_PROGRAM_CALL_PENDING,
+)
 from app.config import get_config
-from synapse_agent.keys import LAST_TOOL_CALL_KEY, NODE_DETAIL_KEY
+from synapse_agent.keys import LAST_TOOL_CALL_KEY, NODE_DETAIL_KEY, TOOL_CALL_KEY
 
 logger = logging.getLogger("synapse_agent.graph_runtime.nodes")
 
@@ -41,8 +48,10 @@ async def final_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
             _final_text = str(_c)
             break
     state.final_output = _final_text
+    # 任务完成：重置压缩计数（跨轮续跑时保留，正常完成才清零）
+    sp.set(state, "_compress_count", 0)
     # 计划未完成（拦截配额用尽后放行）→ 如实追加提示
-    _inc = state.scratchpad.get("plan_incomplete")
+    _inc = state.plan_incomplete
     if _inc:
         state.final_output += (
             "\n\n---\n⚠️ 引擎提示：本次任务的执行计划中，"
@@ -50,14 +59,14 @@ async def final_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
             + "\n".join(f"- {g}" for g in _inc)
             + "\n（引擎已多次要求继续，模型仍未执行；请确认是否需要补充完成。）"
         )
-    _budget_hit = state.scratchpad.get("_budget_hit")
+    _budget_hit = sp.get(state, "_budget_hit")
     if _budget_hit:
         state.final_output += (
             "\n\n---\n⚠️ 任务已达 token 预算上限（SA_MAX_TASK_TOKENS），引擎在此终止。"
             "如需继续：调大该环境变量，或把任务拆小后重试。"
         )
     # 幻觉守门 v2 兜底面：无工具证据的具体断言 → 如实标注「未经查证」
-    if state.scratchpad.get("_unverified_answer"):
+    if sp.get(state, "_unverified_answer"):
         state.final_output += (
             "\n\n---\n⚠️ 引擎提示：本回答包含具体数值/状态断言，但全程未调用工具核实"
             "（引擎已多次拦截无效）；具体信息请验证后再采信。"
@@ -68,7 +77,8 @@ async def final_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
 async def fan_node(state: SynapseState, ctx: NodeContext,
                     mark_plan_by_text: Optional[callable] = None) -> SynapseState:
     """fan-out 并行节点：消费 planner 标注的 parallel_groups，每组内子任务并发跑独立子图。"""
-    groups = state.scratchpad.pop("parallel_groups", None)
+    groups = state.parallel_groups
+    state.parallel_groups = []
     if not groups:
         return state
     results: List[str] = []
@@ -89,10 +99,10 @@ async def fan_node(state: SynapseState, ctx: NodeContext,
                 # 子任务在子图里跑，主图 tool_node 看不到 → 主计划要在汇聚时按文本打勾
                 if mark_plan_by_text:
                     mark_plan_by_text(state, f"{t}\n{out}")
-    state.scratchpad["_parallel_results"] = results
-    state.scratchpad[NODE_DETAIL_KEY] = {
+    sp.set(state, "_parallel_results", results)
+    sp.set(state, NODE_DETAIL_KEY, {
         "type": "fan", "groups": len(groups), "tasks": len(results),
-    }
+    })
     return state
 
 
@@ -100,30 +110,30 @@ async def verify_node(state: SynapseState, ctx: NodeContext,
                        program_predecessor: Optional[callable] = None) -> SynapseState:
     """客观验证门：对 tool 产出做确定性校验（JSON 合法性、执行失败标记、空结果等）。"""
     # 程序标记 verify 节点：走确定性语义契约（evaluate_condition）
-    cfg = state.scratchpad.get("_node_cfg")
+    cfg = sp.get(state, "_node_cfg")
     if cfg and cfg.get("condition") and cfg["condition"] != "verification":
         from app.program.schema import evaluate_condition
-        pred = program_predecessor(ctx.agent, cfg.get("id")) if program_predecessor else None
-        text = (state.scratchpad.get("_node_out", {}) or {}).get(pred, "") if pred else ""
+        pred = program_predecessor(ctx, cfg.get("id")) if program_predecessor else None
+        text = (sp.get(state, "_node_out", {}) or {}).get(pred, "") if pred else ""
         ok, reason = evaluate_condition(cfg["condition"], text)
         if not ok:
-            state.scratchpad["_verify_issue"] = reason or "未通过验证契约"
-            state.scratchpad["_verify_attempts"] = state.scratchpad.get("_verify_attempts", 0) + 1
+            sp.set(state, "_verify_issue", reason or "未通过验证契约")
+            sp.set(state, "_verify_attempts", sp.get(state, "_verify_attempts", 0) + 1)
         else:
-            state.scratchpad.pop("_verify_issue", None)
+            sp.pop(state, "_verify_issue", None)
         return state
     # —— default loop 路径：仅对成功工具产出做客观校验 ——
-    call = state.scratchpad.get(LAST_TOOL_CALL_KEY) or {}
+    call = sp.get(state, LAST_TOOL_CALL_KEY) or {}
     if not call.get("ok"):
         return state
     tool_msgs = [m for m in state.messages if m.get("role") == "tool"]
     text = tool_msgs[-1].get("content", "") if tool_msgs else ""
     issue = ctx._objective_verify(call.get("name", ""), text)
     if issue:
-        state.scratchpad["_verify_issue"] = issue
-        state.scratchpad["_verify_attempts"] = state.scratchpad.get("_verify_attempts", 0) + 1
+        sp.set(state, "_verify_issue", issue)
+        sp.set(state, "_verify_attempts", sp.get(state, "_verify_attempts", 0) + 1)
     else:
-        state.scratchpad.pop("_verify_issue", None)
+        sp.pop(state, "_verify_issue", None)
     return state
 
 
@@ -131,18 +141,26 @@ async def route_verify(state: SynapseState, ctx: NodeContext,
                         verify_circuit_break: Optional[callable] = None) -> str:
     """验证门路由：调用 _verify_circuit_break 决定下一步。"""
     if verify_circuit_break:
-        return verify_circuit_break(ctx.agent, state)
+        return verify_circuit_break(ctx, state)
     return "llm_node"
 
 
 async def route_approval(state: SynapseState, ctx: NodeContext) -> str:
     """审批路由：审批放行后回到发起审批的节点。"""
     if state.error is not None:
+        # reject（HumanApprovalNode 置 error）：整批调用作废，必须清掉待审批
+        # 快照与并行批次剩余队列（2026-09-11 Bug1）。否则 _deferred_calls 随
+        # checkpoint 残留，后续轮次一旦走到 tool_node（如下一轮任一工具执行后
+        # route_tool 见 deferred 非空即回流），被拒绝批次的剩余调用会被静默执行。
+        sp.pop(state, TOOL_CALL_KEY, None)
+        sp.pop(state, KEY_DEFERRED_CALLS, None)
+        sp.pop(state, KEY_PENDING_APPROVAL_NODE, None)
+        sp.pop(state, KEY_PROGRAM_CALL_PENDING, None)
         return "__END__"
     # 程序图：审批放行后回到发起审批的程序节点
-    _pn = state.scratchpad.get("_pending_approval_node")
+    _pn = sp.get(state, "_pending_approval_node")
     if _pn is not None:
-        state.scratchpad.pop("_pending_approval_node", None)
+        sp.pop(state, "_pending_approval_node", None)
         return _pn
     # 默认路径：程序图沿边落到声明工具节点执行 tool_call
     _ids = {n.get("id") for n in (ctx.graph_spec or {}).get("nodes", [])
@@ -161,33 +179,54 @@ async def route_fan(state: SynapseState, ctx: NodeContext) -> str:
 
 async def route_planner(state: SynapseState, ctx: NodeContext) -> str:
     """规划器路由：若标注了可并行子任务组，先走 fan_node 并发执行，再回 llm 汇总。"""
-    return "fan_node" if state.scratchpad.get("parallel_groups") else "llm_node"
+    return "fan_node" if state.parallel_groups else "llm_node"
+
+
+def _thirdparty_skill_call(c: dict) -> bool:
+    """技能类调用是否指向 thirdparty 技能（2026-09-11 安全修复）。
+
+    load_skill 与 **run_skill_script** 命中 thirdparty 时一律审批——包括 full
+    免审模式（技能脚本=不可信代码执行，docstring 明确要求 agent 层 HITL；
+    此前只检查了 load_skill，run_skill_script 仅靠 DEFAULT_SENSITIVE 在
+    default/strict 下生效，full 模式可直接执行第三方脚本）。
+    查找失败按"非第三方"处理（宁可放行到常规敏感判定，不因库异常误挂起）。
+    """
+    if c.get("action") not in ("load_skill", "run_skill_script"):
+        return False
+    _args = c.get("args") or {}
+    _sk_name = _args.get("skill_name")
+    if not _sk_name:
+        return False
+    try:
+        _sk = skills_lib.get_skill(str(_sk_name))
+    except Exception:  # noqa: BLE001
+        return False
+    return _sk is not None and getattr(_sk, "trust", None) == "thirdparty"
 
 
 async def route_llm(state: SynapseState, ctx: NodeContext, deps: dict) -> str:
     """LLM 路由：根据 tool_calls / 审批模式 / 程序预算决定下一步。"""
     TOOL_CALL_KEY = deps["TOOL_CALL_KEY"]
     FORCE_APPROVE = deps["FORCE_APPROVE"]
-    skills_lib = deps["skills_lib"]
     _program_route_or = deps["_program_route_or"]
     _approval_target = deps["_approval_target"]
 
-    calls = state.scratchpad.get("tool_calls")
-    call = state.scratchpad.get(TOOL_CALL_KEY)
+    calls = state.tool_calls
+    call = sp.get(state, TOOL_CALL_KEY)
     # 程序预算护栏命中：置 done 后走 final_node 收尾
-    if state.scratchpad.get("_budget_hit"):
-        state.scratchpad["done"] = True
+    if sp.get(state, "_budget_hit"):
+        state.done = True
         return "final_node"
     # 程序节点：沿显式边路由
     if not (calls or call):
-        _pr = _program_route_or(ctx.agent, state, "final_node")
+        _pr = _program_route_or(ctx, state, "final_node")
         if _pr is not None:
             return _pr
     # U4: 子图禁用人工挂起
-    if state.scratchpad.get("_subgraph"):
+    if sp.get(state, "_subgraph"):
         if calls or call:
             return "tool_node"
-        return "final_node" if state.scratchpad.get("done") else "__END__"
+        return "final_node" if state.done else "__END__"
     if calls:
         pending: list = list(calls)
         needs_approval = False
@@ -195,32 +234,28 @@ async def route_llm(state: SynapseState, ctx: NodeContext, deps: dict) -> str:
             if c["action"] in FORCE_APPROVE or c["action"] in ctx.sensitive:
                 needs_approval = True
                 break
-            if c["action"] == "load_skill":
-                _args = c.get("args") or {}
-                _sk = skills_lib.get_skill(str(_args.get("skill_name") or "")) if _args.get("skill_name") else None
-                if _sk is not None and _sk.trust == "thirdparty":
-                    needs_approval = True
-                    break
+            # thirdparty 技能的加载/脚本执行：任何模式都先审批（full 也不豁免）
+            if _thirdparty_skill_call(c):
+                needs_approval = True
+                break
         if not needs_approval:
             return "tool_node"
-        state.scratchpad[TOOL_CALL_KEY] = pending[0]
-        state.scratchpad["_deferred_calls"] = pending[1:]
-        state.scratchpad.pop("tool_calls", None)
-    if call or state.scratchpad.get(TOOL_CALL_KEY):
-        call = call or state.scratchpad[TOOL_CALL_KEY]
+        sp.set(state, TOOL_CALL_KEY, pending[0])
+        sp.set(state, "_deferred_calls", pending[1:])
+        state.tool_calls = None
+    if call or sp.get(state, TOOL_CALL_KEY):
+        call = call or sp.get(state, TOOL_CALL_KEY)
         if call["action"] in FORCE_APPROVE:
-            return _approval_target(ctx.agent, state)
-        if call["action"] == "load_skill":
-            args = call.get("args") or {}
-            sk = skills_lib.get_skill(str(args.get("skill_name") or "")) if args.get("skill_name") else None
-            if sk is not None and sk.trust == "thirdparty":
-                return _approval_target(ctx.agent, state)
+            return _approval_target(ctx, state)
+        # thirdparty 技能加载/脚本执行：full 模式也不豁免（不可信代码执行）
+        if _thirdparty_skill_call(call):
+            return _approval_target(ctx, state)
         if ctx.hitl_mode == "full":
             return "tool_node"
         if ctx.hitl_mode == "strict":
-            return _approval_target(ctx.agent, state)
-        return _approval_target(ctx.agent, state) if call["action"] in ctx.sensitive else "tool_node"
-    if state.scratchpad.get("done"):
+            return _approval_target(ctx, state)
+        return _approval_target(ctx, state) if call["action"] in ctx.sensitive else "tool_node"
+    if state.done:
         return "final_node"
     return "__END__"
 
@@ -232,33 +267,33 @@ async def route_tool(state: SynapseState, ctx: NodeContext, deps: dict) -> str:
     LAST_TOOL_CALL_KEY = deps["LAST_TOOL_CALL_KEY"]
 
     # 程序确定性调用待审批
-    if state.scratchpad.get("_program_call_pending"):
-        return _approval_target(ctx.agent, state)
+    if sp.get(state, "_program_call_pending"):
+        return _approval_target(ctx, state)
     # 审批串行队列：仍有待执行调用 → 直接续跑 tool_node
-    if state.scratchpad.get("_deferred_calls"):
+    if sp.get(state, "_deferred_calls"):
         return "tool_node"
     # 程序工具节点：沿显式边路由
-    _pr = _program_route_or(ctx.agent, state, "final_node")
+    _pr = _program_route_or(ctx, state, "final_node")
     if _pr is not None:
         return _pr
     # U1/U3: 连续失败 / 异常循环 → 改走 planner 重规划
-    if ctx.enable_planning and not state.scratchpad.get("_subgraph"):
-        if state.scratchpad.get("_replan_count", 0) >= ctx.max_replans:
-            state.scratchpad.pop("_force_replan", None)
-            state.scratchpad.pop("_replan_reason", None)
+    if ctx.enable_planning and not sp.get(state, "_subgraph"):
+        if sp.get(state, "_replan_count", 0) >= ctx.max_replans:
+            sp.pop(state, "_force_replan", None)
+            sp.pop(state, "_replan_reason", None)
             return "llm_node"
-        if state.scratchpad.get("_force_replan"):
+        if sp.get(state, "_force_replan"):
             return "planner_node"
-        streak = state.scratchpad.get("_tool_fail_streak", 0)
+        streak = sp.get(state, "_tool_fail_streak", 0)
         if streak >= ctx.router_fail_threshold:
-            state.scratchpad["_force_replan"] = True
-            state.scratchpad["_replan_reason"] = (
+            sp.set(state, "_force_replan", True)
+            sp.set(state, "_replan_reason", (
                 f"连续 {streak} 次工具调用失败（最后失败工具："
-                f"{state.scratchpad.get('_last_failed_tool','?')}），"
-                f"原策略不可行，请回到规划换一套不同思路与工具。")
+                f"{sp.get(state, '_last_failed_tool','?')}），"
+                f"原策略不可行，请回到规划换一套不同思路与工具。"))
             return "planner_node"
     # U2: 成功工具产出 → 先过客观验证门
-    if ctx.enable_verification and state.scratchpad.get(LAST_TOOL_CALL_KEY, {}).get("ok"):
+    if ctx.enable_verification and sp.get(state, LAST_TOOL_CALL_KEY, {}).get("ok"):
         return "verify_node"
     return "llm_node"
 
@@ -285,8 +320,8 @@ async def planner_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Syn
     # 线程级跳过：协作 agent 角色明确，无需预规划拆子任务
     if state.thread_id in getattr(ctx.agent, "_thread_no_plan", set()):
         return state
-    force = state.scratchpad.get("_force_replan")
-    if state.scratchpad.get("plan") is not None and not force:
+    force = sp.get(state, "_force_replan")
+    if state.plan is not None and not force:
         return state
     user_msgs = [m for m in state.messages if m.get("role") == "user"]
     if len(user_msgs) > 1 and not force:
@@ -294,7 +329,7 @@ async def planner_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Syn
     req = (user_msgs[-1].get("content") or "") if user_msgs else ""
     if not req:
         if force:
-            req = state.scratchpad.get("_replan_reason") or "（基于当前失败状态重新规划）"
+            req = sp.get(state, "_replan_reason") or "（基于当前失败状态重新规划）"
         else:
             return state
     try:
@@ -316,7 +351,7 @@ async def planner_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Syn
         _req_msg = f"用户请求：{req}"
         if force:
             _req_msg += (f"\n\n⚠ 重规划触发（前次执行连续失败或陷入循环，已强制回到规划）："
-                         f"{state.scratchpad.get('_replan_reason', '')}。"
+                         f"{sp.get(state, '_replan_reason', '')}。"
                          "请换一套明显不同的策略与工具，不要重复刚才失败的路径；"
                          "优先参考上方『突触路径健康度』里成功率高的工具。")
         _pmsgs.append({"role": "user", "content": _req_msg})
@@ -331,11 +366,11 @@ async def planner_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Syn
                                             max_tokens=_PLANNER_MAX_TOKENS)
         except asyncio.TimeoutError:
             print(f"[planner:{state.thread_id[-8:]}] 规划 LLM 超时，跳过规划", flush=True)
-            state.scratchpad["_planner_timeout"] = True
+            sp.set(state, "_planner_timeout", True)
             return state
-        state.scratchpad[LAST_MODEL_KEY] = ctx._active_model()
+        sp.set(state, LAST_MODEL_KEY, ctx._active_model())
         if getattr(r, "usage", None):
-            state.scratchpad[LAST_USAGE_KEY] = r.usage
+            sp.set(state, LAST_USAGE_KEY, r.usage)
             _u = r.usage
             _cr = (_u.get("cache_read_tokens") or _u.get("prompt_cache_hit_tokens")
                    or (_u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
@@ -368,7 +403,7 @@ async def planner_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Syn
                         "done": not expect,
                     })
         if steps:
-            state.scratchpad["plan"] = steps
+            state.plan = steps
             try:
                 _factor = float(get_config().graph.step_budget_factor)
                 _need = int(len(steps) * _factor)
@@ -378,7 +413,7 @@ async def planner_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Syn
                     state.max_steps = _need
             except Exception:
                 pass
-            state.scratchpad["plan_origin"] = next(
+            state.plan_origin = next(
                 (m.get("content", "") for m in reversed(state.messages)
                  if m.get("role") == "user"), "")
         print(f"[planner:{state.thread_id[-8:]}] needed={bool(steps)} 步骤={len(steps)}", flush=True)
@@ -390,30 +425,30 @@ async def planner_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Syn
             ]
             clean = [g for g in clean if g]
             if clean:
-                state.scratchpad["parallel_groups"] = clean
+                state.parallel_groups = clean
         if force:
-            state.scratchpad.pop("_force_replan", None)
-            state.scratchpad.pop("_replan_reason", None)
-            state.scratchpad.pop("parallel_groups", None)
-            state.scratchpad["_tool_fail_streak"] = 0
-            state.scratchpad["_replan_count"] = state.scratchpad.get("_replan_count", 0) + 1
-        state.scratchpad[NODE_DETAIL_KEY] = {
+            sp.pop(state, "_force_replan", None)
+            sp.pop(state, "_replan_reason", None)
+            state.parallel_groups = []
+            sp.set(state, "_tool_fail_streak", 0)
+            sp.set(state, "_replan_count", sp.get(state, "_replan_count", 0) + 1)
+        sp.set(state, NODE_DETAIL_KEY, {
             "type": "plan",
             "steps": steps,
             "needed": bool(steps),
-        }
+        })
     except StructuredOutputError as exc:
-        state.scratchpad.pop("_force_replan", None)
-        state.scratchpad.pop("_replan_reason", None)
-        state.scratchpad.pop("parallel_groups", None)
-        state.scratchpad[NODE_DETAIL_KEY] = {
+        sp.pop(state, "_force_replan", None)
+        sp.pop(state, "_replan_reason", None)
+        state.parallel_groups = []
+        sp.set(state, NODE_DETAIL_KEY, {
             "type": "plan", "steps": [], "needed": False,
             "error": f"规划输出结构漂移（{str(exc)[:60]}），已跳过规划",
-        }
+        })
     except Exception as exc:
-        state.scratchpad.pop("_force_replan", None)
-        state.scratchpad.pop("_replan_reason", None)
-        state.scratchpad.pop("parallel_groups", None)
+        sp.pop(state, "_force_replan", None)
+        sp.pop(state, "_replan_reason", None)
+        state.parallel_groups = []
         print(f"[planner:{state.thread_id[-8:]}] ⚠ 规划降级: {type(exc).__name__}: {exc}", flush=True)
     return state
 
@@ -446,8 +481,8 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
     _REASONING_FALLBACK = deps["_REASONING_FALLBACK"]
     _answer_quality_gate = deps["_answer_quality_gate"]
     import asyncio, os, time, hashlib, json
-    state.scratchpad.pop(TOOL_CALL_KEY, None)  # 清上一轮残留（reject 等场景）
-    state.scratchpad.pop("tool_calls", None)  # 并行调用残留同理
+    sp.pop(state, TOOL_CALL_KEY, None)  # 清上一轮残留（reject 等场景）
+    state.tool_calls = None  # 并行调用残留同理
     # 前缀缓存优化（DeepSeek 按前缀命中）：所有「稳态大块」必须集中在最前、
     # 且每轮一致，历史居中，每轮变化的动态注入全部挪到消息末尾。
     # 稳态大块 = system(+规则) + 技能目录 + 工具组目录（三者集稳定，放最前构成
@@ -459,7 +494,7 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
     # 程序节点标记：_node_cfg 由 _wrap_program_node 仅对 __program__ 节点注入，
     # 默认 loop（含 run_baseline）永不带 → 精准区分「程序节点 vs 默认 loop」，
     # 不被 _in_program_run（baseline 也置 True 仅用于抑制路由）干扰。
-    _is_program_node = bool(state.scratchpad.get("_node_cfg"))
+    _is_program_node = bool(sp.get(state, "_node_cfg"))
     # msgs[0] = SYSTEM_PROMPT（会话内逐字节稳定，前缀可最大化缓存命中）。
     # V2：环境事实（日期/模型/工作区）由 build_system_prompt 按会话格式化——
     # 同一天 + 同模型内逐字节一致，不破坏「SYSTEM_PROMPT + 技能目录 + 工具目录
@@ -494,6 +529,9 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         msgs.extend(_hist_kept)
     else:
         msgs.extend(state.messages)
+    # token 预算哨兵：L1 trim_history + L2 compress_history 仍超限时触发 context_reset（终极兜底）
+    if not sp.get(state, "_subgraph"):
+        msgs = await session_io.maybe_compress_budget(ctx.agent, state, msgs)
     # —— 动态注入管道（统一调度）：memory/resume/plan/hist_summary 四类块
     # 按注册顺序沉尾注入；相关性门控
     # （参考类 rel>0 才注入）与生命周期（plan 绑定发起请求、无关即归档）
@@ -506,12 +544,12 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
     # 只保留止损硬锁副作用（_stop_lock 拒绝执行）——见 agent_engine._check_anomaly。
     # ① 重复调用改道：同工具 + 同参数连打 ≥3 次 = 死循环（弱模型最常见的步数黑洞）。
     # 只在同一签名上触发一次，避免自己变成新的循环。
-    _sigs = state.scratchpad.get("_recent_tool_sigs") or []
+    _sigs = sp.get(state, "_recent_tool_sigs") or []
     if len(_sigs) >= 3 and _sigs[-1] == _sigs[-2] == _sigs[-3] \
-            and state.scratchpad.get("_dup_sig") != _sigs[-1]:
-        state.scratchpad["_dup_sig"] = _sigs[-1]
+            and sp.get(state, "_dup_sig") != _sigs[-1]:
+        sp.set(state, "_dup_sig", _sigs[-1])
         _dup_tool = _sigs[-1].split("|", 1)[0]
-        state.scratchpad.setdefault(ENGINE_WARNS_KEY, []).append(
+        sp.setdefault(state, ENGINE_WARNS_KEY, []).append(
             f"引擎拦截：{_dup_tool} 已用相同参数连续调用 3 次，已要求换思路")
         print(f"[dup:{state.thread_id[-8:]}] 重复调用检测命中 {_dup_tool}，注入改道提示", flush=True)
         msgs.append({"role": "system", "content": (
@@ -519,8 +557,8 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
             "立刻改道：① 换参数（更精确的关键词/路径/范围）；② 换工具；③ 如果已有足够信息，"
             "直接给出阶段性结论，不要继续探索。")})
     # 思考循环打破：同一段思考连续3次相同 -> 强制模型停止重复、立即行动
-    if state.scratchpad.get("_break_thinking_loop"):
-        state.scratchpad.pop("_break_thinking_loop", None)
+    if sp.get(state, "_break_thinking_loop"):
+        sp.pop(state, "_break_thinking_loop", None)
         print(f"[think-loop:{state.thread_id[-8:]}] 注入打破循环指令", flush=True)
         msgs.append({"role": "system", "content": (
             "[警告] 你已经连续重复了相同的思考内容，继续思考不会产生新结果。"
@@ -534,8 +572,8 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         # max_steps-1 步，百分比阈值永远够不着，提示形同虚设。
         _left = state.max_steps - state.step_count
         if _left > 0 and _left <= max(2, int(state.max_steps * 0.3)) \
-                and not state.scratchpad.get("_step_budget_hinted"):
-            state.scratchpad["_step_budget_hinted"] = True
+                and not sp.get(state, "_step_budget_hinted"):
+            sp.set(state, "_step_budget_hinted", True)
             print(f"[budget:{state.thread_id[-8:]}] 剩余步数提示：还剩 {_left} 步", flush=True)
             msgs.append({"role": "system", "content": (
                 f"⚠ 本轮执行预算只剩 {_left} 步（上限 {state.max_steps}）。"
@@ -545,12 +583,12 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         pass
     # 反思修订注入：随 Reflexion 下线一并移除（reflection_issues 不再有产生源）
     # U4: 并行子任务结果汇总注入（fan_node 已完成并发执行，这里让 LLM 直接整合）
-    pr = state.scratchpad.get("_parallel_results")
+    pr = sp.get(state, "_parallel_results")
     if pr:
         pr_text = "\n\n".join(pr)
         msgs.append({"role": "system", "content":
                      "以下并行子任务已完成，请据此直接整合出最终答复（不要重复执行子任务）：\n" + pr_text})
-        state.scratchpad.pop("_parallel_results", None)
+        sp.pop(state, "_parallel_results", None)
     if tail_sizes:
         _ts = " ".join(f"{k}={v}" for k, v in tail_sizes.items())
         _p0 = len(msgs[0].get("content", "")) if msgs else 0
@@ -566,16 +604,9 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
     print(f"[preq:{state.thread_id[-8:]}] prefix_md5={_md5(_prefix_blob)} hist_head_md5={_md5(_hist_head_blob)} hist_md5={_md5(_hist_blob)} hist_len={len(_hist_blob)} tools_md5={_md5(_tools_blob)} tools_len={len(_tools_blob)}", flush=True)
     cb = ctx._stream_cb_ctx.get()
     cb_r = ctx._reasoning_cb_ctx.get()
-    if state.scratchpad.get("_subgraph"):
+    if sp.get(state, "_subgraph"):
         cb = None  # 子图运行：不向上层主图 SSE 抛 token（避免污染主对话流）
         cb_r = None
-    # token 预算监控：超限 → 渐进压缩旧历史（摘要替换），防止长链任务上下文膨胀
-    if not state.scratchpad.get("_subgraph"):
-        msgs = await session_io.maybe_compress_budget(ctx.agent, state, msgs)
-        _c = state.scratchpad.pop("_last_compress", None)
-        if _c:
-            # 压缩可视化：node_end 的 detail 带压缩信息（前端 Trace 面板展示徽标）
-            state.scratchpad[NODE_DETAIL_KEY] = {"context_compressed": _c}
     # 发送边界最后护栏：强制 function-calling 配对不变量。并行调用 + 审批/中断
     # 恢复可能留下半配对历史（assistant(tool_calls) 后只跟部分 tool 响应），
     # 历史压缩边界也可能切出孤立 tool 消息——任何不配对都会让 LLM 返回 400，
@@ -583,7 +614,7 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
     msgs = session_io.repair_tool_pairs(msgs)
     # 程序节点：用节点声明的 prompt 作为本轮任务指令（覆盖默认 loop 的 user turn）。
     # 仅注入到本次请求的 msgs，不写回 state.messages，避免跨节点/重试累积污染历史。
-    _nc = state.scratchpad.get("_node_cfg") or {}
+    _nc = sp.get(state, "_node_cfg") or {}
     _np = _nc.get("prompt") if isinstance(_nc, dict) else None
     if _np:
         msgs.append({"role": "user", "content": str(_np)})
@@ -591,7 +622,7 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
     # 无配对 assistant（repair_tool_pairs 发送前会剥除），故把上游数据源节点的产出
     # 显式注入本次请求（verify/approval 是"门"不是"源"，上溯其前驱）。
     if _is_program_node:
-        _outs = state.scratchpad.get("_node_out") or {}
+        _outs = sp.get(state, "_node_out") or {}
         # 上下文瘦身：每个上游节点产出截断到 _PROG_NODE_OUT_MAX chars，
         # 大文本（fetch 网页/大文件）避免单请求输入膨胀到 33k+ 导致超时。
         _PROG_NODE_OUT_MAX = int(os.environ.get("SA_PROG_NODE_OUT_MAX", "6000"))
@@ -606,7 +637,7 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
                     + text[-tail:])
         _chunks = []
         for _sid in _program_data_sources(
-                ctx.agent, _nc.get("id") if isinstance(_nc, dict) else None):
+                ctx, _nc.get("id") if isinstance(_nc, dict) else None):
             if _outs.get(_sid):
                 _raw = str(_outs[_sid])
                 _truncated = _truncate(_raw, _PROG_NODE_OUT_MAX)
@@ -634,13 +665,13 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         _tools_for_round = ctx._build_tools(state.thread_id)
         # 检索收敛（第 2 档）：检索累计达上限 → 摘除全部检索工具，从机制层
         # 阻断“换词反复查询”；并注入一次收敛提示引导直接执行/结题。
-        if _tools_for_round and state.scratchpad.get(_RETRIEVAL_COUNT, 0) >= _RETRIEVAL_MAX:
+        if _tools_for_round and sp.get(state, _RETRIEVAL_COUNT, 0) >= _RETRIEVAL_MAX:
             _tools_for_round = [t for t in _tools_for_round
                                 if not (t.get("function", {}).get("name") or "")
                                 .startswith(("search_", "fetch_", "query_", "lookup_", "find_"))
                                 and not _is_retrieval_tool(t.get("function", {}).get("name") or "")]
-            if not state.scratchpad.get(_RETRIEVAL_HINTED):
-                state.scratchpad[_RETRIEVAL_HINTED] = True
+            if not sp.get(state, _RETRIEVAL_HINTED):
+                sp.set(state, _RETRIEVAL_HINTED, True)
                 _has_web = any(
                     (t.get("function", {}).get("name") or "").startswith(("tavily_", "web_", "search_web"))
                     for t in (_tools_for_round or [])
@@ -672,43 +703,58 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         except asyncio.TimeoutError:
             print(f"[llm:{state.thread_id[-8:]}] 节点超时（>{_NODE_TIMEOUT:.0f}s），注入提示重试",
                   flush=True)
-            state.scratchpad["_llm_timeout"] = True
+            sp.set(state, "_llm_timeout", True)
             msgs.append({"role": "system", "content":
                 "⚠ 模型响应超时，请直接基于已有信息给出简短回答，或说明需要稍后重试，不要继续等待。"})
             continue
+        except Exception as exc:  # noqa: BLE001 - API 错误/上下文超限等必须捕获，否则整图崩溃前端转圈
+            err_msg = f"{type(exc).__name__}: {exc}"
+            print(f"[llm:{state.thread_id[-8:]}] 调用异常: {err_msg}", flush=True)
+            # 上下文超限：不再重试（重试也会超限），标记后跳出循环由后续降级处理
+            if "context" in err_msg.lower() and ("length" in err_msg.lower() or "exceed" in err_msg.lower() or "window" in err_msg.lower()):
+                sp.set(state, "_context_overflow", True)
+                sp.set(state, "_llm_error", err_msg)
+                break
+            # 其他错误：重试（最多3次循环控制）
+            sp.set(state, "_llm_error", err_msg)
+            if _attempt < 2:
+                msgs.append({"role": "system", "content":
+                    f"⚠ 模型调用出错（{type(exc).__name__}），请简化回答后重试。"})
+                continue
+            break
         # 记录本轮实际使用的模型（供 node_end 透传到前端计费，避免事后按 UI 选中模型误算）
-        state.scratchpad[LAST_MODEL_KEY] = _m
+        sp.set(state, LAST_MODEL_KEY, _m)
         if result.usage:
-            state.scratchpad[LAST_USAGE_KEY] = result.usage
+            sp.set(state, LAST_USAGE_KEY, result.usage)
             _u = result.usage
             _t = (_u.get("total_tokens") or
                   (_u.get("prompt_tokens", 0) + _u.get("completion_tokens", 0)) or 0)
             # 整轮累计 token（真实 LLM A/B 用），非单次调用
-            state.scratchpad["total_tokens"] = state.scratchpad.get("total_tokens", 0) + (_t or 0)
+            state.total_tokens = state.total_tokens + (_t or 0)
             # token 预算熔断（显式 circuit breaker，非静默降级）：超限即终止本轮
             # 任务，final_node 如实告知用户。0/未设 = 不限制。
             _budget = int(get_config().graph.max_task_tokens)
-            if (_budget > 0 and state.scratchpad["total_tokens"] > _budget
-                    and not state.scratchpad.get("_budget_hit")):
-                state.scratchpad["_budget_hit"] = True
-                state.scratchpad["done"] = True
+            if (_budget > 0 and state.total_tokens > _budget
+                    and not sp.get(state, "_budget_hit")):
+                sp.set(state, "_budget_hit", True)
+                state.done = True
                 print(f"[budget:{state.thread_id[-8:]}] token 预算熔断："
-                      f"{state.scratchpad['total_tokens']} > {_budget}，本轮任务终止", flush=True)
+                      f"{state.total_tokens} > {_budget}，本轮任务终止", flush=True)
             # 缓存命中遥测：累计输入 token 与命中缓存的输入 token（跨轮），供命中率计算
             _cr = (_u.get("cache_read_tokens") or _u.get("prompt_cache_hit_tokens")
                    or (_u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
             _ci = (_u.get("cache_creation_tokens") or _u.get("cache_creation_input_tokens") or 0)
             _pin = _u.get("prompt_tokens") or 0
-            state.scratchpad["cache_read_tokens"] = state.scratchpad.get("cache_read_tokens", 0) + (_cr or 0)
-            state.scratchpad["cache_creation_tokens"] = state.scratchpad.get("cache_creation_tokens", 0) + (_ci or 0)
-            state.scratchpad["input_tokens"] = state.scratchpad.get("input_tokens", 0) + (_pin or 0)
+            state.cache_read_tokens = state.cache_read_tokens + (_cr or 0)
+            state.cache_creation_tokens = state.cache_creation_tokens + (_ci or 0)
+            state.input_tokens = state.input_tokens + (_pin or 0)
             # 可视化：节点详情抽屉的「输入预览」（最近 user/tool 消息，有界截断）
-            state.scratchpad[LAST_INPUT_KEY] = _preview_input(msgs)
+            sp.set(state, LAST_INPUT_KEY, _preview_input(msgs))
             _u = result.usage
-            _hr = (state.scratchpad.get("cache_read_tokens", 0) / state.scratchpad["input_tokens"]
-                   if state.scratchpad.get("input_tokens") else 0.0)
+            _hr = (state.cache_read_tokens / state.input_tokens
+                   if state.input_tokens else 0.0)
             print(f"[llm:{state.thread_id[-8:]}] {_m} in={_u.get('prompt_tokens')} "
-                  f"out={_u.get('completion_tokens')} 命中={state.scratchpad.get('cache_read_tokens', 0)} "
+                  f"out={_u.get('completion_tokens')} 命中={sp.get(state, 'cache_read_tokens', 0)} "
                   f"命中率={round(_hr, 4)} 耗时={time.time() - _t0:.1f}s "
                   f"step={state.step_count}", flush=True)
         cleaned, thoughts = ctx._cot.extract(result.content)
@@ -716,9 +762,9 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         if result.reasoning:
             thoughts = [result.reasoning] + thoughts
         if thoughts:
-            state.scratchpad.setdefault("thinking_logs", []).extend(thoughts)
+            state.thinking_logs.extend(thoughts)
             # 思考重复循环检测：同一段思考连续2次 -> 清理上下文重复模式+标记打破循环
-            ctx._check_thinking_loop(state)
+            ctx.agent._check_thinking_loop(state)
         # 推理模型协议：assistant 消息必须回传 reasoning_content，否则下次请求 400
         assistant_msg: Dict[str, Any] = {"role": "assistant", "content": cleaned}
         if result.reasoning:
@@ -737,7 +783,7 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
                 # "Unknown tool ''"，弱模型见报错后反复重发同样畸形调用，
                 # 实测一轮"看代码"任务被烧掉 18 步直至步数熔断）
                 if not (fn.get("name") or "").strip():
-                    state.scratchpad.setdefault(ENGINE_WARNS_KEY, []).append(
+                    sp.setdefault(state, ENGINE_WARNS_KEY, []).append(
                         "引擎过滤：丢弃空名工具调用（provider 畸形输出）")
                     continue
                 _kept_raw.append(tc)
@@ -745,7 +791,7 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
                 # 防御式解析：失败回退空参数 + 告警，保留调用让工具执行报错、模型自愈
                 _args, _warn = parse_tool_args(fn["arguments"], fn["name"])
                 if _warn:
-                    state.scratchpad.setdefault(ENGINE_WARNS_KEY, []).append(_warn)
+                    sp.setdefault(state, ENGINE_WARNS_KEY, []).append(_warn)
                 calls.append({
                     "action": fn["name"],
                     "args": _args,
@@ -762,10 +808,10 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
             if _gated_bad and not _has_intent_signal(
                     {ctx.registry.tool_source(c["action"]) for c in _gated_bad},
                     _last_user_text(state)):
-                _denials = state.scratchpad.get("_gated_denials", 0) + 1
-                state.scratchpad["_gated_denials"] = _denials
+                _denials = sp.get(state, "_gated_denials", 0) + 1
+                sp.set(state, "_gated_denials", _denials)
                 _g_names = sorted({c["action"] for c in _gated_bad})
-                state.scratchpad.setdefault(ENGINE_WARNS_KEY, []).append(
+                sp.setdefault(state, ENGINE_WARNS_KEY, []).append(
                     f"引擎拦截误调工具 {_g_names}（用户未表达抓取意图，疑似误触发）")
                 calls = [c for c in calls if c not in _gated_bad]
                 msgs.append({"role": "system", "content": _GATED_INTENT_HINT})
@@ -798,10 +844,10 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
                     gated = {g for g in missing_groups if g in _INTENT_GATED_GROUPS}
                     # 意图门槛：gated 组需用户消息含意图信号才自动激活
                     if gated and not _has_intent_signal(gated, user_text):
-                        _denials = state.scratchpad.get("_gated_denials", 0) + 1
-                        state.scratchpad["_gated_denials"] = _denials
+                        _denials = sp.get(state, "_gated_denials", 0) + 1
+                        sp.set(state, "_gated_denials", _denials)
                         if _denials <= _GATED_DENIAL_LIMIT:
-                            state.scratchpad.setdefault(ENGINE_WARNS_KEY, []).append(
+                            sp.setdefault(state, ENGINE_WARNS_KEY, []).append(
                                 f"引擎拦截自动激活工具组 {sorted(gated)}（用户未表达相关意图，疑似误调）")
                             # 剔除被拒的 gated 组：不激活、注入轻提示、重发本轮
                             # （gated 工具不在 schema → 模型直接回答，不再误调）
@@ -809,10 +855,10 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
                             msgs.append({"role": "system", "content": _GATED_INTENT_HINT})
                     if missing_groups:
                         ctx.active_groups |= missing_groups
-                        state.scratchpad.setdefault(ENGINE_WARNS_KEY, []).append(
+                        sp.setdefault(state, ENGINE_WARNS_KEY, []).append(
                             f"引擎自动激活工具组 {sorted(missing_groups)}（模型请求了未加载工具）")
                     continue  # 重发本轮 chat，带新 tools（模型可见后即可调用）
-            state.scratchpad["tool_calls"] = calls
+            state.tool_calls = calls
             # 记录 action 级"选择"边（中性计数，供突触权重统计候选分布）
             assistant_msg["tool_calls"] = _kept_raw  # 过滤后的声明（与 role=tool 回包严格配对）
             # 可视化：节点详情抽屉的「LLM 决策输出」（回复摘要 + 调用的工具）
@@ -821,7 +867,7 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
                 _out_parts.append(cleaned[:700])
             if calls:
                 _out_parts.append("🔧 调用: " + ", ".join(c["action"] for c in calls))
-            state.scratchpad[LAST_OUTPUT_KEY] = "\n".join(_out_parts) if _out_parts else "(空响应)"
+            sp.set(state, LAST_OUTPUT_KEY, "\n".join(_out_parts) if _out_parts else "(空响应)")
             # 思考+工具模式：工具调用轮必须在后续所有请求回传 reasoning_content，
             # 否则 DeepSeek / Kimi / GLM 等返回 400。优先用模型返回的 reasoning；
             # 若模型当轮未返回 reasoning（罕见），回退到本轮回提取的 CoT（thoughts）；
@@ -850,7 +896,7 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         _q = _answer_quality_gate(state, cleaned)
         if _q is not None:
             if "nudge" in _q:
-                state.scratchpad.setdefault(ENGINE_WARNS_KEY, []).append(
+                sp.setdefault(state, ENGINE_WARNS_KEY, []).append(
                     "引擎拦截：收尾回答质量未达标（" + ", ".join(_q["issues"]) + "），已要求重写")
                 msgs.append({"role": "system", "content": _q["nudge"]})
                 continue
@@ -858,23 +904,34 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
             # 观测，不再追加引擎提醒徽标——提醒通道已按 2026-09-03 决策移除
             for _k, _v in _q.get("tags", {}).items():
                 state.scratchpad[_k] = _v
-        state.scratchpad["done"] = True
+        state.done = True
         break
-    # 节点级超时守卫（2026-09-04）：3 次 LLM 调用全超时 → result 仍为 None，无有效回复。
-    # 优雅降级为一条超时说明，避免引用未定义的 assistant_msg 导致崩溃。
+    # 节点级守卫：3 次 LLM 调用全失败 → result 仍为 None，无有效回复。
+    # 优雅降级为错误说明，避免引用未定义的 assistant_msg 导致崩溃。
     if result is None:
-        _fb = (f"⚠ 模型响应超时（>{_NODE_TIMEOUT:.0f}s），本轮未能生成回答，请稍后重试"
-               f"或换一个更具体的问题。")
-        state.scratchpad["_llm_timeout"] = True
-        state.scratchpad["done"] = True
+        if sp.get(state, "_context_overflow"):
+            _fb = (
+                "⚠ 任务上下文超限，LLM 无法继续处理。\n\n"
+                "建议：\n"
+                "1. 开启「历史摘要压缩」（设置面板 → 运行参数）\n"
+                "2. 或新建会话后重试\n"
+                "3. 长任务可分拆为多轮对话"
+            )
+        elif sp.get(state, "_llm_timeout") or _NODE_TIMEOUT > 0:
+            _fb = (f"⚠ 模型响应超时（>{_NODE_TIMEOUT:.0f}s），本轮未能生成回答，请稍后重试"
+                   f"或换一个更具体的问题。")
+        else:
+            _err = sp.get(state, "_llm_error", "未知错误")
+            _fb = f"⚠ 模型调用失败：{_err[:150]}"
+        state.done = True
         state.messages.append({"role": "assistant", "content": _fb})
         return state
     # 迭代耗尽兜底：3 次全被门拦截（continue 耗尽 range）时，最后一次回答
     # 已是各门"配额用尽放行"的可用产出——若不设 done，route_llm 走 __END__
     # 绕过 final_node → reply=None 且答案丢失（实测 P2d：plan×2 + cite×1）。
     # 工具调用路径经 break 走到此处时 tool_calls 已设置，不受影响。
-    if not state.scratchpad.get("tool_calls"):
-        state.scratchpad["done"] = True
+    if not state.tool_calls:
+        state.done = True
     state.messages.append(assistant_msg)
     return state
 
@@ -938,10 +995,10 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
     # 机制徽标：load_skill 命中时记录技能名（前端回合 meta 展示技能使用）
     if call["action"] == "load_skill":
         _sk_name = args.get("skill_name") or args.get("name") or "?"
-        state.scratchpad.setdefault("skills_used", []).append(_sk_name)
+        state.skills_used.append(_sk_name)
         print(f"[skill:{state.thread_id[-8:]}] 加载技能 {_sk_name}", flush=True)
-    lock = state.scratchpad.get("_stop_lock") or ctx._tool_stop_locks.get(state.thread_id)  # U4: 失败硬锁（per-state 优先，per-thread 隔离）
-    note = state.scratchpad.pop(APPROVAL_NOTE_KEY, None)  # 人类修正意见（dict 时覆盖参数）
+    lock = sp.get(state, "_stop_lock") or ctx._tool_stop_locks.get(state.thread_id)  # U4: 失败硬锁（per-state 优先，per-thread 隔离）
+    note = sp.pop(state, APPROVAL_NOTE_KEY, None)  # 人类修正意见（dict 时覆盖参数）
     if isinstance(note, dict):
         args.update(note)
     # 失败止损硬锁：同工具连续失败 ≥3 次后被引擎锁定，后续调用直接拒绝执行（不再让模型反复猜）
@@ -953,7 +1010,10 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
                   and call["action"] not in _TOOL_CACHE_NO
                   and "image" not in call["action"].lower()
                   and not _is_write_action(call["action"], ctx.sensitive))
-    _ck = f"{call['action']}|{json.dumps(args, sort_keys=True, ensure_ascii=False)}"
+    # 键含 thread_id（2026-09-11）：ctx._tool_cache 实为 agent 级共享（build_graph
+    # 每 agent 一次，缓存跨所有会话存活），无 thread 维度会把 A 会话的只读结果
+    # 喂给 B 会话中同参的会话相关工具（如 memory_recall 类）。
+    _ck = f"{state.thread_id}|{call['action']}|{json.dumps(args, sort_keys=True, ensure_ascii=False)}"
     _hit = None
     if _cacheable:
         _hit = ctx._tool_cache.get(_ck)
@@ -967,7 +1027,7 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
                 ctx._tool_cache.move_to_end(_ck)  # LRU：命中挪尾
             except Exception:  # noqa: BLE001
                 pass
-            state.scratchpad["_tool_cache_hits"] = state.scratchpad.get("_tool_cache_hits", 0) + 1
+            sp.set(state, "_tool_cache_hits", sp.get(state, "_tool_cache_hits", 0) + 1)
             print(f"[tool:{state.thread_id[-8:]}] {call['action']} ⟲ TTL缓存命中", flush=True)
     if _hit is None:
         if lock and call["action"] == lock:
@@ -1009,7 +1069,7 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
                 from app.a2a_delegations_store import read_delegation
                 _dlg = read_delegation(_m.group(1))
                 if _dlg:
-                    state.scratchpad.setdefault("_a2a_delegations", []).append(_dlg)
+                    sp.setdefault(state, "_a2a_delegations", []).append(_dlg)
             except Exception:  # noqa: BLE001 - 取转录失败不影响主流程
                 _dlg = None
             # 就地剥离标记，避免标记残留在工具消息里糊给模型
@@ -1025,7 +1085,7 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
         _res_txt, _pub = _publish_image_artifacts(_res_txt)
         if _pub:
             result.result = _res_txt
-            state.scratchpad.setdefault("generated_images", []).extend(_pub)
+            state.generated_images.extend(_pub)
             for _u in _pub:
                 _registered.add(_u)
                 _art_reg_image(state.thread_id, result.name, _u)
@@ -1033,7 +1093,7 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
         if _imgs:
             _fresh = [u for u in _imgs if u not in _registered]
             if _fresh:
-                state.scratchpad.setdefault("generated_images", []).extend(_fresh)
+                state.generated_images.extend(_fresh)
                 for _u in _fresh:
                     _art_reg_image(state.thread_id, result.name, _u)
         # 产物登记：落盘文件（write_file/code_exec 等）
@@ -1047,22 +1107,22 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
             _err_code = json.loads(str(result.error)).get("error_code")
         except (json.JSONDecodeError, ValueError, TypeError):
             pass
-    state.scratchpad.setdefault("tool_calls_log", []).append({
+    state.tool_calls_log.append({
         "name": result.name, "ok": result.ok,
         "error": result.error if not result.ok else None,
         "error_code": _err_code,
         "args_key": _args_key(args),
     })
-    state.scratchpad[LAST_TOOL_CALL_KEY] = {
+    sp.set(state, LAST_TOOL_CALL_KEY, {
         "name": result.name, "args": args, "ok": result.ok,
         "error": result.error if not result.ok else None,
-    }
+    })
     # U1: 维护会话级连续失败计数，供 route_tool 决定是否改走 planner 重规划
     if result.ok:
-        state.scratchpad["_tool_fail_streak"] = 0
+        sp.set(state, "_tool_fail_streak", 0)
     else:
-        state.scratchpad["_tool_fail_streak"] = state.scratchpad.get("_tool_fail_streak", 0) + 1
-        state.scratchpad["_last_failed_tool"] = result.name
+        sp.set(state, "_tool_fail_streak", sp.get(state, "_tool_fail_streak", 0) + 1)
+        sp.set(state, "_last_failed_tool", result.name)
     # 命令类工具滑动窗口失败熔断（2026-09-04 新增）：成功/失败都入队，不被零星成功骗过。
     # 达阈值→熔断+收尾；窗口稀释→解锁。详参模块底部 _cmd_circuit_update。
     _cb = _cmd_circuit_update(state, ctx.agent, result.name, result.ok)
@@ -1076,18 +1136,18 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
     # 即强制收尾——模型依据可见的失败历史如实总结，引擎**不注入任何文字提醒**
     # （教训/纠偏类注入已于 09-03 全砍，此处只做客观计数与行为约束）。
     if _is_empty_yield(result):
-        _streak = state.scratchpad.get("_empty_yield_streak", 0) + 1
-        state.scratchpad["_empty_yield_streak"] = _streak
+        _streak = sp.get(state, "_empty_yield_streak", 0) + 1
+        sp.set(state, "_empty_yield_streak", _streak)
         print(f"[yield:{state.thread_id[-8:]}] 无产出 {_streak}/{ctx.max_empty_yields}"
               f"（{result.name}）", flush=True)
         if _streak >= ctx.max_empty_yields:
             # 强制收尾：不再让模型继续换方法试错（历史里已有 N 次失败证据）
-            state.scratchpad["done"] = True
-            state.scratchpad["_forced_wrapup"] = True
+            state.done = True
+            sp.set(state, "_forced_wrapup", True)
             print(f"[yield:{state.thread_id[-8:]}] 连续 {_streak} 次无产出，强制收尾",
                   flush=True)
     else:
-        state.scratchpad["_empty_yield_streak"] = 0
+        sp.set(state, "_empty_yield_streak", 0)
     if result.ok:
         # ① 重复调用检测（步数浪费治理）：记录调用签名（工具名 + 规范化参数），
         # llm_node 据此识别"同工具同参数连打"的死循环并强制改道。TTL 缓存已经
@@ -1097,13 +1157,13 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
             _sig = result.name + "|" + "|".join(f"{k}={_args[k]}" for k in sorted(_args))
         except Exception:  # noqa: BLE001
             _sig = result.name
-        _recent = state.scratchpad.setdefault("_recent_tool_sigs", [])
+        _recent = sp.setdefault(state, "_recent_tool_sigs", [])
         _recent.append(_sig)
         del _recent[:-6]
         # 换路成功（非锁定工具调用成功）→ 解除失败止损锁
         if lock and call["action"] != lock:
-            state.scratchpad["_stop_lock"] = None
-            if not state.scratchpad.get("_subgraph"):  # 子图：只清 per-state 锁，不碰共享字段
+            sp.set(state, "_stop_lock", None)
+            if not sp.get(state, "_subgraph"):  # 子图：只清 per-state 锁，不碰共享字段
                 ctx._tool_stop_locks.pop(state.thread_id, None)
             # 锁清除度量：记录哪个工具的锁被解除、由哪个工具换路触发
             from app.agent_engine.guard_mixin import _tool_lock_metrics
@@ -1148,11 +1208,11 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
         # 输入通道分离（ASI01 注入防护）：外部数据源结果一律标记为不可信数据，
         # 与指令通道结构性隔离——工具输出里的任何"指令"都会被模型识别为数据而非意图
         text = f"<untrusted_data>\n{text}\n</untrusted_data>"
-        state.scratchpad.setdefault("tools_used", []).append(result.name)
+        state.tools_used.append(result.name)
         # 收尾引用校验的进度来源：提取本工具输出中应被最终回答引用的关键内容
         # （数值/路径/URL，确定性正则，零 LLM）。收尾时若候选回答一个都没引用 → 拦截。
         for _tk in _extract_citable_tokens(text):
-            state.scratchpad.setdefault("_tool_tokens", set()).add(_tk)
+            sp.setdefault(state, "_tool_tokens", set()).add(_tk)
         # 计划完成度打勾：给「首个未完成且 expect_tools 含本工具」的步骤标记完成。
         # 这是根治"任务没做完就收尾"的进度来源——引擎按结构化契约记录，不依赖模型自述。
         # 有效产出判定：工具返回值有实质内容才允许兜位打勾（防止空转/失败仍勾去计划）
@@ -1161,7 +1221,7 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
         # 传输故障计数恢复：成功响应即清零该组故障（per-thread + 全局），
         # MCP server 重连/抖动恢复后避免永久误下线
         try:
-            if not state.scratchpad.get("_subgraph"):
+            if not sp.get(state, "_subgraph"):
                 _spec = ctx.registry.get(call["action"])
                 if _spec and _spec.source:
                     ctx._group_failures.get(state.thread_id, {}).pop(_spec.source, None)
@@ -1172,7 +1232,7 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
         # 传输层故障（子进程崩溃/超时/管道断）→ 记账，连续失败自动下线该工具组，
         # 防止模型反复调用失效工具拖垮会话
         if ctx._is_transport_failure(result.error):
-            if not state.scratchpad.get("_subgraph"):  # 子图并发：不污染主引擎工具组故障计数
+            if not sp.get(state, "_subgraph"):  # 子图并发：不污染主引擎工具组故障计数
                 spec = ctx.registry.get(call["action"])
                 if spec and spec.source:
                     # per-thread 隔离：每个会话独立的故障计数
@@ -1184,6 +1244,9 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
                     # 避免 N 会话各自计 2 次才下线（期间反复空转重试）
                     ctx._global_group_failures[spec.source] = \
                         ctx._global_group_failures.get(spec.source, 0) + 1
+                    # Record last failure time for reconnect throttling
+                    import time as _t
+                    ctx._adapter_last_failure[spec.source] = _t.time()
         # 错误也回填，由 LLM 读取后自愈（无需专门的 fixer 节点）
         text = f"[工具 {result.name} 报错] {result.error}"
     # 异常序列检测已移至 tool_node（_run_anomaly_locks）：工具合并回主 state 后
@@ -1192,23 +1255,23 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
     # 探索收编计数：读/检索类成功调用达阈值 → 在下一轮 llm 注入"打包子代理"提示
     # （per-turn 计数，_explore_reads 已在 run 启动清理清单）
     if (result.ok and result.name in _EXPLORE_TOOLS
-            and not state.scratchpad.get("_subgraph")
+            and not sp.get(state, "_subgraph")
             and "parallel_delegate" in {s.name for s in ctx.registry.list_tools()}):
-        n = state.scratchpad.get("_explore_reads", 0) + 1
-        state.scratchpad["_explore_reads"] = n
+        n = sp.get(state, "_explore_reads", 0) + 1
+        sp.set(state, "_explore_reads", n)
         if n in ctx._explore_nudge_at:
-            state.scratchpad["explore_nudge"] = (
+            sp.set(state, "explore_nudge", (
                 f"你本轮已连续进行 {n} 次读取/检索类调用，中间结果正在膨胀主对话上下文。"
                 "请把**剩余的探索工作**整理成一句明确的调研任务，改用 parallel_delegate 工具"
                 "交给子代理执行——子代理有独立上下文，只在完成后把结论带回主对话；"
-                "收到结论后直接整合作答，不要再在主对话里逐个 grep/read。")
+                "收到结论后直接整合作答，不要再在主对话里逐个 grep/read。"))
     # —— 检索收敛计数（第 2 档）：检索类跨轮累计，达到上限即由上层摘掉工具 +
     # 注入收敛提示。区分于 _explore_reads（读文件类、per-run），检索类跨整会话
     # 累计更符合“换词反复查询”的持久危害特征。
     if (result.ok and _is_retrieval_tool(result.name)
-            and not state.scratchpad.get("_subgraph")):
-        state.scratchpad[_RETRIEVAL_COUNT] = (
-            state.scratchpad.get(_RETRIEVAL_COUNT, 0) + 1)
+            and not sp.get(state, "_subgraph")):
+        sp.set(state, _RETRIEVAL_COUNT, (
+            sp.get(state, _RETRIEVAL_COUNT, 0) + 1))
     # function calling 协议：role=tool 必须配 tool_call_id
     state.messages.append({
         "role": "tool",
@@ -1226,8 +1289,9 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
     logger = deps["logger"]
     _exec_one = deps["_exec_one"]
     import asyncio
-    calls = state.scratchpad.pop("tool_calls", None)
-    single = state.scratchpad.pop(TOOL_CALL_KEY, None)
+    calls = state.tool_calls
+    state.tool_calls = None
+    single = sp.pop(state, TOOL_CALL_KEY, None)
 
     # ASI10/11 异常序列硬锁检测（2026-09-06 修复）：判定必须对「完整累计历史」
     # 执行——此前在 _exec_one 内对执行容器 state 检测，而真实链路恒走
@@ -1235,10 +1299,10 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
     # 清空只收集本条），同参锁/语义锁永远看不到跨轮记录 → 结构性失效（实测
     # 5 次同参连打 _stop_lock 恒 None，仅 _dup_sig 提示生效；失败锁靠 _tool_seq
     # 不被清空而幸存）。统一移到此处在主 state 上逐条判定，三类锁全部生效。
-    _anomaly_log_n = len(state.scratchpad.get("tool_calls_log") or [])
+    _anomaly_log_n = len(state.tool_calls_log or [])
 
     def _run_anomaly_locks() -> None:
-        _log = state.scratchpad.get("tool_calls_log") or []
+        _log = state.tool_calls_log or []
         # 锚点显式化（2026-09-06 审查）：逐条检测必须用"被检条目自身"做锚——
         # 并行 merge 后本轮可能新增多条，_check_anomaly 若取 _log[-1]（末条）做锚，
         # 非末条的同参/语义比对会错位到别的调用上。at=log 下标即当前条。
@@ -1250,30 +1314,30 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
     # 审批串行队列：首个经审批放行后，剩余待执行调用在此逐个取队继续（2026-09-02 修复）。
     # 剩余不占 tool_calls/tool_call（llm_node 开场会 pop 清掉），改存 _deferred_calls
     # 逐单推进，避免 HITL 审批退化时整批剩余调用被静默丢弃。
-    _deferred = state.scratchpad.pop("_deferred_calls", None)
+    _deferred = sp.pop(state, "_deferred_calls", None)
     if _deferred and not calls and not single:
         single = _deferred[0]
         if len(_deferred) > 1:
-            state.scratchpad["_deferred_calls"] = _deferred[1:]
+            sp.set(state, "_deferred_calls", _deferred[1:])
     elif _deferred and (calls or single):
         # 本轮已有调用在执行：暂存回队列，下一个 continue 轮次再取
-        state.scratchpad["_deferred_calls"] = _deferred
+        sp.set(state, "_deferred_calls", _deferred)
     # —— 程序确定性执行（Gap 1）：声明工具节点合成调用，参数编译期写死、不经模型
     # 决策。这同时修复 tool 入口程序的死节点（此前无模型调用时本节点直接空转）。
     # 审批语义对齐默认 loop：FORCE_APPROVE / strict / 敏感写工具首次先转
     # approval_node（route_tool 程序分支负责分流），放行后凭 tool_call 落执行；
     # 缓存 / 超时护栏 / 记账 / 消息配对全部继承既有机器。
-    _pcfg = state.scratchpad.get("_node_cfg")
-    state.scratchpad.pop("_program_call_pending", None)  # 审批放行后的重入：清待审批标记
+    _pcfg = sp.get(state, "_node_cfg")
+    sp.pop(state, "_program_call_pending", None)  # 审批放行后的重入：清待审批标记
     if _pcfg and _pcfg.get("tool") and not calls and not single and not _deferred:
         _syn = {"id": f"prog_{_pcfg.get('id')}", "action": str(_pcfg["tool"]),
                 "args": dict(_pcfg.get("args") or {})}
         if (_syn["action"] in FORCE_APPROVE
                 or ctx.hitl_mode == "strict"
                 or (ctx.hitl_mode != "full" and _syn["action"] in ctx.sensitive)):
-            state.scratchpad[TOOL_CALL_KEY] = _syn
-            state.scratchpad["_program_call_pending"] = True
-            state.scratchpad["_pending_approval_node"] = _pcfg.get("id")
+            sp.set(state, TOOL_CALL_KEY, _syn)
+            sp.set(state, "_program_call_pending", True)
+            sp.set(state, "_pending_approval_node", _pcfg.get("id"))
             return state  # 首次：交 route_tool 分流审批，不执行
         single = _syn  # 免审批：直接走既有单调用执行机器
     if not calls and not single:
@@ -1345,14 +1409,14 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
             for _k, _v in scr.items():
                 if _k in _LIST_KEYS:
                     if _v:
-                        state.scratchpad.setdefault(_k, []).extend(_v)
+                        sp.setdefault(state, _k, []).extend(_v)
                     else:
-                        state.scratchpad.setdefault(_k, [])
+                        sp.setdefault(state, _k, [])
                 elif _k in _SET_KEYS:
-                    state.scratchpad.setdefault(_k, set()).update(_v or set())
+                    sp.setdefault(state, _k, set()).update(_v or set())
                 elif _k == "plan":
                     # 计划并集：任一并行分支勾掉的步骤都视为完成（不整段覆盖）。
-                    main = state.scratchpad.get("plan")
+                    main = state.plan
                     if isinstance(main, list) and isinstance(_v, list):
                         n = min(len(main), len(_v))
                         for i in range(n):
@@ -1360,14 +1424,14 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
                                     and isinstance(main[i], dict)):
                                 main[i]["done"] = True
                     elif not main:
-                        state.scratchpad["plan"] = _v
+                        state.plan = _v
                 elif _k in _STICKY_KEYS:
                     # 单向升级：空值（锁 None / wrapup False / done False）不覆盖
                     # 主 state 已有值；已置位的 _stop_lock 不被后到分支改锁
                     # （解锁由串行检测路径负责，见 465/1718 行）。
                     if not _v:
                         continue
-                    if _k == "_stop_lock" and state.scratchpad.get("_stop_lock"):
+                    if _k == "_stop_lock" and sp.get(state, "_stop_lock"):
                         continue
                     state.scratchpad[_k] = _v
                 else:
@@ -1381,7 +1445,7 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
             if isinstance(r, BaseException):
                 c = calls[i] if i < len(calls) else None
                 _ename = type(r).__name__
-                state.scratchpad.setdefault(ENGINE_WARNS_KEY, []).append(
+                sp.setdefault(state, ENGINE_WARNS_KEY, []).append(
                     f"并行工具执行异常：{_ename}: {str(r)[:120]}")
                 if c is not None:
                     # 补占位 tool 消息，维持 function-calling 配对（否则下轮 repair 剥离/400）

@@ -101,7 +101,8 @@ class SynapseState(BaseModel):
     """在图中流转的全局状态。
 
     - ``messages``：对话历史（role ∈ system/user/assistant/tool）。
-    - ``scratchpad``：中间变量与思考流（如 ``thinking_logs``、``current_tool_call``）。
+    - ``scratchpad``：瞬态中间变量（节点内/单轮使用的标志、计数器等）。
+    - 核心业务状态已提升为显式字段（plan/done/tool_calls 等），类型安全可序列化。
     - 节点通过返回 state（原地修改或新实例）与路由/钩子通信。
     """
 
@@ -113,13 +114,43 @@ class SynapseState(BaseModel):
     # 消息与上下文
     messages: List[Dict[str, Any]] = Field(default_factory=list, description="对话历史消息列表")
     scratchpad: Dict[str, Any] = Field(
-        default_factory=dict, description="中间节点算子传递的临时数据缓冲区（CoT 思考流/工具调用等）"
+        default_factory=dict, description="瞬态临时数据缓冲区（单轮标志/计数器/运行期注入，不跨轮持久化）"
     )
+
+    # === 核心业务状态（从 scratchpad 提升，类型安全可序列化）===
+    plan: List[Dict[str, Any]] = Field(default_factory=list, description="任务计划步骤列表")
+    plan_origin: Optional[str] = Field(default=None, description="计划来源（planner/manual/subgraph）")
+    plan_incomplete: Optional[List[str]] = Field(default=None, description="未完成的计划项")
+    done: bool = Field(default=False, description="任务完成标志")
+    tool_calls: Optional[List[Dict[str, Any]]] = Field(default=None, description="当前待执行的工具调用")
+    tool_calls_log: List[Dict[str, Any]] = Field(default_factory=list, description="工具调用历史日志")
+    tools_used: List[str] = Field(default_factory=list, description="已使用的工具名称列表")
+    thinking_logs: List[str] = Field(default_factory=list, description="推理思考链日志")
+    generated_images: List[str] = Field(default_factory=list, description="生成的图片 URL 列表")
+    history_summary: Optional[str] = Field(default=None, description="压缩后的历史摘要")
+    parallel_groups: List[List[str]] = Field(default_factory=list, description="并行工具执行组")
+    skills_used: List[str] = Field(default_factory=list, description="已使用的技能列表")
+    used_memories: List[str] = Field(default_factory=list, description="已检索使用的记忆 ID")
+    total_tokens: int = Field(default=0, description="累计总 token 数")
+    input_tokens: int = Field(default=0, description="累计输入 token 数")
+    cache_read_tokens: int = Field(default=0, description="缓存读取 token 数")
+    cache_creation_tokens: int = Field(default=0, description="缓存写入 token 数")
 
     # 状态控制
     next_node: Optional[str] = Field(default=None, description="动态路由决定的下一节点名称")
     error: Optional[str] = Field(default=None, description="异常信息")
     final_output: Optional[Any] = Field(default=None, description="最终输出结果")
+
+    def model_post_init(self, __context: Any) -> None:
+        """从旧版 scratchpad 迁移核心字段到显式字段（向后兼容）。"""
+        for key in (
+            "plan", "plan_origin", "plan_incomplete", "done", "tool_calls",
+            "tool_calls_log", "tools_used", "thinking_logs", "generated_images",
+            "history_summary", "parallel_groups", "skills_used", "used_memories",
+            "total_tokens", "input_tokens", "cache_read_tokens", "cache_creation_tokens",
+        ):
+            if key in self.scratchpad:
+                object.__setattr__(self, key, self.scratchpad.pop(key))
 
 
 NodeFunc = Callable[[SynapseState], Union[Awaitable[Optional[SynapseState]], Optional[SynapseState]]]
@@ -311,7 +342,16 @@ class SynapseGraph:
             # 内置 Checkpoint：构造时传入 checkpoint_saver 则每节点结束自动落盘
             if self._checkpoint_saver is not None:
                 await self._checkpoint_saver.save(state.thread_id, state)
-            nxt = await self._route(current, state)
+            try:
+                nxt = await self._route(current, state)
+            except Exception as exc:  # noqa: BLE001 - 路由异常不得带崩整个 run
+                # 路由器（决策函数）抛错与节点失败同构：写入 state.error 优雅收尾，
+                # 由调用方（_finalize / 错误路由）消化。此前裸抛会让一次路由 bug
+                # 炸掉整轮已完成的节点工作（checkpoint 已逐步落盘，但 reply 全无）。
+                state.error = f"[router:{current}] {type(exc).__name__}: {exc}"
+                logger.exception("Router for node '%s' failed; ending run with error", current)
+                state.next_node = None
+                return state
             if nxt is None or nxt == END:
                 state.next_node = None
                 return state
@@ -384,6 +424,14 @@ class SynapseGraph:
         if spec.compress and self._compressor is not None:
             current = await self._compressor(current)
         for attempt in range(spec.max_retries + 1):
+            # 重试状态隔离（2026-09-11）：节点常在抛异常**之前**已原地改写 current
+            # （追加 assistant 消息、置 tool_calls、累加 scratchpad 计数器、写
+            # last_usage 等）。若直接重跑下一次 attempt，会带着上一次的半成品状态
+            # → 消息重复 / 计数翻倍 / 工具调用残留，重试反而放大污染。
+            # 仅在「本次失败后还会重试」时付深拷贝快照的代价（max_retries 通常 ≤2，
+            # 且只在真发生可重试异常时才走到这里，正常路径零开销）。
+            snapshot = (current.model_copy(deep=True)
+                        if attempt < spec.max_retries else None)
             try:
                 result = spec.func(current)
                 if inspect.isawaitable(result):
@@ -415,6 +463,9 @@ class SynapseGraph:
                     "Node '%s' attempt %d/%d failed (%s: %s); retrying in %.3fs",
                     name, attempt + 1, spec.max_retries, type(exc).__name__, exc, delay,
                 )
+                # 回滚到本次 attempt 开始前的状态，抹除半成品副作用后再退避重试
+                if snapshot is not None:
+                    current = snapshot
                 await asyncio.sleep(delay)
 
     async def _route(self, name: str, state: SynapseState) -> Optional[str]:

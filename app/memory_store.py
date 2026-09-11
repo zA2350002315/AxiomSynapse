@@ -178,8 +178,9 @@ def capture_user_directive(content: str) -> Optional[str]:
 class MemoryStore(BaseMemoryStore):
     """三层记忆存储。每操作短连接（SQLite 串行写足够，避免长句柄跨线程问题）。"""
 
-    def __init__(self, path: str | Path = "memory.db") -> None:
-        self.path = str(path)
+    def __init__(self, path: Optional[str | Path] = None) -> None:
+        from app.storage import db_path as _db_path, ensure_schema
+        self.path = str(path) if path else str(_db_path("memory"))
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         with self._conn() as c:
             tables = {r[0] for r in c.execute(
@@ -188,13 +189,18 @@ class MemoryStore(BaseMemoryStore):
                 # 首次启用新架构：清掉旧版遗留表（旧 memories 已空 / profiles 为漂移缓存）
                 for legacy in ("memories", "memory_links", "profiles"):
                     c.execute(f"DROP TABLE IF EXISTS {legacy}")
-            c.executescript(SCHEMA)
-            c.executescript(_FTS_SYNC)
+            ensure_schema(c, "memory", [SCHEMA, _FTS_SYNC])
+
+    @property
+    def db_path(self) -> str:
+        return self.path
+
+    def connect(self) -> sqlite3.Connection:
+        return self._conn()
 
     def _conn(self) -> sqlite3.Connection:
-        c = sqlite3.connect(self.path, timeout=10)
-        c.row_factory = sqlite3.Row
-        return c
+        from app.storage import connect as _storage_connect
+        return _storage_connect(self.path, row_factory=sqlite3.Row)
 
     # ---------- 写入 ----------
 
@@ -313,8 +319,11 @@ class MemoryStore(BaseMemoryStore):
         if mem_id > 0:
             # 频率门控转正 = pending（待用户确认）：进化权在人手里，
             # agent 推断即使复现也不自动获得 active 身份。
+            # 加 source='agent' 条件：若 add() 因重复合并返回了已有 user active 条目
+            # 的 id，不能把用户明示记忆降级为 pending（信任阶梯不可破）。
             with self._conn() as c:
-                c.execute("UPDATE facts SET status='pending' WHERE id=?", (mem_id,))
+                c.execute("UPDATE facts SET status='pending' WHERE id=? AND source='agent'",
+                          (mem_id,))
         with self._conn() as conn:
             conn.execute("DELETE FROM learn_candidates WHERE norm_key=?", (key,))
         return mem_id if mem_id > 0 else -count
@@ -331,11 +340,18 @@ class MemoryStore(BaseMemoryStore):
 
         写入后 best-effort 补嵌（语义检索索引；Ollama/本地模型不在就静默跳过，
         缺向量条目由 _ensure_scene_vecs 自愈补）。
+        去重：同 thread_id 且 digest 前 80 字相同 → 不重复插入（短时间内重复
+        请求/重试会产生相同情景快照，无意义膨胀）。
         """
         digest = (digest or "").strip()[:400]
         if not digest:
             return -1
         with self._conn() as c:
+            dup = c.execute(
+                "SELECT id FROM scenes WHERE thread_id=? AND substr(digest,1,80)=substr(?,1,80)"
+                " ORDER BY created_at DESC LIMIT 1", (thread_id, digest)).fetchone()
+            if dup:
+                return int(dup[0])
             cur = c.execute(
                 "INSERT INTO scenes(thread_id, digest, created_at) VALUES (?,?,?)",
                 (thread_id, digest, _now()))

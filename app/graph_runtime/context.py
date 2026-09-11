@@ -48,6 +48,7 @@ class NodeContext:
     enable_planning: bool = True  # 启用规划
     max_replans: int = 2  # 最大重规划次数
     enable_verification: bool = True  # 启用验证
+    max_verifications: int = 2  # 单工具验证失败重试上限（验证熔断阈值）
     router_fail_threshold: int = 3  # 路由器失败阈值
     scene_hint: str = ""  # 场景提示
     _explore_nudge_at: int = 0  # 探索提示位置
@@ -108,6 +109,7 @@ class NodeContext:
             enable_planning=getattr(agent, "enable_planning", True),
             max_replans=getattr(agent, "max_replans", 2),
             enable_verification=getattr(agent, "enable_verification", True),
+            max_verifications=getattr(agent, "max_verifications", 2),
             router_fail_threshold=getattr(agent, "router_fail_threshold", 3),
             scene_hint=getattr(agent, "scene_hint", ""),
             _explore_nudge_at=getattr(agent, "_explore_nudge_at", 0),

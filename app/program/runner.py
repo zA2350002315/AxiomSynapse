@@ -1,7 +1,7 @@
 """工件执行器 + 登记处（编译范式运行期）。
 
 执行器：把工件（ProgramArtifact）直接喂给现有引擎——
-  materialize(agent) -> 设 agent.graph_spec = artifact.to_graph_spec() -> build_graph(agent)
+  materialize(agent) -> build_graph(agent, spec=artifact.to_graph_spec())
   execute(agent, ...) -> agent.run(...)
 interrupt/resume、命令熔断、写承诺门、预算机制**全部继承**，零 handler 改动。
 
@@ -29,7 +29,9 @@ from app.sandbox import SandboxError, run_command, run_file
 
 logger = __import__("logging").getLogger("synapse.program")
 
-_ARTIFACT_DB = str(Path(__file__).resolve().parents[2] / "synapse_artifacts.db")
+from app.storage import db_path as _db_path
+
+_ARTIFACT_DB = str(_db_path("artifacts"))
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -58,12 +60,15 @@ class ProgramRunner:
     # ---------- 物化 / 执行（复用现有引擎）----------
 
     def materialize(self, agent) -> None:
-        """把工件翻译成引擎拓扑并重建图。不改任何 handler。"""
+        """把工件翻译成引擎拓扑并重建图。不改任何 handler。
+
+        2026-09-11 并发修复：拓扑经 ``spec=`` 参数显式传入，不再改写
+        ``agent.graph_spec`` 全局——否则并发会话的默认 loop 会读到程序拓扑。
+        """
         if self.artifact is None:
             raise RuntimeError("no artifact loaded")
-        agent.graph_spec = self.artifact.to_graph_spec()
         from app.graph_runtime import build_graph
-        build_graph(agent)
+        build_graph(agent, spec=self.artifact.to_graph_spec())
 
     async def execute(self, agent, thread_id: str, user_message: str,
                       *, model: Optional[str] = None,

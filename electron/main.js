@@ -1,5 +1,5 @@
 // AxiomSynapse Electron 壳：拉起本地 Python 后端，等端口就绪后加载 Web 控制台。
-// 前端全部走相对路径 /api/*，由 server.py 同端口既托管 web/ 静态又提供 API + SPA 回退，
+// 前端全部走相对路径 /api/*，由 fastapi_server.py 同端口既托管 web/ 静态又提供 API + SPA 回退，
 // 因此 Electron 直接 loadURL(http://127.0.0.1:8765) 即可，无需 file:// 代理。
 const { app, BrowserWindow, shell } = require("electron");
 const { spawn } = require("child_process");
@@ -25,9 +25,9 @@ function resolveBackend() {
   if (app.isPackaged && fs.existsSync(bundled)) return { exe: bundled, args: [], cwd: path.dirname(bundled) };
 
   const venvPy = path.join(projectRoot(), ".venv", "Scripts", "python.exe");
-  if (fs.existsSync(venvPy)) return { exe: venvPy, args: ["-m", "app.server"], cwd: projectRoot() };
+  if (fs.existsSync(venvPy)) return { exe: venvPy, args: ["-m", "app.fastapi_server"], cwd: projectRoot() };
 
-  return { exe: "python", args: ["-m", "app.server"], cwd: projectRoot() };
+  return { exe: "python", args: ["-m", "app.fastapi_server"], cwd: projectRoot() };
 }
 
 function startBackend() {

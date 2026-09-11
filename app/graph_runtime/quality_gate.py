@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional
 
 from synapse_agent import SynapseState
 from app.config import get_config
+from app.state_schema import sp
 from app.tools_builtin import (
     REFUSAL_NUDGE, HALLUCINATION_NUDGE_HARD,
     _asserts_specifics, _is_refusal, _session_used_tools, _last_user_text,
@@ -135,7 +136,7 @@ SOURCE_DECLARATION = re.compile(
 
 def plan_pending(state: SynapseState) -> List[Dict[str, Any]]:
     """返回计划中仍未完成的步骤（无 expect_tools 的步骤视为自动完成）。"""
-    plan = state.scratchpad.get("plan")
+    plan = state.plan
     if not isinstance(plan, list):
         return []
     out = []
@@ -149,10 +150,10 @@ def plan_pending(state: SynapseState) -> List[Dict[str, Any]]:
 
 def reconcile_plan(state: SynapseState) -> None:
     """收尾前用「实际调用过的工具」给计划对账（幂等，覆盖所有执行路径）。"""
-    plan = state.scratchpad.get("plan")
+    plan = state.plan
     if not isinstance(plan, list) or not plan:
         return
-    used = list(state.scratchpad.get("tools_used") or [])
+    used = list(state.tools_used or [])
     if not used:
         return
     pending = [s for s in plan
@@ -190,8 +191,8 @@ def untrusted_blocks(state: SynapseState) -> List[str]:
 def factual_evidence_issue(state: SynapseState, cleaned: str) -> bool:
     """事实型问题无证据的具体断言（纯检测，不含配额）。触发：本轮无工具 +
     查询类请求 + 具体断言 + 未声明来源（合法出路）。"""
-    sp = state.scratchpad
-    if sp.get("_subgraph") or _session_used_tools(state):
+    _pad = state.scratchpad
+    if _pad.get("_subgraph") or _session_used_tools(state):
         return False
     if not _is_query_request(_last_user_text(state)):
         return False
@@ -211,7 +212,7 @@ def refusal_issue(state: SynapseState, cleaned: str) -> bool:
 
 def plan_issue(state: SynapseState) -> List[Dict[str, Any]]:
     """收尾前对账后仍未完成的计划步骤（子图不拦）。"""
-    if state.scratchpad.get("_subgraph"):
+    if sp.get(state, "_subgraph"):
         return []
     reconcile_plan(state)
     return plan_pending(state)
@@ -262,10 +263,10 @@ def cite_num_fuzzy(tok: str, answer_nums: set) -> bool:
 
 def citation_issue(state: SynapseState, cleaned: str) -> bool:
     """调用过工具且提取到关键内容，候选回答却完全未引用 → 查了不报等于没查。"""
-    if state.scratchpad.get("_subgraph"):
+    if sp.get(state, "_subgraph"):
         return False
-    citable = state.scratchpad.get("_tool_tokens") or set()
-    if not citable or not state.scratchpad.get("tools_used"):
+    citable = sp.get(state, "_tool_tokens") or set()
+    if not citable or not state.tools_used:
         return False
     # 断言强度闸门：回答连一个可核实的具体断言都没有 → 不拦
     if not (re.search(r"\d{2,}", cleaned) or _PATH_PAT.search(cleaned) or _CITE_URL.search(cleaned)):
@@ -275,7 +276,7 @@ def citation_issue(state: SynapseState, cleaned: str) -> bool:
 
 def untrusted_echo_issue(state: SynapseState, cleaned: str) -> bool:
     """回复开头原文复述工具输出（untrusted_data 泄露）。"""
-    if state.scratchpad.get("_subgraph") or not _session_used_tools(state):
+    if sp.get(state, "_subgraph") or not _session_used_tools(state):
         return False
     return is_untrusted_echo(cleaned, untrusted_blocks(state))
 
@@ -289,9 +290,9 @@ def answer_quality_gate(state: SynapseState, cleaned: str,
       {"nudge": MSG, "issues": [...]}         → 注入 MSG 并 continue；
       {"tags": {...}, "issues": [...], "exhausted": True} → 打标放行。
     """
-    sp = state.scratchpad
+    _pad = state.scratchpad
     issues = []
-    if not sp.get("_refusal_addressed") and refusal_issue(state, cleaned):
+    if not _pad.get("_refusal_addressed") and refusal_issue(state, cleaned):
         issues.append("refusal")
     if factual_evidence_issue(state, cleaned):
         issues.append("factual")
@@ -307,11 +308,11 @@ def answer_quality_gate(state: SynapseState, cleaned: str,
         issues.append("raw_tool_echo")
     if not issues:
         return None
-    n = sp.get("_quality_nudges", 0)
+    n = _pad.get("_quality_nudges", 0)
     if n < quality_nudge_limit:
-        sp["_quality_nudges"] = n + 1
+        _pad["_quality_nudges"] = n + 1
         if "refusal" in issues:
-            sp["_refusal_addressed"] = True
+            _pad["_refusal_addressed"] = True
         parts = []
         if "refusal" in issues:
             parts.append(REFUSAL_NUDGE)
@@ -327,7 +328,7 @@ def answer_quality_gate(state: SynapseState, cleaned: str,
                 "若某一步确实已无必要或无法执行，请在最终答复中明确说明原因——"
                 "但不要跳过剩余步骤直接总结。")
         if "citation" in issues:
-            _sample = sorted(sp.get("_tool_tokens") or set())[:5]
+            _sample = sorted(_pad.get("_tool_tokens") or set())[:5]
             parts.append(
                 "⚠ 你的最终回答没有引用任何工具结果的关键内容——用户无法验证你真的执行过。\n"
                 f"工具结果中的关键内容示例：{', '.join(_sample)}\n"
@@ -341,14 +342,14 @@ def answer_quality_gate(state: SynapseState, cleaned: str,
     # 共享预算用尽：对仍失败项打标
     tags = {}
     if "factual" in issues:
-        sp["_unverified_answer"] = True
+        _pad["_unverified_answer"] = True
     if "plan" in issues:
         tags["plan_incomplete"] = [s.get("goal", "") for s in pending]
     # 退化回复独立预算
     if "raw_tool_echo" in issues:
-        m = sp.get("_raw_echo_nudges", 0)
+        m = _pad.get("_raw_echo_nudges", 0)
         if m < RAW_ECHO_NUDGE_LIMIT:
-            sp["_raw_echo_nudges"] = m + 1
+            _pad["_raw_echo_nudges"] = m + 1
             return {"nudge": RAW_ECHO_NUDGE, "issues": issues}
-        sp["_raw_tool_echo"] = True
+        _pad["_raw_tool_echo"] = True
     return {"tags": tags, "issues": issues, "exhausted": True}

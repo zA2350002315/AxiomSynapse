@@ -15,6 +15,7 @@ from synapse_agent import SynapseState
 from app.graph_runtime import (
     _SEM_SIM_WINDOW, _SEM_SIM_FLOOR, _SEM_LOCK_N,
 )
+from app.state_schema import sp
 
 logger = logging.getLogger("synapse_agent.agent_engine.guard")
 
@@ -123,13 +124,13 @@ class GuardMixin:
         _th = get_lock_thresholds(model_config=_model_cfg)
         _fail_n = _th["failure_n"]
         _rep_n = _th["repeat_n"]
-        seq = state.scratchpad.setdefault("_tool_seq", [])
+        seq = sp.setdefault(state, "_tool_seq", [])
         seq.append((tool_name, _lock_ok))
         # 同一工具连续失败 ≥N 次 → 引擎硬锁（下次调用直接拒绝执行）
         if not _lock_ok and len(seq) >= _fail_n and all(t[0] == tool_name and not t[1] for t in seq[-_fail_n:]):
             # 硬锁：后续该工具调用不再执行（per-state 优先隔离并发子图；同时维护 per-thread 隔离字段）
-            state.scratchpad["_stop_lock"] = tool_name
-            if not state.scratchpad.get("_subgraph"):  # 子图：只写 per-state 锁，不污染主图共享字段
+            sp.set(state, "_stop_lock", tool_name)
+            if not sp.get(state, "_subgraph"):  # 子图：只写 per-state 锁，不污染主图共享字段
                 self._tool_stop_locks[state.thread_id] = tool_name
             _m = _tool_lock_metrics.setdefault(tool_name, {"failure": 0, "repeat": 0, "semantic": 0, "cleared": 0})
             _m["failure"] += 1
@@ -140,14 +141,14 @@ class GuardMixin:
         # 既有 ASI10 只对『连续失败≥3』硬锁，此类若只软提示会空转到步数上限（09-03
         # 软提示通道移除后由硬锁直接补位，见 graph_runtime 拒绝执行）。
         else:
-            _log = state.scratchpad.get("tool_calls_log") or []
+            _log = state.tool_calls_log or []
             if len(_log) >= _rep_n:
                 _last = _log[at] if at is not None else _log[-1]
                 _lk = (_last.get("name"), _last.get("args_key"))
                 _same = [e for e in _log[-6:] if (e.get("name"), e.get("args_key")) == _lk]
                 if len(_same) >= _rep_n:
-                    state.scratchpad["_stop_lock"] = tool_name
-                    if not state.scratchpad.get("_subgraph"):  # 子图只写 per-state 锁
+                    sp.set(state, "_stop_lock", tool_name)
+                    if not sp.get(state, "_subgraph"):  # 子图只写 per-state 锁
                         self._tool_stop_locks[state.thread_id] = tool_name
                     _m = _tool_lock_metrics.setdefault(tool_name, {"failure": 0, "repeat": 0, "semantic": 0, "cleared": 0})
                     _m["repeat"] += 1
@@ -181,9 +182,9 @@ class GuardMixin:
             return (len(a & b) / len(u)) if u else 0.0
 
         # 已有硬锁（失败止损/精确重复）优先，让位不覆盖
-        if state.scratchpad.get("_stop_lock") or self._tool_stop_locks.get(state.thread_id):
+        if sp.get(state, "_stop_lock") or self._tool_stop_locks.get(state.thread_id):
             return False
-        _log = state.scratchpad.get("tool_calls_log") or []
+        _log = state.tool_calls_log or []
         if not _log or args is None:
             return False
         cur = _log[at] if at is not None else _log[-1]  # 被检条目（当前刚完成的本次）
@@ -203,11 +204,11 @@ class GuardMixin:
                 break
         if not hit:
             return False
-        tot = state.scratchpad.setdefault("_sem_hits_" + tool_name, 0) + 1
-        state.scratchpad["_sem_hits_" + tool_name] = tot
+        tot = sp.setdefault(state, "_sem_hits_" + tool_name, 0) + 1
+        sp.set(state, "_sem_hits_" + tool_name, tot)
         if tot >= lock_n:
-            state.scratchpad["_stop_lock"] = tool_name
-            if not state.scratchpad.get("_subgraph"):
+            sp.set(state, "_stop_lock", tool_name)
+            if not sp.get(state, "_subgraph"):
                 self._tool_stop_locks[state.thread_id] = tool_name
             _m = _tool_lock_metrics.setdefault(tool_name, {"failure": 0, "repeat": 0, "semantic": 0, "cleared": 0})
             _m["semantic"] += 1
@@ -228,7 +229,7 @@ class GuardMixin:
         2. 清空 thinking_logs 中重复条目
         3. 设置 _break_thinking_loop 标记，下一轮注入强制行动指令
         """
-        logs = state.scratchpad.get("thinking_logs") or []
+        logs = state.thinking_logs or []
         if len(logs) < threshold:
             return False
         recent = [(" ".join((t or "").split())[:80]) for t in logs[-threshold:]]
@@ -248,9 +249,9 @@ class GuardMixin:
                 if _cleared >= threshold:
                     break
         # 2. 清空 thinking_logs 避免重复检测
-        state.scratchpad["thinking_logs"] = []
+        state.thinking_logs = []
         # 3. 标记打破循环
-        state.scratchpad["_break_thinking_loop"] = True
+        sp.set(state, "_break_thinking_loop", True)
         logger.warning("[think-loop] 检测到思考循环（连续%d次相同，清理历史%d条，thread=%s）",
                        threshold, _cleared, state.thread_id[-8:])
         return True

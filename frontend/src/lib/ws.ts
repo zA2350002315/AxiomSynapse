@@ -2,7 +2,7 @@
    ws://127.0.0.1:8765/ws
    服务端主动推送：logs / hitl / agent / sessions / settings / custom
    客户端消息：subscribe / unsubscribe / broadcast / stop / hitl_decision / ping
-   自动重连 + 心跳 + 事件订阅。 */
+   自动重连 + 心跳 + 事件订阅 + 重连后自动重新订阅。 */
 
 export type WsEventHandler = (data: any) => void;
 
@@ -43,6 +43,8 @@ class WsClient {
       this.reconnectDelay = 1000;
       this.startHeartbeat();
       this.emit("connected", {});
+      // 重连后重新订阅所有已注册的 topic（除内置事件外）
+      this.resubscribeAll();
     };
 
     this.ws.onmessage = (ev) => {
@@ -104,8 +106,28 @@ class WsClient {
       this.send({ type: "subscribe", topic: eventType });
     }
     return () => {
-      this.listeners.get(eventType)?.delete(entry);
+      const set = this.listeners.get(eventType);
+      if (!set) return;
+      set.delete(entry);
+      // 本 topic 已无监听者：通知服务端退订，避免其继续空推（长生命周期 SPA 中
+      // 组件反复挂载/卸载会让服务端累积大量无效订阅，2026-09-11）。
+      // 同时摘除 map 键——重连后 resubscribeAll 不得把它重新订阅；
+      // send 在断连期静默 no-op，重连时本就无此键，语义一致。
+      if (set.size === 0) {
+        this.listeners.delete(eventType);
+        if (!["connected", "disconnected"].includes(eventType)) {
+          this.send({ type: "unsubscribe", topic: eventType });
+        }
+      }
     };
+  }
+
+  /** 重连后重新发送所有已注册 topic 的订阅消息 */
+  private resubscribeAll() {
+    for (const topic of this.listeners.keys()) {
+      if (["connected", "disconnected"].includes(topic)) continue;
+      this.send({ type: "subscribe", topic });
+    }
   }
 
   /** 多标签页同步：广播事件给其他连接 */

@@ -15,9 +15,10 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
-_FILE = os.environ.get("SA_FEEDBACK_DB") or os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "feedback.jsonl"
-)
+from app.storage import db_path as _db_path
+
+# 统一经 app.storage 解析：SA_FEEDBACK_DB 覆盖 > config.storage.feedback_db > data/feedback.jsonl
+_FILE = str(_db_path("feedback"))
 _LOCK = threading.RLock()
 _LATEST: Dict[str, Dict[str, Any]] = {}  # "tid|idx" -> 最新裁决条目
 _LOADED = False

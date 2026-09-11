@@ -3,6 +3,10 @@
 所有全局状态（AGENT / _LOOP / 配置等）统一在这里初始化，
 server.py 和 fastapi_server.py 从这里导入，避免重复初始化。
 
+2026-09-11 bootstrap 显式化：init() 产物收敛进 ``AppContext`` dataclass，
+新代码经 ``get_context()`` / FastAPI ``Depends(get_ctx)`` 显式获取；
+模块级 ``AGENT`` / ``_SVC`` / ``HOST`` 等全局保留作过渡别名（旧 handler 仍读）。
+
 _SVC 和路由表注册仍在 server.py 中（依赖 Handler 类，避免循环依赖）。
 
 初始化顺序（敏感，不能乱）：
@@ -25,12 +29,14 @@ import socket
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
 import urllib.error
 import urllib.request
 
 from app.a2a_server import build_agent_card, dispatch
+from app.state_schema import sp
 from app.a2a_registry import A2ARegistry
 from app.integration import init_all_integrations
 from app.log_ring import _LOG_RING, _RING_LOCK, _mask_log
@@ -184,10 +190,15 @@ def init(force: bool = False) -> None:
 
     _RT_SETTINGS = load_runtime_settings()
 
+    # trace echo：环境变量 SA_TRACE_ECHO 保持权威（既有契约），同时让配置项
+    # misc.trace_echo（SA_MISC__TRACE_ECHO）生效（2026-09-11：原为死配置）。
+    from app.config import get_config
+    _trace_echo = os.environ.get("SA_TRACE_ECHO") == "1" or bool(get_config().misc.trace_echo)
+
     AGENT = ToolAgent(
         which="all",
         model=configured_default_model(),
-        echo=os.environ.get("SA_TRACE_ECHO") == "1",
+        echo=_trace_echo,
         api_key=DEEPSEEK_API_KEY,
         active_groups=_RT_SETTINGS.get("active_tool_groups"),
         hitl_mode=os.environ.get("SA_HITL_MODE") or load_hitl(),
@@ -218,8 +229,10 @@ def init(force: bool = False) -> None:
     # ------------------------------------------------------------------
 
     # 初始化服务容器
-    global _SVC
+    global _SVC, _CTX
     _SVC = _Services()
+    _CTX = AppContext(svc=_SVC, host=HOST, port=PORT,
+                      self_ips=_SELF_IPS, a2a_token=SA_A2A_TOKEN, web_dir=WEB_DIR)
 
     _initialized = True
 
@@ -340,6 +353,61 @@ class _Services:
         self.get_request_id = _get_request_id
         self.get_cached_request = _get_cached_request
         self.cache_request = _cache_request
+
+
+# ============================================================================
+# AppContext —— 显式应用上下文（2026-09-11 bootstrap 显式化）
+# ============================================================================
+
+@dataclass
+class AppContext:
+    """bootstrap 产物的唯一显式持有者。
+
+    替代散落的全局单例：FastAPI 路由经 ``Depends(get_ctx)`` 注入，
+    测试可直接构造/替换，不再 monkeypatch 模块级变量。
+
+    过渡期兼容：模块级 ``AGENT`` / ``_SVC`` / ``HOST`` 等全局仍保留并由
+    ``init()`` 赋值，``get_context()`` 返回默认实例；新代码面向 ctx 编程。
+    """
+    svc: "_Services"
+    host: str
+    port: int
+    self_ips: set
+    a2a_token: str
+    web_dir: Path
+
+    @property
+    def agent(self):
+        return self.svc.AGENT
+
+    @property
+    def workers(self):
+        return self.svc.WORKERS
+
+    @property
+    def running(self) -> Dict[str, Any]:
+        """在跑任务的注册表（thread_id → 状态）。"""
+        return self.svc._RUNNING
+
+    def ensure_agent(self) -> str:
+        """确保 Agent 引擎就绪，返回错误信息（空串=成功）。"""
+        return self.svc.ensure_agent()
+
+    def run_async(self, coro, timeout: float = 300.0):
+        return self.svc.run_async(coro, timeout=timeout)
+
+
+_CTX: Optional[AppContext] = None
+
+
+def get_context() -> AppContext:
+    """获取默认 AppContext（未初始化时先执行 init()）。"""
+    global _CTX
+    if _CTX is None:
+        init()
+    if _CTX is None:  # init 异常路径下保持可诊断
+        raise RuntimeError("bootstrap.init() 未产生 AppContext")
+    return _CTX
 
 
 def ensure_agent() -> str:

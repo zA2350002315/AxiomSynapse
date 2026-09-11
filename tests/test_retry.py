@@ -9,13 +9,21 @@ def run(coro):
 
 
 def test_retry_recovers_after_transient_failures():
+    """重试恢复 + 状态隔离（2026-09-11）：可重试异常触发 clean re-execution。
+
+    重试语义为「快照回滚后重跑」——节点对 state 的原地副作用（scratchpad 计数、
+    追加消息等）在下次 attempt 前被抹除，避免半成品状态放大污染。因此"第几次尝试"
+    的判定必须用**外部计数器**（闭包变量，不受回滚影响），而非 state.scratchpad。
+    """
     app = SynapseGraph(state_schema=SynapseState, retry_base_delay=0.0)
+    calls = {"n": 0}  # 外部计数：框架重试的真实次数（不受 state 回滚影响）
 
     @app.node("flaky", max_retries=3)
     async def flaky(state):
-        n = state.scratchpad.get("n", 0) + 1
-        state.scratchpad["n"] = n
-        if n < 3:
+        calls["n"] += 1
+        # 模拟节点抛异常前已原地改写 state（半成品副作用）
+        state.scratchpad["dirty"] = calls["n"]
+        if calls["n"] < 3:
             raise ValueError("transient failure")
         state.final_output = "recovered"
         return state
@@ -24,8 +32,10 @@ def test_retry_recovers_after_transient_failures():
 
     state = run(app.run(SynapseState(thread_id="retry-ok")))
 
+    assert calls["n"] == 3  # 前 2 次失败重试，第 3 次成功
     assert state.final_output == "recovered"
-    assert state.scratchpad["n"] == 3  # 初始 1 次 + 重试 2 次
+    # 状态隔离：失败 attempt 写下的 dirty 被回滚抹除，仅末次成功 attempt 的值存活
+    assert state.scratchpad.get("dirty") == 3
     assert state.error is None
 
 

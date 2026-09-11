@@ -239,6 +239,27 @@ class GraphTracer:
 
     # ---------- 挂载 ----------
 
+    def clone(self) -> "GraphTracer":
+        """局部图（程序运行）专用克隆：配置一致、**共享**事件缓冲与 per-thread
+        累计态，但独立持有自己的图（_app/_wrapped_run）。
+
+        单例 tracer 换图 attach 会 detach 旧图、摘掉其 run 包装——并发默认 loop
+        正跑在旧图上时，trace 事件会静默丢失。克隆体与母体互不干扰，事件仍汇入
+        同一 ``_events``（API /api/traces 消费口径不变）。
+        """
+        c = GraphTracer(
+            echo=self.echo, color=self.color, out=self._out,
+            trace_file=self._trace_file, usage_key=self.usage_key,
+            tool_key=self.tool_key, exporter=self._exporter,
+        )
+        c._events = self._events          # 共享事件环形缓冲
+        c._tokens = self._tokens          # 共享 per-thread 累计（run_end token 口径）
+        c._run_ctx = self._run_ctx
+        c._started = self._started
+        c._emitted = self._emitted        # 共享 emit-once 判重（跨图不重复发）
+        c._emitted_content = self._emitted_content
+        return c
+
     def attach(self, app: SynapseGraph) -> "GraphTracer":
         if self._app is app:
             return self  # 同图重复挂载：跳过（build_graph 重入安全）

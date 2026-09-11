@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional
 
 from app import skills_lib
 from app.structured import ToolContext
+from app.state_schema import sp
 from pydantic import BaseModel, Field
 from app.write_ops import (
     is_query_request as _is_query_request,
@@ -165,7 +166,7 @@ def _requires_write(state: Any, sensitive: set) -> bool:
     if _is_query_request(user):           # 查询类 → 不写
         return False
     # 规划路径：planner 建议工具含写类 → 需写（零额外成本）
-    plan = state.scratchpad.get("plan")
+    plan = state.plan
     if isinstance(plan, list):
         for s in plan:
             if isinstance(s, dict):
@@ -205,7 +206,7 @@ def _is_refusal(text: str) -> bool:
 
 def _session_used_tools(state: Any) -> bool:
     """本轮会话是否已调用过工具（拒绝前有尝试 → 不纠正，避免误伤）。"""
-    if state.scratchpad.get("tool_calls_log"):
+    if state.tool_calls_log:
         return True
     return any(m.get("role") == "tool" for m in state.messages)
 

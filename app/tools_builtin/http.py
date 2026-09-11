@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+from app.state_schema import sp
 from typing import Dict, Optional
 
 _HTTP_MAX_BYTES = 8000  # 响应体截断保护

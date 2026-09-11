@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import re
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -27,8 +28,9 @@ SKILL_FILE = "SKILL.md"
 _LOCAL_TRUST = "local"
 _THIRDPARTY_TRUST = "thirdparty"
 
-# 目录级 mtime 缓存：path -> (last_scan_mtime, [Skill]) —— 技能文件不常变，避免每次扫描
-_CACHE: Dict[str, List[Any]] = {}
+# 目录级 mtime 缓存：path -> [full_mtime, [Skill], quick_mtime]
+# OrderedDict 按 LRU 排序（命中/插入 move_to_end，首部最久未访问）
+_CACHE: "OrderedDict[str, List[Any]]" = OrderedDict()
 _CACHE_MAX = 8  # 防无限增长
 
 
@@ -190,33 +192,92 @@ def _read_skill(skill_dir: Path, root_trust: str) -> Optional[Skill]:
     )
 
 
+def _quick_root_mtime(root: Path) -> float:
+    """廉价新鲜度签名：只 stat 根、直接子目录与其 SKILL.md（O(技能数)，不递归）。
+
+    能捕获：技能增删（根/子目录 mtime 变）、SKILL.md 覆盖写（文件 mtime 变）、
+    技能目录内文件增删（子目录 mtime 变）。深度文件（references/x.md）的原地
+    内容改写不在此签名内——那类变更若经 create/update/import 入口会连带失效
+    目录缓存；仅当签名失配时才回退全量 rglob mtime 校验（见 scan_skills）。
+    """
+    m = root.stat().st_mtime
+    for child in root.iterdir():
+        try:
+            if child.is_dir():
+                m = max(m, child.stat().st_mtime)
+                md = child / SKILL_FILE
+                if md.is_file():
+                    m = max(m, md.stat().st_mtime)
+            elif child.is_file():
+                m = max(m, child.stat().st_mtime)
+        except OSError:
+            continue
+    return m
+
+
+# 缓存条目：[full_mtime, [Skill], quick_mtime, last_full_check_ts]
+# 廉价签名（root/直接子目录/SKILL.md 的 mtime）不变时跳过重扫；但深度文件
+# （references/x.md）原地改写不动目录 mtime，故每隔 _FULL_CHECK_INTERVAL_S
+# 仍做一次全量 rglob mtime 校验，外部直改最迟该周期内被检出。
+_FULL_CHECK_INTERVAL_S = 60.0
+
+
 def scan_skills(env: Optional[Dict[str, str]] = None) -> List[Skill]:
-    """扫描全部技能目录（带目录级 mtime 缓存）。"""
+    """扫描全部技能目录（目录级缓存 + LRU 淘汰 + 廉价新鲜度探测）。
+
+    热路径只 stat root/直接子目录/SKILL.md（无 rglob）；签名失配或距上次全量
+    校验超过 60s 才做递归 mtime/重扫，避免大型技能仓库每次 L0 注入都遍历数百文件。
+    """
     global _CACHE
     env = env or os.environ
     out: List[Skill] = []
     for root in skills_dirs(env):
+        key = str(root)
+        cached = _CACHE.get(key)
+        quick = None
+        if cached is not None:
+            try:
+                quick = _quick_root_mtime(root)
+            except OSError:
+                continue
+            now = time.time()
+            fresh = len(cached) >= 4 and now - float(cached[3]) < _FULL_CHECK_INTERVAL_S
+            if len(cached) >= 3 and cached[2] == quick and fresh:
+                out.extend(cached[1])
+                _CACHE.move_to_end(key)  # LRU：命中刷新热度，防热目录被冷目录挤掉
+                continue
         try:
             dir_mtime = max(
                 (p.stat().st_mtime for p in root.rglob("*") if p.is_file()), default=0.0
             )
         except Exception:  # noqa: BLE001
             continue
-        key = str(root)
-        cached = _CACHE.get(key)
         if cached is not None and cached[0] == dir_mtime:
+            # 廉价签名/周期校验触发但全量 mtime 未变：缓存有效，刷新校验时间戳
+            _CACHE[key] = [dir_mtime, cached[1],
+                           quick if quick is not None else cached[2] if len(cached) >= 3 else 0.0,
+                           time.time()]
+            _CACHE.move_to_end(key)
             out.extend(cached[1])
             continue
         thirdparty = _is_thirdparty_root(root)
         found: List[Skill] = []
+        if quick is None:
+            try:
+                quick = _quick_root_mtime(root)
+            except OSError:
+                continue
         for child in sorted(root.iterdir()):
             if child.is_dir():
                 sk = _read_skill(child, _THIRDPARTY_TRUST if thirdparty else _LOCAL_TRUST)
                 if sk is not None:
                     found.append(sk)
-        _CACHE[key] = [dir_mtime, found]
+        _CACHE[key] = [dir_mtime, found, quick, time.time()]
+        _CACHE.move_to_end(key)
         if len(_CACHE) > _CACHE_MAX:
-            _CACHE = dict(list(_CACHE.items())[-_CACHE_MAX:])
+            # LRU 淘汰：dict 首部最久未访问（插入/命中均 move_to_end）
+            for _old in list(_CACHE.keys())[:len(_CACHE) - _CACHE_MAX]:
+                _CACHE.pop(_old, None)
         out.extend(found)
     return out
 
@@ -289,9 +350,20 @@ _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 
 
 def invalidate_cache() -> None:
-    """写/删技能后失效目录级缓存，下次扫描重读。"""
+    """写/删技能后失效目录级缓存，下次扫描重读。
+
+    同时联动失效 L1/L2 文本缓存（2026-09-11 Bug：此前只清目录 mtime 缓存，
+    tools_builtin/skills.py 的 _SKILL_TEXT_CACHE/_SKILL_FILE_CACHE 仍旧，导致
+    update_skill 后 load_skill 仍返回旧内容、必须重启后端）。延迟 import 避免
+    skills_lib ↔ tools_builtin.skills 循环导入。
+    """
     global _CACHE
     _CACHE.clear()
+    try:
+        from app.tools_builtin import skills as _skill_tools
+        _skill_tools.invalidate_caches()
+    except Exception:  # noqa: BLE001 - 缓存联动失败不得阻断技能写操作
+        pass
 
 
 def _project_skills_dir() -> Optional[Path]:

@@ -325,7 +325,7 @@ class ProgramMixin:
     async def _exec_program(self, pid: str, thread_id: str, user_message: str,
                             model: Optional[str] = None,
                             max_recompiles: int = 1) -> Dict[str, Any]:
-        """程序运行核心：物化拓扑 → 运行 → 还原默认图。
+        """程序运行核心：物化局部图 → 运行（不改全局，无需还原）。
 
         由 run_program（持锁）或 _run_impl 路由分支（已持锁）调用，自身不再加锁，
         直接调用 lock-free 的 _run_impl，避免 asyncio.Lock 重入死锁。
@@ -341,12 +341,13 @@ class ProgramMixin:
         if art is None:
             print(f"[program-route:{thread_id[-8:]}] 程序 {pid} 未注册，回退默认 loop", flush=True)
             return await self._run_impl(thread_id, user_message, model=model)
-        # 并发防护：整段（物化 → 运行 → 还原）都置于实例级程序锁内，避免与另一个
-        # 会话的程序运行交错改写 self.app / graph_spec。acquire() 与 try 之间无
-        # await，不存在「已持锁却未进入 try」的取消窗口。
+        # 并发防护（2026-09-11 重构）：物化改为构建**局部图**并经参数显式传给
+        # _run_impl，不再改写实例级 graph_spec / self.app / _in_program_run /
+        # _program_run——并发会话的默认 loop 与程序 run 各用各的图，互不串扰。
+        # 程序锁仍保留：to_graph_spec + build_graph 非廉价，且同 pid 并发重编译
+        # 会互相覆盖 _programs[pid]（注册表竞态），串行化更稳。
         await self._program_lock.acquire()
-        self._in_program_run = True
-        prev_spec = getattr(self, "graph_spec", None)
+        program_ctx: Optional[Dict[str, Any]] = None
         last_res: Dict[str, Any] = {"error": f"程序 {pid} 运行未产出结果"}
         try:
             for attempt in range(max_recompiles + 1):
@@ -366,24 +367,25 @@ class ProgramMixin:
                     else:
                         return {"error": f"程序 {pid} 已腐烂且无法自愈（缺少 source_task）：{rot}"}
 
-                self._program_run = {
+                program_ctx = {
                     "program_id": art.id,
                     "budget": art.budget.model_dump(),
                 }
                 # 物化（编译）计时：to_graph_spec + build_graph 是一次性固定开销，
                 # 落 ledger 供摊销曲线分母（墙钟 ms；token 维度由 amortize 显式传入）。
                 _t0 = time.monotonic()
-                self.graph_spec = art.to_graph_spec()   # clobber 修复后这里真正生效
                 from app.agent_engine import build_graph
-
-                build_graph(self)
+                local_app = build_graph(self, spec=art.to_graph_spec(),
+                                        assign_global=False)
                 _ms = round((time.monotonic() - _t0) * 1000, 3)
                 try:
                     self.ledger.record_compile(art.id, _ms, len(art.nodes))
                 except Exception as _exc:  # noqa: BLE001 - 观测层故障绝不影响主流程
                     logger.debug("[ledger] record_compile skip: %s", _exc)
                 print(f"[program-route:{thread_id[-8:]}] 命中程序 {art.id}，物化 {len(art.nodes)} 节点运行（编译 {_ms}ms）", flush=True)
-                last_res = await self._run_impl(thread_id, user_message, model=model)
+                last_res = await self._run_impl(thread_id, user_message,
+                                                model=model, app=local_app,
+                                                program=program_ctx)
 
                 # —— 运行失败 → 重编译自愈（至多 max_recompiles 次）——
                 fail = self._program_run_failed(last_res, thread_id)
@@ -403,15 +405,6 @@ class ProgramMixin:
             return last_res
         finally:
             self._program_lock.release()
-            self._in_program_run = False
-            self._program_run = None
-            self.graph_spec = prev_spec
-            try:
-                from app.agent_engine import build_graph
-
-                build_graph(self)   # 还原默认拓扑，保证后续 chit-chat 正常
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("[program-route] 还原默认图失败: %s", exc)
 
     def _check_program_rot(self, art) -> Optional[str]:
         """程序腐烂检测（环境漂移）。返回腐烂原因字符串或 None。
@@ -469,17 +462,13 @@ class ProgramMixin:
         """跑一次默认 loop（同任务），把成本记到 ledger 的 ``loop:<pid>`` 标签下。
 
         供 amortize 当**真摊销分母**（默认 loop 每次全价 vs 编译产物重跑）。
-        强制抑制路由前置（置 ``_in_program_run`` 临时为真，复用其「不路由」语义），
-        确保走纯默认 loop 而非被重新路由进程序——否则 baseline 会自我污染。
+        经 ``baseline_pid`` 参数抑制路由前置（复用其「不路由」语义），确保走纯默认
+        loop 而非被重新路由进程序——否则 baseline 会自我污染。不再改写实例级状态
+        （2026-09-11 并发修复：避免与并发会话互踩）。
         """
         async with self._lock_for(thread_id):
-            self._baseline_pid = pid
-            self._in_program_run = True   # 抑制 _run_impl 的路由前置分支
-            try:
-                return await self._run_impl(thread_id, user_message, model=model)
-            finally:
-                self._in_program_run = False
-                self._baseline_pid = None
+            return await self._run_impl(thread_id, user_message, model=model,
+                                        baseline_pid=pid)
 
     def amortize_program(self, pid: str, runs: int = 10,
                          compile_cost: int = 0,
@@ -541,38 +530,24 @@ class ProgramMixin:
         """物化并真实运行一个工件一次（重编译回路的运行期验证用）。
 
         与 _exec_program 同款物化路径，但收 artifact 而非 pid（无需先登记）；
-        运行后还原默认拓扑，不污染后续请求。运行期异常向上抛，由 _artifact_run_check 收敛。
+        局部图 + 参数注入（2026-09-11 并发修复），不改写实例级状态、不污染并发会话。
+        运行期异常向上抛，由 _artifact_run_check 收敛。
         """
-        prev_spec = getattr(self, "graph_spec", None)
-        # 同 _exec_program：物化 + 运行会改写实例级状态（graph_spec / self.app），
-        # 必须在程序锁内串行化，否则会与另一会话的程序运行交错踩踏。
+        # 物化 + 运行仍置于程序锁内：同 pid 并发重编译/验证会互相覆盖注册表，
+        # 串行化更稳（局部图构建本身不抢全局状态）。
         await self._program_lock.acquire()
-        self._in_program_run = True   # 抑制 _run_impl 路由前置，强制走本工件拓扑
         try:
-            self._program_run = {
+            program_ctx = {
                 "program_id": art.id,
                 "budget": art.budget.model_dump(),
             }
-            self.graph_spec = art.to_graph_spec()
             from app.agent_engine import build_graph
-
-            build_graph(self)
-            # 标 program_id 进 scratchpad 供账本按程序聚合摊销
-            state = self.sessions.get(thread_id)
-            if state is not None:
-                state.scratchpad["_program_id"] = art.id
-            return await self._run_impl(thread_id, user_message, model=model)
+            local_app = build_graph(self, spec=art.to_graph_spec(),
+                                    assign_global=False)
+            return await self._run_impl(thread_id, user_message, model=model,
+                                        app=local_app, program=program_ctx)
         finally:
             self._program_lock.release()
-            self._in_program_run = False
-            self._program_run = None
-            self.graph_spec = prev_spec
-            try:
-                from app.agent_engine import build_graph
-
-                build_graph(self)   # 还原默认拓扑，保证后续 chit-chat 正常
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("[program-run-check] 还原默认图失败: %s", exc)
 
     def _program_run_failed(self, res, thread_id: str) -> Optional[str]:
         """运行结果失败检测（与 _artifact_run_check 同源判定）。返回失败原因或 None。
@@ -589,7 +564,7 @@ class ProgramMixin:
         # （实测 mcp-ecosystem-2026 的 tavily_extract 缺 urls 仍被影子验证放行）。
         # 视为验证不通过，把失败喂回重编译（编译 prompt 已要求填全必填参数）。
         if st is not None:
-            for _e in (st.scratchpad.get("tool_calls_log") or []):
+            for _e in (st.tool_calls_log or []):
                 if _e.get("ok") is False and _e.get("error"):
                     _err = str(_e["error"])
                     if "invalid_params" in _err or "参数校验失败" in _err:
@@ -793,7 +768,17 @@ class ProgramMixin:
         """
         await adapter.initialize()
         names = adapter.register_to_synapse(self.registry)
+        self._apply_adapter_sensitive(adapter)  # mcp.json 声明的敏感工具并入审批名单
         self._adapters.append(adapter)
+        # 维护重连映射与故障状态（2026-09-11）：热挂载的自定义连接器同样是共享
+        # 物理资源，运行时崩溃后必须能被 _try_reconnect_dead_adapters 自动恢复；
+        # 新接入视为健康，清掉同名旧 server 残留的失败计数/节流/启动失败登记。
+        self._adapter_by_source[adapter.name] = adapter
+        self._adapter_start_failed.pop(adapter.name, None)
+        self._adapter_last_failure.pop(adapter.name, None)
+        self._global_group_failures.pop(adapter.name, None)
+        for tid in list(self._group_failures.keys()):
+            self._group_failures[tid].pop(adapter.name, None)
         return names
 
     async def remove_mcp_adapter(self, name: str) -> None:
@@ -801,10 +786,35 @@ class ProgramMixin:
         removed = [s.name for s in self.registry.list_tools() if s.source == name]
         for tname in removed:
             self.registry.unregister(tname)
+        removed_adapter = None
         for i, a in enumerate(self._adapters):
             if a.name == name:
+                removed_adapter = a
                 await a.close()
                 self._adapters.pop(i)
                 break
+        # 仅在 _adapter_start_failed（启动失败从未进 _adapters）的候选也要关闭
+        if removed_adapter is None:
+            removed_adapter = self._adapter_start_failed.get(name)
+            if removed_adapter is not None:
+                await removed_adapter.close()
+        # 撤销其贡献的敏感工具标记（2026-09-11 Bug4）：仍被其他在线 adapter 声明
+        # 的名字保留；硬编码 DEFAULT_SENSITIVE 永不因卸载连接器而被撤销。
+        if removed_adapter is not None:
+            applied = set(getattr(removed_adapter, "sensitive_applied", ()) or ())
+            still_marked: set = set()
+            for oa in self._adapters:
+                still_marked |= set(getattr(oa, "sensitive_applied", ()) or ())
+            from app.agent_engine import DEFAULT_SENSITIVE
+            self.sensitive -= (applied - DEFAULT_SENSITIVE - still_marked)
+        # 同步摘除重连/故障账本（2026-09-11 Bug5）：否则被移除的 source 仍留在
+        # _dead_groups（计数残留）与 _adapter_by_source（adapter 已 close）里，
+        # 下一轮 run 会被重连逻辑"复活"一个用户明确卸载的 server。
+        self._adapter_by_source.pop(name, None)
+        self._adapter_start_failed.pop(name, None)
+        self._adapter_last_failure.pop(name, None)
+        self._global_group_failures.pop(name, None)
+        for tid in list(self._group_failures.keys()):
+            self._group_failures[tid].pop(name, None)
         if self.active_groups and name in self.active_groups:
             self.active_groups.discard(name)

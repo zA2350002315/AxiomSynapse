@@ -56,7 +56,7 @@ class GraphConfig(BaseModel):
     max_empty_yields: int = 3
     max_task_tokens: int = 0  # 0 表示无限制
     max_context_tokens: int = 128000
-    node_timeout: int = 0  # 0 表示无超时
+    node_timeout: int = 180  # 节点级超时（秒），0 表示无超时；默认 180s 防 LLM 无限挂起
     planner_max_tokens: int = 800
     step_budget_factor: float = 3.0
     explore_nudge: int = 6
@@ -75,6 +75,10 @@ class ToolsConfig(BaseModel):
 class HITLConfig(BaseModel):
     """人工审批配置。"""
     hitl_mode: str = "default"  # default / strict / off
+    # 审批挂起超时（秒）：超时未审批自动拒绝作废（清理挂起态与待执行批次），
+    # 避免会话被陈旧审批永久卡住。0 = 关闭超时（永久等待，旧行为）。
+    # 环境变量：SA_HITL__APPROVAL_TIMEOUT_S
+    approval_timeout_s: float = 1800.0
 
 
 class AutomationConfig(BaseModel):
@@ -91,15 +95,17 @@ class StorageConfig(BaseModel):
     programs_dir: str = "./programs"
     skills_dirs: List[str] = Field(default_factory=list)
     history_file: str = "./data/history.json"
-    # 数据库路径
+    # 数据库路径（相对路径锚定项目根，统一经 app.storage.db_path 解析）
     artifacts_db: str = "./data/artifacts.db"
-    artifact_db: str = "./data/artifact.db"
     automation_db: str = "./data/automation.db"
     checkpoint_db: str = "./data/checkpoint.db"
-    feedback_db: str = "./data/feedback.db"
+    feedback_db: str = "./data/feedback.jsonl"
     ledger_db: str = "./data/ledger.db"
     task_db: str = "./data/task.db"
     transcripts_db: str = "./data/transcripts.db"
+    memory_db: str = "./data/memory.db"
+    durable_tasks_db: str = "./data/durable_tasks.db"
+    orchestration_history_db: str = "./data/orchestration_history.db"
 
 
 class MemoryConfig(BaseModel):
@@ -215,9 +221,49 @@ def get_config() -> Settings:
     return _config_instance
 
 
-def reload_config() -> Settings:
-    """重新加载配置（用于测试或配置变更后）。"""
+def project_root() -> Path:
+    return Path(__file__).resolve().parents[1]
+
+
+def load_dotenv_env(path: Optional[Path] = None) -> Dict[str, str]:
+    """极简 .env 解析（与 mcp_servers.load_env 同语义，config 层不反向依赖上层）。
+
+    - 跳过空行/注释行，行内 ``# comment`` 注释按 ``" #"`` 切分；
+    - 值去首尾空白与成对引号；只读不写 os.environ。
+    """
+    env_path = path or (project_root() / ".env")
+    out: Dict[str, str] = {}
+    try:
+        if not env_path.is_file():
+            return out
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            value = value.strip().strip('"').strip("'")
+            if " #" in value:
+                value = value.split(" #")[0].strip()
+            key = key.strip()
+            if key:
+                out[key] = value
+    except Exception:  # noqa: BLE001 - .env 不可读时静默回退纯环境变量
+        logger.warning(".env 读取失败: %s", env_path, exc_info=True)
+    return out
+
+
+def reload_config(*, reload_dotenv: bool = True) -> Settings:
+    """重新加载配置（测试或配置变更后）。
+
+    ``reload_dotenv=True``（默认）：先重读项目根 ``.env`` 并**覆盖**同名
+    os.environ——bootstrap.init 用 setdefault 注入（不覆盖已存在键），否则
+    .env 文件改了之后单纯重建 Settings 仍读到旧环境变量，热更新对 .env 无效。
+    真实环境变量（部署时显式 export、不在 .env 文件里的）不受影响。
+    """
     global _config_instance
+    if reload_dotenv:
+        for _k, _v in load_dotenv_env().items():
+            os.environ[_k] = _v
     _config_instance = Settings()
     return _config_instance
 
@@ -243,16 +289,3 @@ def load_graph_spec(config_path: Optional[str] = None) -> Dict[str, Any]:
 
     with open(config_path, encoding="utf-8") as f:
         return json.load(f)
-
-
-# ============================================================================
-# 兼容性辅助函数
-# ============================================================================
-
-def env(key: str, default: Any = None) -> Any:
-    """兼容旧代码：从环境变量读取配置。
-
-    新代码应该使用 get_config() 而不是这个函数。
-    这个函数仅用于过渡期间的兼容性。
-    """
-    return os.environ.get(key, default)

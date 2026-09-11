@@ -25,9 +25,10 @@ class TaskManager:
     - 事件记录（record_event/list_events）
     """
 
-    def __init__(self, db_path: str = "data/durable_tasks.db"):
-        self.db_path = db_path
-        os.makedirs(os.path.dirname(db_path), exist_ok=True)
+    def __init__(self, db_path: Optional[str] = None):
+        from app.storage import db_path as _resolve
+        self.db_path = db_path or str(_resolve("durable_tasks"))
+        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
         self._init_db()
 
     def _get_conn(self) -> sqlite3.Connection:
@@ -455,7 +456,7 @@ class TaskManager:
 _task_manager: Optional[TaskManager] = None
 
 
-def get_task_manager(db_path: str = "data/durable_tasks.db") -> TaskManager:
+def get_task_manager(db_path: Optional[str] = None) -> TaskManager:
     """获取全局任务管理器单例。"""
     global _task_manager
     if _task_manager is None:

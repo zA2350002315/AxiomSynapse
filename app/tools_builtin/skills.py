@@ -10,9 +10,26 @@ from typing import Dict, Optional
 from app import skills_lib
 
 # 技能文本全局缓存：skill_name -> 文本内容
-# 技能文本是静态的，不会变化，全局缓存所有会话都能受益
+# 技能文本运行期基本静态；变更（create/update/delete/导入）时由
+# invalidate_caches 联动失效，全局缓存所有会话都能受益
 _SKILL_TEXT_CACHE: Dict[str, Optional[str]] = {}
 _SKILL_FILE_CACHE: Dict[str, Dict[str, Optional[str]]] = {}  # skill_name -> {path -> content}
+
+
+def invalidate_caches(skill_name: Optional[str] = None) -> None:
+    """失效 L1/L2 文本缓存（2026-09-11 Bug：技能 create/update/delete 后缓存仍旧）。
+
+    - 不传 ``skill_name``：清空全部（与 skills_lib.invalidate_cache 的目录级失效对齐）；
+    - 传名：只清该技能的全文与文件缓存。
+
+    由 skills_lib.invalidate_cache 在写/删/导入后回调，避免更新技能后必须重启后端。
+    """
+    if skill_name is None:
+        _SKILL_TEXT_CACHE.clear()
+        _SKILL_FILE_CACHE.clear()
+        return
+    _SKILL_TEXT_CACHE.pop(skill_name, None)
+    _SKILL_FILE_CACHE.pop(skill_name, None)
 
 
 def list_skills() -> str:

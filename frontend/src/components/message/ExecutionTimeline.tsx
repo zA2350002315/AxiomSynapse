@@ -85,9 +85,7 @@ export function ExecutionTimeline({
     return result;
   }, [thinkArr, toolArr, isLast, traceEvents]);
 
-  if (steps.length === 0) return null;
-
-  // 摘要统计
+  // 摘要统计（必须在提前 return 之前，保持 hooks 调用数量一致）
   const thinkCount = steps.filter((s) => s.type === "thinking").length;
   const toolSteps = steps.filter((s) => s.type === "tool");
   const failCount = steps.filter((s) => s.ok === false).length;
@@ -102,6 +100,8 @@ export function ExecutionTimeline({
     }
     return Array.from(map.entries()).slice(0, 3);
   }, [toolSteps]);
+
+  if (steps.length === 0) return null;
 
   const toolSummary = toolGroups.length > 0
     ? toolGroups.map(([name, count]) => count > 1 ? `${name}${count}` : name).join(" · ")

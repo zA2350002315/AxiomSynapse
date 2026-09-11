@@ -58,14 +58,23 @@ class TranscriptStore(BaseTranscriptStore):
     结构实现 :class:`synapse_agent.storage.BaseTranscriptStore` Protocol。
     """
 
-    def __init__(self, path: str | Path = "transcripts.db") -> None:
-        self.path = str(path)
+    def __init__(self, path: Optional[str | Path] = None) -> None:
+        from app.storage import db_path as _db_path, ensure_schema
+        self.path = str(path) if path else str(_db_path("transcripts"))
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         with self._conn() as c:
-            c.executescript(SCHEMA)
+            ensure_schema(c, "transcripts", [SCHEMA])
+
+    @property
+    def db_path(self) -> str:
+        return self.path
+
+    def connect(self) -> sqlite3.Connection:
+        return self._conn()
 
     def _conn(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.path, timeout=10)
+        from app.storage import connect as _storage_connect
+        return _storage_connect(self.path)
 
     # ---------- 写：自动落盘 + 去重 ----------
 

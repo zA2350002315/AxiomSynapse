@@ -4,6 +4,7 @@ handler 逻辑（api_*.py）零改动——它们调用 h._json()、h._sse_chat(
 适配器全部兼容。SSE 走 queue + StreamingResponse，文件下载走 Response。
 """
 import json
+from app.state_schema import sp
 import queue
 import threading
 import uuid
@@ -271,3 +272,34 @@ class HandlerAdapter:
 
         ctype = self._resp_headers.get("Content-Type", "text/event-stream; charset=utf-8")
         return StreamingResponse(gen(), media_type=ctype, headers=headers)
+
+
+# ============================================================================
+# 新式路由依赖：鉴权 + AppContext 注入（去 Handler 化，2026-09-11）
+# ============================================================================
+
+def get_auth_ctx(request: Request):
+    """FastAPI 依赖：鉴权（本机免 token，外部需 Bearer）+ 注入 AppContext。
+
+    新签名 handler 用法::
+
+        async def durable_list_tasks(request: Request,
+                                     ctx: AppContext = Depends(get_auth_ctx)):
+            ...
+    """
+    from app.bootstrap import get_context
+    from fastapi import HTTPException
+
+    ctx = get_context()
+    ip = request.client.host if request.client else ""
+    is_local = ip in ("127.0.0.1", "::1", ctx.host) or (
+        ctx.host in ("0.0.0.0", "") and ip in ctx.self_ips)
+    if not is_local:
+        tok = ctx.a2a_token
+        if tok and request.headers.get("Authorization", "") != f"Bearer {tok}":
+            raise HTTPException(
+                status_code=401,
+                detail={"error": "缺少或错误的 Web Token",
+                        "hint": "非本机访问需 Authorization: Bearer <SA_A2A_TOKEN>"},
+            )
+    return ctx

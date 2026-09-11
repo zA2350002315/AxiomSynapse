@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app import retrieval
 from app.memory_store import TRUSTED_SOURCES
+from app.state_schema import sp
 
 logger = logging.getLogger(__name__)
 
@@ -66,11 +67,12 @@ def _format_plan(plan: Any) -> str:
 
 def _archive_plan(state, reason: str) -> None:
     """旧计划归档（保留最近 3 份供追溯），不再注入。"""
-    plan = state.scratchpad.pop("plan", None)
-    state.scratchpad.pop("plan_origin", None)
-    state.scratchpad.pop("plan_incomplete", None)
+    plan = state.plan
+    state.plan = []
+    state.plan_origin = None
+    state.plan_incomplete = None
     if plan:
-        arch = state.scratchpad.setdefault("archived_plans", [])
+        arch = sp.setdefault(state, "archived_plans", [])
         arch.append({"reason": reason, "plan": plan})
         del arch[:-3]
 
@@ -87,7 +89,7 @@ def _block_resume(agent, state, q: str) -> List[Tuple[str, str]]:
     只要有一个字匹配就返回非零值，导致新请求与旧任务有一点点相关性就注入续跑提示，
     增加元思考开销（实测："查github项目"被注入"C盘清理"续跑提示）。
     """
-    if state.scratchpad.get("plan") or state.scratchpad.get("_subgraph"):
+    if state.plan or sp.get(state, "_subgraph"):
         return []  # 本轮已有计划（或子图）→ 不续跑
     if not q:
         return []
@@ -108,9 +110,9 @@ def _block_resume(agent, state, q: str) -> List[Tuple[str, str]]:
     plan = _tasks.plan_from_task(task)
     if not plan:
         return [("resume", "[任务续跑] 剩余步骤为空，可用 task_done 收尾。")]
-    state.scratchpad["plan"] = plan
-    state.scratchpad["plan_origin"] = goal or q
-    state.scratchpad["_resumed_task"] = task["id"]
+    state.plan = plan
+    state.plan_origin = goal or q
+    sp.set(state, "_resumed_task", task["id"])
     logger.info(f"[resume:{state.thread_id[-8:]}] 续跑任务 {task['id']}："
           f"剩余 {len(plan)} 步（已完成 {task.get('done_steps')}）", flush=True)
     return [("resume", _tasks.resume_text(task["id"]))]
@@ -118,10 +120,10 @@ def _block_resume(agent, state, q: str) -> List[Tuple[str, str]]:
 
 def _block_plan(agent, state, q: str) -> List[Tuple[str, str]]:
     """计划块（生命周期：绑定发起请求，无关新请求到来即归档）。"""
-    plan = state.scratchpad.get("plan")
+    plan = state.plan
     if not (isinstance(plan, list) and plan):
         return []
-    origin = str(state.scratchpad.get("plan_origin") or "")
+    origin = str(state.plan_origin or "")
     if q and origin and q != origin:
         if retrieval.relevance(q, _plan_text(plan)) == 0.0:
             _archive_plan(state, "新请求与计划无词项重叠")
@@ -158,8 +160,8 @@ def _block_memory(agent, state, q: str) -> List[Tuple[str, str]]:
     if not memories and not refs:
         return []
     # 反馈闭环记账：注入进上下文的记忆才参与 used_memories 反馈（出错可撤回污染源）
-    state.scratchpad["used_memories"] = ([m["id"] for m in memories]
-                                         + [m["id"] for m in refs])
+    state.used_memories = ([m["id"] for m in memories]
+                           + [m["id"] for m in refs])
     parts = []
     if memories:
         parts.append("用户偏好（用户明示，回答前先检查是否违反）：\n" + "\n".join(
@@ -242,7 +244,7 @@ def _legacy_scene_hits(memory, q: str, k: int = 2) -> List[Dict[str, Any]]:
 
 def _block_hist_summary(agent, state, q: str, msgs: List[Dict[str, str]]) -> List[Tuple[str, str]]:
     """历史摘要块（早期上下文的替身，通用豁免；去重防与压缩注入重复）。"""
-    hist_summary = state.scratchpad.get("history_summary")
+    hist_summary = state.history_summary
     if not hist_summary:
         return []
     already = any("早期对话摘要" in str(m.get("content", "")) for m in msgs if m.get("role") == "system")

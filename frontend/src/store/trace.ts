@@ -1,4 +1,4 @@
-﻿/* ================= 执行轨迹状态 =================
+/* ================= 执行轨迹状态 =================
    后端 /api/trace 返回进程级全量事件（跨轮累积）。这里按 thread 过滤后整体覆盖，
    同时用指纹去重地把 node_end 里的工具调用抽进 toolBuffer（供消息 meta 行统计）。
 
@@ -35,17 +35,35 @@ interface TraceState {
   ingestTrace: (batch: TraceEvent[]) => void;
 }
 
-/** 已摄入事件指纹：避免轮询重复往 toolBuffer 里 push */
-let seen = new Set<string>();
+/**
+ * 已摄入事件指纹（**按会话隔离**）：避免轮询/SSE 重复往 toolBuffer 里 push。
+ * 2026-09-11 修复：此前是模块级单一 Set，loadForThread 切会话时整体清空，
+ * 与异步到达的旧会话 SSE 回调存在竞态（旧事件先入集 → 新会话同指纹被误过滤），
+ * 且跨会话同指纹事件会互相误杀。改为 threadId → Set，切会话只重建本会话的桶，
+ * 其他会话的去重能力不受影响。
+ */
+const seenByThread = new Map<string, Set<string>>();
 let timer: number | null = null;
 
 /** 指纹集合上限：长会话多轮会单调增长，超限后丢弃最老的一半（保留近期去重能力） */
 const SEEN_MAX = 4000;
 
-function trimSeen() {
-  if (seen.size <= SEEN_MAX) return;
-  const keep = Array.from(seen).slice(-Math.floor(SEEN_MAX / 2));
-  seen = new Set(keep);
+function seenBucket(tid: string | null | undefined): Set<string> {
+  const key = tid || "__none__";
+  let s = seenByThread.get(key);
+  if (!s) {
+    s = new Set();
+    seenByThread.set(key, s);
+  }
+  return s;
+}
+
+function trimSeen(tid: string | null | undefined) {
+  const key = tid || "__none__";
+  const s = seenByThread.get(key);
+  if (!s || s.size <= SEEN_MAX) return;
+  const keep = Array.from(s).slice(-Math.floor(SEEN_MAX / 2));
+  seenByThread.set(key, new Set(keep));
 }
 
 function fingerprint(e: TraceEvent): string {
@@ -53,8 +71,9 @@ function fingerprint(e: TraceEvent): string {
 }
 
 export const useTrace = create<TraceState>((set, get) => {
-  /** 摄入一批（已按 thread 过滤的）事件 */
-  const ingest = (cur: TraceEvent[]) => {
+  /** 摄入一批（已按 thread 过滤的）事件；tid 为指纹桶归属会话 */
+  const ingest = (cur: TraceEvent[], tid: string) => {
+    const seen = seenBucket(tid);
     const buf = [...get().toolBuffer];
     for (const e of cur) {
       const fp = fingerprint(e);
@@ -65,6 +84,7 @@ export const useTrace = create<TraceState>((set, get) => {
       }
     }
     set({ events: cur, toolBuffer: buf });
+    trimSeen(tid);
   };
 
   /** 只保留归属当前目标会话的事件（后端 trace 是进程级全量，跨会话事件会串线） */
@@ -79,8 +99,7 @@ export const useTrace = create<TraceState>((set, get) => {
     const active = get().activeThread;
     if (active && threadId !== active) return;
     const d = await fetchTrace();
-    ingest((d.events || []).filter((e) => e.thread_id === threadId));
-    trimSeen();
+    ingest((d.events || []).filter((e) => e.thread_id === threadId), threadId);
   };
 
   /** SSE 增量推送：按指纹去重后追加到现有事件流（顺序由推送方保证） */
@@ -88,8 +107,10 @@ export const useTrace = create<TraceState>((set, get) => {
     if (!batch.length) return;
     // SSE 回调只给事件数组、不带 threadId（console.ts onTrace）：按事件自身的
     // thread_id 与当前目标会话比对，非本会话事件一律丢弃
+    const tid = get().activeThread;
     const scoped = forActiveThread(batch);
     if (!scoped.length) return;
+    const seen = seenBucket(tid);
     const buf = [...get().toolBuffer];
     const fresh: TraceEvent[] = [];
     for (const e of scoped) {
@@ -102,7 +123,7 @@ export const useTrace = create<TraceState>((set, get) => {
       }
     }
     if (fresh.length) set({ events: [...get().events, ...fresh], toolBuffer: buf });
-    trimSeen();
+    trimSeen(tid);
   };
 
   return {
@@ -126,7 +147,9 @@ export const useTrace = create<TraceState>((set, get) => {
         clearInterval(timer);
         timer = null;
       }
-      seen = new Set();
+      // 只重建**目标会话**的指纹桶（历史快照要整体重灌 toolBuffer）；
+      // 绝不清空全局——否则与异步到达的旧会话 SSE 回调竞态，会误过滤新会话事件。
+      if (threadId) seenByThread.delete(threadId);
       set({ activeThread: threadId, events: [], toolBuffer: [] });
       if (!threadId) return;
       try {

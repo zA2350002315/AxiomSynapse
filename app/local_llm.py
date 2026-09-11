@@ -11,6 +11,7 @@
 下载信息存放在模型条目的 "local" 扩展字段中。
 """
 import json
+from app.state_schema import sp
 import os
 import subprocess
 import threading

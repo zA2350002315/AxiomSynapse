@@ -24,4 +24,4 @@ RUN pip install -e .
 EXPOSE 8765
 
 # 进程守护交给 Docker restart policy / compose restart: unless-stopped
-CMD ["python", "-m", "app.server"]
+CMD ["python", "-m", "app.fastapi_server"]

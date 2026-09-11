@@ -58,6 +58,8 @@ def handle_mcp_list(h):
             "description": entry.get("description", ""),
             "tools": sorted(reg_tools.get(aname, [])),
             "include_tools": entry.get("include_tools") or [],
+            "sensitive_tools": entry.get("sensitive_tools") or [],
+            "sensitive_all": bool(entry.get("sensitive_all", False)),
         })
     # 内置 server（代码定义，不在 mcp.json 里）：只读呈现 + 可开关
     for aname, ad in live.items():
@@ -110,6 +112,8 @@ def handle_mcp_add(h, body):
         "url": str(body.get("url") or "").strip() or None,
         "env": {str(k): str(v) for k, v in (body.get("env") or {}).items()},
         "include_tools": [str(t) for t in (body.get("include_tools") or [])],
+        "sensitive_tools": [str(t) for t in (body.get("sensitive_tools") or [])],
+        "sensitive_all": bool(body.get("sensitive_all", False)),
         "enabled": bool(body.get("enabled", True)),
         "description": str(body.get("description") or "")[:200],
         "source": str(body.get("source") or "custom"),

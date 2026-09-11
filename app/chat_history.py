@@ -3,12 +3,27 @@
 前端把每个会话的完整消息数组回写至此，使聊天历史不再依赖浏览器 localStorage——
 任意窗口 / 访问地址 / 刷新 / 清缓存都还在。
 
-存储：项目根 ``chat_history.json``，原子写（临时文件 + os.replace），进程内锁并发安全。
+2026-09-11 分片改造（Bug：单文件无限增长，每次保存读-改-写整个 MB 级 JSON）：
+
+- 每个会话独占一个分片 ``<dir>/threads/<tid>.json``（仅含 title/ts/messages），
+  保存只重写**该会话**的分片，IO 开销 O(单会话) 而非 O(全部会话)；
+- ``<dir>/index.json`` 只存轻量元数据 ``{tid: {title, ts}}``，列表/排序读它；
+- 所有写入均为临时文件 + ``os.replace`` 原子落盘，进程内锁保证并发安全；
+- 首次启动检测旧版单文件 ``chat_history.json``，解析成功则一次性迁移为分片，
+  原文件改名 ``*.premigrate-<ts>`` 留存（不直接删除）；文件损坏则沿用旧策略
+  先备份再以空历史启动，绝不用空数据覆盖不可信文件。
+
+路径：
+- ``SA_HISTORY_DIR``：直接指定分片目录（测试/隔离实例首选）；
+- ``SA_HISTORY_FILE``：旧版单文件路径；未设目录时分片目录落在其同级
+  ``<stem>.d/`` 下（默认即项目根 ``chat_history.d/``），双实例用不同文件即隔离。
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -18,71 +33,193 @@ import logging
 logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[1]
-# SA_HISTORY_FILE（体验副本/隔离实例用）：不设则默认项目根，避免双实例互写串台
+# 旧版单文件路径（兼容 SA_HISTORY_FILE 覆盖；仅用于首次迁移与回滚识别）
 HISTORY_FILE = Path(os.environ.get("SA_HISTORY_FILE") or (ROOT / "chat_history.json"))
+# 分片目录：SA_HISTORY_DIR 优先；否则在旧文件同级派生 <stem>.d/
+HISTORY_DIR = Path(
+    os.environ.get("SA_HISTORY_DIR")
+    or (HISTORY_FILE.parent / f"{HISTORY_FILE.stem}.d")
+)
+INDEX_FILE = HISTORY_DIR / "index.json"
+SHARDS_DIR = HISTORY_DIR / "threads"
+
 _LOCK = threading.Lock()
+_migrated = False
+
+_SAFE_TID = re.compile(r"[A-Za-z0-9._-]{1,128}$")
 
 
-def _load() -> Optional[Dict[str, Any]]:
-    """读历史。返回 None 表示「不可信」——此时调用方必须拒绝覆盖写。
+def _shard_path(tid: str) -> Path:
+    """tid → 分片路径。非法字符（防路径穿越）回退 sha1 文件名。"""
+    if _SAFE_TID.match(tid):
+        name = f"{tid}.json"
+    else:
+        name = "x_" + hashlib.sha1(tid.encode("utf-8")).hexdigest() + ".json"
+    return SHARDS_DIR / name
 
-    2026-09-06 修复：原实现在文件解析失败（半写/断电/编码损坏）时静默回落
-    ``{"threads": {}}``，随后任意一次 save_thread 都会以这份空数据覆盖原文件，
-    导致**全部**会话历史不可逆丢失。现改为：先备份损坏文件再以空历史启动；
-    备份也失败则返回 None，宁可暂停写入也不能抹掉数据。
-    """
-    if not HISTORY_FILE.exists():
-        return {"threads": {}}
+
+def _atomic_write(path: Path, data: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _read_json(path: Path) -> Optional[Any]:
+    """读 JSON；不存在返回 MISSING；损坏把文件备份为 *.corrupt-<ts> 后返回 None。"""
+    if not path.exists():
+        return MISSING
     try:
-        data = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and "threads" in data:
-            return data
-    except Exception:  # noqa: BLE001 - 损坏走下方备份分支
-        pass
-    try:
-        _bak = HISTORY_FILE.with_name(f"{HISTORY_FILE.name}.corrupt-{int(time.time())}")
-        HISTORY_FILE.replace(_bak)
-        logger.info(f"[history] 聊天历史解析失败，原文件已备份为 {_bak.name}，本次以空历史启动",
-              flush=True)
-        return {"threads": {}}
-    except Exception:  # noqa: BLE001 - 备份失败：拒绝以空数据覆盖原文件
-        logger.info("[history] 聊天历史解析失败且备份失败：拒绝覆盖写（原文件保留待人工处理）",
-              flush=True)
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - 损坏走备份分支
+        try:
+            bak = path.with_name(f"{path.name}.corrupt-{int(time.time())}")
+            path.replace(bak)
+            logger.warning("[history] %s 解析失败，已备份为 %s", path.name, bak.name)
+        except Exception:  # noqa: BLE001 - 备份失败不阻塞，保留原文件待人工处理
+            logger.warning("[history] %s 解析失败且备份失败", path.name)
         return None
 
 
-def _save(data: Dict[str, Any]) -> None:
-    tmp = HISTORY_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, HISTORY_FILE)
+class _Missing:
+    """哨兵：文件不存在（区别于损坏 None）。"""
+
+
+MISSING = _Missing()
+
+
+def _backup_legacy(path: Path) -> None:
+    try:
+        bak = path.with_name(f"{path.name}.corrupt-{int(time.time())}")
+        path.replace(bak)
+        logger.info(f"[history] 旧版历史 {path.name} 解析失败，已备份为 {bak.name}，以空历史启动",
+              flush=True)
+    except Exception:  # noqa: BLE001
+        logger.info("[history] 旧版历史解析失败且备份失败：保留原文件待人工处理", flush=True)
+
+
+def _write_index(threads_meta: Dict[str, Dict[str, Any]]) -> None:
+    _atomic_write(INDEX_FILE, {"version": 2, "threads": threads_meta})
+
+
+def _read_index() -> Dict[str, Dict[str, Any]]:
+    """读索引；损坏则备份后**从分片重建**（元数据可恢复，不丢会话）。"""
+    raw = _read_json(INDEX_FILE)
+    if isinstance(raw, dict) and isinstance(raw.get("threads"), dict):
+        return raw["threads"]
+    if raw is None:
+        logger.warning("[history] index.json 不可读，从分片重建索引")
+    rebuilt: Dict[str, Dict[str, Any]] = {}
+    if SHARDS_DIR.exists():
+        for p in SHARDS_DIR.glob("*.json"):
+            data = _read_json(p)
+            if isinstance(data, dict) and "messages" in data:
+                tid = p.stem
+                # x_<sha1> 分片无法反推原 tid，直接用文件名 stem（仍可继续读写，
+                # 只要 tid 稳定——此类 tid 每次哈希相同）
+                rebuilt[tid] = {"title": data.get("title", "新会话"), "ts": int(data.get("ts") or 0)}
+    _write_index(rebuilt)
+    return rebuilt
+
+
+def _ensure_migrated() -> None:
+    """首次访问时初始化分片目录并把旧版单文件迁移一次（调用方须持 _LOCK）。"""
+    global _migrated
+    if _migrated:
+        return
+    SHARDS_DIR.mkdir(parents=True, exist_ok=True)
+    if _read_json(INDEX_FILE) is not MISSING:
+        _migrated = True
+        return
+    # 索引尚不存在：尝试从旧版单文件初始化
+    meta: Dict[str, Dict[str, Any]] = {}
+    legacy = MISSING
+    if HISTORY_FILE.exists():
+        try:
+            legacy = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - 与旧版 _load 同策略：备份后空启动
+            legacy = None
+            _backup_legacy(HISTORY_FILE)
+    if isinstance(legacy, dict) and isinstance(legacy.get("threads"), dict):
+        for tid, rec in legacy["threads"].items():
+            if not isinstance(rec, dict):
+                continue
+            rec = {"title": rec.get("title", "新会话"),
+                   "ts": int(rec.get("ts") or 0),
+                   "messages": rec.get("messages", [])}
+            try:
+                _atomic_write(_shard_path(str(tid)), rec)
+                meta[str(tid)] = {"title": rec["title"], "ts": rec["ts"]}
+            except Exception:  # noqa: BLE001 - 单条迁移失败不阻断其余
+                logger.exception("[history] 迁移会话 %s 失败", tid)
+        try:
+            bak = HISTORY_FILE.with_name(
+                f"{HISTORY_FILE.name}.premigrate-{int(time.time())}")
+            HISTORY_FILE.replace(bak)
+            logger.info("[history] 旧版单文件已迁移为 %d 个分片，原文件留存为 %s",
+                        len(meta), bak.name)
+        except Exception:  # noqa: BLE001 - 留存失败不影响分片已就位
+            logger.warning("[history] 分片迁移完成，但旧文件改名留存失败")
+    _write_index(meta)
+    _migrated = True
 
 
 def list_threads() -> Dict[str, Any]:
+    """返回全部会话 ``{tid: {title, ts, messages}}``（hydrate 契约不变）。"""
     with _LOCK:
-        return (_load() or {}).get("threads", {})
+        _ensure_migrated()
+        index = _read_index()
+        n_before = len(index)
+        out: Dict[str, Any] = {}
+        for tid, meta in list(index.items()):
+            raw = _read_json(_shard_path(tid))
+            if isinstance(raw, dict) and "messages" in raw:
+                out[tid] = {"title": raw.get("title", meta.get("title", "新会话")),
+                            "ts": int(raw.get("ts") or meta.get("ts") or 0),
+                            "messages": raw.get("messages", [])}
+            else:
+                # 分片缺失/损坏（_read_json 已备份）：索引项摘除并持久化，
+                # 避免列表里永久挂着读不出的会话
+                index.pop(tid, None)
+        if len(index) != n_before:
+            _write_index(index)
+        return out
 
 
 def get_thread(tid: str) -> Optional[Dict[str, Any]]:
     with _LOCK:
-        return (_load() or {}).get("threads", {}).get(tid)
+        _ensure_migrated()
+        raw = _read_json(_shard_path(tid))
+        if isinstance(raw, dict) and "messages" in raw:
+            return {"title": raw.get("title", "新会话"),
+                    "ts": int(raw.get("ts") or 0),
+                    "messages": raw.get("messages", [])}
+        return None
 
 
 def save_thread(tid: str, title: str, ts: int, messages: List[Any]) -> None:
     with _LOCK:
-        data = _load()
-        if data is None:
-            return  # 历史不可信：拒绝覆盖写，宁可不保存也不抹掉全部会话
-        threads = data.setdefault("threads", {})
-        threads[tid] = {"title": title, "ts": ts, "messages": messages}
-        _save(data)
+        _ensure_migrated()
+        rec = {"title": title, "ts": int(ts or 0), "messages": messages}
+        # 先写分片再更新索引：崩溃最坏结果是索引暂缺该会话，分片数据已落盘，
+        # 下次 _read_index 损坏重建或人工可见，绝不出现索引指向空分片。
+        _atomic_write(_shard_path(tid), rec)
+        index = _read_index()
+        index[tid] = {"title": title, "ts": int(ts or 0)}
+        _write_index(index)
 
 
 def delete_thread(tid: str) -> None:
     with _LOCK:
-        data = _load()
-        if data is None:
-            return  # 同上：不可信状态下不落盘
-        threads = data.get("threads", {})
-        if tid in threads:
-            del threads[tid]
-            _save(data)
+        _ensure_migrated()
+        index = _read_index()
+        existed = index.pop(tid, None) is not None
+        p = _shard_path(tid)
+        try:
+            if p.exists():
+                p.unlink()
+                existed = True
+        except Exception:  # noqa: BLE001 - 删盘失败不阻断索引落盘
+            logger.exception("[history] 删除分片 %s 失败", tid)
+        if existed:
+            _write_index(index)

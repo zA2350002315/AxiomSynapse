@@ -12,6 +12,12 @@ LLM（DeepSeek 原生 function calling） + ToolRegistry（MCP 外部工具） +
 """
 from __future__ import annotations
 from app.config import get_config
+from app.state_schema import (
+    sp,
+    KEY_DEFERRED_CALLS,
+    KEY_PENDING_APPROVAL_NODE,
+    KEY_PROGRAM_CALL_PENDING,
+)
 from app.errors import (
     SynapseError, TransientError, PermanentError, StateError,
     ErrorContext, classify_error, is_retryable, log_error,
@@ -25,6 +31,7 @@ import os
 import re
 import threading
 import time
+from datetime import datetime, timezone
 from collections import OrderedDict, deque
 from contextvars import ContextVar
 from pathlib import Path
@@ -34,8 +41,10 @@ logger = logging.getLogger("synapse_agent.agent_engine")
 
 from app.models_config import configured_default_model  # 蒸馏兜底模型：用户设定的可用默认
 
-# 会话持久化默认库（项目根；测试经 conftest 隔离到临时目录防串台）
-_DEFAULT_CHECKPOINT_DB = str(Path(__file__).resolve().parents[1] / "synapse_checkpoints.db")
+from app.storage import db_path as _db_path
+
+# 会话持久化默认库（统一经 app.storage 解析，SA_CHECKPOINT_DB 可覆盖）
+_DEFAULT_CHECKPOINT_DB = str(_db_path("checkpoint"))
 
 from synapse_agent import (
     BaseLLMAdapter,  # 仅类型注解用（__init__ 的 llm_adapter 参数；get_type_hints 需要）
@@ -257,9 +266,8 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         # 显式 @program <id> 直呼不受限。开发期可设 SA_PROGRAM_REQUIRE_ACCEPTANCE=0 关闭。
         self._require_program_acceptance = os.environ.get(
             "SA_PROGRAM_REQUIRE_ACCEPTANCE", "1") == "1"
-        self._program_run: Optional[Dict[str, Any]] = None   # 当前程序运行上下文（预算/程序id）
-        self._in_program_run: bool = False         # 防 _run_impl 路由递归
-        self._baseline_pid: Optional[str] = None   # run_baseline 期间临时标记，供 ledger 打 "loop:<pid>"
+        # 注：曾有实例级 _program_run / _in_program_run / _baseline_pid（程序运行上下文），
+        # 2026-09-11 并发修复后一律经 _run_impl 参数传递——实例级副本会被并发会话读到。
         self._verify_hooks: Dict[str, Any] = {}  # U2: 工具专属客观校验钩子（name → fn(text)->str|None）
         # None=默认敏感名单；空集=全部放行（eval 受控环境用）；非空=自定义名单
         self.sensitive = sensitive_tools if sensitive_tools is not None else set(DEFAULT_SENSITIVE)
@@ -288,7 +296,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         self._tool_cache: "OrderedDict[str, Any]" = OrderedDict()  # {key: (expire_ts, ToolResult)}
         self._tool_cache_ttl = float(get_config().tools.tool_cache_ttl)
         # 长期记忆（记忆即决策）：Agent 主动 remember() 写入，检索注入，反馈分驱动遗忘
-        self._memory = memory if memory is not None else MemoryStore(memory_path or "memory.db")
+        self._memory = memory if memory is not None else MemoryStore(memory_path)
         # 语义检索装配（M5 混合检索）：fastembed 进程内优先 / Ollama 兜底，不可用自动旁路
         try:
             from app.embed_client import make_embed_fn
@@ -317,11 +325,14 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
             pass
         # 超级进化记忆 · 第 1 层：原文存档（transcripts.db，FTS5 全文检索，独立 DB 可单独清理）
         # SA_TRANSCRIPTS_DB（体验副本/隔离实例用）优先——否则副本会共用主实例的原文存档
-        self._transcripts = TranscriptStore(
-            os.environ.get("SA_TRANSCRIPTS_DB")
-            or (os.path.join(os.path.dirname(memory_path) or ".", "transcripts.db")
-                if memory_path else "transcripts.db")
-        )
+        _tr_env = os.environ.get("SA_TRANSCRIPTS_DB")
+        if _tr_env:
+            _tr_path: Optional[str] = _tr_env
+        elif memory_path:
+            _tr_path = os.path.join(os.path.dirname(str(memory_path)) or ".", "transcripts.db")
+        else:
+            _tr_path = None  # 交给 TranscriptStore 走 config.storage.transcripts_db
+        self._transcripts = TranscriptStore(_tr_path)
 
         self.registry = ToolRegistry(name="agent")
         # SA_DISABLE_TOOLS=逗号分隔工具名：注册期直接过滤（体验副本/受限实例用，
@@ -496,6 +507,13 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         self._reasoning_cb_ctx: ContextVar = ContextVar("reasoning_cb", default=None)
         self._thread_id_ctx: ContextVar = ContextVar("thread_id", default="")
         self._adapters: List[MCPToolAdapter] = []
+        self._adapter_by_source: Dict[str, MCPToolAdapter] = {}  # source name -> adapter (for reconnect)
+        self._adapter_last_failure: Dict[str, float] = {}  # source -> last failure timestamp (for reconnect delay)
+        # 启动即失败（尚未注册任何工具）的 adapter：不丢弃，留在重试候选里，
+        # 由 _try_reconnect_dead_adapters 在下一轮 run 按同样 30s 节流重试（2026-09-11）
+        self._adapter_start_failed: Dict[str, MCPToolAdapter] = {}
+        # 正在重连的 source 集合：多会话并发 run 时防止同一 adapter 被重复 initialize
+        self._adapter_reconnecting: set = set()
         self._start_lock = asyncio.Lock()  # start() 并发防抖（多线程 HTTP server 下防重复注册）
         # 会话级并发锁：同一 thread_id 的 run/resume 串行化（多线程 HTTP server 下并发请求竞态防护）
         self._thread_locks: Dict[str, asyncio.Lock] = {}
@@ -503,15 +521,20 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         self._thread_tool_groups: Dict[str, Optional[set]] = {}
         # 线程级跳过 planner：协作 agent 角色明确无需预规划
         self._thread_no_plan: set = set()
-        # 程序物化/运行锁（实例级）：_exec_program 会改写 _in_program_run /
-        # _program_run / graph_spec 并重建 self.app，而上方的会话锁是 per-thread
-        # 的——不同会话并发跑不同程序时会交错踩踏（A 物化的图被 B 重建）。默认
-        # loop 不触碰这些状态，不受本锁影响。
+        # 程序物化/运行锁（实例级）：_exec_program 构建局部图（不改写实例级
+        # graph_spec / self.app，2026-09-11 并发修复），但 to_graph_spec +
+        # build_graph + _programs[pid] 注册表更新仍需串行化——同 pid 并发重编译
+        # 会互相覆盖注册表。默认 loop 不触碰这些状态，不受本锁影响。
         # 锁序：thread_lock → program_lock。_exec_program 内部只调用 lock-free 的
-        # _run_impl，不会反向获取 thread_lock；且 _run_impl 的路由分支有
-        # `not self._in_program_run` 防递归，故不存在重入死锁。
+        # _run_impl，不会反向获取 thread_lock，故不存在重入死锁。
         self._program_lock = asyncio.Lock()
         self.app: Optional[SynapseGraph] = None
+        # 程序局部图挂起登记（2026-09-11 并发修复）：程序 run 用局部图
+        # （build_graph(assign_global=False)），若中途 HITL 挂起，resume 必须在
+        # **同一张图**上续跑——用 self.app 默认图续跑会把程序拓扑换成默认拓扑。
+        # 仅挂起时登记、续跑后（非挂起）清除；进程级（重启丢失，与 checkpoint
+        # 恢复后重走 _exec_program 的路径一致，不额外持久化）。
+        self._thread_apps: Dict[str, Any] = {}
         # 会话持久化：SQLite saver（长程任务/重启恢复）；默认项目根 synapse_checkpoints.db，
         # 可传 checkpoint_path 隔离（测试用 tmp 防跨测试串台）
         self.saver = SQLiteCheckpointSaver(str(checkpoint_path or _DEFAULT_CHECKPOINT_DB))
@@ -551,6 +574,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
                 return [s.name for s in self.registry.list_tools()]
             self._adapters = build_adapters(self._env, which)
             ok: List[MCPToolAdapter] = []
+            self._adapter_start_failed = {}
             for adapter in self._adapters:
                 # stdio server 偶发启动慢（子进程 spawn / Node 冷启动），重试一次
                 max_attempts = 1 if adapter._url else 2
@@ -559,6 +583,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
                     try:
                         await adapter.initialize()
                         adapter.register_to_synapse(self.registry)
+                        self._apply_adapter_sensitive(adapter)
                         ok.append(adapter)
                         last_exc = None
                         break
@@ -568,8 +593,14 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
                             print(f"[agent] server '{adapter.name}' 第{attempt+1}次启动失败，2s后重试: {type(exc).__name__}: {str(exc)[:80]}")
                             await asyncio.sleep(2)
                 if last_exc:
-                    print(f"[agent] server '{adapter.name}' 启动失败，跳过: {type(last_exc).__name__}: {str(last_exc)[:120]}")
+                    print(f"[agent] server '{adapter.name}' 启动失败，跳过（运行期将自动重连）: {type(last_exc).__name__}: {str(last_exc)[:120]}")
+                    # 不丢弃：登记为启动失败候选，下一轮 run 起按 30s 节流自动重连，
+                    # 免去"单个 server 启动慢就必须重启后端"（2026-09-11 Bug1）
+                    self._adapter_start_failed[adapter.name] = adapter
+                    self._adapter_last_failure[adapter.name] = time.time()
             self._adapters = ok
+            # Build source -> adapter mapping for runtime reconnect
+            self._adapter_by_source = {a.name: a for a in ok}
             if not ok:
                 raise SynapseError("所有 MCP Server 均启动失败，Agent 引擎不可用")
             build_graph(self)
@@ -588,6 +619,13 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
     async def close(self) -> None:
         for adapter in reversed(self._adapters):
             await adapter.close()
+        # 启动失败/重连中失败的候选也兜底关闭（adapter.close 幂等；
+        # initialize 失败时内部已关一次，此处防重连尝试后遗留句柄）
+        for adapter in self._adapter_start_failed.values():
+            await adapter.close()
+        self._adapter_by_source.clear()
+        self._adapter_start_failed.clear()
+        self._adapter_reconnecting.clear()
         self._started = False
 
     async def __aenter__(self) -> "ToolAgent":
@@ -596,8 +634,6 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
 
     async def __aexit__(self, *exc: Any) -> None:
         await self.close()
-
-        return lock
 
     async def run(
         self,
@@ -628,21 +664,50 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         on_token: Optional[Callable[[str], None]] = None,
         on_reasoning: Optional[Callable[[str], None]] = None,
         model: Optional[str] = None,
+        app: Optional["SynapseGraph"] = None,
+        program: Optional[Dict[str, Any]] = None,
+        baseline_pid: Optional[str] = None,
     ) -> Dict[str, Any]:
         """处理一轮用户消息。返回 {reply} / {pending} / {error}。
 
         ``stream=True`` 时 LLM 增量经 ``on_token``（content，同步回调，工作线程执行）
         与 ``on_reasoning``（思考通道）实时上抛——只上抛最终回答轮的文本增量，
         工具调用轮不流式。空串语义：content 通道 = 轮次重置、reasoning 通道 = 思考段重置。
+
+        并发隔离（2026-09-11）：程序运行上下文经参数传入，不再读写实例级
+        ``self.app`` / ``self.graph_spec`` / ``self._in_program_run`` / ``self._program_run``
+        / ``self._baseline_pid``——否则并发默认 loop 会读到程序 run 的拓扑与预算，
+        被错误注入 ``_program_id``/预算护栏（跨会话污染）。
+        - ``app``：本轮使用的图（程序 run 传局部图；缺省用 ``self.app`` 默认图）。
+        - ``program``：``{program_id, budget}``，非空即程序 run → 抑制路由前置 +
+          注入预算/身份。
+        - ``baseline_pid``：摊销基线 run（默认 loop 但不得再路由进程序），打
+          ``loop:<pid>`` 账本标签。
         """
-        if self.app is None:
+        _app = app if app is not None else self.app
+        if _app is None:
             return {"error": "引擎未初始化（start() 未调用）"}
         state = self.sessions.get(thread_id)
         if state is None:
             # 从持久化恢复（长程任务：重启后消息历史/挂起态仍在）
             state = await session_io.restore_session(self, thread_id)
-        elif state.scratchpad.get(INTERRUPT_KEY):
-            return {"error": f"thread '{thread_id}' 处于挂起状态，请先审批（/api/resume）"}
+        elif sp.get(state, INTERRUPT_KEY):
+            if self._approval_timed_out(state):
+                # 审批挂起超时（2026-09-11 Bug3）：自动拒绝作废，按新消息继续跑，
+                # 不再把会话永久卡在"请先审批"。下方 sanitize 会清掉未配对的
+                # assistant(tool_calls)。
+                _ttl = int(float(get_config().hitl.approval_timeout_s or 0))
+                self._clear_pending_approval(state)
+                state.max_steps = self.max_steps
+                state.messages.append({
+                    "role": "system",
+                    "content": (f"⚠ 上一条工具审批等待超过 {_ttl}s 未响应，"
+                                "已自动拒绝作废；以下按新的请求继续执行。"),
+                })
+                self._thread_apps.pop(thread_id, None)
+                session_io.persist_session(self, thread_id, state)
+            else:
+                return {"error": f"thread '{thread_id}' 处于挂起状态，请先审批（/api/resume）"}
         else:
             state.max_steps = self.max_steps  # 运行时同步最新步数上限（set_max_steps 即时生效）
         # 中断/取消后可能残留未配对 assistant(tool_calls)，下次喂给 LLM 会 400；
@@ -664,14 +729,17 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         # 出错线程的下一次提问带着旧错误直接瞬杀（2026-09-06 diag-crypto-p3 实测，
         # llm_node 400 后 error 残留在 checkpoint，续问必复现同错误）。
         state.error = None
+        # MCP dead-group auto-recovery: attempt reconnect before building tools
+        await self._try_reconnect_dead_adapters()
         # U1/U3: 新一轮重置重规划预算与连续失败计数（防跨轮累计锁死）
-        state.scratchpad["_replan_count"] = 0
-        state.scratchpad["_compress_count"] = 0  # 压缩/重置计数按单轮任务清零
-        state.scratchpad["_tool_fail_streak"] = 0
+        sp.set(state, "_replan_count", 0)
+        # _compress_count 不在此重置：跨轮续跑（步数超限/继续）时保留累积，
+        # 达到阈值触发 context_reset；任务正常完成时由 final_node 清零。
+        sp.set(state, "_tool_fail_streak", 0)
         # U2: 重置验证门计数与残留标志
-        state.scratchpad["_verify_attempts"] = 0
-        state.scratchpad.pop("_verify_issue", None)
-        state.scratchpad.pop("verify_warnings", None)
+        sp.set(state, "_verify_attempts", 0)
+        sp.pop(state, "_verify_issue", None)
+        sp.pop(state, "verify_warnings", None)
         # 清理上轮产物字段，避免跨轮/跨窗口污染（如 generated_images 被持久化后，
         # 新窗口继续同一 thread 时把旧图再次当成本轮产物返回）。
         # 注意：_tool_seq 必须逐轮清理——不清理会让异常序列检测
@@ -695,7 +763,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
             "_tool_cache_hits", "_explore_reads",
             "_budget_hit",
             # 程序身份是**每轮瞬态**，由本函数下方按运行态重新注入
-            # （_in_program_run → program_id；_baseline_pid → loop:pid）。若上一轮是
+            # （program 参数 → program_id；baseline_pid → loop:pid）。若上一轮是
             # 程序运行、本轮是普通 loop 且 state 仍在内存（未走 restore 的剥离路径），
             # 残留的 _program_id 会让 ledger 把普通 loop 误归因到该程序名下。
             "_program_id",
@@ -712,21 +780,31 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
             # 新任务首几条调用会拿上轮残留签名误判"连打"（误注入改道提示）；它们与
             # _tool_seq/tool_calls_log 同为"本轮检测输入"，应每 run 从零累计。
             "_recent_tool_sigs", "_dup_sig",
+            # 审批瞬态键（2026-09-11 Bug2）：均为"单次挂起/单批并行调用"语义，
+            # 新用户消息 = 新运行，绝不跨轮继承。reject 路径 route_approval 已清
+            # 一次；此处兜底覆盖 reject 后异常退出 / 步数超限中断 / 旧 checkpoint
+            # 残留等路径——否则 _deferred_calls 里的剩余调用会在后续轮次被
+            # tool_node 取出静默执行（等于绕过审批）。resume 走 _resume_impl，
+            # 不经过本清理区，挂起续跑不受影响。
+            TOOL_CALL_KEY, KEY_DEFERRED_CALLS,
+            KEY_PENDING_APPROVAL_NODE, KEY_PROGRAM_CALL_PENDING,
         ):
-            state.scratchpad.pop(_turn_key, None)
+            sp.pop(state, _turn_key, None)
         # 动态前缀清理：_sem_hits_<tool> 是语义锁累计计数（键名含工具名无法在显式
         # 清单列全）。跨 run 不清 → 上轮任务计数残留会把新任务推到锁阈值（例：任务 A
         # 累计 4 次未锁，任务 B 同 thread 再调该工具 1 次即 tot=5 误锁）。与 _tool_seq
         # 同为检测输入，每 run 归零。列表推导复制键集避免遍历中改 dict。
         for _sk in [k for k in state.scratchpad if k.startswith("_sem_hits_")]:
-            state.scratchpad.pop(_sk, None)
+            sp.pop(state, _sk, None)
         # Agent 即编译器：把本次运行的「程序身份」打进 scratchpad，供 ledger 按
         # program_id 归因（SynapseState 无 meta 字段，主路径靠 scratchpad）。
         # baseline 运行（默认 loop 跑同任务）打 "loop:<pid>" 标签，作摊销真分母。
-        if self._in_program_run and self._program_run:
-            state.scratchpad["_program_id"] = self._program_run["program_id"]
-        elif getattr(self, "_baseline_pid", None):
-            state.scratchpad["_program_id"] = "loop:" + self._baseline_pid
+        # 2026-09-11 并发修复：身份经参数传入，不读实例级 _program_run/_baseline_pid
+        # （否则并发默认 loop 会被误归因到别会话正在跑的程序）。
+        if program:
+            sp.set(state, "_program_id", program["program_id"])
+        elif baseline_pid:
+            sp.set(state, "_program_id", "loop:" + baseline_pid)
         try:
             # 历史摘要压缩：裁剪掉早期对话时，用一次 LLM 调用把要点提炼成摘要，
             # 后续轮注入——省 token 同时不丢早期信息（目标/路径/结论/未完成项）
@@ -735,12 +813,14 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
                     await session_io.compress_history(self, state, dropped)
                 except Exception as exc:  # noqa: BLE001 - 压缩失败不影响主流程
                     logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
-            # 路由前置（Agent 即编译器）：仅开启 + 未在程序运行中（防递归）+ 命中已注册程序时，
-            # 接管流量走编译路径；否则维持默认 loop。默认关闭 → 零行为变化。
+            # 路由前置（Agent 即编译器）：仅开启 + 未在程序/baseline 运行中（防递归）
+            # + 命中已注册程序时，接管流量走编译路径；否则维持默认 loop。默认关闭 → 零行为变化。
             # scene_hint=dialogue 整段豁免（自动路由 + 自动编译）：闲聊场景零程序化——
             # keywords（"报告"/"数据库"）与判定闸词表在对话里都是高频误触源；
             # 显式 @program 直呼在消息解析层、不受此影响。
-            if (self.enable_program_routing and not self._in_program_run
+            # 2026-09-11 并发修复：程序/baseline 身份经参数判定，不读实例级标志
+            # （并发默认 loop 会误读到别会话的 True 而漏路由）。
+            if (self.enable_program_routing and not program and not baseline_pid
                     and self.scene_hint != "dialogue"):
                 _pid = self._route_program(user_message)
                 if _pid:
@@ -769,31 +849,34 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
                         print(f"[memory:{thread_id[-8:]}] 捕获用户指令/偏好（source=user）：{_cap[:60]}", flush=True)
                 except Exception as exc:  # noqa: BLE001 - 捕获失败不影响主流程
                     logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
-            # 程序运行期预算注入（仅 _exec_program 设置 self._program_run 时生效；默认 loop 为 None）。
+            # 程序运行期预算注入（仅程序 run 经 ``program`` 参数传入时生效；默认 loop 为 None）。
             # max_steps 直接收紧 state.max_steps；max_tokens/deadline_s 经 _program_budget 交给
             # llm_node 包裹护栏（route_llm 见 _budget_hit 收尾）。
-            _pr = self._program_run
+            _pr = program
             if _pr:
-                state.scratchpad["_program_id"] = _pr["program_id"]
                 _b = _pr["budget"]
                 if _b.get("max_steps"):
                     state.max_steps = min(state.max_steps, int(_b["max_steps"]))
                 if _b.get("max_tokens") or _b.get("deadline_s"):
-                    state.scratchpad["_program_budget"] = {
+                    sp.set(state, "_program_budget", {
                         "max_tokens": int(_b.get("max_tokens", 0) or 0),
                         "deadline_s": int(_b.get("deadline_s", 0) or 0),
-                    }
+                    })
                 if _b.get("deadline_s"):
-                    state.scratchpad["_program_deadline"] = time.monotonic() + int(_b["deadline_s"])
-            final = await self.app.run(state)
+                    sp.set(state, "_program_deadline", time.monotonic() + int(_b["deadline_s"]))
+            final = await _app.run(state)
+            if app is not None and sp.get(final, INTERRUPT_KEY):
+                # 程序局部图挂起：记下本图供 resume 续跑（见 _thread_apps）
+                self._thread_apps[thread_id] = app
+            elif app is not None:
+                self._thread_apps.pop(thread_id, None)
             return self._finalize(thread_id, final)
-        except asyncio.CancelledError:
-            # 用户点击"停止"：当前节点可能已生成 assistant(tool_calls) 但还没执行 tool_node。
+        except asyncio.CancelledError:  # 用户点击"停止"：当前节点可能已生成 assistant(tool_calls 但还没执行 tool_node。
             # 若不清理，残留消息下次请求会触发 LLM 400。清理后落盘，再向上传播取消信号。
             session_io.sanitize_messages(state)
-            state.scratchpad.pop(TOOL_CALL_KEY, None)
-            state.scratchpad.pop("tool_calls", None)
-            state.scratchpad.pop(NODE_DETAIL_KEY, None)
+            sp.pop(state, TOOL_CALL_KEY, None)
+            state.tool_calls = None
+            sp.pop(state, NODE_DETAIL_KEY, None)
             session_io.persist_session(self, thread_id, state)
             raise
         except MaxStepsExceededError:
@@ -807,7 +890,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
             # 指引用户用"继续"续跑（步数预算全新一轮，剩余步骤由 resume 块还原）。
             # 截断 = 本轮没跑完（即使计划已对账勾完，收尾汇总也多半没产出）→
             # 一律提示可续跑，进度已由 _autosave_long_task 存档。
-            _pending = [s for s in (state.scratchpad.get("plan") or [])
+            _pending = [s for s in (state.plan or [])
                         if isinstance(s, dict) and not s.get("done")]
             hint = (f"\n\n⚠ 已达本轮最大执行步数（{self.max_steps}），任务未完整结束。"
                     + (f"进度已存档：剩 {len(_pending)} 步未完成——回复「继续」即可带着"
@@ -816,7 +899,28 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
             state.final_output = (last + hint) if last else (
                 f"⚠ 已达最大执行步数（{self.max_steps}），任务未完成。"
                 "回复「继续」可从断点续跑。")
-            state.scratchpad["_truncated"] = True  # 任务级失败信号：超限强制截断 = 任务未完成
+            sp.set(state, "_truncated", True)  # 任务级失败信号：超限强制截断 = 任务未完成
+            return self._finalize(thread_id, state)
+        except Exception as exc:  # noqa: BLE001 - 兜底：任何未预期异常都必须 finalize，否则前端永远转圈
+            # 清理残留的未配对 tool_calls，避免下次请求 LLM 400
+            session_io.sanitize_messages(state)
+            sp.pop(state, TOOL_CALL_KEY, None)
+            state.tool_calls = None
+            err_msg = f"{type(exc).__name__}: {exc}"
+            print(f"[engine:{thread_id[-8:]}] 运行异常: {err_msg}", flush=True)
+            # 上下文超限：提示用户清理会话或开启摘要压缩
+            if "context" in err_msg.lower() and ("length" in err_msg.lower() or "exceed" in err_msg.lower() or "window" in err_msg.lower()):
+                state.final_output = (
+                    "⚠ 任务上下文超限，执行已中断。\n\n"
+                    "建议：\n"
+                    "1. 开启「历史摘要压缩」（设置面板 → 运行参数）\n"
+                    "2. 或新建会话后重试\n"
+                    "3. 长任务可分拆为多轮对话"
+                )
+            else:
+                state.final_output = f"⚠ 执行出错：{err_msg[:200]}"
+            sp.set(state, "_truncated", True)
+            state.error = err_msg
             return self._finalize(thread_id, state)
         finally:
             self._stream_cb_ctx.set(None)
@@ -900,15 +1004,31 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
 
     async def _resume_impl(self, thread_id: str, decision: str = "approve", note: Optional[str] = None, model: Optional[str] = None) -> Dict[str, Any]:
         """人类审批回执：approve / reject / 修正意见。"""
-        if self.app is None:
+        # 程序局部图挂起 → 必须在同一张图上续跑（2026-09-11 并发修复：程序 run
+        # 不再改写 self.app，挂起的程序 run 用 self.app 续跑会换错拓扑）
+        _app = self._thread_apps.get(thread_id) or self.app
+        if _app is None:
             return {"error": "引擎未初始化"}
         state = self.sessions.get(thread_id)
         if state is None or "_interrupt" not in state.scratchpad:
             return {"error": f"thread '{thread_id}' 无挂起状态"}
+        if self._approval_timed_out(state):
+            # 迟到的审批回执（2026-09-11 Bug3）：挂起已超时作废，绝不能再放行
+            # 工具执行——直接清理挂起态并返回错误。
+            _ttl = int(float(get_config().hitl.approval_timeout_s or 0))
+            _call = sp.get(state, INTERRUPT_KEY, {}).get("payload", {}).get("tool_call") or {}
+            self._clear_pending_approval(state)
+            self._thread_apps.pop(thread_id, None)
+            session_io.persist_session(self, thread_id, state)
+            return {"error": (f"审批已超时（>{_ttl}s 未响应），"
+                              f"操作 '{_call.get('action') or _call.get('name') or '?'}' 已自动作废，"
+                              "请重新发起")}
         self._run_model_ctx.set(model or self.model)
         self._thread_id_ctx.set(thread_id)
         try:
-            final = await self.app.resume(state, decision=decision, note=note)
+            final = await _app.resume(state, decision=decision, note=note)
+            if sp.get(final, INTERRUPT_KEY) is None:
+                self._thread_apps.pop(thread_id, None)  # 挂起链结束
             return self._finalize(thread_id, final)
         finally:
             # ContextVar 全部复位（此前只复位 model——thread/stream 残留会
@@ -918,7 +1038,49 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
             self._reasoning_cb_ctx.set(None)
             self._thread_id_ctx.set("")
 
-        return False
+    @staticmethod
+    def _approval_age_s(state: SynapseState) -> Optional[float]:
+        """审批挂起已等待秒数（读 interrupt.requested_at）。
+
+        无挂起 / 无时间戳 / 解析失败 → None（旧 checkpoint 兼容：视为不可判定，
+        不触发超时，宁可永久等待也不误杀）。
+        """
+        intr = sp.get(state, INTERRUPT_KEY)
+        if not intr:
+            return None
+        raw = intr.get("requested_at")
+        if not raw:
+            return None
+        try:
+            ts = datetime.fromisoformat(str(raw))
+        except (ValueError, TypeError):
+            return None
+        if ts.tzinfo is None:
+            # 防御：理论上 _now_iso 总带时区
+            ts = ts.replace(tzinfo=timezone.utc)
+        return max(0.0, datetime.now(timezone.utc).timestamp() - ts.timestamp())
+
+    def _approval_timed_out(self, state: SynapseState) -> bool:
+        """挂起审批是否已超过 SA_HITL__APPROVAL_TIMEOUT_S（0=关闭，永不超时）。"""
+        ttl = float(get_config().hitl.approval_timeout_s or 0)
+        if ttl <= 0:
+            return False
+        age = self._approval_age_s(state)
+        return age is not None and age >= ttl
+
+    def _clear_pending_approval(self, state: SynapseState) -> None:
+        """作废挂起审批：清 interrupt 与全部"待审批/批次残留"瞬态键（2026-09-11）。
+
+        键集与 route_approval reject 分支保持一致——两条路径（用户显式 reject /
+        超时自动 reject）必须清同一批，否则被拒批次的 _deferred_calls 会在后续
+        轮次被 tool_node 静默执行。
+        """
+        sp.pop(state, INTERRUPT_KEY, None)
+        sp.pop(state, TOOL_CALL_KEY, None)
+        sp.pop(state, KEY_DEFERRED_CALLS, None)
+        sp.pop(state, KEY_PENDING_APPROVAL_NODE, None)
+        sp.pop(state, KEY_PROGRAM_CALL_PENDING, None)
+        state.tool_calls = None
 
     async def _parallel_subrun(self, parent_id: str, task: str, budget: int = 12) -> str:
         """U4: 并发子任务执行单元。为单个子任务构建独立子图（复用主图节点闭包，独立 SynapseState），
@@ -929,7 +1091,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
             messages=[{"role": "user", "content": task}],
             max_steps=budget,
         )
-        sub.scratchpad["_subgraph"] = True  # 子图标志：禁用 HITL 挂起 + 流式 token 上抛
+        sp.set(sub, "_subgraph", True)  # 子图标志：禁用 HITL 挂起 + 流式 token 上抛
         fns = self._node_fns
         sub_app = SynapseGraph(state_schema=SynapseState, checkpoint_saver=None)
         sub_app.add_node("llm_node", fns["llm_node"])
@@ -1002,29 +1164,50 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         self.sessions[thread_id] = state  # 保留多轮上下文（含挂起态）
         self._autosave_long_task(thread_id, state)  # 未完结任务 → 长程任务存档（可续跑）
         session_io.persist_session(self, thread_id, state)  # 落盘 SQLite（长程任务跨重启恢复）
-        intr = state.scratchpad.get(INTERRUPT_KEY)
-        # 睡眠巩固（记忆动态平衡）：每 20 次任务触发一次整理
-        try:
-            self._task_count = getattr(self, "_task_count", 0) + 1
-            if self._task_count % 20 == 0:
+        intr = sp.get(state, INTERRUPT_KEY)
+        # 睡眠巩固（记忆动态平衡）：每 20 次任务触发一次整理。
+        # 三个维护动作（巩固 / LLM 归档 / 蒸馏技能淘汰）各自独立 try：
+        # 任一失败不得连累其余（2026-09-11：prune 接活时发现 consolidate 抛错
+        # 会把后续两个后台维护整体跳过）。
+        self._task_count = getattr(self, "_task_count", 0) + 1
+        if self._task_count % 20 == 0:
+            try:
                 self._memory.consolidate()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is not None:
                 # M5.5 主题归档（后台，一次便宜 LLM 调用；失败静默零损害）
-                try:
-                    loop = asyncio.get_running_loop()
-                    _t = loop.create_task(self._distill_memories())
-                    self._bg_tasks.add(_t)
-                    _t.add_done_callback(self._bg_tasks.discard)
-                except RuntimeError:
-                    pass
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
-        # 记忆反馈（记忆即决策·闭环）：正常产出 +0.5 强化，挂起/无产出 -1 衰减，score<=0 自动淘汰
-        mem_ids = state.scratchpad.get("used_memories") or []
-        if mem_ids:
+                _t = loop.create_task(self._distill_memories())
+                self._bg_tasks.add(_t)
+                _t.add_done_callback(self._bg_tasks.discard)
+
+                # 蒸馏技能"出"端维护（2026-09-11 接活 prune_distilled）：
+                # 超上限淘汰最久未用 / 闲置 30 天且从未命中的 source=distill
+                # 技能。后台线程跑文件删除，失败零损害，不影响主交付。
+                async def _prune_skills() -> None:
+                    try:
+                        from app import skills_lib
+                        n = await asyncio.to_thread(skills_lib.prune_distilled)
+                        if n:
+                            print(f"[skills] 蒸馏技能淘汰 {n} 个（上限/闲置策略）", flush=True)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
+
+                _tp = loop.create_task(_prune_skills())
+                self._bg_tasks.add(_tp)
+                _tp.add_done_callback(self._bg_tasks.discard)
+        # 记忆反馈（记忆即决策·闭环）：正常产出 +0.5 强化，无产出 -1 衰减，score<=0 自动淘汰
+        # 审批挂起（intr）不衰减：任务只是暂停等用户确认，不是记忆的错
+        mem_ids = state.used_memories or []
+        if mem_ids and not intr:
             has_reply = bool(state.final_output) or any(
                 m.get("role") == "assistant" and m.get("content") for m in state.messages
             )
-            delta = -1.0 if intr or not has_reply else 0.5
+            delta = -1.0 if not has_reply else 0.5
             for mid in mem_ids:
                 self._memory.feedback(mid, delta)
         # 超级进化记忆 · 第 1 层：原文自动存档（FTS5 全文检索，零 LLM 成本）
@@ -1046,16 +1229,16 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         try:
             _last_req = next((m.get("content", "") for m in reversed(state.messages)
                               if m.get("role") == "user"), "")
-            _tools_seq = " → ".join((state.scratchpad.get("tools_used") or [])[:6]) or "无工具"
+            _tools_seq = " → ".join((state.tools_used or [])[:6]) or "无工具"
             _outcome = "完成" if state.final_output and not state.error else (
-                "中断" if state.error or state.scratchpad.get("_truncated") else "无产出")
+                "中断" if state.error or sp.get(state, "_truncated") else "无产出")
             self._memory.add_scene(thread_id, f"请求：{_last_req[:120]}｜工具：{_tools_seq}｜结果：{_outcome}")
         except Exception as exc:  # noqa: BLE001 - 情景落盘失败不影响交付
             logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
         # 会话提炼（P0 记忆漏斗）：后台 cheap LLM 抽 0~2 条事实/偏好——用户断言直入
         # user 事实、推断走候选，节流+信号闸控成本，失败零损害（绝不阻塞返回）。
         # 去重：本轮 AI 已主动调用 remember 工具写入记忆 → 跳过后台蒸馏，避免重复/conflict。
-        _used_remember = "remember" in (state.scratchpad.get("tools_used") or [])
+        _used_remember = "remember" in (state.tools_used or [])
         if not _used_remember:
             try:
                 _loop = asyncio.get_running_loop()
@@ -1083,7 +1266,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         _fo = state.final_output or ""
         if state.error and (not _fo.strip() or _fo.lstrip().startswith(("<untrusted_data>", "{", "["))):
             _err_short = str(state.error).split("]: ", 1)[-1] if "]:" in str(state.error) else str(state.error)
-            _took = " → ".join((state.scratchpad.get("tools_used") or [])[:6]) or "无"
+            _took = " → ".join((state.tools_used or [])[:6]) or "无"
             _prev = ""
             for _m in reversed(state.messages):
                 if _m.get("role") == "assistant" and _m.get("content") and not _m.get("tool_calls"):
@@ -1119,31 +1302,31 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
                     break
         return {
             "reply": state.final_output,
-            "tools_used": state.scratchpad.get("tools_used", []),
-            "tool_calls": state.scratchpad.get("tool_calls_log", []),  # 逐次调用明细：工具调用成功率统计源
-            "images": list(dict.fromkeys(state.scratchpad.get("generated_images", []))),  # 去重，前端画廊
-            "thinking_logs": state.scratchpad.get("thinking_logs", []),
+            "tools_used": state.tools_used,
+            "tool_calls": state.tool_calls_log,  # 逐次调用明细：工具调用成功率统计源
+            "images": list(dict.fromkeys(state.generated_images)),  # 去重，前端画廊
+            "thinking_logs": state.thinking_logs,
             "step_count": state.step_count,
             "memories_used": len(mem_ids),  # 本轮注入的记忆条数（记忆即决策·前端可见）
             # 机制徽标（前端回合 meta）：技能使用 / 引擎提醒
-            "skills_used": list(dict.fromkeys(state.scratchpad.get("skills_used", []))),
-            "engine_warns": state.scratchpad.get(ENGINE_WARNS_KEY, []),
-            "plan": [dict(p) for p in (state.scratchpad.get("plan") or [])],  # T5 计划卡片数据源
+            "skills_used": list(dict.fromkeys(state.skills_used)),
+            "engine_warns": sp.get(state, ENGINE_WARNS_KEY, []),
+            "plan": [dict(p) for p in (state.plan or [])],  # T5 计划卡片数据源
             "prompts_version": _prompts_version(),  # 提示词版本进 trace（可回溯）
             # 真实 LLM A/B 指标（整轮累计，非单次）+ 缓存命中遥测
-            "total_tokens": state.scratchpad.get("total_tokens", 0),
-            "input_tokens": state.scratchpad.get("input_tokens", 0),
-            "cache_read_tokens": state.scratchpad.get("cache_read_tokens", 0),
-            "cache_creation_tokens": state.scratchpad.get("cache_creation_tokens", 0),
+            "total_tokens": state.total_tokens,
+            "input_tokens": state.input_tokens,
+            "cache_read_tokens": state.cache_read_tokens,
+            "cache_creation_tokens": state.cache_creation_tokens,
             "cache_hit_rate": (
-                round(state.scratchpad.get("cache_read_tokens", 0) /
-                      state.scratchpad["input_tokens"], 4)
-                if state.scratchpad.get("input_tokens") else 0.0
+                round(state.cache_read_tokens /
+                      state.input_tokens, 4)
+                if state.input_tokens else 0.0
             ),
             # A2A 委派转录：远程 Agent 协作对话（已结构化），前端内联展开块渲染
-            "a2a_delegations": state.scratchpad.get("_a2a_delegations", []),
+            "a2a_delegations": sp.get(state, "_a2a_delegations", []),
             # 工具 TTL 缓存命中数（本轮）：前端可见的成本优化徽标
-            "tool_cache_hits": state.scratchpad.get("_tool_cache_hits", 0),
+            "tool_cache_hits": sp.get(state, "_tool_cache_hits", 0),
         }
 
     def tool_specs(self) -> List[Dict[str, Any]]:
@@ -1230,6 +1413,77 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
             return self.hitl_mode
         self.hitl_mode = mode
         return self.hitl_mode
+
+    def _apply_adapter_sensitive(self, adapter: "MCPToolAdapter") -> set:
+        """把 adapter 在 mcp.json 声明的敏感工具并入审批名单（2026-09-11 Bug4）。
+
+        自定义 MCP 的写操作工具不在硬编码 DEFAULT_SENSITIVE 内；adapter
+        register_to_synapse 后 sensitive_applied 为实际注册成功且被标记的名字。
+        start / 热挂载 / 重连三条注册路径统一经此生效，前端工具清单的
+        sensitive/needs_approval 随之自动反映。
+        """
+        applied = set(getattr(adapter, "sensitive_applied", None) or set())
+        if applied:
+            self.sensitive |= applied
+        return applied
+
+    async def _try_reconnect_dead_adapters(self) -> None:
+        """死组自动恢复：每个 _run_impl 开头调用。
+
+        两类候选，统一 30s 节流（距上次失败/尝试）：
+        1. 运行中崩溃的 adapter（在 _adapter_by_source，组被 _dead_groups 判定下线）；
+        2. 启动即失败的 adapter（_adapter_start_failed，从未注册过工具）。
+        成功：按注册表里该 source 的**旧工具名**注销（不能用 reconnect 后的新
+        _tools——server 工具集变化时旧名会残留），再注册新清单，清零全部失败计数。
+        失败：保持下线，下一轮再试。并发防护：多会话同时 run 时同一 adapter
+        只允许一个重连尝试。
+        """
+        now = time.time()
+        candidates: Dict[str, MCPToolAdapter] = {}
+        for source in self._dead_groups():
+            a = self._adapter_by_source.get(source)
+            if a is not None:
+                candidates[source] = a
+        candidates.update(self._adapter_start_failed)
+        if not candidates:
+            return
+        for source, adapter in candidates.items():
+            if source in self._adapter_reconnecting:
+                continue  # 另一会话的 run 正在重连该 adapter
+            last_fail = self._adapter_last_failure.get(source, 0)
+            if now - last_fail < 30:
+                continue  # too soon, wait for next round
+            self._adapter_last_failure[source] = now  # throttle: mark attempt time
+            self._adapter_reconnecting.add(source)
+            try:
+                # 旧工具名以注册表实际归属为准（reconnect 后 adapter._tools 已是新清单）
+                old_names = [s.name for s in self.registry.list_tools() if s.source == source]
+                ok = await adapter.reconnect()
+                if not ok:
+                    continue
+                for tname in old_names:
+                    try:
+                        self.registry.unregister(tname)
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    adapter.register_to_synapse(self.registry)
+                    self._apply_adapter_sensitive(adapter)
+                except Exception as _e:  # noqa: BLE001
+                    logger.warning(f"[mcp] re-register failed after reconnect ({source}): {_e}")
+                    continue
+                # 恢复成功：转入活动映射，清除失败计数（per-thread + 全局）与节流时间戳
+                self._adapter_by_source[source] = adapter
+                self._adapter_start_failed.pop(source, None)
+                if adapter not in self._adapters:
+                    self._adapters.append(adapter)
+                self._adapter_last_failure.pop(source, None)
+                self._global_group_failures.pop(source, None)
+                for tid in list(self._group_failures.keys()):
+                    self._group_failures[tid].pop(source, None)
+                logger.info(f"[mcp] adapter '{source}' recovered, tools re-registered")
+            finally:
+                self._adapter_reconnecting.discard(source)
 
     # ============ Agent 即编译器：路由前置 ============
     # 设计：结构化请求 → 命中已注册程序 → 物化程序拓扑并运行（build_graph 已修

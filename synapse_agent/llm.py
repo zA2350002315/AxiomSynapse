@@ -72,7 +72,7 @@ def _dump_400(payload: Dict[str, Any], body: str) -> None:
     ⚠️ 落盘内容含会话数据：完整消息序列的角色/工具调用摘要与报错原文。本地诊断
     可接受，但**不要**在共享环境或生产部署上开启，也不要把生成的文件贴进公开渠道。
     """
-    if os.environ.get("SA_DEBUG_400", "1") != "1":
+    if os.environ.get("SA_DEBUG_400", "0") != "1":
         return
     try:
         msgs = []
@@ -189,13 +189,23 @@ def _normalize_usage(u: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     prompt = int(out.get("prompt_tokens") or out.get("input_tokens") or 0)
     completion = int(out.get("completion_tokens") or out.get("output_tokens") or 0)
     total = int(out.get("total_tokens") or (prompt + completion) or 0)
-    cache_read = (
-        (out.get("prompt_tokens_details") or {}).get("cached_tokens")
-        or out.get("prompt_cache_hit_tokens")
-        or out.get("cache_read_input_tokens")
-        or 0
+    # 逐字段显式判 None（2026-09-11）：此前用 ``or`` 链，cached_tokens=0（合法的
+    # "命中 0 token"）会穿透到下一个厂商字段，多厂商字段并存时取到错误来源。
+    def _first_present(*vals: Any) -> int:
+        for v in vals:
+            if v is not None:
+                try:
+                    return int(v)
+                except (TypeError, ValueError):
+                    continue
+        return 0
+
+    cache_read = _first_present(
+        (out.get("prompt_tokens_details") or {}).get("cached_tokens"),
+        out.get("prompt_cache_hit_tokens"),
+        out.get("cache_read_input_tokens"),
     )
-    cache_creation = out.get("cache_creation_input_tokens") or 0
+    cache_creation = _first_present(out.get("cache_creation_input_tokens"))
     hit_rate = (int(cache_read or 0) / prompt) if prompt else 0.0
     out["prompt_tokens"] = prompt
     out["completion_tokens"] = completion
@@ -589,6 +599,15 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         on_reasoning: Optional[Callable[[str], None]] = None,
         **kwargs: Any,
     ) -> LLMResult:
+        """流式生成。
+
+        ⚠️ 线程契约（2026-09-11）：``on_token`` / ``on_reasoning`` 在
+        ``asyncio.to_thread`` 的**工作线程**里逐 chunk 调用，不在事件循环线程。
+        回调若触碰 asyncio 资源（SSE 发送、共享状态、UI 通知），调用方必须自行
+        保证线程安全——典型做法是往 ``queue.Queue`` 投递、由事件循环侧
+        ``loop.call_soon_threadsafe`` / 消费任务取出。直接跨线程操作共享可变状态
+        会有竞态。回调应轻量、不抛异常（异常会中断流式聚合）。
+        """
         payload = self._build_payload(messages, kwargs, stream=True)
         # 同 chat()：流式 to_thread 挂起时协程层超时兜底
         _to = self.timeout + 30.0

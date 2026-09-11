@@ -27,6 +27,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -48,7 +49,17 @@ def load_mcp(*, migrate: bool = True) -> Dict[str, Dict[str, Any]]:
         raw = json.loads(MCP_FILE.read_text(encoding="utf-8"))
         if isinstance(raw, dict):
             data = {k: v for k, v in raw.items() if isinstance(v, dict)}
-    except Exception:  # noqa: BLE001 - 文件缺失/损坏 → 空表起步
+        else:
+            logging.getLogger(__name__).warning(
+                "[mcp] mcp.json 顶层结构不是对象（%s），自定义连接器全部忽略",
+                type(raw).__name__)
+    except FileNotFoundError:
+        pass  # 从未配置过：空表起步，正常路径
+    except Exception as exc:  # noqa: BLE001 - 损坏不阻断内置 adapters，但必须留痕
+        # 此前静默 {} 会让用户配置的连接器凭空消失且无任何线索（2026-09-11 Bug4）
+        logging.getLogger(__name__).warning(
+            "[mcp] mcp.json 读取/解析失败，自定义连接器本次不加载: %s: %s",
+            type(exc).__name__, exc)
         data = {}
     if migrate and not data:
         legacy = _read_legacy()
@@ -126,4 +137,11 @@ def build_adapter_kwargs(entry: Dict[str, Any]) -> Dict[str, Any]:
         kw["command"] = [str(entry["command"]), *[str(a) for a in entry.get("args") or []]]
     if entry.get("include_tools"):
         kw["include_tools"] = [str(t) for t in entry["include_tools"]]
+    # 敏感工具标记（2026-09-11 Bug4）：自定义 MCP 的写工具默认不在硬编码
+    # DEFAULT_SENSITIVE 里，default 审批模式不会挂起；连接器可在 mcp.json 声明
+    # sensitive_tools 白名单，或 sensitive_all=true 整 server 强制审批。
+    if entry.get("sensitive_tools"):
+        kw["sensitive_tools"] = [str(t) for t in entry["sensitive_tools"]]
+    if entry.get("sensitive_all"):
+        kw["sensitive_all"] = True
     return kw

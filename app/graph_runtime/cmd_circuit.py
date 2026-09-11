@@ -12,6 +12,7 @@ from typing import Optional
 
 from synapse_agent import SynapseState
 from app.config import get_config
+from app.state_schema import sp
 
 # 命令类工具（shell/终端执行类）窗口失败熔断
 CMD_EXEC_HINTS = ("powershell", "shell", "terminal", "bash", "cmd", "zsh", "sh")
@@ -56,24 +57,24 @@ def cmd_circuit_update(state: SynapseState, agent, action: str, ok: bool) -> Opt
     window_size, fails_threshold = _get_circuit_config()
     # 窗口是运行时瞬态：存 agent 实例（per-thread），不落 state.scratchpad——
     # deque 无法被 checkpoint 序列化。
-    state.scratchpad.pop("_cmd_fail_window", None)
+    sp.pop(state, "_cmd_fail_window", None)
     _wins = agent._cmd_fail_windows.setdefault(state.thread_id, {})
     _dq = _wins.get(action) or deque(maxlen=window_size)
     _dq.append(bool(ok))
     _wins[action] = _dq
     _fails = cmd_circuit_fails(_dq)
-    _locked = (state.scratchpad.get("_stop_lock") == action
+    _locked = (sp.get(state, "_stop_lock") == action
                or agent._tool_stop_locks.get(state.thread_id) == action)
     if _fails >= fails_threshold:
-        state.scratchpad["_stop_lock"] = action
-        if not state.scratchpad.get("_subgraph"):
+        sp.set(state, "_stop_lock", action)
+        if not sp.get(state, "_subgraph"):
             agent._tool_stop_locks[state.thread_id] = action
-        state.scratchpad["done"] = True
-        state.scratchpad["_forced_wrapup"] = True
+        state.done = True
+        sp.set(state, "_forced_wrapup", True)
         return "break"
     if _fails < fails_threshold and _locked:
-        state.scratchpad["_stop_lock"] = None
-        if not state.scratchpad.get("_subgraph"):
+        sp.set(state, "_stop_lock", None)
+        if not sp.get(state, "_subgraph"):
             agent._tool_stop_locks.pop(state.thread_id, None)
         return "release"
     return None

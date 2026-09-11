@@ -552,6 +552,7 @@ def seed_defaults(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         add_model("ark/doubao-seed-2.0-pro", "Doubao Seed 2.0 Pro", "ark",
                   "doubao-seed-2.0-pro")
         add_model("ark/kimi-k2.6", "Kimi K2.6", "ark", "kimi-k2.6")
+        add_model("ark/glm-5.3-flash", "GLM 5.3 Flash", "ark", "glm-5.3-flash")
 
     # 4) OpenAI（2 个）
     if env.get("OPENAI_API_KEY"):

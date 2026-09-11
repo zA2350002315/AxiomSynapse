@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+from app.state_schema import sp
 import os
 import sqlite3
 import threading
@@ -26,7 +27,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 logger = __import__("logging").getLogger("synapse.ledger")
 
-_DEFAULT_DB = str(Path(__file__).resolve().parents[1] / "synapse_ledger.db")
+from app.storage import db_path as _db_path
+
+_DEFAULT_DB = str(_db_path("ledger"))
 
 
 def _kind_of(node: str) -> str:
@@ -97,15 +100,15 @@ class GraphLedger:
         t0 = t0_list.pop() if t0_list else None
         duration = round((time.monotonic() - t0) * 1000, 1) if t0 is not None else None
 
-        sp = getattr(state, "scratchpad", {}) or {}
+        _pad = getattr(state, "scratchpad", {}) or {}
         meta = getattr(state, "meta", {}) or {}
         status = "error" if getattr(state, "error", None) else "ok"
-        model = sp.get(LAST_MODEL_KEY)
+        model = _pad.get(LAST_MODEL_KEY)
         # mechanism_warns 记**本节点增量**而非累计长度：ENGINE_WARNS_KEY 跨节点累积，
         # 裸记 len() 会让同一批告警在后续每个节点被重复计一次（summarize 按行求和 →
         # 3 条告警分布在多节点被加成 5、6 条）。与 usage/tool 同款 emit-once 语义；
         # 累计值回退（run 开始清空列表）视为新一轮，此时全部计入。
-        _warns_total = len(sp.get(ENGINE_WARNS_KEY) or [])
+        _warns_total = len(_pad.get(ENGINE_WARNS_KEY) or [])
         _warns_prev = self._seen_warns.get(tid, 0)
         warns = (_warns_total - _warns_prev if _warns_total >= _warns_prev
                  else _warns_total)
@@ -113,12 +116,12 @@ class GraphLedger:
         # emit-once：usage/tool 只在本节点「新写入」时才记入本行，否则记 0/None——
         # 防上一 llm 节点的 usage 在后续 tool/final 节点 end 被重复计入（双记 bug）。
         # usage 走内容判重（by_content=True，副本替换防不住引用判重）；tool 走引用判重
-        usage = self._peek_new(self._seen_usage, tid, sp.get(LAST_USAGE_KEY),
+        usage = self._peek_new(self._seen_usage, tid, _pad.get(LAST_USAGE_KEY),
                                self._seen_usage_fp) or {}
-        tool = self._peek_new(self._seen_tool, tid, sp.get(LAST_TOOL_CALL_KEY)) or {}
+        tool = self._peek_new(self._seen_tool, tid, _pad.get(LAST_TOOL_CALL_KEY)) or {}
         # program_id 优先取运行期注入的 scratchpad 标记（Agent 即编译器物化运行 /
         # baseline 运行都会打），回落 meta / tid。SynapseState 无 meta 字段，故主路径靠 scratchpad。
-        program_id = sp.get("_program_id") or meta.get("program_id") or tid
+        program_id = _pad.get("_program_id") or meta.get("program_id") or tid
 
         row = {
             "ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime()),

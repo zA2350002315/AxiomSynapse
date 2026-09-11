@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent
 PID_FILE = ROOT / "data" / "server.pid"
 LOG_DIR = ROOT / "data"
 ENTRY = "start_with_integrations.py"
-PORT = 8765
+PORT = int(os.environ.get("SA_PORT", "8765"))
 
 # Windows 进程创建标志：
 # DETACHED_PROCESS       — 不继承父控制台，完全独立

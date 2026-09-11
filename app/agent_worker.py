@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 # 以脚本方式启动（python app/agent_worker.py）时，sys.path[0] 是 app/ 目录而非项目根，
-# 导致 `import synapse_agent` 失败（ModuleNotFoundError）。主进程用 `python -m app.server`
+# 导致 `import synapse_agent` 失败（ModuleNotFoundError）。主进程用 `python -m app.fastapi_server`
 # 启动时项目根在 sys.path 里，但子进程不会继承这个差异；
 # 显式把项目根插入搜索路径，兼容「脚本启动」与「-m 启动」两种方式。
 _ROOT = Path(__file__).resolve().parents[1]
@@ -38,15 +38,15 @@ from synapse_agent import (
     CoTProcessor,
     LLMRouter,
     MemoryCheckpointSaver,
-    SynapseGraph,
     SynapseState,
     ToolRegistry,
 )
-from synapse_agent.keys import ENGINE_WARNS_KEY, LAST_INPUT_KEY, LAST_OUTPUT_KEY, LAST_TOOL_CALL_KEY, LAST_USAGE_KEY, TOOL_CALL_KEY
-from synapse_agent.llm import _REASONING_FALLBACK  # 工具轮 reasoning 回传占位（与 llm.normalize_input 同源）
+from synapse_agent.keys import LAST_USAGE_KEY
+from app.graph_runtime.worker_graph import build_worker_graph
 
 # 默认模型唯一来源（models.json）——与主引擎一致，不硬编码任何内置模型名
 from app.models_config import configured_default_model
+from app.state_schema import sp
 
 # 与主引擎共用同一套多模型路由注册（按 env 凭据 + model 名自动选适配器）
 from app.llm_registry import build_router_from_env
@@ -67,9 +67,7 @@ from app.tools_builtin import (
     http_get,
     http_post,
 )
-from app.builtin_tools import extract_image_urls  # 生图结果链接收集
 from app.mcp_adapter import MCPToolAdapter  # 接入生图 MCP server（与主代理共用生图能力）
-from app.tool_args import parse_tool_args
 
 # 按名称取工具函数（CLI --tools "http_get,db_query" 用）
 _BUILTIN_TOOLS: Dict[str, Callable] = {
@@ -138,7 +136,7 @@ class AgentWorker:
         build_router_from_env(self.router, env, model)
         self.saver = MemoryCheckpointSaver()
         self.cot = CoTProcessor()
-        self.app = self._build_graph()
+        self.app = build_worker_graph(self)
 
     def _build_tools(self) -> List[Dict[str, Any]]:
         return [
@@ -147,116 +145,6 @@ class AgentWorker:
             }}
             for s in self.registry.list_tools()
         ]
-
-    def _build_graph(self) -> SynapseGraph:
-        app = SynapseGraph(state_schema=SynapseState, checkpoint_saver=self.saver)
-
-        @app.node("llm_node", max_retries=1)
-        async def llm_node(state: SynapseState) -> SynapseState:
-            state.scratchpad.pop(TOOL_CALL_KEY, None)
-            system_msg = {"role": "system", "content": self.system_prompt}
-            result = await self.router.chat(
-                [system_msg, *state.messages], model=self.model, tools=self._build_tools()
-            )
-            if result.usage:
-                state.scratchpad[LAST_USAGE_KEY] = result.usage
-                # 可视化：详情抽屉「输入预览」（最近 user/tool 消息，有界截断）
-                _msgs = [system_msg, *state.messages]
-                _recent = [m for m in _msgs if m.get("role") in ("user", "tool")][-2:]
-                state.scratchpad[LAST_INPUT_KEY] = "\n".join(
-                    f"[{m.get('role', '?')}] {str(m.get('content', ''))[:400]}" for m in _recent
-                ) or "(无上下文)"
-            cleaned, thoughts = self.cot.extract(result.content)
-            # 推理模型的 reasoning_content（独立思考通道）优先于 content 内嵌 <thought>
-            if result.reasoning:
-                thoughts = [result.reasoning] + thoughts
-            if thoughts:
-                state.scratchpad.setdefault("thinking_logs", []).extend(thoughts)
-            assistant_msg: Dict[str, Any] = {"role": "assistant", "content": cleaned}
-            if result.reasoning:
-                assistant_msg["reasoning_content"] = result.reasoning
-            if result.tool_calls:
-                # 工具调用轮：reasoning_content 必须带（thinking 模式后续请求回传义务，
-                # 缺失会导致 DeepSeek 等 400）。优先模型 reasoning，回退 CoT，再补占位。
-                if not assistant_msg.get("reasoning_content"):
-                    assistant_msg["reasoning_content"] = (
-                        "".join(thoughts) if thoughts else _REASONING_FALLBACK
-                    )
-                tc = result.tool_calls[0]
-                fn = tc["function"]
-                # 防御式解析：模型 arguments 可能截断/非法，失败回退空参数 + 告警，
-                # 保留调用让工具执行报错、模型下一轮自愈
-                _args, _warn = parse_tool_args(fn["arguments"], fn["name"])
-                if _warn:
-                    state.scratchpad.setdefault(ENGINE_WARNS_KEY, []).append(_warn)
-                state.scratchpad[TOOL_CALL_KEY] = {
-                    "action": fn["name"],
-                    "args": _args,
-                    "id": tc["id"],
-                }
-                assistant_msg["tool_calls"] = [tc]
-                # 可视化：详情抽屉「LLM 决策输出」（回复摘要 + 调用的工具）
-                _out = []
-                if cleaned:
-                    _out.append(cleaned[:700])
-                _out.append("🔧 调用: " + fn["name"])
-                state.scratchpad[LAST_OUTPUT_KEY] = "\n".join(_out)
-            else:
-                state.scratchpad["done"] = True
-                state.scratchpad[LAST_OUTPUT_KEY] = (cleaned[:700] if cleaned else "(空响应)") + "\n（决策：直接收尾，不调用工具）"
-            state.messages.append(assistant_msg)
-            return state
-
-        @app.router("llm_node")
-        async def route_llm(state: SynapseState) -> str:
-            call = state.scratchpad.get(TOOL_CALL_KEY)
-            if call:
-                return "tool_node"
-            return "final_node" if state.scratchpad.get("done") else "__END__"
-
-        @app.node("tool_node")
-        async def tool_node(state: SynapseState) -> SynapseState:
-            call = state.scratchpad.pop(TOOL_CALL_KEY, None)
-            if not call:
-                return state
-            args = dict(call.get("args", {}))
-            result = await self.registry.acall_with(call["action"], args)
-            if result.ok:
-                state.scratchpad.setdefault("generated_images", []).extend(
-                    extract_image_urls(str(result.result)))
-            state.scratchpad[LAST_TOOL_CALL_KEY] = {
-                "name": result.name, "args": args, "ok": result.ok,
-                "error": result.error if not result.ok else None,
-            }
-            text = str(result.result) if result.ok else f"[工具 {result.name} 报错] {result.error}"
-            if len(text) > 4000:
-                text = text[:4000] + "…"
-            state.scratchpad.setdefault("tools_used", []).append(result.name)
-            state.messages.append({
-                "role": "tool",
-                "tool_call_id": call.get("id"),
-                "content": text,
-            })
-            return state
-
-        @app.router("tool_node")
-        async def route_tool(state: SynapseState) -> str:
-            return "llm_node"  # 工具结果交回 LLM 总结（子 Agent 第二步出最终结论）
-
-        @app.node("final_node")
-        async def final_node(state: SynapseState) -> SynapseState:
-            # 安全取最终回复：从后往前找最近的 assistant 消息（只取 assistant，
-            # 绝不能取 user/tool 消息的 content）。
-            _final_text = ""
-            for _m in reversed(state.messages):
-                if _m.get("role") == "assistant":
-                    _final_text = _m.get("content") or ""
-                    break
-            state.final_output = _final_text
-            return state
-
-        app.set_entry_point("llm_node")
-        return app
 
     async def run(self, task: str) -> Dict[str, Any]:
         """执行子任务，返回结构化 handoff（summary/evidence/confidence/...）。
@@ -268,18 +156,18 @@ class AgentWorker:
         try:
             final = await self.app.run(state)
             reply = final.final_output or ""
-            usage = state.scratchpad.get(LAST_USAGE_KEY) or {}
+            usage = sp.get(state, LAST_USAGE_KEY) or {}
             tokens = (usage.get("total_tokens") or
                       (usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)) or 0)
             return {
                 "ok": True,
                 "worker": self.name,
                 "summary": reply,
-                "evidence": state.scratchpad.get("tools_used", []),
-                "images": list(dict.fromkeys(state.scratchpad.get("generated_images", []))),
+                "evidence": state.tools_used,
+                "images": list(dict.fromkeys(state.generated_images)),
                 "confidence": 0.9 if reply else 0.0,
                 "open_questions": [],
-                "tool_state": {"tools_used": state.scratchpad.get("tools_used", [])},
+                "tool_state": {"tools_used": state.tools_used},
                 "step_count": final.step_count,
                 "duration_ms": round((time.monotonic() - t0) * 1000, 1),
                 "tokens": tokens,

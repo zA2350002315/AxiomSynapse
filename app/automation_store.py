@@ -17,8 +17,10 @@ import time
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
 
-_DB_PATH = os.environ.get("SA_AUTOMATION_DB") or \
-    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "automations.db")
+# 统一经 app.storage 解析：SA_AUTOMATION_DB 覆盖 > config.storage.automation_db > data/automation.db
+from app.storage import db_path as _db_path, connect as _storage_connect, ensure_schema
+
+_DB_PATH = str(_db_path("automation"))
 _LOCK = threading.Lock()
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-]{1,40}$")
@@ -27,9 +29,7 @@ _DAILY_RE = re.compile(r"^daily:([01]?\d|2[0-3]):([0-5]\d)$")
 
 
 def _conn() -> sqlite3.Connection:
-    conn = sqlite3.connect(_DB_PATH, timeout=10)
-    conn.row_factory = sqlite3.Row
-    return conn
+    return _storage_connect(_DB_PATH, row_factory=sqlite3.Row)
 
 
 @contextmanager
@@ -43,19 +43,24 @@ def _write():
             conn.close()
 
 
+_AUTOMATIONS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS automations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT UNIQUE NOT NULL,
+    prompt TEXT NOT NULL,
+    schedule TEXT NOT NULL,
+    enabled INTEGER DEFAULT 1,
+    created_at REAL,
+    last_run REAL,
+    next_run REAL,
+    last_status TEXT,
+    last_result TEXT
+);
+"""
+
+
 def _ensure_schema(conn: sqlite3.Connection) -> None:
-    conn.execute("""CREATE TABLE IF NOT EXISTS automations (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT UNIQUE NOT NULL,
-        prompt TEXT NOT NULL,
-        schedule TEXT NOT NULL,
-        enabled INTEGER DEFAULT 1,
-        created_at REAL,
-        last_run REAL,
-        next_run REAL,
-        last_status TEXT,
-        last_result TEXT
-    )""")
+    ensure_schema(conn, "automation", [_AUTOMATIONS_SCHEMA])
 
 
 def parse_schedule(spec: str) -> str:

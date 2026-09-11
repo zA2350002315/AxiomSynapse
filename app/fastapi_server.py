@@ -30,6 +30,7 @@ from app.ws_manager import bus, ws_manager
 import app.bootstrap
 app.bootstrap.init()
 from app.bootstrap import (
+    AppContext, get_context,
     AGENT, HOST, PORT, _SELF_IPS, SA_A2A_TOKEN, WEB_DIR,
     _SVC, _static_ctype, run_async,
 )
@@ -41,7 +42,7 @@ from app.legacy_server import (
     serve_artifacts_static,
 )
 # API 模块
-from app import api_chat, api_models, api_files, api_a2a, api_skills, api_system
+from app import api_chat, api_models, api_files, api_a2a, api_skills
 from app import api_sessions, api_artifacts, api_mcp, api_market
 from app.fastapi_adapter import HandlerAdapter
 from app.collaboration_v2.api import router as collab_v2_router
@@ -244,13 +245,18 @@ async def local_llm_remove_model(model_id: str):
     return JSONResponse({"ok": result.get("ok", False), "data": result})
 
 
-def get_adapter(request: Request) -> HandlerAdapter:
+def get_ctx() -> AppContext:
+    """FastAPI 依赖：注入显式应用上下文（bootstrap 产物的唯一持有者）。"""
+    return get_context()
+
+
+def get_adapter(request: Request, ctx: AppContext = Depends(get_ctx)) -> HandlerAdapter:
     """FastAPI 依赖：创建适配器 + 鉴权（本机免 token，外部需 Bearer）。
 
     所有路由通过 `adapter: HandlerAdapter = Depends(get_adapter)` 注入，
     鉴权失败自动抛 401，路由内无需重复检查。
     """
-    adapter = HandlerAdapter(request, _SVC, HOST, PORT, _SELF_IPS, SA_A2A_TOKEN)
+    adapter = HandlerAdapter(request, ctx.svc, ctx.host, ctx.port, ctx.self_ips, ctx.a2a_token)
     adapter.bind_handler_methods(Handler)
     if request.url.path not in WELL_KNOWN_PATHS and not adapter._web_ok():
         raise HTTPException(
@@ -318,6 +324,20 @@ for _prefix, _fn in _GET_PREFIX:
     # FastAPI 路径参数：/api/skills/{rest} 等
     _route = _prefix.rstrip("/") + "/{rest:path}"
     app.get(_route)(_make_get_prefix_wrapper(_fn, _prefix))
+
+
+# ============================================================================
+# 新式 (request, ctx) 路由 —— 去 HandlerAdapter 试点：durable 域
+# （必须在 POST/GET catch-all 之前注册）
+# ============================================================================
+
+from app import api_durable
+
+app.add_api_route("/api/durable/tasks", api_durable.durable_list_tasks, methods=["GET"])
+app.add_api_route("/api/durable/tasks", api_durable.durable_create_task, methods=["POST"])
+app.add_api_route("/api/durable/recover", api_durable.durable_recover, methods=["POST"])
+app.add_api_route("/api/durable/tasks/{tail:path}", api_durable.durable_task_route,
+                  methods=["GET", "POST", "DELETE"])
 
 
 # ============================================================================
@@ -440,7 +460,13 @@ async def serve_static(request: Request, path: str):
 
     data = file.read_bytes()
     ctype = _static_ctype(file)
-    headers = {"Cache-Control": "no-store, no-cache, must-revalidate"}
+    # 带内容 hash 的 /assets/* 资源可长期缓存（内容变则文件名 hash 变，永不过时）；
+    # index.html 等无 hash 文件不缓存，确保每次构建后浏览器自动拉新版本。
+    is_hashed_asset = path.startswith("assets/") and "-" in file.stem
+    if is_hashed_asset:
+        headers = {"Cache-Control": "public, max-age=31536000, immutable"}
+    else:
+        headers = {"Cache-Control": "no-store, no-cache, must-revalidate"}
     return Response(content=data, media_type=ctype, headers=headers)
 
 

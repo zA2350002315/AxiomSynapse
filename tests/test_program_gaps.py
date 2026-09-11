@@ -176,7 +176,9 @@ def test_tool_entry_program_runs_without_llm_round(monkeypatch):
     runner.materialize(eng)
     out = _run(runner.execute(eng, "tp1", "深圳天气"))
     assert out.get("reply") == "好的喵"
-    log = eng.sessions["tp1"].scratchpad.get("tool_calls_log") or []
+    # tool_calls_log 是提升后的显式字段（串行执行路径直接 append 到 state 字段，
+    # 不再落 scratchpad）；读字段而非 scratchpad 键。
+    log = eng.sessions["tp1"].tool_calls_log or []
     assert any(c.get("name") == "get_weather" for c in log), "声明工具必须被确定性执行"
     assert len(llm.calls) == 1, "工具步不得烧 LLM 轮"
     assert any("上游节点 fetch 产出" in str(m.get("content", ""))

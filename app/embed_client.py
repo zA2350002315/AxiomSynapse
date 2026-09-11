@@ -16,6 +16,7 @@
 - 全链路 logger.warning 可见降级，不再静默暴死
 """
 import json
+from app.state_schema import sp
 import logging
 import os
 import threading

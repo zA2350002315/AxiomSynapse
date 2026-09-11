@@ -1,4 +1,11 @@
 """AxiomSynapse · 功能节点层（可插拔）：ContextCompressor / CoTProcessor / JSONFixerNode / HumanApprovalNode。
+
+定位（2026-09-11 明确）：本模块是**框架层可复用功能节点**，与 app/graph_runtime/nodes.py
+（业务图节点：llm_node/tool_node/planner 等）不是双轨重复——职责不同：
+- 本层提供与业务无关、跨图可组合的通用构件（压缩/思维链/格式修复/审批挂起），
+  由 SynapseGraph 或调用方按需装配（compressor= 参数、_HANDLERS 注册、直接 .extract()）；
+- 业务拓扑装配的唯一入口是 app/graph_runtime.build_graph（主引擎）与
+  build_worker_graph（子 Agent 最小循环），二者都只组合本层构件 + 业务节点。
 """
 from __future__ import annotations
 

@@ -291,10 +291,10 @@ def build_adapters(env: Dict[str, str], which: str = "all") -> List[MCPToolAdapt
             try:
                 aname = mcp_config.adapter_name(sname, entry.get("source", "custom"))
                 adapters.append(MCPToolAdapter(name=aname, **mcp_config.build_adapter_kwargs(entry)))
-            except Exception:  # noqa: BLE001 - 单个自定义 MCP 失败不阻断其余
-                pass
-    except Exception:  # noqa: BLE001 - 清单读取失败不阻断内置 adapters
-        pass
+            except Exception as _e:  # noqa: BLE001 - 单个自定义 MCP 失败不阻断其余
+                logger.warning(f"[mcp] 自定义连接器 \"{sname}\" 构建失败: {type(_e).__name__}: {_e}")
+    except Exception as _e:  # noqa: BLE001 - 清单读取失败不阻断内置 adapters
+        logger.warning(f"[mcp] 自定义 MCP 清单读取失败: {type(_e).__name__}: {_e}")
 
     return adapters
 

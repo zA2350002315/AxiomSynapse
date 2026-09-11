@@ -16,9 +16,10 @@ from typing import Any, Dict, List, Optional, Tuple
 class OrchestrationHistory:
     """编排历史管理器。"""
 
-    def __init__(self, db_path: str = "data/orchestration_history.db"):
-        self.db_path = db_path
-        os.makedirs(os.path.dirname(db_path), exist_ok=True)
+    def __init__(self, db_path: Optional[str] = None):
+        from app.storage import db_path as _resolve
+        self.db_path = db_path or str(_resolve("orchestration_history"))
+        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
         self._init_db()
 
     def _get_conn(self) -> sqlite3.Connection:
@@ -163,7 +164,7 @@ class OrchestrationHistory:
 _history: Optional[OrchestrationHistory] = None
 
 
-def get_orchestration_history(db_path: str = "data/orchestration_history.db") -> OrchestrationHistory:
+def get_orchestration_history(db_path: Optional[str] = None) -> OrchestrationHistory:
     """获取全局编排历史管理器单例。"""
     global _history
     if _history is None:

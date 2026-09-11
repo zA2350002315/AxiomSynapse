@@ -69,6 +69,7 @@ a2a_tasks.json
 a2a_inbox.jsonl
 a2a_delegations.jsonl
 chat_history.json
+chat_history.d/
 rules.json
 skills_usage.json
 runtime_settings.json
@@ -152,3 +153,7 @@ data/server.pid
 data/server.log
 data/server-error.log
 data/crash.log
+
+# ===== 运行时上传文件 =====
+data/attachment*
+data/uploaded_file*

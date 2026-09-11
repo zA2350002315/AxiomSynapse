@@ -9,6 +9,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from app.structured import ToolContext
+from app.state_schema import sp
 
 def session_info(ctx: ToolContext) -> str:
     """返回当前会话上下文：thread_id / 当前模型 / 记忆条数（依赖注入示例：ctx 由框架注入）。"""
@@ -103,7 +104,7 @@ def memory_tidy(dry_run: bool = True, idle_days: int = 45, dup_rel: float = 0.6,
     from app.memory_store import MemoryStore
     from app import retrieval
 
-    ms = MemoryStore(os.environ.get("SA_MEMORY_PATH") or "memory.db")
+    ms = MemoryStore()  # 路径统一经 app.storage 解析（SA_MEMORY_PATH 可覆盖）
     now = time.time()
     all_m = ms.all()
     active = [m for m in all_m if (m.get("status") or "active") == "active"]

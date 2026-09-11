@@ -1,4 +1,4 @@
-﻿import { memo, useState } from "react";
+import { memo, useState } from "react";
 import type { ChatMessage } from "../types";
 import { useUi } from "../store/ui";
 import { useConsole } from "../store/console";
@@ -55,13 +55,14 @@ export default memo(function MessageBubble({
   isLast?: boolean;
   highlight?: boolean;
 }) {
+  // 所有 hooks 必须在条件分支之前调用（React Hooks 规则），
+  // 否则消息列表复用实例时会因 hooks 数量不一致触发 error #310。
   const openLightbox = useUi((s) => s.openLightbox);
+  const editAndResend = useConsole((s) => s.editAndResend);
+  const [editing, setEditing] = useState(false);
+  const [editText, setEditText] = useState(typeof msg.content === "string" ? msg.content : "");
 
   if (msg.role === "user") {
-    const [editing, setEditing] = useState(false);
-    const [editText, setEditText] = useState(typeof msg.content === "string" ? msg.content : "");
-    const editAndResend = useConsole((s) => s.editAndResend);
-
     const startEdit = () => {
       setEditText(typeof msg.content === "string" ? msg.content : "");
       setEditing(true);

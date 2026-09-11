@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.graph_runtime import _verify_circuit_break  # noqa: E402
-from app.session_io import maybe_compress_budget  # noqa: E402
+from app.session_io import trim_history  # noqa: E402
 
 
 class _St:
@@ -65,38 +65,30 @@ class TestVerifyCircuitBreak:
 
 
 # --------------------------------------------------------------------------
-# P1：规划锚定（压缩不丢执行计划）
+# P1：规划锚定（裁剪不丢执行计划）
 # --------------------------------------------------------------------------
-class _Router:
-    async def chat(self, *a, **k):
-        return types.SimpleNamespace(content="【压缩摘要】要点")
-
-
 def _mk_plan_msg():
     return {"role": "system",
             "content": "执行计划（参考，按实际进展调整；优先用建议工具完成任务）：\n"
                        "1. 查询订单（建议工具：get_order）\n2. 写回结果（建议工具：put_result）"}
 
 
-def _mk_agent_over_budget():
-    agent = types.SimpleNamespace()
-    agent.max_context_tokens = 1  # 极小预算 → 必然触发压缩
-    agent.router = _Router()
-    agent._active_model = lambda: "fake-model"
-    return agent
-
-
 def test_plan_anchor_survives_compression():
-    """超预算压缩时，执行计划 system 消息必须作为不可压缩锚点保留（不丢规划路径）。"""
-    agent = _mk_agent_over_budget()
-    state = types.SimpleNamespace(scratchpad={})
+    """裁剪历史时，执行计划 system 消息必须作为不可压缩锚点保留（不丢规划路径）。
+
+    2026-09-06 上下文三层重构后：maybe_compress_budget 降级为 L3 哨兵（连续压缩
+    ≥2 次仍超限才 context_reset），常规压缩移到 L1 trim_history（稳定锚裁剪）+
+    L2 compress_history。计划锚点保护因此由 trim_history 承担——它冻结最老
+    anchor_turns 轮（含头部 system 计划）为缓存锚、只裁中间段，计划必存活。
+    """
+    state = types.SimpleNamespace(scratchpad={}, messages=[], plan=[])
     msgs = [{"role": "system", "content": "SYSTEM_PROMPT"}]
     msgs.append(_mk_plan_msg())
-    for i in range(40):  # 足量填充消息触发预算超限
+    for i in range(40):  # 足量填充消息触发裁剪阈值（>anchor_turns*2 + recent_turns*2）
         msgs.append({"role": "user", "content": f"填充消息 {i} " + "x" * 40})
-    out = asyncio.run(maybe_compress_budget(agent, state, msgs))
-    # 压缩确实触发了
-    assert state.scratchpad.get("_last_compress") is not None
-    # 计划锚点未被压缩丢弃
-    assert any(str(m.get("content", "")).startswith("执行计划（参考") for m in out), \
-        "执行计划锚点在压缩后丢失"
+    state.messages = msgs
+    dropped = trim_history(state)
+    assert dropped, "填充消息应触发中间段裁剪"
+    # 计划锚点未被裁剪丢弃（留在冻结的头部锚区）
+    assert any(str(m.get("content", "")).startswith("执行计划（参考")
+               for m in state.messages), "执行计划锚点在裁剪后丢失"

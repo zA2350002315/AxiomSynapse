@@ -28,14 +28,15 @@ from app.program.schema import ProgramArtifact
 def _stub_build_graph(monkeypatch):
     """把 build_graph 替换为 no-op —— 仅限本模块内的测试。
 
-    _exec_program 内部调用模块级 build_graph(self)；本文件用伪引擎，不需要真实图构建。
+    _exec_program 内部调用模块级 build_graph(self, spec=..., assign_global=False)
+    构建局部图；本文件用伪引擎，不需要真实图构建。
 
     ⚠️ 必须是 **fixture 作用域**而非模块级赋值：pytest 会先 import 所有测试模块再跑
     任何一个用例，模块级 `_ae.build_graph = lambda self: None` 会泄漏到整个会话，
     使其他 45 个依赖真实图构建的用例（tool roundtrip / 敏感工具审批 / 规划 / 记忆等）
     拿到空图而失败。monkeypatch 在每个用例结束后自动还原。
     """
-    monkeypatch.setattr(_ae, "build_graph", lambda self: None, raising=True)
+    monkeypatch.setattr(_ae, "build_graph", lambda self, **kw: None, raising=True)
 
 
 def _bind(eng, fn):
@@ -138,7 +139,8 @@ def _make_exec_eng(art, *, rot_side_effect=None, run_side_effect=None, produce_s
     eng.register_program = _register_stub
 
     runs = {"n": 0}
-    async def _run_impl(tid, um, model=None):
+    async def _run_impl(tid, um, model=None, app=None, program=None,
+                        baseline_pid=None):
         runs["n"] += 1
         if run_side_effect is not None:
             return run_side_effect(runs["n"])

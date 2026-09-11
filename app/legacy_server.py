@@ -24,12 +24,17 @@ from typing import List, Optional
 import socket
 
 from app.agent_engine import ToolAgent
+from app.state_schema import sp
 from app.mcp_servers import load_env
 from app.hitl_config import load_hitl, save_hitl
 from app.settings_store import load_runtime_settings, save_runtime_settings, DEFAULT_TOOL_GROUPS
 from app.a2a_server import build_agent_card, dispatch, message_send
 from app.a2a_registry import A2ARegistry
-from app import api_chat, api_models, api_skills, api_a2a, api_files, api_system, api_sessions, api_artifacts, api_mcp, api_market
+from app import (
+    api_chat, api_models, api_skills, api_a2a, api_files, api_sessions,
+    api_artifacts, api_mcp, api_market,
+    api_memory, api_eval, api_security, api_durable, api_observability,
+)
 from app.artifacts import ARTIFACTS_ROOT
 from app.log_ring import (
 
@@ -830,12 +835,12 @@ def serve_artifacts_static(handler, relpath: str):
 
 
 _GET_ROUTES = {
-    "/api/health": api_system.handle_health,
+    "/api/health": api_observability.handle_health,
     "/api/skills": api_skills.handle_skills_list,
     "/api/plugins": api_skills.handle_plugins_list,
     "/api/mcp": api_mcp.handle_mcp_list,
     "/api/market": api_market.handle_market_list,
-    "/api/tasks": api_system.handle_tasks,
+    "/api/tasks": api_memory.handle_tasks,
     "/api/tools": api_chat.handle_tools,
     "/api/models": api_models.handle_models,
     "/api/models-config": api_models.handle_models_config_get,
@@ -845,15 +850,15 @@ _GET_ROUTES = {
     "/api/image-config": api_models.handle_image_config_get,
     "/api/browse": api_files.handle_browse,
     "/api/trace": api_chat.handle_trace,
-    "/api/memory/brief": api_system.handle_memory_brief,
-    "/api/memory/scenes": api_system.handle_memory_scenes,
+    "/api/memory/brief": api_memory.handle_memory_brief,
+    "/api/memory/scenes": api_memory.handle_memory_scenes,
     "/api/artifacts": api_artifacts.handle_list,
     "/api/artifacts/categories": api_artifacts.handle_categories,
     "/api/program": api_chat.handle_program,   # Agent 即编译器：程序注册表 + 路由状态/预览
-    "/api/memories": api_system.handle_memories_get,
-    "/api/search": api_system.handle_search,
-    "/api/feedback": api_system.handle_feedback_get,
-    "/api/memory/links": api_system.handle_memory_links_get,
+    "/api/memories": api_memory.handle_memories_get,
+    "/api/search": api_memory.handle_search,
+    "/api/feedback": api_memory.handle_feedback_get,
+    "/api/memory/links": api_memory.handle_memory_links_get,
     "/api/sessions": api_sessions.handle_sessions_list,
     "/api/a2a": api_a2a.handle_a2a_directory_get,
     "/api/a2a/inbox": api_a2a.handle_a2a_inbox_get,
@@ -865,24 +870,24 @@ _GET_ROUTES = {
     "/api/orchestration/modes": api_chat.handle_orchestration_modes,
     "/api/orchestration/history": api_chat.handle_orchestration_history_list,
     # 可观测性 - 会话回放
-    "/api/replays": api_system.handle_replays,
+    "/api/replays": api_observability.handle_replays,
     # 评估框架
-    "/api/eval/datasets": api_system.handle_eval_datasets,
-    "/api/eval/reports": api_system.handle_eval_reports,
+    "/api/eval/datasets": api_eval.handle_eval_datasets,
+    "/api/eval/reports": api_eval.handle_eval_reports,
     # 性能监控
     "/api/logs": handle_runtime_logs,
     "/api/health": handle_health_stats,
-    "/api/performance": api_system.handle_performance_status,
-    "/api/context/stats": api_system.handle_context_stats,
-    "/api/tool-locks": api_system.handle_tool_locks,
+    "/api/performance": api_observability.handle_performance_status,
+    "/api/context/stats": api_observability.handle_context_stats,
+    "/api/tool-locks": api_observability.handle_tool_locks,
     # 安全合规
-    "/api/security/rbac": api_system.handle_security_rbac,
-    "/api/durable/tasks": api_system.handle_durable_list_tasks,
-    "/api/security/api-keys": api_system.handle_security_api_keys,
-    "/api/security/audit": api_system.handle_security_audit,
+    "/api/security/rbac": api_security.handle_security_rbac,
+    # /api/durable/tasks 已迁至 fastapi_server 新式 (request, ctx) 路由（api_durable.durable_*）
+    "/api/security/api-keys": api_security.handle_security_api_keys,
+    "/api/security/audit": api_security.handle_security_audit,
     # 错误处理
-    "/api/errors/categories": api_system.handle_error_categories,
-    "/api/errors/codes": api_system.handle_error_codes,
+    "/api/errors/categories": api_observability.handle_error_categories,
+    "/api/errors/codes": api_observability.handle_error_codes,
     # 插件管理
     "/api/plugins/manager": api_skills.handle_plugin_manager_list,
     "/.well-known/agent-card.json": api_a2a.handle_agent_card,
@@ -890,13 +895,12 @@ _GET_ROUTES = {
     "/a2a": api_a2a.handle_a2a_method_not_allowed,
 }
 _GET_PREFIX = [
-    ("/api/durable/tasks/", api_system.handle_durable_prefix_get),
     ("/api/skills/", api_skills.handle_skill_detail),
     ("/api/artifacts/file/", api_artifacts.handle_file),
     ("/artifacts/", serve_artifacts_static),
-    ("/api/replays/", api_system.handle_replay_detail),
+    ("/api/replays/", api_observability.handle_replay_detail),
     ("/api/rag/documents/", api_chat.handle_rag_doc_prefix_get),
-    ("/api/eval/reports/", api_system.handle_eval_report_detail),
+    ("/api/eval/reports/", api_eval.handle_eval_report_detail),
     ("/api/orchestration/history/", api_chat.handle_orchestration_history_prefix_get),
 ]
 
@@ -908,16 +912,16 @@ _POST_ROUTES = {
     "/api/groups": api_chat.handle_groups,
     "/api/golden/draft": api_chat.handle_golden_draft,
     "/api/golden/draft-action": api_chat.handle_golden_draft_action,
-    "/api/memory/brief": api_system.handle_memory_brief_post,
-    "/api/memory/brief/regen": api_system.handle_memory_brief_regen,
+    "/api/memory/brief": api_memory.handle_memory_brief_post,
+    "/api/memory/brief/regen": api_memory.handle_memory_brief_regen,
     "/api/settings": api_models.handle_settings_post,
-    "/api/memories": api_system.handle_memories_post,
-    "/api/feedback": api_system.handle_feedback_post,
-    "/api/memory/synthesize": api_system.handle_synthesize_post,
-    "/api/memory/retract": api_system.handle_memory_retract,
-    "/api/memory/reinstate": api_system.handle_memory_reinstate,
-    "/api/memory/link": api_system.handle_memory_link,
-    "/api/memory/rebuild-links": api_system.handle_memory_rebuild_links,
+    "/api/memories": api_memory.handle_memories_post,
+    "/api/feedback": api_memory.handle_feedback_post,
+    "/api/memory/synthesize": api_memory.handle_synthesize_post,
+    "/api/memory/retract": api_memory.handle_memory_retract,
+    "/api/memory/reinstate": api_memory.handle_memory_reinstate,
+    "/api/memory/link": api_memory.handle_memory_link,
+    "/api/memory/rebuild-links": api_memory.handle_memory_rebuild_links,
     "/api/sessions": api_sessions.handle_session_save,
     "/api/models-config": api_models.handle_models_config_post,
     "/api/models/discover": api_models.handle_models_discover,
@@ -941,44 +945,41 @@ _POST_ROUTES = {
     # 多智能体编排运行
     "/api/orchestration/run": api_chat.handle_orchestration_run,
     # 评估运行
-    "/api/eval/run": api_system.handle_eval_run,
-    "/api/eval/datasets": api_system.handle_eval_dataset_create,
+    "/api/eval/run": api_eval.handle_eval_run,
+    "/api/eval/datasets": api_eval.handle_eval_dataset_create,
     # 插件管理
     "/api/plugins/manager/enable": api_skills.handle_plugin_manager_enable,
     "/api/plugins/manager/disable": api_skills.handle_plugin_manager_disable,
     "/api/plugins/manager/uninstall": api_skills.handle_plugin_manager_uninstall,
     "/api/plugins/manager/install": api_skills.handle_plugin_manager_install,
     "/api/plugins/manager/update": api_skills.handle_plugin_manager_update,
-    "/api/security/audit/cleanup": api_system.handle_security_audit_cleanup,
+    "/api/security/audit/cleanup": api_security.handle_security_audit_cleanup,
     # Schema
-    "/api/schema/validate": api_system.handle_schema_validate,
-    "/api/schema/typescript": api_system.handle_schema_typescript,
+    "/api/schema/validate": api_observability.handle_schema_validate,
+    "/api/schema/typescript": api_observability.handle_schema_typescript,
     # 错误处理
-    "/api/errors/classify": api_system.handle_error_classify,
+    "/api/errors/classify": api_observability.handle_error_classify,
     # API 密钥管理
-    "/api/security/api-keys": api_system.handle_security_api_key_create,
-    # Durable Execution
-    "/api/durable/tasks": api_system.handle_durable_create_task,
-    "/api/durable/recover": api_system.handle_durable_recover,
+    "/api/security/api-keys": api_security.handle_security_api_key_create,
+    # Durable Execution 已迁至 fastapi_server 新式 (request, ctx) 路由
 }
 _POST_PREFIX = [
     ("/api/skills/", api_skills.handle_skill_update),
     ("/api/a2a/inbox/", api_a2a.handle_a2a_inbox_post),
     ("/api/rag/documents/", api_chat.handle_rag_doc_prefix_post),
-    ("/api/security/api-keys/", api_system.handle_security_api_key_prefix_post),
-    ("/api/durable/tasks/", api_system.handle_durable_prefix_post),
+    ("/api/security/api-keys/", api_security.handle_security_api_key_prefix_post),
 ]
 
 _DELETE_ROUTES = {
     "/api/a2a": api_a2a.handle_a2a_delete,
-    "/api/tasks": api_system.handle_tasks_delete,
+    "/api/tasks": api_memory.handle_tasks_delete,
     "/api/plugins": api_skills.handle_plugin_delete,
     "/api/mcp": api_mcp.handle_mcp_delete,
     "/api/market": api_market.handle_market_delete,
     "/api/image-config": api_models.handle_image_config_delete,
     "/api/automations": api_models.handle_automations_delete,
     "/api/models-config": api_models.handle_models_config_delete,
-    "/api/memories": api_system.handle_memories_delete,
+    "/api/memories": api_memory.handle_memories_delete,
 }
 _DELETE_PREFIX = [
     ("/api/skills/", api_skills.handle_skill_delete),
@@ -986,12 +987,11 @@ _DELETE_PREFIX = [
     ("/api/artifacts/", api_artifacts.handle_delete),
     ("/api/a2a/inbox/", api_a2a.handle_a2a_inbox_delete),
     ("/api/rag/documents/", api_chat.handle_rag_doc_prefix_delete),
-    ("/api/security/api-keys/", api_system.handle_security_api_key_delete),
-    ("/api/durable/tasks/", api_system.handle_durable_prefix_delete),
+    ("/api/security/api-keys/", api_security.handle_security_api_key_delete),
     ("/api/orchestration/history/", api_chat.handle_orchestration_history_prefix_delete),
-    ("/api/eval/reports/", api_system.handle_eval_reports_prefix_delete),
-    ("/api/eval/datasets/", api_system.handle_eval_datasets_prefix_delete),
-    ("/api/replays/", api_system.handle_replay_prefix_delete),
+    ("/api/eval/reports/", api_eval.handle_eval_reports_prefix_delete),
+    ("/api/eval/datasets/", api_eval.handle_eval_datasets_prefix_delete),
+    ("/api/replays/", api_observability.handle_replay_prefix_delete),
 ]
 
 _POST_ALLOWED = {

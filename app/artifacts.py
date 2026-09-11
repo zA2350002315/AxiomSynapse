@@ -16,9 +16,10 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-# SA_ARTIFACTS_DB（体验副本/隔离实例用）：不设则默认项目根，与主实例共享会被
-# /api/artifacts 列表+下载端点暴露给访客
-DB_PATH = Path(os.environ.get("SA_ARTIFACTS_DB") or (Path(__file__).resolve().parents[1] / "synapse_artifacts.db"))
+# 统一经 app.storage 解析：SA_ARTIFACTS_DB 覆盖 > config.storage.artifacts_db > data/artifacts.db
+from app.storage import db_path as _db_path, connect as _storage_connect, ensure_schema
+
+DB_PATH = _db_path("artifacts")
 # 统一产物存放目录：所有交付物副本都归集到这里（原件保留，删除只删副本）。
 # 结构：artifacts/<kind>/<YYYY-MM-DD>/<thread_id>__<name>
 ARTIFACTS_ROOT = DB_PATH.parent / "artifacts"
@@ -29,23 +30,24 @@ _TYPE_LABELS = {"image": "图片", "file": "文档", "code": "代码", "app": "�
 _VALID_TYPES = set(_TYPE_LABELS)
 
 
+_ARTIFACTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS artifacts (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT,
+    type TEXT,
+    name TEXT,
+    uri TEXT,
+    created_at REAL,
+    source TEXT,
+    agent TEXT,
+    meta TEXT
+);
+"""
+
+
 def _connect() -> sqlite3.Connection:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(str(DB_PATH))
-    c.execute(
-        """CREATE TABLE IF NOT EXISTS artifacts (
-            id TEXT PRIMARY KEY,
-            thread_id TEXT,
-            type TEXT,
-            name TEXT,
-            uri TEXT,
-            created_at REAL,
-            source TEXT,
-            agent TEXT,
-            meta TEXT
-        )"""
-    )
-    c.commit()
+    c = _storage_connect(DB_PATH)
+    ensure_schema(c, "artifacts", [_ARTIFACTS_SCHEMA])
     return c
 
 

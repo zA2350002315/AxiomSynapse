@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+from app.state_schema import sp
 import base64
 import os
 import shutil
@@ -134,14 +135,27 @@ class MCPToolAdapter:
         env: Optional[Dict[str, str]] = None,
         cwd: Optional[str] = None,
         include_tools: Optional[List[str]] = None,
+        sensitive_tools: Optional[List[str]] = None,
+        sensitive_all: bool = False,
     ) -> None:
         """``include_tools``：只注册白名单内的工具（None=全量）。
 
         大工具面 MCP（如官方 comfy-mcp 39 个工具）全量注入会把 wire schema 从
         ~28k 撑到 ~89k 字符，直接压垮 prompt 缓存命中率与弱模型选择质量；
         连接仍拉全量清单，仅注册阶段过滤——用不到的工具不进上下文。
+
+        ``sensitive_tools`` / ``sensitive_all``（2026-09-11 Bug4）：自定义 MCP
+        的写操作（如用户自接的数据库写入工具）不在硬编码 DEFAULT_SENSITIVE 里，
+        default 审批模式下不会挂起。经 mcp.json 显式标记：
+        ``"sensitive_tools": ["db_insert", ...]`` 或 ``"sensitive_all": true``
+        （整 server 全部工具视为敏感）；实际生效名以注册成功的为准。
         """
         self._include: Optional[List[str]] = list(include_tools) if include_tools else None
+        self._sensitive_tools: set = {str(t) for t in sensitive_tools} if sensitive_tools else set()
+        self.sensitive_all: bool = bool(sensitive_all)
+        # 最近一次注册后实际应标记为敏感的工具名（由 effective_sensitive_names 计算，
+        # 引擎据此维护 self.sensitive；含 sensitive_all 展开结果）
+        self.sensitive_applied: set = set()
         # 传输模式二选一：url（Streamable HTTP，常驻服务）或 command（stdio 子进程）
         if not url and not command:
             raise ValueError("command 与 url 必须二选一")
@@ -168,6 +182,8 @@ class MCPToolAdapter:
         self._session: Optional[ClientSession] = None
         self._client_ctx: Any = None   # stdio_client / streamablehttp_client 上下文管理器
         self._session_ctx: Any = None  # ClientSession 上下文管理器
+        self._http_client: Any = None  # streamable HTTP 模式自建 httpx client
+        self._errlog = None            # stdio 模式子进程 stderr 文件句柄（initialize 失败时 close 兜底关闭）
         self._tools: Dict[str, Dict[str, Any]] = {}
         self._server_info: Dict[str, Any] = {}
         self._initialized = False
@@ -224,8 +240,21 @@ class MCPToolAdapter:
                 )
                 # pythonw.exe 无控制台，sys.stderr 可能为 None，必须显式传 errlog
                 # 否则 server 子进程 stderr 写入失败会导致进程异常退出
-                errlog_path = Path("data") / "mcp_stderr.log"
-                errlog_path.parent.mkdir(parents=True, exist_ok=True)
+                # 按 adapter 名分文件，避免多 server 日志交错；超过 1MB 做一代轮转
+                # （现文件改名 .log.1 后新建，旧 .1 覆盖）——总占用上限约 2MB/adapter，
+                # 且不像直接 unlink 那样丢掉全部历史。轮转失败（句柄占用/权限）退回
+                # 追加写，绝不阻断建连。
+                errlog_dir = Path("data")
+                errlog_dir.mkdir(parents=True, exist_ok=True)
+                errlog_path = errlog_dir / f"mcp_stderr_{self.name}.log"
+                if errlog_path.exists() and errlog_path.stat().st_size > 1024 * 1024:
+                    rotated = errlog_path.with_name(errlog_path.name + ".1")
+                    try:
+                        if rotated.exists():
+                            rotated.unlink()
+                        errlog_path.replace(rotated)
+                    except OSError:
+                        logger.warning("[mcp:%s] stderr 日志轮转失败，继续追加写入", self.name)
                 self._errlog = open(errlog_path, "a", encoding="utf-8")
                 self._client_ctx = stdio_client(params, errlog=self._errlog)
                 read, write = await self._client_ctx.__aenter__()
@@ -309,6 +338,23 @@ class MCPToolAdapter:
                 pass
             self._errlog = None
 
+    async def reconnect(self) -> bool:
+        # Reconnect after runtime crash: close old connection, then re-initialize.
+        # Used by dead-group auto-recovery. On success, caller re-registers tools
+        # and clears failure counters.
+        try:
+            await self.close()
+            await self.initialize()
+            logger.info(f"[mcp:{self.name}] reconnect OK, {len(self._tools)} tools restored")
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[mcp:{self.name}] reconnect failed: {type(exc).__name__}: {exc}")
+            return False
+
+    def is_alive(self) -> bool:
+        # Connection alive (initialized and session non-null).
+        return self._initialized and self._session is not None
+
     # ---------- 工具查询 / 调用 ----------
 
     async def list_tools(self) -> List[Dict[str, Any]]:
@@ -320,11 +366,27 @@ class MCPToolAdapter:
         if name not in self._tools:
             raise MCPRPCError(f"未知 MCP 工具 '{name}'（可用: {sorted(self._tools)}）")
         if self._session is None:
-            raise MCPRPCError("MCP 连接未初始化")
+            # 文案须含 transport closed 特征：死组分类器（_is_transport_failure）
+            # 据此把"重连窗口/已关闭"期间的调用计入传输故障，组保持下线直至恢复，
+            # 而不是被当成普通业务错误反复空转（2026-09-11 Bug5）
+            raise MCPRPCError("MCP 连接不可用（transport closed：server 已关闭或重连中）")
+        # 独立调用超时（2026-09-11）：不能只依赖 ClientSession 的 read_timeout——
+        # server 半开/死锁时 read_timeout 口径依赖 SDK 实现，且 node 级超时触发后
+        # 无法表达"取消这次 RPC"。wait_for 到点会 cancel 底层调用，异常归类为
+        # 传输层故障（_is_transport_failure 命中 "timeout"），死组检测据此下线+重连。
+        # 超时口径与握手一致（timeout 下限 30s；comfyui 这类慢工具用 timeout=300）。
+        call_timeout = max(float(self.timeout), 30.0)
         try:
-            result = await self._session.call_tool(name, arguments or {})
+            result = await asyncio.wait_for(
+                self._session.call_tool(name, arguments or {}),
+                timeout=call_timeout,
+            )
         except MCPRPCError:
             raise
+        except asyncio.TimeoutError as exc:
+            raise MCPRPCError(
+                f"MCP tool '{name}' 调用超时（>{call_timeout:.0f}s，server 可能挂起）"
+            ) from exc
         except Exception as exc:  # noqa: BLE001
             detail = f"{type(exc).__name__}: {exc}"
             # 参数不匹配类失败（服务端 rejected / TypeError）必须回传正确 schema——
@@ -394,6 +456,13 @@ class MCPToolAdapter:
             names.append(tname)
         if skipped:
             logger.info(f"[mcp:{self.name}] 跳过与内建工具同名的 MCP 工具: {skipped}")
+        # 敏感标记实际生效集（2026-09-11 Bug4）：sensitive_all 展开为本次注册的
+        # 全部工具，再与 sensitive_tools 取并集；只保留真正注册成功的名字
+        # （撞名跳过/白名单过滤掉的不算）。引擎据此更新 self.sensitive。
+        _want = set(self._sensitive_tools)
+        if self.sensitive_all:
+            _want |= set(names)
+        self.sensitive_applied = _want & set(names)
         return names
 
 
@@ -468,10 +537,10 @@ if __name__ == "__main__":
 
             @app.node("tool_executor")
             async def tool_executor(state: SynapseState) -> SynapseState:
-                call = state.scratchpad.get(TOOL_CALL_KEY)
+                call = sp.get(state, TOOL_CALL_KEY)
                 result = await registry.acall_with(call["action"], call["args"])
                 if result.ok:
-                    state.scratchpad["tool_result"] = result.result
+                    sp.set(state, "tool_result", result.result)
                     state.final_output = result.result
                 else:
                     state.error = result.error

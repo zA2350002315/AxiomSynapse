@@ -16,9 +16,10 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-# 与 SA_MEMORY_PATH / SA_AUTOMATION_DB 同约定：实例隔离（A/B/灰度）可覆盖
-DB_PATH = Path(os.environ.get("SA_TASK_DB")
-               or (Path(__file__).resolve().parents[1] / "tasks.db"))
+# 统一经 app.storage 解析：SA_TASK_DB 覆盖 > config.storage.task_db > data/task.db
+from app.storage import db_path as _db_path, connect as _storage_connect, ensure_schema
+
+DB_PATH = _db_path("tasks")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
@@ -37,12 +38,12 @@ CREATE TABLE IF NOT EXISTS tasks (
 
 
 def _conn(db_path: Optional[str | Path] = None) -> sqlite3.Connection:
-    return sqlite3.connect(str(db_path or DB_PATH), timeout=10)
+    return _storage_connect(db_path or DB_PATH)
 
 
 def _init(db_path: str | Path = DB_PATH) -> None:
     with _conn(db_path) as c:
-        c.executescript(SCHEMA)
+        ensure_schema(c, "tasks", [SCHEMA])
 
 
 _init()
