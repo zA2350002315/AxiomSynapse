@@ -35,6 +35,7 @@ export function XiaoE({ state, size = 34 }: { state: XiaoEState; size?: number }
   const ring = RING_COLOR[state];
   const droop = state === "error";
   return (
+    <span className={"xe-wrap" + (state === "thinking" ? " thinking" : "")} style={{ width: size, height: size }}>
     <svg
       width={size}
       height={size}
@@ -124,5 +125,6 @@ export function XiaoE({ state, size = 34 }: { state: XiaoEState; size?: number }
         </g>
       )}
     </svg>
+    </span>
   );
 }

@@ -279,15 +279,6 @@ export interface SkillMeta {
   created?: string;
 }
 
-/* ---------------- 自我改进规则 ---------------- */
-export interface RuleMeta {
-  error_type: string;
-  text: string;
-  created?: number;
-  last_hit?: number;
-  hits?: number;
-}
-
 export interface SkillDetail extends SkillMeta {
   body: string;
   error?: string;

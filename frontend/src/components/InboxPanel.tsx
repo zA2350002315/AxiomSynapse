@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchAutomations } from "../lib/api";
 import { useConsole } from "../store/console";
 import { notify } from "../lib/notify";
-import { Badge, Button, Empty } from "./ui";
-import { Sun, Loader2, Clock } from "../lib/icons";
+import { Badge, Button, Empty, Skeleton } from "./ui";
+import { Sun, Clock } from "../lib/icons";
 import type { Automation } from "../types";
 
 /* ================= 统一收件箱（T7） =================
@@ -87,7 +87,7 @@ export default function InboxPanel() {
 
       <div className="ib-sec-title" style={{ marginTop: 14 }}>📥 定时任务结果</div>
       {!autos ? (
-        <Empty icon={<Loader2 size={24} className="spin" />} text="加载中…" />
+        <div style={{ padding: "8px 0" }}><Skeleton variant="list" rows={3} /></div>
       ) : autos.length === 0 ? (
         <Empty icon={<Clock size={24} />} text="还没有定时任务——在「设置 → 任务 → 定时任务」创建" />
       ) : (

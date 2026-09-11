@@ -157,6 +157,7 @@ def seal_orphan_user(state: SynapseState) -> None:
 _SLIM_MARK = "[工具输出已精简"
 _SLIM_KEEP = 120       # 占位符里保留的前缀字符数
 _SLIM_LIMIT = 400      # 超过此长度的历史工具输出才值得精简
+_OFFLOAD_MARK = "已离线保存"  # 超长输出已落盘的引用标记，含此标记的消息不再精简（否则丢回读路径）
 
 
 def _slim_stale_tools(anchor: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -167,13 +168,16 @@ def _slim_stale_tools(anchor: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     超过 _SLIM_LIMIT 的锚区 tool 消息替换为短占位（保留配对与开头线索）；
     占位本身幂等（带标记不重复处理）。锚前缀仅在首次精简时分叉一次，
     之后重新稳定，缓存仍命中。
+
+    2026-09-11 修复：已 offload（含「已离线保存」引用）的工具消息跳过精简——
+    此类消息本身已是紧凑摘要+文件引用，再精简会丢掉 read_tool_output 回读路径。
     """
     changed = False
     for m in anchor:
         if m.get("role") != "tool":
             continue
         c = str(m.get("content") or "")
-        if len(c) <= _SLIM_LIMIT or c.startswith(_SLIM_MARK):
+        if len(c) <= _SLIM_LIMIT or c.startswith(_SLIM_MARK) or _OFFLOAD_MARK in c:
             continue
         m["content"] = (f"{_SLIM_MARK}，关键信息已入摘要] "
                         f"{c[:_SLIM_KEEP]}…（原 {len(c)} 字符）")

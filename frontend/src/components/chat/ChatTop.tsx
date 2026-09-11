@@ -1,6 +1,7 @@
+import { useState, useRef, useEffect } from "react";
 import { Button } from "../ui";
 import { XiaoE, XIAOE_STATE_LABEL } from "../XiaoE";
-import { Menu, Trash2, Sun, Moon, Zap, Database, Download, HardDrive } from "../../lib/icons";
+import { Menu, Trash2, Sun, Moon, Zap, Database, Download, HardDrive, ChevronDown, AlertTriangle } from "../../lib/icons";
 import type { XiaoEState } from "../XiaoE";
 import type { ContextStats } from "../../lib/api";
 
@@ -47,6 +48,33 @@ export function ChatTop({
       (ctxStats.last_compress ? `\n上次压缩：${ctxStats.last_compress.before_tokens.toLocaleString()}→${ctxStats.last_compress.after_tokens.toLocaleString()} token` : "")
     : "上下文用量";
 
+  // 压缩详情弹层
+  const [showCompress, setShowCompress] = useState(false);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!showCompress) return;
+    const handler = (e: MouseEvent) => {
+      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+        setShowCompress(false);
+      }
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, [showCompress]);
+
+  // 压缩脉冲动画：compress_count 增加时触发
+  const [pulseKey, setPulseKey] = useState(0);
+  const prevCompress = useRef(0);
+  useEffect(() => {
+    const cur = ctxStats?.compress_count ?? 0;
+    if (cur > prevCompress.current && prevCompress.current > 0) {
+      setPulseKey((k) => k + 1);
+    }
+    prevCompress.current = cur;
+  }, [ctxStats?.compress_count]);
+
+  const history = ctxStats?.compress_history ?? [];
+
   return (
     <div className="chat-top">
       <div className="chat-title">
@@ -70,16 +98,75 @@ export function ChatTop({
         )}
         {/* 上下文用量进度条 */}
         {ctxStats && ctxStats.current_tokens > 0 && (
-          <div className={"ctx-bar " + ctxLevel} title={ctxTitle}>
-            <HardDrive size={12} />
-            <div className="ctx-bar-track">
-              <div className="ctx-bar-fill" style={{ width: `${Math.min(pct, 100)}%` }} />
+          <div className="ctx-bar-wrap" ref={popoverRef}>
+            <div className={"ctx-bar " + ctxLevel} title={ctxTitle}>
+              <HardDrive size={12} />
+              <div className="ctx-bar-track">
+                <div className="ctx-bar-fill" style={{ width: `${Math.min(pct, 100)}%` }} />
+              </div>
+              <span className="ctx-bar-text">{pct}%</span>
+              {ctxStats.near_budget && (
+                <span className="ctx-bar-warn" title="接近预算上限，即将触发压缩">
+                  <AlertTriangle size={11} />
+                </span>
+              )}
+              {ctxStats.compress_count > 0 && (
+                <button
+                  className={"ctx-bar-compress" + (pulseKey > 0 ? " pulse" : "")}
+                  key={pulseKey}
+                  onClick={(e) => { e.stopPropagation(); setShowCompress((v) => !v); }}
+                  title={`已压缩 ${ctxStats.compress_count} 次，点击查看详情`}
+                >
+                  🗜{ctxStats.compress_count}
+                  <ChevronDown size={9} />
+                </button>
+              )}
             </div>
-            <span className="ctx-bar-text">{pct}%</span>
-            {ctxStats.compress_count > 0 && (
-              <span className="ctx-bar-compress" title={`已压缩 ${ctxStats.compress_count} 次`}>
-                🗜{ctxStats.compress_count}
-              </span>
+            {/* 压缩历史弹层 */}
+            {showCompress && (
+              <div className="ctx-compress-popover">
+                <div className="ctx-compress-header">
+                  <span>上下文压缩记录</span>
+                  <span className="ctx-compress-count">{ctxStats.compress_count} 次</span>
+                </div>
+                {history.length === 0 ? (
+                  <div className="ctx-compress-empty">暂无压缩记录</div>
+                ) : (
+                  <div className="ctx-compress-list">
+                    {history.slice().reverse().slice(0, 10).map((h, i) => {
+                      const saved = h.before_tokens - h.after_tokens;
+                      const savedPct = h.before_tokens > 0 ? Math.round((saved / h.before_tokens) * 100) : 0;
+                      return (
+                        <div key={i} className="ctx-compress-item">
+                          <div className="ctx-compress-item-top">
+                            <span className="ctx-compress-time">
+                              {new Date(h.ts * 1000).toLocaleTimeString()}
+                            </span>
+                            <span className="ctx-compress-saved">-{savedPct}%</span>
+                          </div>
+                          <div className="ctx-compress-item-bar">
+                            <div className="ctx-compress-item-before" style={{ width: "100%" }} />
+                            <div
+                              className="ctx-compress-item-after"
+                              style={{ width: `${Math.max(5, (h.after_tokens / Math.max(h.before_tokens, 1)) * 100)}%` }}
+                            />
+                          </div>
+                          <div className="ctx-compress-item-detail">
+                            {fmtTok(h.before_tokens)} → {fmtTok(h.after_tokens)} tok
+                            {h.dropped_msgs > 0 && ` · 丢弃 ${h.dropped_msgs} 条`}
+                            {h.summary_len > 0 && ` · 摘要 ${fmtTok(h.summary_len)} tok`}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                {ctxStats.last_compress && (
+                  <div className="ctx-compress-footer">
+                    上次压缩：{fmtTok(ctxStats.last_compress.before_tokens)} → {fmtTok(ctxStats.last_compress.after_tokens)} tok
+                  </div>
+                )}
+              </div>
             )}
           </div>
         )}

@@ -12,7 +12,7 @@ from __future__ import annotations
 from .tasks import task_create, task_status, task_progress, task_resume, task_done
 from .skills import list_skills, find_skill, load_skill, read_skill_file, run_skill_script
 from .http import _http_request, http_get, http_post, _HTTP_MAX_BYTES
-from .code import grep_code, read_file_lines, edit_file, glob_files, delete_file
+from .code import grep_code, read_file_lines, edit_file, glob_files, delete_file, write_file, move_file, create_directory, read_file
 from .exec import code_exec, estimate_tokens, powershell
 from .db import db_query, db_execute
 from .extras import (
@@ -373,6 +373,7 @@ def register_builtin_tools(registry: Any) -> List[str]:
     模型根据任务场景自己判断用什么工具，TOOL_USAGE_HINT 提供场景引导。
     """
     for _fn in (http_get, http_post, db_query, db_execute, code_exec, delete_file,
+                write_file, move_file, create_directory, read_file,
                 parallel_delegate, powershell, read_tool_output, grep_code,
                 read_file_lines, edit_file, glob_files, web_fetch,
                 image_gen, list_image_backends,

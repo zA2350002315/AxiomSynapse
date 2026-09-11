@@ -520,7 +520,7 @@ export default function InputArea() {
         {busy ? (
           <Button variant="danger" size="icon" icon={<Square />} onClick={() => void stop()} title="停止" />
         ) : (
-          <Button variant="primary" size="icon" icon={<Send />} onClick={doSend} disabled={!isConnected} title={isConnected ? "发送" : "服务未连接"} />
+          <Button variant="primary" size="icon" icon={<Send />} onClick={doSend} disabled={!isConnected} title={isConnected ? "发送" : "服务未连接"} className="send-btn" />
         )}
       </div>
     </div>

@@ -17,7 +17,6 @@ import type {
   MarketItem,
   ModelsConfig,
   MsgContent,
-  RuleMeta,
   RuntimeSettings,
   SkillDetail,
   SkillMeta,
@@ -175,13 +174,38 @@ async function safeGet<T>(url: string, fallback: T): Promise<T> {
   }
 }
 
-/** 带 TTL 的内存缓存：不变数据（模型配置/技能/工具列表）避免重复请求 */
+/** 带 TTL 的内存缓存：不变数据（模型配置/技能/工具列表）避免重复请求。
+ *  每 5 分钟自动清理过期条目，上限 200 条（LRU：超限时删最旧的 20%）。 */
 const _memoCache = new Map<string, { data: unknown; expires: number }>();
+const MEMO_MAX = 200;
+// 定期清理过期条目（避免长跑后 Map 无限增长）
+if (typeof window !== "undefined") {
+  setInterval(() => {
+    const now = Date.now();
+    for (const [key, val] of _memoCache) {
+      if (val.expires <= now) _memoCache.delete(key);
+    }
+  }, 5 * 60 * 1000);
+}
 async function memoGet<T>(url: string, fallback: T, ttlMs = 60000): Promise<T> {
   const hit = _memoCache.get(url);
-  if (hit && hit.expires > Date.now()) return hit.data as T;
+  if (hit && hit.expires > Date.now()) {
+    // LRU：命中时移到末尾（最新），超限时删最旧的
+    _memoCache.delete(url);
+    _memoCache.set(url, hit);
+    return hit.data as T;
+  }
   const data = await safeGet<T>(url, fallback);
   _memoCache.set(url, { data, expires: Date.now() + ttlMs });
+  // 超限：删最旧的 20%（Map 按插入序，前 20% 即最旧）
+  if (_memoCache.size > MEMO_MAX) {
+    const drop = Math.ceil(MEMO_MAX * 0.2);
+    let i = 0;
+    for (const key of _memoCache.keys()) {
+      if (i++ >= drop) break;
+      _memoCache.delete(key);
+    }
+  }
   return data;
 }
 /** 失效缓存：修改操作后调用，确保下次读取拿到最新数据 */
@@ -336,15 +360,6 @@ export const fetchTasks = () => safeGet<{ tasks: LongTask[] }>("/api/tasks", { t
 
 export const deleteTask = (id: string) =>
   delJson<{ ok?: boolean }>(`/api/tasks?id=${encodeURIComponent(id)}`);
-
-/* ---------------- 自我改进规则 ---------------- */
-
-export const fetchRules = () => safeGet<{ rules: RuleMeta[]; count: number }>(
-  "/api/rules", { rules: [], count: 0 });
-
-export const deleteRule = (errorType: string) =>
-  delJson<{ ok?: boolean; rules: RuleMeta[] }>(
-    `/api/rules?error_type=${encodeURIComponent(errorType)}`);
 
 /* ---------------- 记忆 ---------------- */
 

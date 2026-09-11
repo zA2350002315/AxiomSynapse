@@ -74,6 +74,8 @@ planner_node → llm_node → (敏感工具) approval_node → tool_node → llm
 
 * `fan_node`：扇出（并行执行）
 
+* `compress_history`：上下文摘要压缩（超阈值时 LLM 蒸馏 ≤300 字摘要）
+
 * `verify_node`：答案验证
 
 **辅助模块：**
@@ -163,10 +165,18 @@ def my_tool(param1: str, param2: int = 0) -> str:
     return f"result: {param1} {param2}"
 ```
 
+**filesystem MCP 替代（2026-09）：**
+
+原 `@modelcontextprotocol/server-filesystem`（Node.js 子进程）反复出现启动超时，已用内建 Python 工具完全替代：
+
+- 新增 `write_file`、`move_file`、`create_directory`、`read_file` 四个内建工具
+- 文件操作工具共 9 个：read_file / read_file_lines / write_file / edit_file / move_file / delete_file / glob_files / grep_code / create_directory
+- `DEFAULT_ACTIVE_GROUPS` 移除 `"filesystem"`，默认不再启动该 MCP server
+- 内建工具 `source=None` 始终可见，协作角色无需改配置自动获得文件能力
+
 ### 2.4 记忆系统 (`app/memory_store.py`)
 
 支持多种记忆类型：
-
 
 * **短期记忆**：当前会话的消息历史
 
@@ -174,20 +184,29 @@ def my_tool(param1: str, param2: int = 0) -> str:
 
 * **语义检索**：基于嵌入的相似度检索
 
-* **记忆蒸馏**：自动总结和压缩历史记忆
+* **记忆蒸馏**：自动总结和压缩历史记忆（AI 摘要 → 角色偏好 / 项目环境 / 待办 分类存储）
 
-### 2.5 LLM 适配层 (`app/llm_router.py`, `app/adapters/`)
+### 2.5 上下文工程 (`app/session_io.py`, `app/injection.py`)
+
+多轮对话的上下文管理：
+
+* **摘要压缩**：超过阈值时调用 LLM 生成 ≤300 字中文摘要，存入 `state.history_summary`，后续请求注入摘要替代原始历史
+* **稳定锚裁剪**：保留最近 N 轮 + 系统提示 + 摘要，锚区工具输出一次性精简（已 offload 的消息跳过，保留回读路径）
+* **工具输出离线化**：超过 16000 字符的工具结果自动落盘到 `workspace/tool_outputs/`，消息中保留摘要 + `read_tool_output` 回读路径
+* **预算控制**：200K token 预算，前端实时用量进度条 + near_budget 预警
+
+### 2.6 LLM 适配层 (`app/llm_router.py`, `app/adapters/`)
 
 支持多种 LLM 后端：
 
 
-* OpenAI 兼容 API（DeepSeek、通义千问、智谱等）
+* OpenAI 兼容 API（DeepSeek、通义千问、智谱 GLM、Ark 等）
 
-* Ollama（本地模型）
+* llama.cpp server（本地 / 局域网远程推理，OpenAI 兼容端点）
 
 * vLLM（高性能推理）
 
-* llama.cpp（轻量级推理）
+* Ollama（本地模型）
 
 **核心特性：**
 
@@ -212,7 +231,7 @@ def my_tool(param1: str, param2: int = 0) -> str:
 
     ↓
 
-API 层 (server.py / api_chat.py)
+API 层 (FastAPI + 通用 handler 适配器 / WebSocket 事件总线)
 
     ↓
 
@@ -251,7 +270,7 @@ LLM 返回 tool_calls
 
     ↓
 
-工具参数校验 (Schema 验证)
+工具参数校验（Pydantic Schema + 激进类型转换：bool→int、None→类型兜底、枚举模糊匹配；invalid_params 不触发工具锁）
 
     ↓
 
@@ -356,6 +375,8 @@ router.register_model("my-model", MyLLM())
 * **结构化日志**：JSON 格式日志，带 trace_id/thread_id/node_name
 
 * **会话回放**：完整记录每轮的输入 / 输出 / 工具调用 / 耗时
+
+* **WebSocket 事件总线**：`/ws` 端点，支持 subscribe/unsubscribe/broadcast/ping，前端实时推送协作消息、工具状态、上下文统计
 
 ## 7. 相关文档
 

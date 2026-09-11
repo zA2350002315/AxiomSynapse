@@ -1,4 +1,4 @@
-import { Search, CheckSquare } from "../../lib/icons";
+import { CheckSquare } from "../../lib/icons";
 
 /* 会话搜索框 + 批量管理切换按钮 */
 export function SearchBar({
@@ -14,7 +14,6 @@ export function SearchBar({
 }) {
   return (
     <div className="sb-search">
-      <Search size={14} className="sb-search-icon" />
       <input
         className="sb-search-input"
         placeholder="搜索会话…"

@@ -26,7 +26,7 @@ DEFAULT_MAX_CONTEXT_TOKENS = 60000
 # 工具组默认白名单（单一真源；server.py ToolAgent 构造与 e2e_run.js 与此对齐）。
 # schema 是 input 大头，browser(~20 长schema 工具)/a2a(暂停)/fetch(http_get 可代) 默认不注入。
 # comfyui：默认激活——装了 comfy-mcp 即开箱即用，否则生图任务会退化成 http_get 裸打 REST API。
-DEFAULT_TOOL_GROUPS = ["filesystem", "tavily", "context7", "local"]
+DEFAULT_TOOL_GROUPS = ["tavily", "context7", "local"]  # filesystem MCP 已由内建工具替代
 
 _DEFAULT: Dict[str, Any] = {
     "max_steps": DEFAULT_MAX_STEPS,

@@ -2,7 +2,7 @@
 
 ## 概述
 
-AxiomSynapse 提供 RESTful API，支持对话、工具调用、会话管理、多智能体编排、RAG 检索等功能。
+AxiomSynapse 基于 FastAPI 提供 RESTful API + WebSocket，支持对话、工具调用、会话管理、多智能体编排、RAG 检索等功能。原有 handler 通过通用适配器零改动接入 FastAPI 路由，自动生成 OpenAPI 文档（`/docs`）。
 
 **基础 URL：** `http://localhost:8765`
 
@@ -57,6 +57,30 @@ AxiomSynapse 提供 RESTful API，支持对话、工具调用、会话管理、�
 * 事件类型：`token`（内容增量）、`token_reset`（新一轮重置）、`reasoning`（思考过程）、`trace`（轨迹事件）、`pending`（等待审批）、`done`（完成）、`error`（错误）
 
 * 心跳：每 10 秒发送 `: ping` 注释保持连接
+
+### WebSocket 事件总线
+
+**端点：** `ws://localhost:8765/ws`
+
+实时推送协作消息、工具状态、上下文统计等事件，替代前端轮询。
+
+**客户端协议（JSON）：**
+
+```json
+// 订阅频道
+{"action": "subscribe", "channel": "collab:room_1"}
+// 取消订阅
+{"action": "unsubscribe", "channel": "collab:room_1"}
+// 广播消息
+{"action": "broadcast", "channel": "collab:room_1", "payload": {"type": "message", ...}}
+// 心跳
+{"action": "ping"}
+// 人机协同决策
+{"action": "hitl_decision", "decision": "approve", "tool_call_id": "xxx"}
+```
+
+**服务端推送事件：** `message`（新消息）、`tool_status`（工具状态变更）、`context_stats`（上下文用量更新）、`collab_event`（协作事件）、`pong`（心跳响应）。
+
 
 ## 1. 对话 API
 

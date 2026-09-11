@@ -93,7 +93,7 @@ class ToolsMixin:
     # 模型总能经 _catalog_prompt 发现全部工具名、并经 llm_node「无损兜底」自动激活，
     # 故功能无损。显式 set_active_groups(None) 仍表示全量注入。
     # （imagegen 组随生图 MCP server 一并移除：image_gen 已收编为内建常驻工具）
-    DEFAULT_ACTIVE_GROUPS = ("local", "filesystem", "tavily", "context7")
+    DEFAULT_ACTIVE_GROUPS = ("local", "tavily", "context7")  # filesystem MCP 已由内建 write_file/move_file/read_file 等替代，避免 Node.js 启动超时
 
     # 传输层故障特征（子进程崩溃/管道断/超时）——区别于普通参数/业务错误
     TRANSPORT_MARKERS = (

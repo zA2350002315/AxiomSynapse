@@ -101,7 +101,19 @@ export function ExecutionTimeline({
     return Array.from(map.entries()).slice(0, 3);
   }, [toolSteps]);
 
-  if (steps.length === 0) return null;
+  // streaming 但还没有任何步骤时：显示"思考中…"占位，避免空气泡
+  if (steps.length === 0) {
+    if (!streaming) return null;
+    return (
+      <div className="exec-process">
+        <div className="exec-process-header" style={{ cursor: "default" }}>
+          <span className="exec-process-summary">
+            <span className="exec-process-live">思考中…</span>
+          </span>
+        </div>
+      </div>
+    );
+  }
 
   const toolSummary = toolGroups.length > 0
     ? toolGroups.map(([name, count]) => count > 1 ? `${name}${count}` : name).join(" · ")
@@ -130,7 +142,7 @@ export function ExecutionTimeline({
             const isStepOpen = expandedStep === s.id;
             const hasDetail = !!(s.detail && s.detail.length > 60);
             return (
-              <div key={s.id} className={"exec-proc-step" + (s.ok === false ? " err" : "")}>
+              <div key={s.id} className={"exec-proc-step" + (s.ok === false ? " err" : "") + (s.ok === undefined ? " active" : "")}>
                 <div className="exec-proc-step-head">
                   <span className={"exec-proc-icon " + s.type}>
                     {s.type === "thinking" ? <Brain size={10} /> : <Wrench size={10} />}

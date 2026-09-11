@@ -6,7 +6,7 @@ estimate_tokens：近似 token 估算（stdlib 零依赖）。
 """
 from __future__ import annotations
 
-def code_exec(code: str, timeout: int = 15) -> str:
+def code_exec(code: str, timeout: int = 30) -> str:
     """在【自定义工作目录】中执行 Python 代码并返回运行结果。
 
     何时不用：闲聊/简单问答/解释概念不要调用；列目录读文件优先用专用工具；
@@ -51,16 +51,26 @@ def estimate_tokens(text: str) -> int:
     return cn + (len(text) - cn) // 4 + 1
 
 
-def powershell(command: str, timeout: int = 30) -> str:
+def powershell(command: str, timeout: int = 60) -> str:
     """执行本地 PowerShell 命令（Windows）并返回输出。
 
     场景：进程/服务管理、注册表、磁盘与批量文件操作等 code_exec（Python 沙箱）
     不便处理的本机系统级操作。以**非交互**模式运行（-NoProfile -NonInteractive），
-    超时杀进程树（taskkill /T /F），输出截断 6000 字符。
+    超时杀进程树，输出截断 6000 字符。
 
-    用法要点：默认 timeout=30s；**预计耗时的命令（大目录遍历/远程请求/安装）
-    请显式传更大的 timeout（上限 120）**。超时会返回错误契约 + 超时前已产生的
-    部分输出；大范围递归统计请控制深度和范围。
+    用法要点：默认 timeout=60s；**预计耗时的命令（大目录遍历/远程请求/安装）
+    请显式传更大的 timeout（上限 600s，可用 SA_POWERSHELL_MAX_TIMEOUT 调整）**。
+    超时会返回错误契约 + 超时前已产生的部分输出；大范围递归统计请控制深度和范围。
+
+    **常见耗时陷阱（不要反复重试）**：
+    - `Clear-RecycleBin -Force`：回收站文件极多时会卡分钟级甚至挂起。
+      跳过此操作（用户手动清空更快），或用 `(New-Object -ComObject Shell.Application).NameSpace(0xA).Items()` 逐条删。
+    - `rd /s /q <大目录>` / `Remove-Item -Recurse -Force`：含海量小文件的目录删除极慢。
+      优先用 robocopy 镜像法（`robocopy empty_dir target_dir /MIR`），或只删已知的大缓存子目录。
+    - 递归统计目录大小（`Get-ChildItem -Recurse | Measure-Object`）：在 C:\ 或用户目录下会跑几分钟。
+      只对明确的目标目录统计，且加 `-Depth` 限制；系统盘整体用量用 `Get-PSDrive C` 即可。
+    - 磁盘清理优先做快操作：`%TEMP%`、`pip cache purge`、`npm cache clean --force`、
+      Windows Update 缓存（`Stop-Service wuauserv; Remove-Item C:\Windows\SoftwareDistribution\Download\*`）。
 
     安全：PowerShell 是**任意本机命令执行**（无 AST 过滤），比 code_exec 更强大，
     故 default 模式触发人工审批（同 delete_file 策略）；仅注册主 Agent，不给子代理。
@@ -82,7 +92,9 @@ def powershell(command: str, timeout: int = 30) -> str:
         or r"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.EXE"
     argv = [exe, "-NoProfile", "-NonInteractive", "-NoLogo", "-Command", command]
 
-    timeout = max(1, min(int(timeout), 120))
+    import os as _os
+    _max_timeout = int(_os.environ.get("SA_POWERSHELL_MAX_TIMEOUT", "600"))
+    timeout = max(1, min(int(timeout), _max_timeout))
     try:
         proc = subprocess.Popen(
             argv,

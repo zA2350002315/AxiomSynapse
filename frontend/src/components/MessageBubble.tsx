@@ -39,7 +39,8 @@ function StreamingMarkdown({ text }: { text: string }) {
   return (
     <>
       <Markdown text={mdText} />
-      {text && <span className="s-caret" />}
+      {/* streaming 时空文本也显示光标，给用户"正在输出"的感知 */}
+      <span className="s-caret" />
     </>
   );
 }
@@ -221,9 +222,14 @@ function FollowupQuestions({ threadId, context }: { threadId: string; context: s
   const generate = async () => {
     setLoading(true);
     setShow(true);
-    const qs = await generateFollowups(threadId, context);
-    setQuestions(qs);
-    setLoading(false);
+    try {
+      const qs = await generateFollowups(threadId, context);
+      setQuestions(qs);
+    } catch {
+      setQuestions([]);
+    } finally {
+      setLoading(false);
+    }
   };
 
   if (!show) {

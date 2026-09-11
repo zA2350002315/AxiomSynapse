@@ -26,7 +26,7 @@ from typing import (
     get_type_hints,
 )
 
-from pydantic import BaseModel, Field, ValidationError, create_model
+from pydantic import BaseModel, Field, ValidationError, create_model, model_validator
 
 from .keys import HUMAN_DECISION_KEY, INTERRUPT_KEY
 
@@ -141,8 +141,43 @@ class SynapseState(BaseModel):
     error: Optional[str] = Field(default=None, description="异常信息")
     final_output: Optional[Any] = Field(default=None, description="最终输出结果")
 
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_string_fields(cls, data: Any) -> Any:
+        """通用字符串类型兜底：遍历所有 str / List[str] / Optional[str] 字段，
+        旧数据存的 int/float/bool 自动转 str，避免逐个字段加 validator 枚举不过来。"""
+        if not isinstance(data, dict):
+            return data
+        for field_name, field_info in cls.model_fields.items():
+            if field_name not in data:
+                continue
+            value = data[field_name]
+            if value is None:
+                continue
+            annotation = field_info.annotation
+            # List[str]：每个元素转 str
+            if hasattr(annotation, "__origin__") and annotation.__origin__ is list:
+                args = getattr(annotation, "__args__", ())
+                if args and args[0] is str and isinstance(value, list):
+                    data[field_name] = [str(x) if x is not None else "" for x in value]
+            # str / Optional[str]：标量转 str
+            elif annotation is str or (
+                hasattr(annotation, "__origin__")
+                and annotation.__origin__ is Union
+                and type(None) in getattr(annotation, "__args__", ())
+                and str in getattr(annotation, "__args__", ())
+            ):
+                if not isinstance(value, str):
+                    data[field_name] = str(value)
+        return data
+
     def model_post_init(self, __context: Any) -> None:
-        """从旧版 scratchpad 迁移核心字段到显式字段（向后兼容）。"""
+        """从旧版 scratchpad 迁移核心字段到显式字段（向后兼容）。
+
+        迁移时对 List[str] 字段做元素级 str 转换——旧会话存的 int ID 直接
+        object.__setattr__ 会绕过 _coerce_string_fields validator，序列化时报警告。
+        """
+        _list_str_fields = {"tools_used", "skills_used", "used_memories"}
         for key in (
             "plan", "plan_origin", "plan_incomplete", "done", "tool_calls",
             "tool_calls_log", "tools_used", "thinking_logs", "generated_images",
@@ -150,7 +185,12 @@ class SynapseState(BaseModel):
             "total_tokens", "input_tokens", "cache_read_tokens", "cache_creation_tokens",
         ):
             if key in self.scratchpad:
-                object.__setattr__(self, key, self.scratchpad.pop(key))
+                val = self.scratchpad.pop(key)
+                if key in _list_str_fields and isinstance(val, list):
+                    val = [str(x) if x is not None else "" for x in val]
+                elif key == "history_summary" and val is not None and not isinstance(val, str):
+                    val = str(val)
+                object.__setattr__(self, key, val)
 
 
 NodeFunc = Callable[[SynapseState], Union[Awaitable[Optional[SynapseState]], Optional[SynapseState]]]

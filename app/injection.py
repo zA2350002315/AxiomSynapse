@@ -160,8 +160,8 @@ def _block_memory(agent, state, q: str) -> List[Tuple[str, str]]:
     if not memories and not refs:
         return []
     # 反馈闭环记账：注入进上下文的记忆才参与 used_memories 反馈（出错可撤回污染源）
-    state.used_memories = ([m["id"] for m in memories]
-                           + [m["id"] for m in refs])
+    state.used_memories = ([str(m["id"]) for m in memories]
+                           + [str(m["id"]) for m in refs])
     parts = []
     if memories:
         parts.append("用户偏好（用户明示，回答前先检查是否违反）：\n" + "\n".join(

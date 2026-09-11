@@ -221,6 +221,8 @@ function _flushLsWrite() {
 }
 if (typeof window !== "undefined") {
   window.addEventListener("beforeunload", _flushLsWrite);
+  // pagehide 比 beforeunload 在移动端/刷新场景更可靠，双保险
+  window.addEventListener("pagehide", _flushLsWrite);
 }
 
 /** 自定义存储：只写 {sessions, active, settings} 裸对象，与旧版格式二进制兼容 */
@@ -372,9 +374,14 @@ export const useConsole = create<ConsoleState>()(
               ok: !!ev.tool.ok,
               dur: ev.dur,
             }));
+            const finalContent = result.stopped ? "⏹ 已停止生成" : (result.reply || flushText);
+            // 防御：模型未产出任何文本时，给用户明确提示而非空气泡
+            const displayContent = finalContent || (result.step_count > 0
+              ? `（本轮执行了 ${result.step_count} 步，但模型未产出最终文本。可追问「总结结果」或重发。）`
+              : "（模型未返回内容，请重试。）");
             replaceLast(threadId, {
               role: "assistant",
-              content: result.stopped ? "⏹ 已停止生成" : (result.reply || flushText),
+              content: displayContent,
               streaming: false,
               tools,
               step_count: result.step_count,
@@ -813,9 +820,20 @@ export const useConsole = create<ConsoleState>()(
                 }
               } else if (meta.pending.includes(tid)) {
                 // 服务端缺失但本地从未被服务端确认（离线新建）：保留并补传。
-                // 已确认过的会话缺失 = 其他设备/标签页已删除，本地丢弃，不得复活。
                 merged[tid] = get().sessions[tid];
                 toUpload.push(tid);
+              } else {
+                // 已确认过的会话服务端缺失：通常是其他设备/标签页已删除。
+                // 但如果本地仍有非空消息，可能是服务端数据异常（索引损坏/同步中断），
+                // 静默丢弃会导致"刷新后消息全没了"。保守策略：保留并补传，
+                // 用户确认要删时走 DELETE 路径（会加 tombstone）。
+                const localSess = get().sessions[tid];
+                const hasContent = Array.isArray(localSess?.messages) && localSess.messages.length > 0;
+                // active 会话即使空也保留（新会话刚建还没发消息），否则会触发"会话不可用"误报
+                if (hasContent || tid === prevActive) {
+                  merged[tid] = localSess;
+                  toUpload.push(tid);
+                }
               }
             }
             // 置顶是纯本地展示标记，合入后保留

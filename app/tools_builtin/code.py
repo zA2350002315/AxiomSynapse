@@ -281,3 +281,118 @@ def delete_file(path: str, recursive: bool = False, dry_run: bool = False) -> st
         return f"[delete_file] 已删除：{p}"
     except OSError as exc:
         return f"[delete_file] 删除失败（文件可能被占用）：{exc}"
+
+
+def write_file(path: str, content: str) -> str:
+    """写入文件（创建或覆盖）。path: 绝对路径，或相对【当前工作目录】的路径；content: 要写入的文本内容。
+
+    安全：写操作属敏感操作，会触发人工审批。父目录不存在时自动创建。
+    替代 filesystem MCP 的 write_file（消除 Node.js 子进程启动超时）。
+    """
+    from app import sandbox
+    from pathlib import Path
+    from synapse_agent.tools import tool_error
+
+    try:
+        p = Path(path).expanduser()
+        if not p.is_absolute():
+            p = sandbox._workdir() / p
+        p = p.resolve()
+    except Exception as exc:  # noqa: BLE001
+        return tool_error("invalid_params", f"write_file 非法路径：{exc}")
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+        return f"[write_file] 已写入 {p}（{len(content)} 字符）"
+    except OSError as exc:
+        return f"[write_file] 写入失败：{exc}"
+
+
+def move_file(source: str, destination: str) -> str:
+    """移动或重命名文件/目录。source: 源路径；destination: 目标路径（含新文件名）。
+
+    安全：移动属敏感操作，会触发人工审批。目标已存在时覆盖（文件）或合并（目录）。
+    替代 filesystem MCP 的 move_file。
+    """
+    from app import sandbox
+    from pathlib import Path
+    import shutil
+    from synapse_agent.tools import tool_error
+
+    def _resolve(p: str) -> Path:
+        rp = Path(p).expanduser()
+        if not rp.is_absolute():
+            rp = sandbox._workdir() / rp
+        return rp.resolve()
+
+    try:
+        src = _resolve(source)
+        dst = _resolve(destination)
+    except Exception as exc:  # noqa: BLE001
+        return tool_error("invalid_params", f"move_file 非法路径：{exc}")
+    if not src.exists():
+        return f"[move_file] 源不存在：{src}"
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.exists():
+            if dst.is_dir() and src.is_dir():
+                shutil.copytree(src, dst, dirs_exist_ok=True)
+                shutil.rmtree(src)
+            else:
+                shutil.copy2(src, dst)
+                src.unlink()
+        else:
+            shutil.move(str(src), str(dst))
+        return f"[move_file] 已移动：{src} → {dst}"
+    except OSError as exc:
+        return f"[move_file] 移动失败：{exc}"
+
+
+def create_directory(path: str) -> str:
+    """创建目录（含父目录）。path: 绝对路径，或相对【当前工作目录】的路径。
+
+    替代 filesystem MCP 的 create_directory。已存在视为成功（幂等）。
+    """
+    from app import sandbox
+    from pathlib import Path
+    from synapse_agent.tools import tool_error
+
+    try:
+        p = Path(path).expanduser()
+        if not p.is_absolute():
+            p = sandbox._workdir() / p
+        p = p.resolve()
+    except Exception as exc:  # noqa: BLE001
+        return tool_error("invalid_params", f"create_directory 非法路径：{exc}")
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+        return f"[create_directory] 已确保目录存在：{p}"
+    except OSError as exc:
+        return f"[create_directory] 创建失败：{exc}"
+
+
+def read_file(path: str) -> str:
+    """读取整个文件内容。path: 绝对路径，或相对【当前工作目录】的路径。
+
+    大文件建议用 read_file_lines（offset/limit 分页）。替代 filesystem MCP 的 read_file。
+    """
+    from app import sandbox
+    from pathlib import Path
+    from synapse_agent.tools import tool_error
+
+    try:
+        p = Path(path).expanduser()
+        if not p.is_absolute():
+            p = sandbox._workdir() / p
+        p = p.resolve()
+    except Exception as exc:  # noqa: BLE001
+        return tool_error("invalid_params", f"read_file 非法路径：{exc}")
+    if not p.is_file():
+        return f"[read_file] 文件不存在：{p}"
+    try:
+        text = p.read_text(encoding="utf-8", errors="replace")
+        if len(text) > 30000:
+            return f"[read_file] {p}（{len(text)} 字符，前 30000）：\n{text[:30000]}\n…（文件过大，请用 read_file_lines 分页读取）"
+        return text
+    except OSError as exc:
+        return f"[read_file] 读取失败：{exc}"

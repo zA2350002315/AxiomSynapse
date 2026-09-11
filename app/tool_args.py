@@ -73,27 +73,17 @@ def validate_and_coerce(
     if param_model is None:
         return args, None  # 无 schema 的工具（透传型）跳过校验
 
-    # 第一轮：直接校验（pydantic v2 会做基础类型转换）
-    try:
-        validated = param_model.model_validate(args)
-        fixed = validated.model_dump(exclude_unset=False)
-        # 检查是否有自动转换发生
-        if _has_coercion(args, fixed):
-            warn = f"工具「{action}」参数已自动类型修正"
-            return fixed, warn
-        return fixed, None
-    except Exception:
-        pass
-
-    # 第二轮：手动修复常见类型错误后再校验
+    # 始终先做激进类型修正（None→默认值、bool→int、枚举别名等），
+    # 再走 pydantic 校验。避免 Optional 字段 None 被第一轮放行后流到下游报错。
     fixed_args = _coerce_types(args, param_model)
-    # 移除被别名映射为 None 的参数（如 time_range="all" → 不传该参数）
     fixed_args = {k: v for k, v in fixed_args.items() if v is not _REMOVE_SENTINEL}
     try:
         validated = param_model.model_validate(fixed_args)
         result = validated.model_dump(exclude_unset=False)
-        warn = f"工具「{action}」参数已自动类型修正（{_describe_fixes(args, result)}）"
-        return result, warn
+        if _has_coercion(args, result) or fixed_args != args:
+            warn = f"工具「{action}」参数已自动类型修正（{_describe_fixes(args, result)}）"
+            return result, warn
+        return result, None
     except Exception as e:
         # 校验失败：返回明确的字段级错误
         error_msg = _format_validation_error(e, param_model, action)
@@ -101,7 +91,7 @@ def validate_and_coerce(
 
 
 def _coerce_types(args: Dict[str, Any], param_model) -> Dict[str, Any]:
-    """根据 pydantic 模型的字段类型，手动修复常见类型错误。"""
+    """根据 pydantic 模型的字段类型，手动修复常见类型错误（激进版）。"""
     if not hasattr(param_model, 'model_fields'):
         return args
     result = dict(args)
@@ -109,10 +99,26 @@ def _coerce_types(args: Dict[str, Any], param_model) -> Dict[str, Any]:
         if field_name not in result:
             continue
         value = result[field_name]
+        if value is None:
+            # None 值一律按类型兜底转换（不区分 optional/必填）：
+            # MCP 服务端常因 JSON Schema 标了 optional 但实际不接受 None 而报 400。
+            # bool→False, int→0, float→0.0, str→""，未知类型移除参数。
+            actual_type = _get_actual_type(field_info.annotation)
+            if actual_type is bool:
+                result[field_name] = False
+            elif actual_type is int:
+                result[field_name] = 0
+            elif actual_type is float:
+                result[field_name] = 0.0
+            elif actual_type is str:
+                result[field_name] = ""
+            else:
+                del result[field_name]
+            continue
         annotation = field_info.annotation
         # 枚举（Literal）自动匹配：先于 actual_type 检查（Literal 不是 type，actual_type 为 None）
         enum_vals = _get_enum_values(annotation)
-        if enum_vals and value is not None:
+        if enum_vals:
             fixed = _match_enum(value, enum_vals, field_name)
             if fixed is not None:
                 result[field_name] = fixed
@@ -121,18 +127,36 @@ def _coerce_types(args: Dict[str, Any], param_model) -> Dict[str, Any]:
         actual_type = _get_actual_type(annotation)
         if actual_type is None:
             continue
-        # str → int
-        if actual_type is int and isinstance(value, str):
-            try:
-                result[field_name] = int(value.strip())
-            except (ValueError, TypeError):
-                pass
-        # str → float
-        elif actual_type is float and isinstance(value, str):
-            try:
-                result[field_name] = float(value.strip())
-            except (ValueError, TypeError):
-                pass
+        # int：激进转换 —— str / bool / float / 任意可转 int 的值
+        if actual_type is int:
+            if isinstance(value, bool):
+                result[field_name] = int(value)  # True→1, False→0
+            elif isinstance(value, (int, float)):
+                result[field_name] = int(value)  # float 截断
+            elif isinstance(value, str):
+                try:
+                    result[field_name] = int(value.strip())
+                except (ValueError, TypeError):
+                    try:
+                        result[field_name] = int(float(value.strip()))
+                    except (ValueError, TypeError):
+                        pass
+            else:
+                try:
+                    result[field_name] = int(value)
+                except (ValueError, TypeError):
+                    pass
+        # float：str / int / bool → float
+        elif actual_type is float:
+            if isinstance(value, bool):
+                result[field_name] = float(value)
+            elif isinstance(value, (int, float)):
+                result[field_name] = float(value)
+            elif isinstance(value, str):
+                try:
+                    result[field_name] = float(value.strip())
+                except (ValueError, TypeError):
+                    pass
         # str → bool
         elif actual_type is bool and isinstance(value, str):
             low = value.strip().lower()
@@ -140,8 +164,8 @@ def _coerce_types(args: Dict[str, Any], param_model) -> Dict[str, Any]:
                 result[field_name] = True
             elif low in ('false', '0', 'no', 'n'):
                 result[field_name] = False
-        # int → str（字段期望字符串但传了数字）
-        elif actual_type is str and isinstance(value, (int, float)):
+        # int/float/bool → str（字段期望字符串但传了非字符串）
+        elif actual_type is str and isinstance(value, (int, float, bool)):
             result[field_name] = str(value)
     return result
 
@@ -185,13 +209,17 @@ def _get_enum_values(annotation) -> Optional[tuple]:
 def _match_enum(value: Any, enum_vals: tuple, field_name: str) -> Optional[Any]:
     """尝试将值匹配到枚举值。返回匹配值或 None（不移除参数）。
 
-    匹配优先级：精确匹配 → 大小写不敏感 → 别名映射 → 模糊包含。
+    匹配优先级：精确 → 大小写不敏感 → 别名 → 正向包含 → 反向包含 → 去分隔符 → 缩写。
     返回 _REMOVE 哨兵表示应移除该参数（别名映射到 None 时）。
     """
     # 已经是合法值
     if value in enum_vals:
         return None
     if not isinstance(value, str):
+        # 非字符串：尝试转字符串后再匹配（如 int 枚举）
+        for ev in enum_vals:
+            if str(ev) == str(value):
+                return ev
         return None
     low = value.strip().lower()
     # 大小写不敏感精确匹配
@@ -206,10 +234,33 @@ def _match_enum(value: Any, enum_vals: tuple, field_name: str) -> Optional[Any]:
             return _REMOVE_SENTINEL
         if mapped in enum_vals:
             return mapped
-    # 模糊包含匹配（如 "past_week" 包含 "week"）
+    # 正向包含：输入包含枚举值（如 "past_week" 包含 "week"）
     for ev in enum_vals:
         if isinstance(ev, str) and ev.lower() in low:
             return ev
+    # 反向包含：枚举值包含输入（如输入 "wk" 匹配 "week"）
+    for ev in enum_vals:
+        if isinstance(ev, str) and len(low) >= 2 and low in ev.lower():
+            return ev
+    # 去分隔符后匹配（如 "past-week" → "pastweek" 匹配 "pastweek"）
+    low_nosep = low.replace('_', '').replace('-', '').replace(' ', '')
+    for ev in enum_vals:
+        if isinstance(ev, str):
+            ev_nosep = ev.lower().replace('_', '').replace('-', '').replace(' ', '')
+            if ev_nosep == low_nosep or ev_nosep in low_nosep or low_nosep in ev_nosep:
+                return ev
+    # 缩写匹配：取每个枚举值的首字母，与输入比对（如 "dw" → "day" / "week" 取最长匹配）
+    best_match = None
+    best_len = 0
+    for ev in enum_vals:
+        if isinstance(ev, str):
+            abbr = ''.join(w[0] for w in ev.lower().replace('_', ' ').replace('-', ' ').split() if w)
+            if abbr and (abbr == low or low.startswith(abbr) or abbr.startswith(low)):
+                if len(ev) > best_len:
+                    best_match = ev
+                    best_len = len(ev)
+    if best_match:
+        return best_match
     return None
 
 

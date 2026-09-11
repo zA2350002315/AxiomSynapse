@@ -506,7 +506,86 @@ profiler.disable()
 profiler.print_stats(sort="cumulative")
 ```
 
-## 9. 获取帮助
+## 9. 常见问题速查
+
+### 9.1 MCP server 启动超时
+
+**症状：** `MCPRPCError: MCP initialize 失败: 连接超时/关闭（server 无响应或已退出）`
+
+**原因：** MCP 子进程启动慢或崩溃，initialize 握手超时。
+
+**解决：**
+1. 检查该 MCP server 的命令是否正确（`data/mcp_servers.json` 或设置面板）
+2. 手动运行该命令验证是否能正常启动
+3. 增加 MCP 启动超时（`SA_MCP_TIMEOUT=30`）
+4. 持续失败的 server 会被自动下线（`_dead_groups`），不影响其他工具
+
+### 9.2 多轮对话后 LLM HTTP 400 / 参数无效
+
+**症状：** 新会话正常，多轮后报 `LLM HTTP 400: A parameter specified in the request is not valid`
+
+**原因：** 上下文累积导致请求超限或参数异常。
+
+**解决：**
+1. 系统已自动做摘要压缩（超阈值时 LLM 蒸馏 ≤300 字摘要），检查聊天界面顶部上下文用量条
+2. 确认模型支持的最大上下文长度（`ark/glm-5.3-flash` 支持 128K）
+3. 工具参数校验已做激进类型转换（bool→int、None→兜底、枚举模糊匹配），invalid_params 不会触发工具锁
+
+### 9.3 后端进程退出 / 端口无响应
+
+**症状：** 前端全部 `ERR_CONNECTION_REFUSED`
+
+**排查：**
+```bash
+python launcher.py status          # 查看是否在运行
+python launcher.py restart         # 重启
+# 查看崩溃原因：直接前台运行看报错
+python start_with_integrations.py
+```
+
+**常见原因：**
+- 代码语法错误 → 检查最近修改的文件
+- 端口被占用 → `netstat -ano | findstr :8765`
+- 依赖缺失 → `pip install -r requirements.txt`
+
+### 9.4 刷新页面后消息丢失
+
+**症状：** 浏览器刷新后对话历史清空
+
+**原因：** 前端 localStorage 与服务端会话状态不同步。
+
+**解决：**
+- 系统已做保守合并：本地有非空消息的会话保留并补传服务端
+- active 会话即使为空也保留（防"会话不可用"误报）
+- pagehide 事件双保险刷写 localStorage
+- 如仍丢失，检查浏览器是否禁用了 localStorage
+
+### 9.5 前端样式刷新后异常
+
+**症状：** 刷新页面后样式错乱、功能异常
+
+**原因：** 前端构建产物缓存（Vite hash 文件名变更后旧缓存失效）。
+
+**解决：**
+- 硬刷新（Ctrl+Shift+R）清除缓存
+- 重新构建：`cd frontend && npm run build`
+- 确认 `web/` 目录是最新构建产物
+
+### 9.6 工具被锁定无法调用
+
+**症状：** `工具「xxx」已被引擎锁定（失败重试/重复调用/语义循环）`
+
+**说明：** 工具锁是保护机制，三档可配：
+- weak：失败 5 次 / 同参 5 次 / 语义 7 次
+- medium（默认）：4 / 4 / 6
+- strict：3 / 3 / 5
+
+**解决：**
+- 在设置面板调整工具锁档位
+- 换用其他工具或策略，不要反复调用同一失败工具
+- `invalid_params`（参数校验失败）不触发锁定
+
+## 10. 获取帮助
 
 如果以上方法无法解决问题：
 
@@ -524,7 +603,7 @@ profiler.print_stats(sort="cumulative")
    - 提供环境信息（OS、Python 版本、依赖版本）
    - 提供日志片段
 
-## 10. 相关文档
+## 11. 相关文档
 
 - [快速上手](../quickstart.md)
 - [架构详解](../architecture.md)

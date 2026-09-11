@@ -4,6 +4,7 @@ import { useUi, toast } from "../store/ui";
 import { useConsole } from "../store/console";
 import type { Artifact, ArtifactsResponse } from "../types";
 import { AppRenderer } from "./AppRenderer";
+import { Skeleton } from "./ui";
 import { Layers, ListTodo, Download, Trash2, X, Copy, Check, Clock, CheckSquare, Square, XCircle } from "../lib/icons";
 
 /* ================= 产物面板（精致版 + 批量操作） ================= */
@@ -352,7 +353,13 @@ export default function ArtifactsPanel() {
       )}
 
       {/* 内容 */}
-      {loading && <div className="art-loading2"><div className="art-loading-spinner" />加载中…</div>}
+      {loading && (
+        <div className="art-skeleton-grid">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <Skeleton key={i} variant="card" rows={2} />
+          ))}
+        </div>
+      )}
 
       {!loading && sortedItems.length === 0 ? (
         <div className="art-empty2">

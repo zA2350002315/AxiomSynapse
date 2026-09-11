@@ -235,8 +235,8 @@ export default function ChatArea() {
   }, [lastContentLen, lastThinkingLen, lastToolsLen]);
 
   // 主题切换（暗色/亮色）：持久化 localStorage，配合 index.html 防 FOUC 脚本
-  const _initTheme = document.documentElement.dataset.theme;
-  const [theme, setTheme] = useState<'light' | 'dark'>(_initTheme === 'dark' ? 'dark' : 'light');
+  const [theme, setTheme] = useState<'light' | 'dark'>(() =>
+    document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
   const toggleTheme = () => {
     const next = theme === 'dark' ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', next);

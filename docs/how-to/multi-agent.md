@@ -1,4 +1,10 @@
-# 多智能体编排指南
+# 多智能体指南
+
+> **统一入口，两种模式：**
+> - **实时协作（V2）**：卡片弹出房间，Leader/研究员/分析师/写手四角色并行分工，按角色收窄工具集，WebSocket 实时推送。详见 [collab-v2-architecture.md](../collab-v2-architecture.md)
+> - **预定义编排**：Sequential/Parallel/Debate/Vote/Hierarchical 五种模式，适合确定性工作流。本文档主要介绍此模式。
+>
+> A2A 远程互联独立保留，详见 [A2A-互联指南.md](../A2A-互联指南.md)。
 
 ## 1. 概述
 

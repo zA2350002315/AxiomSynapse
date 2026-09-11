@@ -966,8 +966,6 @@
 
 /* ============ P0 优化：Sidebar 图标与空态 ============ */
 .sb-search{position:relative;display:flex;align-items:center;gap:6px}
-.sb-search-icon{position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--txt3);pointer-events:none;z-index:1}
-.sb-search-input{padding-left:32px !important}
 .sb-empty{padding:30px 10px;text-align:center;color:var(--txt3);font-size:12px}
 .sb-group{display:flex;align-items:center;gap:4px}
 .sb-group svg{flex-shrink:0}
@@ -1855,7 +1853,8 @@ a.ap-endpoint-v{color:#7c9eff;text-decoration:underline}
   opacity: 0;
   transition: opacity 0.15s;
 }
-.session:hover .s-tag-btn {
+.session:hover .s-tag-btn,
+.session.active .s-tag-btn {
   opacity: 1;
 }
 .s-tag-btn.on {
@@ -2603,6 +2602,78 @@ button:active:not(:disabled), .ui-btn:active:not(:disabled), .c-ok:active:not(:d
 .msg { animation: msg-slide-in .25s ease; }
 @keyframes msg-slide-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 
+/* ===== 智能体风格动画 ===== */
+/* 思考波纹：XiaoE 思考时向外扩散的光环 */
+.xe-wrap { position: relative; display: inline-flex; }
+.xe-wrap.thinking::before,
+.xe-wrap.thinking::after {
+  content: ""; position: absolute; inset: -4px; border-radius: 50%;
+  border: 1.5px solid rgba(143,134,216,.5);
+  animation: xe-ripple 2s ease-out infinite;
+}
+.xe-wrap.thinking::after { animation-delay: 1s; }
+@keyframes xe-ripple {
+  0% { transform: scale(.85); opacity: .7; }
+  100% { transform: scale(1.4); opacity: 0; }
+}
+
+/* AI 流式回复光晕 */
+.msg.assistant.streaming {
+  position: relative;
+  animation: ai-glow-pulse 2.5s ease-in-out infinite;
+}
+@keyframes ai-glow-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(212,83,126,0); }
+  50% { box-shadow: 0 0 16px 2px rgba(212,83,126,.12); }
+}
+
+/* 流式光标渐变升级 */
+.s-caret {
+  display: inline-block; width: 3px; height: 1.1em;
+  background: linear-gradient(180deg, var(--pink), #8f86d8);
+  vertical-align: -2px; margin-left: 2px; border-radius: 2px;
+  animation: caret-blink .8s steps(2) infinite, caret-glow 1.6s ease-in-out infinite;
+  box-shadow: 0 0 6px rgba(212,83,126,.4);
+}
+@keyframes caret-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
+@keyframes caret-glow { 0%, 100% { box-shadow: 0 0 4px rgba(212,83,126,.3); } 50% { box-shadow: 0 0 10px rgba(212,83,126,.6); } }
+
+/* 工具执行卡片：active 步骤用背景色区分，不再加扫描线 */
+.exec-proc-step.active { position: relative; overflow: hidden; }
+
+/* 发送按钮能量充能 */
+.send-btn:not(:disabled):hover {
+  box-shadow: 0 0 12px rgba(212,83,126,.3);
+  transform: translateY(-1px);
+}
+.send-btn:not(:disabled):active { transform: scale(.95); }
+.send-btn.sending { animation: send-pulse 1s ease-in-out infinite; }
+@keyframes send-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(212,83,126,.4); }
+  50% { box-shadow: 0 0 0 8px rgba(212,83,126,0); }
+}
+
+/* 思考指示器：三点跳动升级为波形 */
+.thinking-dots { display: inline-flex; gap: 3px; align-items: center; }
+.thinking-dots span {
+  width: 5px; height: 5px; border-radius: 50%;
+  background: var(--purple); opacity: .4;
+  animation: dot-wave 1.2s ease-in-out infinite;
+}
+.thinking-dots span:nth-child(2) { animation-delay: .15s; }
+.thinking-dots span:nth-child(3) { animation-delay: .3s; }
+@keyframes dot-wave {
+  0%, 100% { transform: translateY(0); opacity: .4; }
+  50% { transform: translateY(-4px); opacity: 1; }
+}
+
+/* 新消息高亮闪烁 */
+.msg.new-highlight { animation: msg-flash 1.2s ease-out; }
+@keyframes msg-flash {
+  0% { background: rgba(143,134,216,.1); }
+  100% { background: transparent; }
+}
+
 .session { transition: background .12s ease, border-color .12s ease; }
 .session:hover { background: var(--surface-hover); }
 
@@ -3065,7 +3136,7 @@ button:active:not(:disabled), .ui-btn:active:not(:disabled), .c-ok:active:not(:d
 .collab-overlay-close:hover{background:rgba(0,0,0,.1);transform:scale(1.05)}
 .collab-loading{display:flex;align-items:center;justify-content:center;height:100%;font-size:14px;color:var(--txt2,#6b5560)}
 /* 侧边栏底部按钮图标大小 */
-.sb-foot .btn-ghost svg{width:18px;height:18px}
+/* sb-foot button styles moved to style.css */
 /* 协作模式 toggle 按钮激活状态 */
 .collab-toggle-active{background:linear-gradient(135deg,#e07aa0,#c96491)!important;border:none!important;color:#fff!important}
 /* ===== 协作模式状态条 ===== */
@@ -3980,3 +4051,32 @@ body.focus-mode .chat-area{
 }
 .exec-proc-args code { background: none; padding: 0; }
 
+
+/* 设置面板懒加载占位 */
+.pane-loading { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 40px; color: var(--text-dim, #888); font-size: 13px; }
+.pane-loading-spinner { width: 14px; height: 14px; border: 2px solid var(--border, #ddd); border-top-color: var(--accent, #6366f1); border-radius: 50%; animation: pane-spin 0.8s linear infinite; }
+@keyframes pane-spin { to { transform: rotate(360deg); } }
+
+
+/* ===== 设置面板分组 Tab ===== */
+.settings-tab-groups{display:flex;gap:0;border-bottom:1px solid var(--line,#ece3e8);padding:0 16px;overflow-x:auto}
+.stg-group{display:flex;align-items:center;gap:8px;padding-right:16px;margin-right:8px;border-right:1px solid var(--line,#ece3e8)}
+.stg-group:last-child{border-right:none;margin-right:0;padding-right:0}
+.stg-label{font-size:11px;color:var(--txt3,#999);font-weight:600;letter-spacing:.5px;white-space:nowrap;padding:0 2px}
+.stg-tabs{display:flex;gap:2px}
+.stg-tab{display:inline-flex;align-items:center;gap:5px;padding:10px 12px;border:none;background:none;color:var(--txt2,#666);font-size:13px;cursor:pointer;border-bottom:2px solid transparent;transition:all .15s;white-space:nowrap;font-family:inherit}
+.stg-tab:hover{color:var(--pink,#c96491);background:rgba(201,100,145,.05)}
+.stg-tab.active{color:var(--pink,#c96491);border-bottom-color:var(--pink,#c96491);font-weight:600}
+.stg-tab svg{flex-shrink:0}
+
+
+/* ===== 输入区按钮高度统一 ===== */
+#inputArea .ui-btn{height:34px;min-height:34px;border-radius:8px}
+#inputArea .ui-btn-sm{padding:0 12px;font-size:12.5px}
+#inputArea .ui-btn-icon{width:34px;flex:none}
+#inputArea .model-wrap{height:34px;display:flex;align-items:center}
+
+
+/* ===== 骨架屏加载态补充 ===== */
+.art-skeleton-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px;padding:8px 4px}
+.pane-loading-pane{padding:16px 4px}

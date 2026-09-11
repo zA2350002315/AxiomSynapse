@@ -29,8 +29,14 @@ def long_blob(size: int = 2000) -> str:
 
 
 def _run_with_capture(tmp_path, size: int):
-    """mock LLM 调 long_blob → 捕获全部 messages（含 tool 消息）。"""
+    """mock LLM 调 long_blob → 捕获全部 messages（含 tool 消息）。
+
+    2026-09-11 修复：用唯一 thread_id 避免跨测试会话恢复污染——
+    旧版固定 "off1"，SQLite saver 共享默认 checkpoint.db，前序测试残留的
+    会话状态会被恢复，工具结果走缓存/历史而非重新执行，offload 不触发。
+    """
     seen = []
+    tid = f"off_{id(tmp_path)}_{size}"
 
     def capture(messages):
         seen.append(list(messages))
@@ -40,7 +46,8 @@ def _run_with_capture(tmp_path, size: int):
         "执行完成",
     ], on_messages=capture)
     agent.registry.register(long_blob)
-    asyncio.run(agent.run("off1", "跑一下"))
+    agent.sessions.pop(tid, None)
+    asyncio.run(agent.run(tid, "跑一下"))
     return agent, [m for batch in seen for m in batch]
 
 
@@ -106,7 +113,9 @@ class TestToolOffload:
             tc("read_tool_output", {"file_name": files[0].name}),
             "完成",
         ], on_messages=cap2, max_context_tokens=10 ** 9)
-        asyncio.run(agent2.run("off2", "读回"))
+        tid2 = f"off2_{id(tmp_path)}"
+        agent2.sessions.pop(tid2, None)
+        asyncio.run(agent2.run(tid2, "读回"))
         tool_msgs = [m for batch in seen2 for m in batch if m.get("role") == "tool"]
         assert tool_msgs
         body = tool_msgs[0]["content"]
@@ -237,7 +246,9 @@ def test_read_file_lines_output_not_offloaded_when_over_cap(tmp_path):
         tc("read_file_lines", {"path": abs_path}),  # 默认 limit 200
         "完成",
     ], on_messages=cap)
-    asyncio.run(agent.run("rfl1", "读大文件"))
+    tid = f"rfl_{id(tmp_path)}"
+    agent.sessions.pop(tid, None)
+    asyncio.run(agent.run(tid, "读大文件"))
     tool_msgs = [m for batch in seen for m in batch if m.get("role") == "tool"]
     assert tool_msgs
     body = tool_msgs[0]["content"]

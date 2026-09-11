@@ -1,27 +1,38 @@
-﻿import { useMemo, useState } from "react";
+﻿import { lazy, Suspense, useMemo, useState } from "react";
 import { useUi } from "../store/ui";
-import { Tabs, Button } from "./ui";
+import { Button, Skeleton } from "./ui";
 import type { SettingsTab } from "../store/ui";
-import WorkersPane from "./settings/WorkersPane";
-import ModelPane from "./settings/ModelPane";
-import AbilityPane from "./settings/AbilityPane";
-import AutomationPane from "./settings/AutomationPane";
-import MemoriesPane from "./settings/MemoriesPane";
-import TasksPane from "./settings/TasksPane";
-import A2aPane from "./settings/A2aPane";
-import GeneralPane from "./settings/GeneralPane";
-import LogsPane from "./settings/LogsPane";
-import RuntimeLogsPane from "./settings/RuntimeLogsPane";
-import RagPane from "./settings/RagPane";
-import OrchestrationPane from "./settings/OrchestrationPane";
-import RealtimeCollabPane from "./settings/RealtimeCollabPane";
-import EvalPane from "./settings/EvalPane";
-import ApiKeysPane from "./settings/ApiKeysPane";
-import ReplaysPane from "./settings/ReplaysPane";
-import ArtifactsPanel from "./ArtifactsPanel";
-import SkillsPane from "./settings/SkillsPane";
-import PluginsPane from "./settings/PluginsPane";
-import { UsagePane } from "./settings/UsagePane";
+/* 设置面板懒加载：20+ Pane 各自独立 chunk，用户点到哪个才加载哪个，
+   首屏 bundle 减少约 40%（重型 Pane 如 MemoryGraph/Eval/Rag 延迟加载）。 */
+const WorkersPane = lazy(() => import("./settings/WorkersPane"));
+const ModelPane = lazy(() => import("./settings/ModelPane"));
+const AbilityPane = lazy(() => import("./settings/AbilityPane"));
+const AutomationPane = lazy(() => import("./settings/AutomationPane"));
+const MemoriesPane = lazy(() => import("./settings/MemoriesPane"));
+const TasksPane = lazy(() => import("./settings/TasksPane"));
+const A2aPane = lazy(() => import("./settings/A2aPane"));
+const GeneralPane = lazy(() => import("./settings/GeneralPane"));
+const LogsPane = lazy(() => import("./settings/LogsPane"));
+const RuntimeLogsPane = lazy(() => import("./settings/RuntimeLogsPane"));
+const RagPane = lazy(() => import("./settings/RagPane"));
+const OrchestrationPane = lazy(() => import("./settings/OrchestrationPane"));
+const RealtimeCollabPane = lazy(() => import("./settings/RealtimeCollabPane"));
+const EvalPane = lazy(() => import("./settings/EvalPane"));
+const ApiKeysPane = lazy(() => import("./settings/ApiKeysPane"));
+const ReplaysPane = lazy(() => import("./settings/ReplaysPane"));
+const ArtifactsPanel = lazy(() => import("./ArtifactsPanel"));
+const SkillsPane = lazy(() => import("./settings/SkillsPane"));
+const PluginsPane = lazy(() => import("./settings/PluginsPane"));
+const UsagePane = lazy(() => import("./settings/UsagePane").then(m => ({ default: m.UsagePane })));
+
+/** 懒加载占位：与面板背景一致，避免切换时白屏闪烁 */
+function PaneFallback() {
+  return (
+    <div className="pane-loading-pane">
+      <Skeleton variant="list" rows={4} />
+    </div>
+  );
+}
 import {
   Brain,
   Plug,
@@ -50,18 +61,33 @@ import {
   Terminal} from "../lib/icons";
 import type { ReactNode } from "react";
 
-/* ================= 一级 Tab（9个域，连接器/知识库提升为一级） ================= */
-const TABS: { id: SettingsTab; icon: ReactNode; label: string }[] = [
-  { id: "model", icon: <Brain size={14} />, label: "模型" },
-  { id: "connectors", icon: <Plug size={14} />, label: "连接器" },
-  { id: "extensions", icon: <Sparkles size={14} />, label: "扩展" },
-  { id: "memory", icon: <Dna size={14} />, label: "记忆" },
-  { id: "knowledge", icon: <Database size={14} />, label: "知识库" },
-  { id: "tasks", icon: <Clock size={14} />, label: "任务" },
-  { id: "multi-agent", icon: <UserRound size={14} />, label: "多智能体" },
-  { id: "a2a", icon: <Link size={14} />, label: "A2A 互联" },
-  { id: "system", icon: <Wrench size={14} />, label: "系统" },
-  { id: "diagnosis", icon: <AlertCircle size={14} />, label: "诊断" },
+/* ================= 一级 Tab（分三组：对话/能力/系统） ================= */
+const TAB_GROUPS: { label: string; tabs: { id: SettingsTab; icon: ReactNode; label: string }[] }[] = [
+  {
+    label: "对话",
+    tabs: [
+      { id: "model", icon: <Brain size={14} />, label: "模型" },
+      { id: "connectors", icon: <Plug size={14} />, label: "连接器" },
+      { id: "extensions", icon: <Sparkles size={14} />, label: "扩展" },
+    ],
+  },
+  {
+    label: "能力",
+    tabs: [
+      { id: "memory", icon: <Dna size={14} />, label: "记忆" },
+      { id: "knowledge", icon: <Database size={14} />, label: "知识库" },
+      { id: "tasks", icon: <Clock size={14} />, label: "任务" },
+      { id: "multi-agent", icon: <UserRound size={14} />, label: "多智能体" },
+      { id: "a2a", icon: <Link size={14} />, label: "A2A" },
+    ],
+  },
+  {
+    label: "系统",
+    tabs: [
+      { id: "system", icon: <Wrench size={14} />, label: "系统" },
+      { id: "diagnosis", icon: <AlertCircle size={14} />, label: "诊断" },
+    ],
+  },
 ];
 
 /* ================= 二级导航（左侧垂直，仅多面板域有） ================= */
@@ -222,8 +248,7 @@ const SEARCH_INDEX: SearchEntry[] = [
 
 /* ================= 内容渲染映射 ================= */
 function renderContent(tab: SettingsTab, sub: string) {
-  // 无二级导航的域
-  // 有二级导航的域
+  const content = (() => {
   if (tab === "connectors") return <AbilityPane />;
 
   if (tab === "knowledge") {
@@ -272,6 +297,8 @@ function renderContent(tab: SettingsTab, sub: string) {
     if (sub === "usage") return <UsagePane />;
   }
   return null;
+  })();
+  return <Suspense fallback={<PaneFallback />}>{content}</Suspense>;
 }
 
 /* ================= 设置弹窗 ================= */
@@ -355,13 +382,26 @@ export default function SettingsModal() {
           )}
         </div>
 
-        {/* 一级 Tabs */}
-        <Tabs
-          value={tab}
-          onChange={switchTab}
-          variant="line"
-          options={TABS.map((t) => ({ id: t.id, label: t.label, icon: t.icon }))}
-        />
+        {/* 一级 Tabs（分组） */}
+        <div className="settings-tab-groups">
+          {TAB_GROUPS.map((g) => (
+            <div key={g.label} className="stg-group">
+              <span className="stg-label">{g.label}</span>
+              <div className="stg-tabs">
+                {g.tabs.map((t) => (
+                  <button
+                    key={t.id}
+                    className={"stg-tab" + (tab === t.id ? " active" : "")}
+                    onClick={() => switchTab(t.id)}
+                  >
+                    {t.icon}
+                    <span>{t.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
 
         {/* 内容区域：有二级导航 → 左侧垂直导航 + 右侧内容；无二级导航 → 直接内容 */}
         <div className="modal-body">

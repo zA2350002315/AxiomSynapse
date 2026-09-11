@@ -1300,6 +1300,19 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
                 if _c and str(_c).strip() and not _m.get("tool_calls"):
                     state.final_output = str(_c)
                     break
+        # 最终兜底：任何路径都没产出文本时，给用户一个明确的空回复说明，
+        # 而不是静默返回空字符串导致前端空气泡（"问了没答"）。
+        if not (state.final_output or "").strip():
+            _tools = state.tools_used or []
+            _steps = state.step_count or 0
+            if _tools:
+                state.final_output = (
+                    f"（本轮执行了 {_steps} 步、调用了 {len(_tools)} 个工具"
+                    f"：{'、'.join(_tools[:5])}{'…' if len(_tools) > 5 else ''}，"
+                    "但模型未产出最终文本回复。可尝试追问「总结一下结果」或重发。）"
+                )
+            else:
+                state.final_output = "（模型未返回内容，请重试或切换模型后再试。）"
         return {
             "reply": state.final_output,
             "tools_used": state.tools_used,

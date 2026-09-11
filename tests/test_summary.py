@@ -63,25 +63,25 @@ class TestCompressHistory:
         assert dropped
         summary = asyncio.run(agent._compress_history(state, dropped))
         assert summary and "摘要" in summary
-        assert state.scratchpad["history_summary"] == summary
+        assert state.history_summary == summary
 
     def test_merge_with_old_summary(self, tmp_path):
         agent = make_agent(tmp_path, ["合并后的新摘要"])
         state = SynapseState(thread_id="t1", messages=[])
-        state.scratchpad["history_summary"] = "旧摘要：前期目标 A"
+        state.history_summary = "旧摘要：前期目标 A"
         dropped = [{"role": "user", "content": "新片段：路径 D:/x"}]
         summary = asyncio.run(agent._compress_history(state, dropped))
         assert summary == "合并后的新摘要"
-        assert state.scratchpad["history_summary"] == "合并后的新摘要"
+        assert state.history_summary == "合并后的新摘要"
 
     def test_compress_failure_keeps_old(self, tmp_path):
         agent = make_agent(tmp_path, [])  # 脚本用尽 → chat 抛 IndexError？ScriptedLLM 返回"（脚本用尽）"
         state = SynapseState(thread_id="t1", messages=[])
-        state.scratchpad["history_summary"] = "旧摘要保留"
+        state.history_summary = "旧摘要保留"
         dropped = [{"role": "user", "content": "x"}]
         summary = asyncio.run(agent._compress_history(state, dropped))
         # 脚本用尽会返回占位文本而非抛错——用直接异常 mock 验证：此处只验证不崩且不覆盖
-        assert state.scratchpad["history_summary"]  # 不崩溃即可
+        assert state.history_summary  # 不崩溃即可
 
     def test_summary_injected_into_llm_messages(self, tmp_path):
         """llm_node 组装时应包含 history_summary（经 on_messages 捕获验证）。"""
@@ -102,7 +102,7 @@ class TestCompressHistory:
         )
         agent._build_graph()
         state = SynapseState(thread_id="t1", messages=[{"role": "user", "content": "hi"}])
-        state.scratchpad["history_summary"] = "摘要：早期目标是 A"
+        state.history_summary = "摘要：早期目标是 A"
         agent.sessions["t1"] = state  # run 会复用该 state（否则 _restore_session 重建丢 scratchpad）
         asyncio.run(agent.run("t1", "继续"))
         assert seen, "llm_node 应发起请求"

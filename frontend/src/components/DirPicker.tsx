@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { browseDir, saveSettings, mkdirPath } from "../lib/api";
 import { useUi } from "../store/ui";
 import { toast } from "../store/ui";
+import { Skeleton } from "./ui";
 
 /* ================= 工作目录选择器（卡片式弹出） =================
    紧凑卡片：当前路径 + 面包屑 + 快捷位置 + 目录列表 + 路径输入。
@@ -169,7 +170,7 @@ export default function DirPicker() {
 
         {/* 目录列表 */}
         <div className="dir-card-list">
-          {loading && <div className="dir-card-loading">加载中…</div>}
+          {loading && <div style={{ padding: "4px 0" }}><Skeleton variant="list" rows={4} /></div>}
           {!loading && dirs.length === 0 && (
             <div className="dir-card-empty">没有子目录</div>
           )}

@@ -1,6 +1,6 @@
 # 生产部署（AxiomSynapse Portable）
 
-dev server（`python start_with_integrations.py`，std 库 `ThreadingHTTPServer`）升级为可部署服务。
+基于 FastAPI 的 Web 服务（`python launcher.py start` 或 `python start_with_integrations.py`），支持自动文档 / 中间件 / WebSocket / SSE 流式。
 
 ## 前置
 
@@ -8,6 +8,7 @@ dev server（`python start_with_integrations.py`，std 库 `ThreadingHTTPServer`
 * 复制 `.env.example` 为 `.env`，填入 `DEEPSEEK_API_KEY`（必需）及其它可选 key。
 
 * 端口由 `SA_HOST` / `SA_PORT` 控制，默认 `127.0.0.1:8765`。
+* 进程管理：`python launcher.py start/stop/restart/status`（Windows 下推荐）。
 
 ## 方式一：Docker（推荐，一键部署）
 
@@ -44,7 +45,7 @@ supervisorctl status axiom-synapse
 ## 多模型
 
 
-* 聊天后端默认 DeepSeek（官方 key，直连）。
+* 聊天后端默认 `ark/glm-5.3-flash`（火山方舟，需 `ARK_API_KEY`）。
 
 * 原生适配器（OpenAI / Claude / GLM / Qwen）在对应 `OPENAI_API_KEY` 等存在时自动注册。
 
