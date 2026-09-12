@@ -943,11 +943,6 @@ body{
 .hello-mascot{animation:mfloat 3.4s ease-in-out infinite;filter:drop-shadow(0 12px 26px rgba(214,140,173,.38));line-height:0}
 .task-composer{width:min(780px,100%);border:1px solid var(--border-strong);border-radius:20px;background:var(--surface);padding:18px;box-shadow:0 14px 44px rgba(160,112,143,.16);transition:border-color .15s ease,box-shadow .15s ease}
 .task-composer:focus-within{border-color:var(--pink);box-shadow:0 18px 52px rgba(214,140,173,.24)}
-.hello-suggest{display:grid;grid-template-columns:1fr 1fr;gap:10px;width:min(780px,100%)}
-.hello-sug{display:flex;align-items:center;gap:8px;padding:11px 14px;border-radius:13px;border:1px solid var(--border-strong);background:var(--surface-2);color:var(--txt2);font-size:13.5px;cursor:pointer;text-align:left;font-family:inherit;line-height:1.4;transition:all .16s ease}
-.hello-sug-ic{flex:none;font-size:15px}
-.hello-sug:hover{border-color:rgba(201,100,145,.4);color:var(--txt);background:var(--surface);transform:translateY(-1px);box-shadow:0 6px 16px rgba(214,140,173,.18)}
-.hello-sug:active{transform:scale(.99)}
 .task-input{width:100%;box-sizing:border-box;border:none;outline:none;resize:none;background:transparent;font-family:inherit;font-size:16px;line-height:1.6;color:var(--txt);min-height:96px}
 .task-composer-foot{display:flex;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap}
 .task-capsule{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text-muted);background:var(--chip-bg);border:1px solid var(--line);border-radius:999px;padding:5px 11px;max-width:240px}

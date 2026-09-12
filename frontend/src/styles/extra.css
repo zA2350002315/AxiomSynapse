@@ -1021,7 +1021,6 @@
 @media (max-width:760px) and (max-height:500px){
   #tracePanel{height:85dvh}
   .hello{padding:16px 0}
-  .hello-suggest{grid-template-columns:1fr}
   .xe-hello-avatar{width:56px;height:56px}
 }
 /* ============ 模型设置面板（列表前置版） ============ */
