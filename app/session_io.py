@@ -317,19 +317,6 @@ def _append_transcript_fallback(agent, dropped: List[Dict[str, Any]], summary: s
         return summary
 
 
-_FROZEN_PREFIX = "以下为早期对话摘要（已压缩以节省上下文）"
-
-
-def _is_frozen_summary(m: Dict[str, Any]) -> bool:
-    """识别冻结摘要 system 消息（P1-1 尾部折叠：已生成摘要永不重写/重摘要）。
-
-    冻结摘要带（锚后、活跃窗口前）是缓存前缀的一部分——若每次压缩把它吞进
-    frag 重新摘要（LLM 非确定 → 文本每次不同），等于在锚后第 25 条位置制造
-    「每轮都在变的断点」，其后全部内容（实测占 prompt 90%+）缓存全损。
-    识别走内容前缀（不引入额外字段，避免泄漏给 LLM / 污染 repair_tool_pairs）。
-    """
-    return (m.get("role") == "system"
-            and str(m.get("content") or "").startswith(_FROZEN_PREFIX))
 
 
 # 本地 llama.cpp 以 -c 32768 建 KV 窗口；预留系统前缀+输出空间，安全预算取 28000。
