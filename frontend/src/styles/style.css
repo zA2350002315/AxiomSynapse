@@ -29,7 +29,7 @@
   /* ===== 语义状态色 ===== */
   --danger:var(--red); --warning:var(--amber); --success:var(--green); --info:var(--cyan);
   /* ===== 渐变令牌 ===== */
-  --grad-user:linear-gradient(135deg,#d4799f,#b9aee6);
+  --grad-user:linear-gradient(135deg,#dd86ab,#cf75a3);
   --grad-avatar-user:linear-gradient(135deg,#b85284,#9c3f6d);
   --grad-danger:linear-gradient(120deg,#e58a8a,var(--pink));
   --grad-active:linear-gradient(120deg,rgba(201,100,145,.12),rgba(214,140,173,.08));
@@ -295,7 +295,7 @@ body{
 .msg.bot .avatar{background:linear-gradient(135deg,#fff5fa,#fff0f6);border:1px solid rgba(214,140,173,.35);color:var(--pink);animation:mfloat 3.4s ease-in-out infinite}
 .msg.bot .avatar::after{background:rgba(214,140,173,.35)}
 .bubble{max-width:80%;padding:12px 16px;border-radius:17px;font-size:16px;line-height:1.75;word-break:break-word;border:1px solid var(--line)}
-.msg.user .bubble{background:var(--grad-user);color:#fff;border-color:transparent;border-top-right-radius:5px;box-shadow:0 3px 14px rgba(201,100,145,.25),inset 0 1px 0 rgba(255,255,255,.25)}
+.msg.user .bubble{background:var(--grad-user);color:#fff;border-color:transparent;border-top-right-radius:5px;box-shadow:0 2px 8px rgba(201,100,145,.18),inset 0 1px 0 rgba(255,255,255,.22)}
 .msg.bot .bubble{background:transparent;border:none;border-radius:0;box-shadow:none;padding:2px 2px;max-width:100%}
 .bubble p{margin:0 0 9px}.bubble p:last-child{margin-bottom:0}
 .bubble h1+p,.bubble h2+p,.bubble h3+p,.bubble h4+p{margin-top:0}
