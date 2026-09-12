@@ -268,13 +268,7 @@ export default function FlowPanel() {
   if (steps.length === 0) {
     return (
       <div className="fp-empty">
-        <Empty icon="✨" text="发送消息后，这里会实时展示 Agent 的执行链路" />{/*
-
-
-
-        </div>
-        */}
-
+        <Empty icon="✨" text="发送消息后，这里会实时展示 Agent 的执行链路" />
       </div>
     );
   }
