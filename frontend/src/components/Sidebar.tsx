@@ -70,6 +70,7 @@ export default function Sidebar() {
   const [editText, setEditText] = useState("");
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [showEmpties, setShowEmpties] = useState(false);
 
   const entries = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -89,7 +90,9 @@ export default function Sidebar() {
   }, [sessions, query]);
 
   const groups = useMemo(() => {
+    const q = query.trim().toLowerCase();
     const pinned: [string, Session][] = [];
+    const empties: [string, Session][] = [];
     const byBucket: Record<string, [string, Session][]> = {
       today: [],
       yesterday: [],
@@ -98,18 +101,20 @@ export default function Sidebar() {
     };
     for (const [id, s] of entries) {
       if (s.pinned) pinned.push([id, s]);
+      else if (!q && (s.messages ?? []).length === 0 && id !== active) empties.push([id, s]);
       else byBucket[bucketOf(s.ts)].push([id, s]);
     }
     const sortDesc = (a: [string, Session], b: [string, Session]) => b[1].ts - a[1].ts;
     pinned.sort(sortDesc);
+    empties.sort(sortDesc);
     (Object.keys(byBucket) as string[]).forEach((k) => byBucket[k].sort(sortDesc));
     const out: [Bucket, [string, Session][]][] = [];
     if (pinned.length) out.push(["pinned", pinned]);
     (["today", "yesterday", "week", "older"] as const).forEach((k) => {
       if (byBucket[k].length) out.push([k, byBucket[k]]);
     });
-    return out;
-  }, [entries]);
+    return { groups: out, empties };
+  }, [entries, active, query]);
 
   const startRename = (id: string, title: string) => {
     setRenaming(id);
@@ -184,7 +189,7 @@ export default function Sidebar() {
           </div>
         )}
 
-        {groups.map(([bucket, items]) => (
+        {groups.groups.map(([bucket, items]) => (
           <div key={bucket} className="sb-group-wrap">
             <div className="sb-group">
               {bucket === "pinned" ? <><Pin size={12} /> 置顶</> : BUCKET_LABEL[bucket as Exclude<Bucket, "pinned">]}
@@ -214,6 +219,42 @@ export default function Sidebar() {
             ))}
           </div>
         ))}
+
+        {groups.empties.length > 0 && (
+          <div className="sb-group-wrap">
+            <button
+              type="button"
+              className="sb-group sb-empty-toggle"
+              onClick={() => setShowEmpties((v) => !v)}
+              title={showEmpties ? "收起空会话" : "展开空会话"}
+            >
+              {showEmpties ? "▾" : "▸"} 空会话 · {groups.empties.length}
+            </button>
+            {showEmpties && groups.empties.map(([id, s]) => (
+              <SessionItem
+                key={id}
+                id={id}
+                session={s}
+                active={id === active}
+                selectMode={selectMode}
+                selected={selected.has(id)}
+                renaming={renaming === id}
+                editText={editText}
+                modelLabel={modelLabel}
+                model={model}
+                onSelect={() => toggleSelect(id)}
+                onSwitch={tap(() => switchSession(id))}
+                onStartRename={startRename}
+                onCommitRename={commitRename}
+                onEditTextChange={setEditText}
+                onCancelRename={() => setRenaming(null)}
+                onTogglePin={togglePin}
+                onDelete={onDelete}
+                onSetTag={setSessionTag}
+              />
+            ))}
+          </div>
+        )}
       </div>
 
       {selectMode && (

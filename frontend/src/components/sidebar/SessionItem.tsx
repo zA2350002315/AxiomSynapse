@@ -77,6 +77,7 @@ export function SessionItem({
   const [tagPickerOpen, setTagPickerOpen] = useState(false);
   const tag = getTag(session.tag);
   const status = statusOf(session);
+  const cost = sessionCost(id);
 
   return (
     <div
@@ -178,10 +179,12 @@ export function SessionItem({
         </div>
         {!renaming && (
           <div className="s-meta">
-            <span>{session.messages.length} 条</span>
-            <span className="s-cost">{fmtCost(sessionCost(id))}</span>
+            {session.messages.length > 0 && <span>{session.messages.length} 条</span>}
+            {cost > 0 && <span className="s-cost">{fmtCost(cost)}</span>}
             <span className="s-model" title="当前模型">{modelLabel || model}</span>
-            <span className={"task-pill " + status}>{STATUS_LABEL[status]}</span>
+            {status !== "idle" && (
+              <span className={"task-pill " + status}>{STATUS_LABEL[status]}</span>
+            )}
           </div>
         )}
       </div>
