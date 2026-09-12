@@ -117,3 +117,12 @@ class TestParallelTools:
         asyncio.run(engine.run("t", "查"))
         st = engine.sessions["t"]
         assert st.scratchpad.get("_empty_yield_streak") == 2
+
+    def test_wall_deadline_graceful_wrap(self, tmp_path, monkeypatch):
+        """慢但每步都成功（绕过空产出计数）的长 run：墙钟上限到点应优雅收尾而非客户端超时。"""
+        monkeypatch.setenv("SA_RUN_WALL_LIMIT", "0")
+        loop = [tc("get_weather", {"city": "深圳"}, cid=f"c{i}") for i in range(50)]
+        engine = make_multi_agent(tmp_path, loop)
+        out = asyncio.run(engine.run("t", "查"))
+        assert out.get("reply")
+        assert "时间上限" in out["reply"]

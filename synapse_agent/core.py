@@ -47,10 +47,11 @@ class SynapseError(Exception):
 class MaxStepsExceededError(SynapseError):
     """step_count 达到 max_steps，防死循环保护触发。"""
 
-    def __init__(self, *, step_count: int, max_steps: int) -> None:
-        super().__init__(f"Max steps exceeded: reached {step_count} steps (limit {max_steps})")
+    def __init__(self, *, step_count: int, max_steps: int, reason: str = "max_steps") -> None:
+        super().__init__(f"Max steps exceeded: reached {step_count} steps (limit {max_steps}, {reason})")
         self.step_count = step_count
         self.max_steps = max_steps
+        self.reason = reason
 
 
 class NodeNotFoundError(SynapseError):
@@ -110,6 +111,8 @@ class SynapseState(BaseModel):
     thread_id: str = Field(description="会话/任务唯一ID")
     step_count: int = Field(default=0, description="当前图执行的总步数")
     max_steps: int = Field(default=20, description="防死循环的最大步数限制")
+    deadline_ts: Optional[float] = Field(
+        default=None, description="本轮墙钟截止时间戳（epoch 秒）；到点在节点间优雅收尾，不中途取消工具")
 
     # 消息与上下文
     messages: List[Dict[str, Any]] = Field(default_factory=list, description="对话历史消息列表")
@@ -351,6 +354,10 @@ class SynapseGraph:
             # 防死循环：每轮开始前检查
             if state.step_count >= state.max_steps:
                 raise MaxStepsExceededError(step_count=state.step_count, max_steps=state.max_steps)
+            if state.deadline_ts is not None and time.monotonic() >= state.deadline_ts:
+                raise MaxStepsExceededError(
+                    step_count=state.step_count, max_steps=state.max_steps,
+                    reason="wall_clock_deadline")
             state.next_node = current
             for hook in self._start_hooks:
                 try:

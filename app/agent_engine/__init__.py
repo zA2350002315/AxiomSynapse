@@ -873,6 +873,10 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
             # （全引擎仅 llm_node 设置待执行 tool_calls，无 schema 即零工具/零文件副作用）
             if mode == "ask":
                 sp.set(state, "_chat_only", True)
+            _wall = float(os.environ.get("SA_RUN_WALL_LIMIT", "200"))
+            if program and program.get("budget", {}).get("deadline_s"):
+                _wall = min(_wall, float(program["budget"]["deadline_s"]))
+            state.deadline_ts = time.monotonic() + _wall
             final = await _app.run(state)
             if app is not None and sp.get(final, INTERRUPT_KEY):
                 # 程序局部图挂起：记下本图供 resume 续跑（见 _thread_apps）
@@ -888,7 +892,9 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
             sp.pop(state, NODE_DETAIL_KEY, None)
             session_io.persist_session(self, thread_id, state)
             raise
-        except MaxStepsExceededError:
+        except MaxStepsExceededError as _mse:
+            _by_wall = getattr(_mse, "reason", "max_steps") == "wall_clock_deadline"
+            _limit_txt = "本轮时间上限" if _by_wall else f"本轮最大执行步数（{self.max_steps}）"
             # 已达步数上限：尽量返回已有进展，避免向前端抛裸异常（SSE 会直接显示 error）
             last = ""
             for m in reversed(state.messages):
@@ -901,12 +907,12 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
             # 一律提示可续跑，进度已由 _autosave_long_task 存档。
             _pending = [s for s in (state.plan or [])
                         if isinstance(s, dict) and not s.get("done")]
-            hint = (f"\n\n⚠ 已达本轮最大执行步数（{self.max_steps}），任务未完整结束。"
+            hint = (f"\n\n⚠ 已达{_limit_txt}，任务未完整结束。"
                     + (f"进度已存档：剩 {len(_pending)} 步未完成——回复「继续」即可带着"
                        "全新步数预算从断点接着跑（无需重头开始）。" if _pending else
                        "回复「继续」可从断点续跑（或设置面板调大「最大步数」后重跑）。"))
             state.final_output = (last + hint) if last else (
-                f"⚠ 已达最大执行步数（{self.max_steps}），任务未完成。"
+                f"⚠ 已达{_limit_txt}，任务未完成。"
                 "回复「继续」可从断点续跑。")
             sp.set(state, "_truncated", True)  # 任务级失败信号：超限强制截断 = 任务未完成
             return self._finalize(thread_id, state)
