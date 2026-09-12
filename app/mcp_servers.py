@@ -164,6 +164,7 @@ def build_adapters(env: Dict[str, str], which: str = "all") -> List[MCPToolAdapt
             _mcp_cmd("tavily-mcp", []),
             name="tavily",
             env={**os.environ, "TAVILY_API_KEY": env["TAVILY_API_KEY"]},
+            timeout=15.0,  # Tavily API 秒回；卡死时 15s 快速失败（全局下限已降到 15）
         ))
 
     if which in ("all", "github") and env.get("GITHUB_PERSONAL_ACCESS_TOKEN"):

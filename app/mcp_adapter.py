@@ -375,7 +375,7 @@ class MCPToolAdapter:
         # 无法表达"取消这次 RPC"。wait_for 到点会 cancel 底层调用，异常归类为
         # 传输层故障（_is_transport_failure 命中 "timeout"），死组检测据此下线+重连。
         # 超时口径与握手一致（timeout 下限 30s；comfyui 这类慢工具用 timeout=300）。
-        call_timeout = max(float(self.timeout), 30.0)
+        call_timeout = max(float(self.timeout), 15.0)
         try:
             result = await asyncio.wait_for(
                 self._session.call_tool(name, arguments or {}),
