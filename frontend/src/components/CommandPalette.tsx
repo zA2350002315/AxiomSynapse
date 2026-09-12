@@ -2,6 +2,7 @@
 import { useUi } from "../store/ui";
 import { useConsole } from "../store/console";
 import { sessionsSorted } from "../store/console";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 
 /* 命令项定义 */
 interface CommandItem {
@@ -33,6 +34,8 @@ export function CommandPalette() {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const modalRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(modalRef, open, { initialFocus: false });
 
   // 打开时重置搜索并聚焦
   useEffect(() => {
@@ -137,7 +140,7 @@ export function CommandPalette() {
 
   return (
     <div className="cmdk-overlay" onClick={close}>
-      <div className="cmdk-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="cmdk-modal" ref={modalRef} role="dialog" aria-modal="true" aria-label="命令面板" onClick={(e) => e.stopPropagation()}>
         <div className="cmdk-input-wrap">
           <span className="cmdk-search-icon">🔍</span>
           <input

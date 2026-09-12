@@ -31,6 +31,11 @@ export interface TurnDone {
   tools_used?: string[];
   /** 逐次工具调用明细（成功/失败/错误，用于工具成功率统计） */
   tool_calls?: ToolCallDetail[];
+  total_tokens?: number;
+  input_tokens?: number;
+  cache_read_tokens?: number;
+  cache_hit_rate?: number;
+  duration_s?: number;
 }
 
 export interface TurnPending {
@@ -71,7 +76,12 @@ export async function runTurn(
 
   /* ---------- 非 SSE 回退：一次性 JSON ---------- */
   if (!resp.ok || !ct.includes("text/event-stream") || !resp.body) {
-    const data = (await resp.json()) as ChatJsonResponse;
+    const raw = (await resp.json()) as any;
+    // 统一成功信封 {"ok":true,"data":{...}}：/api/resume 等返回的字段嵌套在 data 下，
+    // 必须解包；fail() 为扁平 {ok:false,error}，保持原样。否则 reply 恒读成空，
+    // 最终误显示"模型未返回内容"（审批回执路径实测）。
+    const data: ChatJsonResponse =
+      raw?.data && typeof raw.data === "object" ? raw.data : raw;
     if (data.error && !data.pending)
       throw new Error(data.hint ? `${data.error}（${data.hint}）` : data.error);
     if (data.pending) return { kind: "pending", tool_call: data.tool_call || {} };
@@ -90,6 +100,11 @@ export async function runTurn(
       engine_warns: data.engine_warns || [],
       plan: data.plan || [],
       a2a_delegations: data.a2a_delegations || [],
+      total_tokens: data.total_tokens,
+      input_tokens: data.input_tokens,
+      cache_read_tokens: data.cache_read_tokens,
+      cache_hit_rate: data.cache_hit_rate,
+      duration_s: data.duration_s,
     };
   }
 
@@ -186,7 +201,7 @@ export async function runTurn(
     }
     // 用户主动停止：AbortError 不算错误，返回 stopped 结果
     if (e instanceof DOMException && e.name === "AbortError") {
-      return { kind: "done", reply: full, step_count: 0, degraded: false, memories_used: 0, images: [], stopped: true, thinking: rSegs, skills_used: [], engine_warns: [], plan: [], a2a_delegations: [] };
+      return { kind: "done", reply: full, step_count: 0, degraded: false, memories_used: 0, images: [], stopped: true, thinking: rSegs, skills_used: [], engine_warns: [], plan: [], a2a_delegations: [], total_tokens: undefined };
     }
     throw e;
   }
@@ -210,5 +225,10 @@ export async function runTurn(
     engine_warns: doneEvt?.engine_warns || [],
     plan: doneEvt?.plan || [],
     a2a_delegations: doneEvt?.a2a_delegations || [],
+    total_tokens: doneEvt?.total_tokens,
+    input_tokens: doneEvt?.input_tokens,
+    cache_read_tokens: doneEvt?.cache_read_tokens,
+    cache_hit_rate: doneEvt?.cache_hit_rate,
+    duration_s: doneEvt?.duration_s,
   };
 }

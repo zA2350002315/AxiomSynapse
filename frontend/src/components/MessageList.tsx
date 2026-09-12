@@ -2,13 +2,13 @@ import { memo } from "react";
 import type { ChatMessage } from "../types";
 import MessageBubble from "./MessageBubble";
 import { EmptyState } from "./chat/EmptyState";
-import type { XiaoEState } from "./XiaoE";
+
 
 interface MessageListProps {
   msgs: ChatMessage[];
   hiddenCount: number;
   totalCount: number;
-  xeState: XiaoEState;
+
   onLoadEarlier: () => void;
   matchIndices?: number[];
   currentMatchIdx?: number;
@@ -25,7 +25,7 @@ export const MessageList = memo(function MessageList({
   msgs,
   hiddenCount,
   totalCount,
-  xeState,
+
   onLoadEarlier,
   matchIndices,
   currentMatchIdx,
@@ -35,7 +35,7 @@ export const MessageList = memo(function MessageList({
 
   return (
     <>
-      {totalCount === 0 && <EmptyState xeState={xeState} />}
+      {totalCount === 0 && <EmptyState />}
       {hiddenCount > 0 && (
         <button className="load-earlier" onClick={onLoadEarlier}>
           加载更早的消息（还有 {hiddenCount} 条）

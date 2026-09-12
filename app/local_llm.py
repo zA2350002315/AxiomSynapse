@@ -44,6 +44,7 @@ LOCAL_PROVIDER_ID = "local-llm"
 DEFAULT_PORT = 18080
 
 
+
 def _to_legacy_format(model: dict) -> dict:
     """将 models.json 中的新格式转换为旧格式（兼容现有代码）。"""
     local = model.get("local", {})
@@ -157,12 +158,16 @@ class LocalLLMManager:
 
     def _init(self):
         self._proc: Optional[subprocess.Popen] = None
+        self._out_f = None
+        self._err_f = None
         self._port = DEFAULT_PORT
         self._current_model: Optional[str] = None
         self._download_state: dict = {}  # model_id -> {total, downloaded, status}
         self._status_file = DATA_DIR / "local_llm_status.json"
         self._models = _load_models()
         self._load_status()
+        self._supervise_on = False
+        self._sup_thread = None
 
     # ------------------------------------------------------------------ status
 
@@ -280,7 +285,7 @@ class LocalLLMManager:
     # ------------------------------------------------------------------ server
 
     def start(self, model_filename: str, port: int = DEFAULT_PORT,
-              n_gpu_layers: int = -1, n_ctx: int = 4096,
+              n_gpu_layers: int = -1, n_ctx: int = 32768,
               cache_type_k: str = "f16", cache_type_v: str = "f16") -> dict:
         """启动 llama-server。n_gpu_layers=-1 表示全部卸载到 GPU。
 
@@ -292,7 +297,8 @@ class LocalLLMManager:
         if not LLAMA_SERVER_EXE.exists():
             return self.ensure_binary()
 
-        model_path = MODELS_DIR / model_filename
+        _given = Path(model_filename)
+        model_path = _given if _given.is_absolute() else MODELS_DIR / model_filename
         if not model_path.exists():
             return {"ok": False, "error": f"模型文件不存在: {model_filename}"}
 
@@ -304,15 +310,30 @@ class LocalLLMManager:
             "-ngl", str(n_gpu_layers),
             "-c", str(n_ctx),
             "-t", "8",  # CPU 线程数
+            # FlashAttention：27B Q4_K_M 在 16G 卡上必须开启——否则 prefill 的
+            # 非 FA 注意力缓冲会直接导致建上下文失败；同时省出显存把全部 65 层
+            # 留在 GPU（此前 ngl=54 有 11 层落 CPU，解码从 ~8.3 掉到 ~5 tok/s）。
+            "-fa", "on",
             "--cache-type-k", cache_type_k,
             "--cache-type-v", cache_type_v,
+            # 用模型原生模板（不覆盖 --chat-template）：原生模板以特殊 token 开启思考，
+            # 配合 --reasoning on 才能把思考解析到独立 reasoning_content；system 顺序
+            # 由 synapse_agent/llm.py 在发送前合并到开头保证。
+            "--reasoning", "on",
         ]
 
         try:
+            # 重定向到日志文件而非 DEVNULL：实测本环境下 stdout/stderr 接 DEVNULL 时
+            # llama-server 会启动即退出；落文件既稳定又保留可排查日志。句柄挂在实例上，
+            # 避免被 GC 回收导致子进程写入失败。
+            log_dir = ROOT / "data" / "logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            self._out_f = open(log_dir / "llama-server.out.log", "ab")
+            self._err_f = open(log_dir / "llama-server.err.log", "ab")
             self._proc = subprocess.Popen(
                 cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdout=self._out_f,
+                stderr=self._err_f,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except Exception as e:
@@ -332,6 +353,7 @@ class LocalLLMManager:
                 }
                 self._save_status()
                 self._register_provider(port, model_filename)
+                self._start_supervisor()
                 return {"ok": True, "message": "服务已启动", "port": port, "model": model_filename}
 
         # 超时，进程可能崩了
@@ -341,6 +363,7 @@ class LocalLLMManager:
         return {"ok": True, "message": "服务启动中（模型加载较慢）", "port": port}
 
     def stop(self) -> dict:
+        self._supervise_on = False
         if self._proc is None or self._proc.poll() is not None:
             return {"ok": True, "message": "服务未运行"}
         try:
@@ -350,6 +373,13 @@ class LocalLLMManager:
             self._proc.kill()
         self._proc = None
         self._current_model = None
+        for f in (self._out_f, self._err_f):
+            try:
+                if f is not None:
+                    f.close()
+            except Exception:
+                pass
+        self._out_f = self._err_f = None
         return {"ok": True, "message": "服务已停止"}
 
     def _health_check(self) -> bool:
@@ -359,6 +389,54 @@ class LocalLLMManager:
                 return r.status == 200
         except Exception:
             return False
+
+    def warmup(self) -> dict:
+        """预热：发一次极小 dummy 推理，触发 CUDA kernel 初始化，避免首个真实请求偏慢。"""
+        if not self._health_check():
+            return {"ok": False, "message": "服务未就绪，跳过预热"}
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{self._port}/completion",
+                data=json.dumps({"prompt": "Hi", "n_predict": 1,
+                                 "cache_prompt": False, "temperature": 0}).encode(),
+                headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=60):
+                pass
+            return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "message": f"预热失败: {e}"}
+
+    def _start_supervisor(self):
+        """启动看门狗线程：进程意外退出时按上次参数自动重拉。"""
+        self._supervise_on = True
+        if self._sup_thread is not None and self._sup_thread.is_alive():
+            return
+        self._sup_thread = threading.Thread(target=self._supervise_loop, daemon=True)
+        self._sup_thread.start()
+
+    def _supervise_loop(self):
+        while self._supervise_on:
+            time.sleep(10)
+            try:
+                if self._proc is not None and self._proc.poll() is not None \
+                        and self._supervise_on:
+                    saved = dict(self._saved or {})
+                    if not saved.get("model"):
+                        continue
+                    print("[local-llm] 检测到进程意外退出，5s 后自动重拉", flush=True)
+                    time.sleep(5)
+                    if not self._supervise_on:
+                        break
+                    self._proc = None
+                    self.start(
+                        saved["model"],
+                        port=saved.get("port", DEFAULT_PORT),
+                        n_gpu_layers=saved.get("n_gpu_layers", -1),
+                        n_ctx=saved.get("n_ctx", 32768),
+                        cache_type_k=saved.get("cache_type_k", "q8_0"),
+                        cache_type_v=saved.get("cache_type_v", "q8_0"))
+            except Exception as e:
+                print(f"[local-llm] 看门狗异常: {e}", flush=True)
 
     # ------------------------------------------------------------------ provider
 
@@ -421,13 +499,17 @@ class LocalLLMManager:
             return {"ok": False, "message": "无保存的本地模型"}
         if not LLAMA_SERVER_EXE.exists():
             return {"ok": False, "message": "llama-server 未安装"}
-        model_path = MODELS_DIR / self._saved["model"]
+        _saved_path = Path(self._saved["model"])
+        model_path = _saved_path if _saved_path.is_absolute() else MODELS_DIR / self._saved["model"]
         if not model_path.exists():
             return {"ok": False, "message": f"模型文件丢失: {self._saved['model']}"}
         return self.start(
             self._saved["model"],
             port=self._saved.get("port", DEFAULT_PORT),
             n_gpu_layers=self._saved.get("n_gpu_layers", -1),
+            n_ctx=self._saved.get("n_ctx", 32768),
+            cache_type_k=self._saved.get("cache_type_k", "f16"),
+            cache_type_v=self._saved.get("cache_type_v", "f16"),
         )
 
 

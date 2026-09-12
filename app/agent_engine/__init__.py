@@ -214,6 +214,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         # 默认模型不再硬编码：None = 未指定，由调用方（server 侧）从 models.json 的
         # default_model 解析后传入，或由会话请求显式指定。避免"配置改了却仍走内置模型"。
         model: Optional[str] = None,
+        mode: str = "code",
         base_url: str = "https://api.deepseek.com/v1",
         api_key: Optional[str] = None,
         sensitive_tools: Optional[set] = None,
@@ -644,6 +645,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         on_token: Optional[Callable[[str], None]] = None,
         on_reasoning: Optional[Callable[[str], None]] = None,
         model: Optional[str] = None,
+        mode: str = "code",
     ) -> Dict[str, Any]:
         """处理一轮用户消息。返回 {reply} / {pending} / {error}。
 
@@ -653,6 +655,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
             return await self._run_impl(
                 thread_id, user_message, stream=stream,
                 on_token=on_token, on_reasoning=on_reasoning, model=model,
+                mode=mode,
             )
 
     async def _run_impl(
@@ -664,6 +667,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         on_token: Optional[Callable[[str], None]] = None,
         on_reasoning: Optional[Callable[[str], None]] = None,
         model: Optional[str] = None,
+        mode: str = "code",
         app: Optional["SynapseGraph"] = None,
         program: Optional[Dict[str, Any]] = None,
         baseline_pid: Optional[str] = None,
@@ -787,6 +791,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
             # tool_node 取出静默执行（等于绕过审批）。resume 走 _resume_impl，
             # 不经过本清理区，挂起续跑不受影响。
             TOOL_CALL_KEY, KEY_DEFERRED_CALLS,
+            "_chat_only", "_chat_only_hinted",
             KEY_PENDING_APPROVAL_NODE, KEY_PROGRAM_CALL_PENDING,
         ):
             sp.pop(state, _turn_key, None)
@@ -864,6 +869,10 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
                     })
                 if _b.get("deadline_s"):
                     sp.set(state, "_program_deadline", time.monotonic() + int(_b["deadline_s"]))
+            # 纯对话(Ask)模式：置线程级标记，llm_node 据此摘除全部工具 schema
+            # （全引擎仅 llm_node 设置待执行 tool_calls，无 schema 即零工具/零文件副作用）
+            if mode == "ask":
+                sp.set(state, "_chat_only", True)
             final = await _app.run(state)
             if app is not None and sp.get(final, INTERRUPT_KEY):
                 # 程序局部图挂起：记下本图供 resume 续跑（见 _thread_apps）

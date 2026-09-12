@@ -14,6 +14,7 @@ from app.agent_engine import ToolAgent
 from synapse_agent import BaseLLMAdapter, LLMResult
 
 
+
 def run(coro):
     return asyncio.run(coro)
 
@@ -43,6 +44,9 @@ class ScriptedLLM(BaseLLMAdapter):
 def build_engine(script):
     """不连接 MCP：注入 mock LLM + 本地 mock 工具，手动组装图。"""
     engine = ToolAgent(llm_adapter=ScriptedLLM(script), api_key="x", echo=False, enable_planning=False)
+    # 测试隔离：内建可能已有同名工具（如 write_file），先注销再用 mock 覆盖
+    engine.registry.unregister("get_weather")
+    engine.registry.unregister("write_file")
 
     @engine.registry.tool
     def get_weather(city: str) -> dict:
@@ -102,7 +106,7 @@ def test_sensitive_reject_does_not_execute():
 def test_tool_error_then_llm_self_heal():
     """参数校验错误回填给 LLM（role=tool），由模型下一轮修正参数——无 fixer 节点。"""
     engine = build_engine([
-        tc("get_weather", {"city": 123}, cid="call_1"),   # 参数类型错 → 校验失败回填
+        tc("get_weather", {"city": {"bad": 1}}, cid="call_1"),   # 无法强转的非法类型 → 校验失败回填（int/float 会被自动转 str，故用 dict）
         tc("get_weather", {"city": "深圳"}, cid="call_2"),  # 修正后成功
         "深圳 26°C 多云。",
     ])

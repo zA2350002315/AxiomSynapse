@@ -1,34 +1,39 @@
-﻿import { useState } from "react";
-import { hhmm } from "../../lib/format";
+import { useState } from "react";
 import { sessionCost } from "../../lib/costStore";
 import { Pin, PinOff, Pencil, Trash2, Radio, Tag } from "../../lib/icons";
 import { SESSION_TAGS, getTag } from "../../lib/tags";
-import type { ChatMessage, ContentPart, Session } from "../../types";
+import type { ChatMessage, Session } from "../../types";
 
-function msgText(c?: string | ContentPart[]): string {
-  if (!c) return "";
-  if (typeof c === "string") return c.trim();
-  return c
-    .filter((p) => p.type === "text")
-    .map((p) => (p as { text: string }).text)
-    .join(" ")
-    .trim();
-}
-
-function previewOf(messages: ChatMessage[]): string {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const t = msgText(messages[i].content);
-    if (t) return (messages[i].role === "user" ? "你：" : "AI：") + t;
+function lastAssistant(s: Session): ChatMessage | undefined {
+  for (let i = s.messages.length - 1; i >= 0; i--) {
+    if (s.messages[i].role === "assistant") return s.messages[i];
   }
-  return "（暂无消息）";
+  return undefined;
 }
+
+type TaskStatus = "running" | "stopped" | "done" | "idle";
+
+function statusOf(s: Session): TaskStatus {
+  const m = lastAssistant(s);
+  if (!m) return s.messages.length ? "done" : "idle";
+  if (m.streaming) return "running";
+  if (typeof m.content === "string" && m.content.trim().startsWith("⏹")) return "stopped";
+  return "done";
+}
+
+const STATUS_LABEL: Record<TaskStatus, string> = {
+  running: "执行中",
+  stopped: "已停止",
+  done: "完成",
+  idle: "待开始",
+};
 
 function fmtCost(c: number): string {
   if (c <= 0) return "¥0";
   return "¥" + (c < 1 ? c.toFixed(3) : c.toFixed(2));
 }
 
-/* 单个会话项：标题 + 预览 + 元信息 + 操作（重命名/置顶/删除） */
+/* 单个任务（会话）项：标题 + 时间/模型副行，右侧状态胶囊；保留重命名/置顶/删除/标签 */
 export function SessionItem({
   id,
   session,
@@ -71,6 +76,8 @@ export function SessionItem({
   const title = session.title || "新会话";
   const [tagPickerOpen, setTagPickerOpen] = useState(false);
   const tag = getTag(session.tag);
+  const status = statusOf(session);
+
   return (
     <div
       className={
@@ -102,83 +109,80 @@ export function SessionItem({
               onClick={(e) => e.stopPropagation()}
             />
           ) : (
-            <span className="s-name" title={title} onDoubleClick={() => onStartRename(id, title)}>
-              {id.startsWith("a2a-") && (
-                <span className="s-badge" title="A2A 入站会话（别的智能体发来）"><Radio size={12} /></span>
-              )}
-              {title}
-            </span>
-          )}
-          {!renaming && !selectMode && <span className="s-time">{hhmm(session.ts)}</span>}
-          {!renaming && !selectMode && (
             <>
-              <div className="s-tag-wrap">
-                <button
-                  className={"s-tag-btn" + (tag ? " on" : "")}
-                  title="设置标签"
-                  style={tag ? { color: tag.color } : undefined}
-                  onClick={(e) => { e.stopPropagation(); setTagPickerOpen(!tagPickerOpen); }}
-                >
-                  <Tag size={12} />
-                </button>
-                {tagPickerOpen && (
-                  <div className="s-tag-picker" onClick={(e) => e.stopPropagation()}>
-                    <div className="s-tag-picker-title">选择标签</div>
-                    <div className="s-tag-picker-list">
-                      {SESSION_TAGS.map((t) => (
-                        <button
-                          key={t.key}
-                          className={"s-tag-option" + (session.tag === t.key ? " active" : "")}
-                          onClick={() => { onSetTag(id, session.tag === t.key ? null : t.key); setTagPickerOpen(false); }}
-                        >
-                          <span className="s-tag-dot" style={{ background: t.color }} />
-                          {t.label}
-                        </button>
-                      ))}
-                    </div>
-                    {session.tag && (
-                      <button className="s-tag-clear" onClick={() => { onSetTag(id, null); setTagPickerOpen(false); }}>
-                        清除标签
-                      </button>
+              <span className="s-name" title={title} onDoubleClick={() => onStartRename(id, title)}>
+                {id.startsWith("a2a-") && (
+                  <span className="s-badge" title="A2A 入站会话（别的智能体发来）"><Radio size={12} /></span>
+                )}
+                {title}
+              </span>
+              {!selectMode && (
+                <>
+                  <div className="s-tag-wrap">
+                    <button
+                      className={"s-tag-btn" + (tag ? " on" : "")}
+                      title="设置标签"
+                      style={tag ? { color: tag.color } : undefined}
+                      onClick={(e) => { e.stopPropagation(); setTagPickerOpen(!tagPickerOpen); }}
+                    >
+                      <Tag size={12} />
+                    </button>
+                    {tagPickerOpen && (
+                      <div className="s-tag-picker" onClick={(e) => e.stopPropagation()}>
+                        <div className="s-tag-picker-title">选择标签</div>
+                        <div className="s-tag-picker-list">
+                          {SESSION_TAGS.map((t) => (
+                            <button
+                              key={t.key}
+                              className={"s-tag-option" + (session.tag === t.key ? " active" : "")}
+                              onClick={() => { onSetTag(id, session.tag === t.key ? null : t.key); setTagPickerOpen(false); }}
+                            >
+                              <span className="s-tag-dot" style={{ background: t.color }} />
+                              {t.label}
+                            </button>
+                          ))}
+                        </div>
+                        {session.tag && (
+                          <button className="s-tag-clear" onClick={() => { onSetTag(id, null); setTagPickerOpen(false); }}>
+                            清除标签
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
-                )}
-              </div>
-              <button
-                className={"s-pin-btn" + (session.pinned ? " on" : "")}
-                title={session.pinned ? "取消置顶" : "置顶"}
-                onClick={(e) => { e.stopPropagation(); onTogglePin(id); }}
-              >
-                {session.pinned ? <Pin size={12} /> : <PinOff size={12} />}
-              </button>
-              <button
-                className="s-ren-btn"
-                title="重命名"
-                onClick={(e) => { e.stopPropagation(); onStartRename(id, title); }}
-              >
-                <Pencil size={12} />
-              </button>
-              <button
-                className="s-del"
-                title="删除会话"
-                onClick={(e) => { e.stopPropagation(); onDelete(id, title); }}
-              >
-                <Trash2 size={12} />
-              </button>
+                  <button
+                    className={"s-pin-btn" + (session.pinned ? " on" : "")}
+                    title={session.pinned ? "取消置顶" : "置顶"}
+                    onClick={(e) => { e.stopPropagation(); onTogglePin(id); }}
+                  >
+                    {session.pinned ? <Pin size={12} /> : <PinOff size={12} />}
+                  </button>
+                  <button
+                    className="s-ren-btn"
+                    title="重命名"
+                    onClick={(e) => { e.stopPropagation(); onStartRename(id, title); }}
+                  >
+                    <Pencil size={12} />
+                  </button>
+                  <button
+                    className="s-del"
+                    title="删除会话"
+                    onClick={(e) => { e.stopPropagation(); onDelete(id, title); }}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </>
+              )}
             </>
           )}
         </div>
         {!renaming && (
-          <>
-            <div className="s-preview">{previewOf(session.messages)}</div>
-            <div className="s-meta">
-              <span>{session.messages.length} 条</span>
-              <span className="s-cost">{fmtCost(sessionCost(id))}</span>
-              <span className="s-model" title="当前模型">
-                {modelLabel || model}
-              </span>
-            </div>
-          </>
+          <div className="s-meta">
+            <span>{session.messages.length} 条</span>
+            <span className="s-cost">{fmtCost(sessionCost(id))}</span>
+            <span className="s-model" title="当前模型">{modelLabel || model}</span>
+            <span className={"task-pill " + status}>{STATUS_LABEL[status]}</span>
+          </div>
         )}
       </div>
     </div>

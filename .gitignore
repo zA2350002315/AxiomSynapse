@@ -157,3 +157,11 @@ data/crash.log
 # ===== 运行时上传文件 =====
 data/attachment*
 data/uploaded_file*
+
+# ===== 本地模型 / 日志 / 基准与状态（2026-09-13 补充，勿入库）=====
+data/logs/
+data/models/
+data/local_llm_status.json
+data/bench_*.txt
+# 历史迁移一次性备份
+chat_history.json.premigrate-*

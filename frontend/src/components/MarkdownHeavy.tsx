@@ -96,7 +96,30 @@ function MermaidBlock({ code }: { code: string }) {
 const extractCodeText = (children: React.ReactNode): string => {
   if (typeof children === "string") return children;
   if (Array.isArray(children)) return children.map(extractCodeText).join("");
+  if (children && typeof children === "object" && "props" in (children as any)) return extractCodeText((children as any).props?.children);
   return "";
+};
+
+/** 从 <code class="language-xxx"> 提取语言名 */
+const extractLang = (children: React.ReactNode): string => {
+  const walk = (node: React.ReactNode): string => {
+    if (node && typeof node === "object" && "props" in (node as any)) {
+      const cls = (node as any).props?.className;
+      if (typeof cls === "string") {
+        const m = /language-([\w+#.-]+)/i.exec(cls);
+        if (m) return m[1];
+      }
+      return walk((node as any).props?.children);
+    }
+    if (Array.isArray(node)) {
+      for (const n of node) {
+        const r = walk(n);
+        if (r) return r;
+      }
+    }
+    return "";
+  };
+  return walk(children);
 };
 
 /** 代码块容器：右上角复制按钮，超过 30 行默认折叠 */
@@ -105,6 +128,7 @@ function CodeBlock({ children, className }: { children?: React.ReactNode; classN
   const [expanded, setExpanded] = useState(false);
   const codeText = extractCodeText(children);
   const lineCount = codeText ? codeText.split("\n").length : 0;
+  const lang = extractLang(children) || extractLang(className);
   const needFold = lineCount > 30;
 
   const onCopy = useCallback(() => {
@@ -127,6 +151,7 @@ function CodeBlock({ children, className }: { children?: React.ReactNode; classN
   return (
     <div className={"code-block-wrap" + (needFold && !expanded ? " folded" : "")}>
       <div className="code-block-header">
+        <span className="code-lang-label">{lang ? lang : "text"}</span>
         <span className="code-line-count">{lineCount} 行</span>
         <button
           className="code-copy-btn"

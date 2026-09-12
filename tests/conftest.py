@@ -7,6 +7,14 @@ BASE = os.environ.get("SA_TEST_BASE", "http://127.0.0.1:8765")
 TIMEOUT = float(os.environ.get("SA_TEST_TIMEOUT", "15"))
 
 
+@pytest.fixture(autouse=True)
+def _isolated_checkpoint(tmp_path, monkeypatch):
+    """全局测试隔离：把默认 checkpoint 重定向到每测试独立的临时文件，
+    避免 restore 读到跨模块/历次运行残留的同名线程（t1/t2…）造成污染。"""
+    import app.agent_engine as _eng_mod
+    monkeypatch.setattr(_eng_mod, "_DEFAULT_CHECKPOINT_DB", str(tmp_path / "ckpt.db"))
+
+
 @pytest.fixture(scope="session", autouse=True)
 def cleanup_e2e_data():
     """会话级自动清理：所有测试跑完后删除 e2e- 前缀的会话和测试模型。"""

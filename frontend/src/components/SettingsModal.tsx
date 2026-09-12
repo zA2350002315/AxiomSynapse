@@ -1,5 +1,6 @@
-﻿import { lazy, Suspense, useMemo, useState } from "react";
+﻿import { lazy, Suspense, useMemo, useRef, useState } from "react";
 import { useUi } from "../store/ui";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 import { Button, Skeleton } from "./ui";
 import type { SettingsTab } from "../store/ui";
 /* 设置面板懒加载：20+ Pane 各自独立 chunk，用户点到哪个才加载哪个，
@@ -312,6 +313,9 @@ export default function SettingsModal() {
   const setSettingsSub = useUi((s) => s.setSettingsSub);
   const sub = subRaw || (SUB[tab as SettingsTab]?.[0]?.id ?? "");
 
+  const modalRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(modalRef, open);
+
   const [searchQ, setSearchQ] = useState("");
   const [searchFocus, setSearchFocus] = useState(false);
 
@@ -337,7 +341,7 @@ export default function SettingsModal() {
 
   return (
     <div className={"settings-mask" + (open ? " show" : "")} onClick={closeSettings}>
-      <div className="settings-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="settings-modal" ref={modalRef} role="dialog" aria-modal="true" aria-label="控制台设置" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <h2>
             <Settings size={18} /> 控制台设置

@@ -1,0 +1,16 @@
+{
+  "name": "AxiomSynapse Console · 小E",
+  "short_name": "Synapse",
+  "description": "纯异步 Agent 引擎控制台：云端 + 本地模型、工具调用、产物管理",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#fdf6fa",
+  "theme_color": "#fdf6fa",
+  "lang": "zh-CN",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/mascot.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}

@@ -105,6 +105,10 @@ def _adapter_for_entry(entry: Dict[str, Any], providers: Dict[str, Any]):
         kwargs["max_tokens"] = entry["max_tokens"]
     if entry.get("temperature") is not None:
         kwargs["temperature"] = entry["temperature"]
+    if entry.get("top_p") is not None:
+        kwargs["top_p"] = entry["top_p"]
+    if entry.get("extra_body"):
+        kwargs["extra_body"] = entry["extra_body"]
     # 推理模型标记：条目可显式声明 ``reasoning: true/false``，注入适配器后优先于
     # llm.py 的关键词启发式。子串匹配（"glm"/"think" 等）必然有误判与漏判——
     # 误判给非推理模型塞 reasoning_content 占位、漏判则 DeepSeek 类直接 400，
@@ -177,3 +181,17 @@ def build_router_from_env(
         adapter = _resolve_default_adapter(default_model, env)
         if adapter is not None:
             router.register(default_model, adapter, make_default=True)
+
+
+def hot_reload_router(router: LLMRouter, default_model: Optional[str]) -> List[str]:
+    """models.json 变更后的热重载：重新注册全部 chat 适配器，移除已删除条目，
+    更新默认模型。无需整进程重启。返回当前注册 id。"""
+    before = list(router.available_models())
+    registered = register_custom_models(router, load_models())
+    keep = set(registered)
+    for mid in before:
+        if mid not in keep:
+            router.unregister(mid)
+    if default_model and default_model in router.available_models():
+        router.register(default_model, router.adapter_for(default_model), make_default=True)
+    return registered

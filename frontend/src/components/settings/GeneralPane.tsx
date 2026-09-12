@@ -270,6 +270,7 @@ export default function GeneralPane() {
         {" · "}最大步数：{maxSteps}
         {" · "}上下文预算：{maxCtx} tok
         {" · "}工具保护：{lockTier === "weak" ? "宽松" : lockTier === "strict" ? "严格" : "推荐"}
+        {" · "}v{__APP_VERSION__}（{new Date(__APP_BUILD_AT__).toLocaleDateString()} 构建）
       </div>
     </div>
   );

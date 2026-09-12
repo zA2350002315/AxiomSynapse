@@ -292,6 +292,9 @@ def answer_quality_gate(state: SynapseState, cleaned: str,
     """
     _pad = state.scratchpad
     issues = []
+    # 纯对话(Ask)模式：无工具/计划可核验，跳过全部收尾质量门（避免误加"未调用工具"后缀）
+    if _pad.get("_chat_only"):
+        return None
     if not _pad.get("_refusal_addressed") and refusal_issue(state, cleaned):
         issues.append("refusal")
     if factual_evidence_issue(state, cleaned):

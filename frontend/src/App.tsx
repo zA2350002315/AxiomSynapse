@@ -10,10 +10,13 @@ import Toast from "./components/Toast";
 import ConfirmDialog from "./components/ConfirmDialog";
 import Lightbox from "./components/Lightbox";
 import ErrorBar from "./components/ErrorBar";
+import UpdatePrompt from "./components/UpdatePrompt";
+import Onboarding from "./components/Onboarding";
 import ErrorBoundary from "./components/ErrorBoundary";
 import DirPicker from "./components/DirPicker";
 import { CommandPalette } from "./components/CommandPalette";
 import { CollabRoom } from "./components/collab-v2";
+
 import "./components/collab-v2/collab-v2.css";
 import { useConsole } from "./store/console";
 import { useTrace } from "./store/trace";
@@ -208,7 +211,10 @@ export default function App() {
       <ConfirmDialog />
       <Lightbox />
       <ErrorBar />
+      <UpdatePrompt />
+      <Onboarding />
       <CommandPalette />
+
 
       {/* v2 多智能体协作弹出卡片（常驻挂载，关闭时 CSS 隐藏，保留会话状态） */}
       <div

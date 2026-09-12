@@ -62,7 +62,7 @@ def test_complex_task_plans_and_injects(tmp_path):
     agent = make_agent(tmp_path, script, on_messages=lambda m: seen.append(_sys_text(m)))
     r = asyncio.run(agent.run("t1", "深圳天气怎么样？"))
     assert "26" in (r.get("reply") or "")
-    plan = agent.sessions["t1"].scratchpad.get("plan")
+    plan = agent.sessions["t1"].plan
     # 2026-08-28：plan 升级为可校验契约（新增 expect_tools / done）
     assert [s["goal"] for s in plan] == ["查深圳天气", "汇总回答"]
     assert plan[0]["expect_tools"] == ["get_weather"]  # 真实工具名（经注册表校验保留）
@@ -70,7 +70,7 @@ def test_complex_task_plans_and_injects(tmp_path):
     assert plan[0]["done"] is True
     assert plan[1]["expect_tools"] == []                # "回复" 非真实工具名 → 过滤为空
     assert plan[1]["done"] is True                      # 无需工具 → 自动视为已完成
-    assert not agent.sessions["t1"].scratchpad.get("plan_incomplete"), "全部完成不应留未完成标记"
+    assert not agent.sessions["t1"].plan_incomplete, "全部完成不应留未完成标记"
     assert any("优先用建议工具" in s for s in seen)  # 计划注入 llm 轮（含建议工具）
 
 
@@ -82,7 +82,7 @@ def test_simple_task_skips_planning(tmp_path):
     agent = make_agent(tmp_path, script, on_messages=lambda m: seen.append(_sys_text(m)), calls=calls)
     r = asyncio.run(agent.run("t2", "你好"))
     assert r.get("reply") == "你好呀~"
-    assert not agent.sessions["t2"].scratchpad.get("plan")
+    assert not agent.sessions["t2"].plan
     assert not any("优先用建议工具" in s for s in seen)  # 简单任务不注入计划
     assert len(calls) == 2  # planner + llm（无 reflect，简单任务放行）
 
@@ -113,4 +113,4 @@ def test_planning_failure_passes_through(tmp_path):
     agent = make_agent(tmp_path, script)
     r = asyncio.run(agent.run("t4", "深圳天气怎么样"))
     assert r.get("reply")
-    assert not agent.sessions["t4"].scratchpad.get("plan")
+    assert not agent.sessions["t4"].plan

@@ -197,9 +197,59 @@ def get_thread(tid: str) -> Optional[Dict[str, Any]]:
         return None
 
 
+def _repair_app_fences(messages: List[Any]) -> bool:
+    """保存前自愈：把未闭合的 ```app 截断块用产物库里的完整 HTML 补全。
+
+    背景：旧客户端在超时/断线时会把生成到一半、没有闭合围栏的 HTML 当成最终
+    消息反复回灌，覆盖服务端完整版本，前端只剩深色底=黑屏。此处为服务端兜底，
+    不依赖每个客户端都升级。返回是否发生修改。
+    """
+    import sqlite3
+    db = ROOT / "data" / "artifacts.db"
+    if not db.exists():
+        return False
+    fence = chr(96) * 3
+    try:
+        conn = sqlite3.connect(str(db))
+        pool: Dict[str, str] = {}
+        for name, meta in conn.execute("select name,meta from artifacts where type='app'"):
+            try:
+                m = json.loads(meta)
+            except Exception:  # noqa: BLE001
+                continue
+            html = m.get("html")
+            if isinstance(html, str):
+                pool[m.get("title", name)] = html
+        conn.close()
+    except Exception:  # noqa: BLE001
+        return False
+    if not pool:
+        return False
+    changed = False
+    for m in messages:
+        c = m.get("content") if isinstance(m, dict) else None
+        if not (isinstance(c, str) and c.startswith(fence + "app")):
+            continue
+        if c.rstrip().endswith(fence):
+            continue
+        tm = re.search(r"<title[^>]*>([^<]+)</title>", c, re.I)
+        title = tm.group(1).strip() if tm else None
+        html = pool.get(title)
+        if not html:
+            continue
+        m["content"] = f"{fence}app\n{html}\n{fence}"
+        changed = True
+    return changed
+
+
 def save_thread(tid: str, title: str, ts: int, messages: List[Any]) -> None:
     with _LOCK:
         _ensure_migrated()
+        # 服务端兜底：旧客户端回灌的未闭合 app 残片先自愈再落盘
+        try:
+            _repair_app_fences(messages)
+        except Exception:  # noqa: BLE001
+            pass
         rec = {"title": title, "ts": int(ts or 0), "messages": messages}
         # 先写分片再更新索引：崩溃最坏结果是索引暂缺该会话，分片数据已落盘，
         # 下次 _read_index 损坏重建或人工可见，绝不出现索引指向空分片。

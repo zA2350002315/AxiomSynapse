@@ -332,6 +332,52 @@ def _is_frozen_summary(m: Dict[str, Any]) -> bool:
             and str(m.get("content") or "").startswith(_FROZEN_PREFIX))
 
 
+# 本地 llama.cpp 以 -c 32768 建 KV 窗口；预留系统前缀+输出空间，安全预算取 28000。
+# 仅作用于本地模型，云端 provider 走 agent.max_context_tokens（不受此值影响）。
+_LOCAL_CTX_BUDGET = 28000
+
+
+def _active_is_local(agent) -> bool:
+    """判定当前轮模型是否为本地 llama.cpp（其 provider.type == 'local'）。失败安全返回 False。"""
+    try:
+        mid = agent._active_model()
+        from app.models_config import load_models
+        cfg = load_models()
+        entry = next((m for m in cfg.get("models", []) if m.get("id") == mid), None)
+        if not entry:
+            return False
+        prov = cfg.get("providers", {}).get(entry.get("provider"), {})
+        return prov.get("type") == "local"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _fit_local_to_budget(msgs: List[Dict[str, Any]], budget: int) -> List[Dict[str, Any]]:
+    """本地硬窗口兜底：保头连续 system 前缀 + 当前请求，从最旧起按配对单元删除中间历史，
+    直到 token ≤ budget。删除 assistant(tool_calls) 时连带其紧跟的配对 tool，杜绝孤儿。"""
+    h = 0
+    while h < len(msgs) and msgs[h].get("role") == "system":
+        h += 1
+    head = msgs[:h]
+    body = [dict(m) for m in msgs[h:]]
+    last_user = max((i for i, m in enumerate(body) if m.get("role") == "user"), default=-1)
+    while last_user > 0:
+        if estimate_tokens(json.dumps(head + body, ensure_ascii=False)) <= budget:
+            break
+        first = body[0]
+        n = 1
+        if first.get("role") == "assistant" and first.get("tool_calls"):
+            ids = {tc.get("id") for tc in first["tool_calls"]}
+            while n < len(body) and body[n].get("role") == "tool" and body[n].get("tool_call_id") in ids:
+                n += 1
+        if n > last_user:
+            break  # 不跨越当前请求
+        del body[:n]
+        last_user -= n
+    logger.info("[local-fit] 裁剪到预算 %s，保留 %d 条", budget, len(head) + len(body))
+    return head + body
+
+
 async def maybe_compress_budget(agent, state: SynapseState,
                                  msgs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """token 预算哨兵（第三道防线，终极兜底）。
@@ -340,10 +386,14 @@ async def maybe_compress_budget(agent, state: SynapseState,
     本函数只在 L1+L2 仍无法控制 token 时触发：连续压缩 ≥2 次仍超限 → context_reset。
     不做压缩本身——模型上下文窗口远大于预算线，单次超限通常可正常处理。
     """
-    budget = agent.max_context_tokens
+    is_local = _active_is_local(agent)
+    budget = _LOCAL_CTX_BUDGET if is_local else agent.max_context_tokens
     total = estimate_tokens(json.dumps(msgs, ensure_ascii=False))
     if total <= budget:
         return msgs
+    if is_local:
+        # 本地硬窗口：配对安全地裁剪到安全预算（云端不进入此分支，行为不变）
+        return _fit_local_to_budget(msgs, budget)
     if state is not None and sp.get(state, "_compress_count", 0) >= 2:
         logger.info(
             f"[compress] token {total}>{budget} 且压缩计数≥2，触发 context_reset"

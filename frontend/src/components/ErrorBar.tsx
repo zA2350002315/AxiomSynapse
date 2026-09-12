@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useUi } from "../store/ui";
 import { isRetryable } from "../lib/api";
+import { reportClientError } from "../lib/clientLog";
 
 const NOISE = ["favicon", "404"];
 const isNoise = (s: string) => NOISE.some((n) => s.includes(n));
@@ -16,11 +17,21 @@ export default function ErrorBar() {
       const msg = e.message || "";
       if (!msg || isNoise(msg)) return;
       showErr(msg);
+      reportClientError({
+        level: "error", message: msg,
+        stack: e.error instanceof Error ? e.error.stack : "",
+        url: e.filename, line: e.lineno, col: e.colno,
+      });
     };
     const onRej = (e: PromiseRejectionEvent) => {
-      const r = (e.reason instanceof Error ? e.reason.message : String(e.reason ?? "")) || "";
+      const reason = e.reason;
+      const r = (reason instanceof Error ? reason.message : String(reason ?? "")) || "";
       if (!r || isNoise(r)) return;
       showErr(r);
+      reportClientError({
+        level: "unhandledrejection", message: r,
+        stack: reason instanceof Error ? reason.stack : "",
+      });
     };
     window.addEventListener("error", onErr);
     window.addEventListener("unhandledrejection", onRej);

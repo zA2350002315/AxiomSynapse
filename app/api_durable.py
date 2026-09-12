@@ -10,7 +10,7 @@ from urllib.parse import urlparse, parse_qs
 from fastapi import Depends, Request
 from fastapi.responses import JSONResponse
 
-from app.fastapi_adapter import get_auth_ctx
+from app.http_utils import get_auth_ctx
 from app.bootstrap import AppContext
 
 logger = logging.getLogger("synapse_agent.api_durable")

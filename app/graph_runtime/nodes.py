@@ -321,7 +321,7 @@ async def planner_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Syn
     if state.thread_id in getattr(ctx.agent, "_thread_no_plan", set()):
         return state
     force = sp.get(state, "_force_replan")
-    if state.plan is not None and not force:
+    if state.plan and not force:  # 修复：plan 默认 [] 而非 None，空列表不应被当成"已有计划"而跳过首轮规划
         return state
     user_msgs = [m for m in state.messages if m.get("role") == "user"]
     if len(user_msgs) > 1 and not force:
@@ -338,6 +338,28 @@ async def planner_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Syn
             if str(spec.name) and not str(spec.name).startswith("_")
         })
         _pmsgs: list = []
+
+        # 重规划压缩（仅 force 路径）：保留用户目标与"最近一次工具结果"，
+        # 把更早的工具输出与过长内容截断，避免大块历史 JSON 白烧 prompt。
+        # 首轮规划（state.messages 仅当前请求）不受影响。
+        def _slim_history(msgs: list) -> list:
+            _KEEP_LAST_CAP, _OLD_TOOL_CAP, _GENERAL_CAP = 1200, 300, 1500
+            _last_tool = -1
+            for _i, _m in enumerate(msgs):
+                if _m.get("role") == "tool":
+                    _last_tool = _i
+            _out = []
+            for _i, _m in enumerate(msgs):
+                _m = dict(_m)  # 浅拷贝，绝不回写 state
+                _role = _m.get("role")
+                _cap = (_KEEP_LAST_CAP if _i == _last_tool else _OLD_TOOL_CAP) \
+                    if _role == "tool" else _GENERAL_CAP
+                _c = _m.get("content")
+                if isinstance(_c, str) and len(_c) > _cap:
+                    _m["content"] = _c[:_cap] + f"…（已截断，原 {len(_c)} 字）"
+                _out.append(_m)
+            return _out
+
         _pmsgs.append({"role": "system", "content": build_system_prompt(
             ctx._active_model(), _date.today())})
         _skdir = ctx._skill_directory()
@@ -346,7 +368,7 @@ async def planner_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Syn
         _cat = ctx._catalog_prompt(state.thread_id)
         if _cat:
             _pmsgs.append({"role": "system", "content": _cat})
-        _pmsgs.extend(state.messages)
+        _pmsgs.extend(_slim_history(state.messages) if force else state.messages)
         _pmsgs.append({"role": "system", "content": build_planner_prompt(", ".join(_avail))})
         _req_msg = f"用户请求：{req}"
         if force:
@@ -663,6 +685,16 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         # （synapse_agent/tools.py 出口 _slim_json_schema：~108k → ~30k 字符）。
         # 程序节点同走全量——档位差异已不值得维护两套路径。
         _tools_for_round = ctx._build_tools(state.thread_id)
+        _round_extra_body = None
+        # 纯对话(Ask)模式：摘除全部工具 schema，模型只能用文本作答（零副作用）；提示只注入一次
+        if sp.get(state, "_chat_only"):
+            _tools_for_round = []
+            if session_io._active_is_local(ctx.agent):
+                _round_extra_body = {"chat_template_kwargs": {"enable_thinking": False}}
+            if not sp.get(state, "_chat_only_hinted"):
+                sp.set(state, "_chat_only_hinted", True)
+                msgs.append({"role": "system", "content":
+                    "当前为纯对话模式：不要调用任何工具、不要读写文件，直接用自然语言简洁回答。"})
         # 检索收敛（第 2 档）：检索累计达上限 → 摘除全部检索工具，从机制层
         # 阻断“换词反复查询”；并注入一次收敛提示引导直接执行/结题。
         if _tools_for_round and sp.get(state, _RETRIEVAL_COUNT, 0) >= _RETRIEVAL_MAX:
@@ -690,10 +722,12 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
             # 超时注入一次提示并重试；3 次全超时由循环结束后的 result is None 守卫优雅降级。
             _call = ctx.router.stream_chat
             _call_kwargs = {"messages": msgs, "model": _m, "tools": _tools_for_round,
-                            "on_token": cb, "on_reasoning": cb_r}
+                            "on_token": cb, "on_reasoning": cb_r,
+                            "extra_body": _round_extra_body}
         else:
             _call = ctx.router.chat
-            _call_kwargs = {"messages": msgs, "model": _m, "tools": _tools_for_round}
+            _call_kwargs = {"messages": msgs, "model": _m, "tools": _tools_for_round,
+                            "extra_body": _round_extra_body}
         try:
             if _NODE_TIMEOUT > 0:
                 async with asyncio.timeout(_NODE_TIMEOUT):
@@ -889,6 +923,17 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
                     f"[工具调用轮] {cleaned[:120].strip()}"
                     + ("…" if len(cleaned) > 120 else ""))
             break
+        # 空完成守卫：无文本且无工具调用 = 退化空响应（本地/弱模型偶发，尤其
+        # 工具执行后的总结轮）。收尾质量门 nudge 默认关闭、兜不住这种情况，这里在
+        # 3 次尝试内直接注入提示要求补出简短总结，避免前端空气泡。
+        if not cleaned.strip() and not result.tool_calls:
+            if _attempt < 2:
+                print(f"[llm:{state.thread_id[-8:]}] 空完成（无文本/无工具），注入提示重试",
+                      flush=True)
+                msgs.append({"role": "system", "content":
+                    "⚠ 你上一条回复内容为空。请直接用简短中文给出最终答复：说明刚完成了"
+                    "什么操作、结果如何；不要留空，也不要再调用工具。"})
+                continue
         # 收尾质量统一守门（机制层，单道门）：拒绝 / 事实无证据 / 计划未完 / 未引用工具结果 /
         # 泄露工具输出 五类问题合并检查、合并一条 nudge、共享一个重试预算
         # （_QUALITY_NUDGE_LIMIT），不再各自独占 LLM 轮次（旧实现 5 门串行，range(3)
@@ -917,7 +962,7 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
                 "2. 或新建会话后重试\n"
                 "3. 长任务可分拆为多轮对话"
             )
-        elif sp.get(state, "_llm_timeout") or _NODE_TIMEOUT > 0:
+        elif sp.get(state, "_llm_timeout"):
             _fb = (f"⚠ 模型响应超时（>{_NODE_TIMEOUT:.0f}s），本轮未能生成回答，请稍后重试"
                    f"或换一个更具体的问题。")
         else:
@@ -985,13 +1030,19 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
     if _param_model is not None:
         args, _verr = validate_and_coerce(args, _param_model, call["action"])
         if _verr and "校验失败" in _verr:
-            return ToolResult(ok=False, name=call["action"], error=_verr)
+            # 修复：校验失败必须像正常失败路径一样回填 role=tool 消息，否则提前 return
+            # 会跳过末尾 append、隔离执行又忽略返回值，错误被吞、LLM 无法自愈
+            state.messages.append({"role": "tool", "tool_call_id": call.get("id"),
+                                   "content": f"[工具 {call['action']} 报错] {_verr}"})
+            return state
         elif _verr:
             logger.info(f"[tool-validate] {call['action']}: {_verr}")
     # 工具边界路径契约：归一化 + 输入类工具的存在性前置检查（错误可行动）
     _perr = _normalize_path_args(call["action"], args)
     if _perr:
-        return ToolResult(ok=False, name=call["action"], error=_perr)
+        state.messages.append({"role": "tool", "tool_call_id": call.get("id"),
+                               "content": f"[工具 {call['action']} 报错] {_perr}"})
+        return state
     # 机制徽标：load_skill 命中时记录技能名（前端回合 meta 展示技能使用）
     if call["action"] == "load_skill":
         _sk_name = args.get("skill_name") or args.get("name") or "?"

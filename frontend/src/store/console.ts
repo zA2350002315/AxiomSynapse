@@ -31,6 +31,19 @@ function resolveModelLabel(cfg: ModelsConfig | null, id: string): string {
   return m?.label || m?.model || id;
 }
 
+/* 会话内容签名：消息数 + 全部文本长度。用于多标签水合时判断"谁的内容更完整"，
+   不能只比活动时间戳 ts——ts 在点赞等任意操作时都会刷新，一个内容是旧残片
+   （如未闭合的 ```app 截断块）但 ts 更新的标签，会反向覆盖服务端完整版本。 */
+function _sessContentSig(s: Session | undefined): number {
+  if (!s || !Array.isArray(s.messages)) return 0;
+  let sig = s.messages.length;
+  for (const m of s.messages) {
+    const c = (m as { content?: unknown })?.content;
+    sig += typeof c === "string" ? c.length : 0;
+  }
+  return sig;
+}
+
 /* 上传中占位：key 自增 + AbortController 映射（模块级，不进 store，避免 persist 序列化） */
 let _uploadKey = 0;
 const _uploadCtrls = new Map<number, AbortController>();
@@ -192,7 +205,7 @@ interface ConsoleState extends PersistedState {
   cancelUpload: (key: number) => void;
 
   /* 发送 / 审批 / 停止 */
-  send: (text: string) => Promise<void>;
+  send: (text: string, mode?: "ask" | "code") => Promise<void>;
   resume: (decision: "approve" | "reject", note?: string) => Promise<void>;
   stop: () => Promise<void>;
   /** 消息反馈：点赞/点踩（同值再点取消），立即 syncThread 持久化 */
@@ -292,6 +305,7 @@ export const useConsole = create<ConsoleState>()(
         threadId: string,
         resumeOpt: { decision: string; note?: string } | null,
     opts?: { regenerateFrom?: string },
+    mode: "ask" | "code" = "code",
       ) => {
         const trace = useTrace.getState();
         const traceStartIdx = trace.events.length;
@@ -311,6 +325,7 @@ export const useConsole = create<ConsoleState>()(
         if (get().settings.model) body.model = get().settings.model;
         if (resumeOpt) Object.assign(body, resumeOpt);
         if (opts?.regenerateFrom) body.regenerate_from = opts.regenerateFrom;
+        body.mode = mode;
         const url = resumeOpt ? "/api/resume" : "/api/chat";
 
         // 流式占位气泡：token 到达后原地增长，不重排整个列表
@@ -396,6 +411,11 @@ export const useConsole = create<ConsoleState>()(
               engine_warns: result.engine_warns,
               plan: result.plan,
               a2a_delegations: result.a2a_delegations,
+              total_tokens: result.total_tokens,
+              input_tokens: result.input_tokens,
+              cache_read_tokens: result.cache_read_tokens,
+              cache_hit_rate: result.cache_hit_rate,
+              duration_s: result.duration_s,
             });
             // 记录本轮用量（从 trace events 聚合）
             try {
@@ -672,7 +692,7 @@ export const useConsole = create<ConsoleState>()(
           set((st) => ({ pendingUploads: st.pendingUploads.filter((p) => p.key !== key) }));
         },
 
-        send: async (raw) => {
+        send: async (raw, mode = "code") => {
     requestNotifyPermission();
           const text = raw.trim();
           const atts = get().attachments;
@@ -703,7 +723,7 @@ export const useConsole = create<ConsoleState>()(
             ts: Date.now(),
           }));
           set({ attachments: [] });
-          await doTurn(t, null);
+          await doTurn(t, null, undefined, mode);
         },
 
         resume: async (decision, note) => {
@@ -797,7 +817,10 @@ export const useConsole = create<ConsoleState>()(
           try {
             const res = await fetch("/api/sessions");
             if (!res.ok) return;
-            const data = (await res.json()) as { threads?: Record<string, Session> };
+            const json = await res.json();
+            // FastAPI 迁移后响应统一包成 {ok,data:{threads}}；兼容旧的扁平 {threads}
+            const data = ((json as { data?: { threads?: Record<string, Session> } }).data
+              ?? json) as { threads?: Record<string, Session> };
             const meta = _readSyncMeta();
             // 基线取服务端。本地 tombstone 记录过删除的会话若服务端仍在
             // （上次 DELETE 请求失败/未达），补删且不进合并集——防止"删除复活"。
@@ -813,8 +836,12 @@ export const useConsole = create<ConsoleState>()(
             const toUpload: string[] = [];
             for (const tid of Object.keys(get().sessions)) {
               if (merged[tid]) {
-                // 双方都有：ts 较新者胜（本地可能有未同步的新消息），本地胜则补传
-                if (get().sessions[tid].ts > (merged[tid].ts || 0)) {
+                // 双方都有：内容更完整者胜（签名优先，杜绝旧残片凭较新活动 ts 反向覆盖）；签名相同（内容一致）才用 ts 判活动先后。本地胜出则补传。
+                const localSig = _sessContentSig(get().sessions[tid]);
+                const serverSig = _sessContentSig(merged[tid]);
+                const localNewer = localSig > serverSig ||
+                  (localSig === serverSig && get().sessions[tid].ts > (merged[tid].ts || 0));
+                if (localNewer) {
                   merged[tid] = get().sessions[tid];
                   toUpload.push(tid);
                 }

@@ -81,6 +81,12 @@ export interface ChatMessage {
   /** 用户反馈：点赞/点踩（同值再点取消；随会话持久化，toWireMessages 不带上） */
   fb?: "up" | "down";
   /** 执行计划（planner 产物，done 勾随轮次更新）——T5 计划卡片数据源 */
+  /** 本轮用量/性能（本地与 API 同口径，消息底部状态标识） */
+  total_tokens?: number;
+  input_tokens?: number;
+  cache_read_tokens?: number;
+  cache_hit_rate?: number;
+  duration_s?: number;
   plan?: PlanStep[];
 }
 
@@ -124,6 +130,11 @@ export type SseEvent =
       engine_warns?: string[];
       plan?: PlanStep[];
       a2a_delegations?: A2aDelegation[];
+      total_tokens?: number;
+      input_tokens?: number;
+      cache_read_tokens?: number;
+      cache_hit_rate?: number;
+      duration_s?: number;
     }
   | { type: "error"; error: string }
   /** 轨迹事件增量下发（随对话流推送，轨迹面板真·实时；400ms 轮询降级为兜底） */
@@ -146,6 +157,11 @@ export interface ChatJsonResponse {
   engine_warns?: string[];
   plan?: PlanStep[];
   a2a_delegations?: A2aDelegation[];
+  total_tokens?: number;
+  input_tokens?: number;
+  cache_read_tokens?: number;
+  cache_hit_rate?: number;
+  duration_s?: number;
 }
 
 /* ---------- 执行轨迹 ---------- */

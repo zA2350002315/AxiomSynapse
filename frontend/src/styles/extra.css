@@ -880,6 +880,8 @@
 
 /* ===== 时间线 ===== */
 .fp-timeline{flex:1;overflow-y:auto;min-height:0;padding:2px 4px 8px}
+.fp-finished-toggle{display:flex;align-items:center;gap:6px;width:100%;text-align:left;border:1px solid var(--line);background:var(--chip-bg);color:var(--txt2);font-family:inherit;font-size:12px;font-weight:600;padding:7px 10px;border-radius:8px;cursor:pointer;margin-bottom:4px}
+.fp-finished-toggle:hover{color:var(--txt);border-color:var(--border-strong)}
 .fp-step{display:flex;gap:0;margin-bottom:2px}
 .fp-step-rail{display:flex;flex-direction:column;align-items:center;width:18px;flex:none;padding-top:14px}
 .fp-step-dot{width:8px;height:8px;border-radius:50%;flex:none;z-index:1;transition:all .2s}
@@ -2600,7 +2602,7 @@ button:active:not(:disabled), .ui-btn:active:not(:disabled), .c-ok:active:not(:d
 .w-edit:active:not(:disabled) { transform: scale(.97); }
 
 .msg { animation: msg-slide-in .25s ease; }
-@keyframes msg-slide-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes msg-slide-in { from { transform: translateY(8px); } to { transform: translateY(0); } }
 
 /* ===== 智能体风格动画 ===== */
 /* 思考波纹：XiaoE 思考时向外扩散的光环 */
@@ -4080,3 +4082,209 @@ body.focus-mode .chat-area{
 /* ===== 骨架屏加载态补充 ===== */
 .art-skeleton-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px;padding:8px 4px}
 .pane-loading-pane{padding:16px 4px}
+
+/* ===== 豆包工作风格：模型输出（覆盖，后定义生效） ===== */
+.msg.bot .code-block-header{
+  justify-content:flex-start;gap:10px;padding:7px 12px;
+  background:#20242e;border-radius:10px 10px 0 0;
+  border-bottom:1px solid rgba(255,255,255,.07);
+}
+.msg.bot .code-lang-label{
+  font-size:12px;font-weight:600;color:rgba(255,255,255,.78);
+  font-family:Consolas,Menlo,monospace;text-transform:lowercase;letter-spacing:.02em;
+}
+.msg.bot .code-line-count{font-size:11px;color:rgba(255,255,255,.38)}
+.msg.bot .code-block-wrap{border-radius:10px;overflow:hidden}
+.msg.bot .code-block-wrap pre{margin:0;border:none;border-radius:0;background:#161922}
+.msg.bot .code-copy-btn{
+  position:static;opacity:1;margin-left:auto;
+  border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.06);
+}
+.msg.bot .code-block-wrap:hover .code-copy-btn{opacity:1}
+.msg.bot .code-expand-btn{background:#20242e;color:rgba(255,255,255,.72);border-radius:0}
+.msg.bot .code-expand-btn:hover{background:#2a2f3b}
+
+/* ============================================================================
+   执行过程 · 豆包风格内嵌（2026-09-12）：无边框、柔和中性填充卡片，扁平内联摘要，
+   运行中带旋转环；组件结构不变，仅覆盖视觉。
+============================================================================ */
+.exec-process{
+  border:none;
+  border-radius:10px;
+  background:rgba(60,60,67,.06);
+  margin:4px 0 10px;
+}
+.exec-process-header{padding:7px 12px;font-size:12.5px}
+.exec-process-summary{gap:10px}
+.exec-process-chip{
+  background:transparent;border:none;border-radius:0;
+  padding:0;font-size:12px;font-weight:400;color:rgba(60,60,67,.62);gap:4px;
+}
+.exec-process-chip svg{opacity:.55}
+.exec-process-chip.dur{color:rgba(60,60,67,.4)}
+.exec-process-chip.err{color:#d96a70}
+.exec-process-toggle{
+  color:rgba(60,60,67,.5);font-weight:400;
+  padding:2px 6px;border-radius:6px;transition:background .15s;
+}
+.exec-process-toggle:hover{background:rgba(60,60,67,.06)}
+.exec-process-list{
+  border-top:1px solid rgba(60,60,67,.08);
+  padding:6px 12px 9px;gap:3px;background:transparent;
+}
+.exec-proc-icon{
+  width:17px;height:17px;border-radius:50%;
+  background:rgba(60,60,67,.08);color:rgba(60,60,67,.55);
+}
+.exec-proc-icon.thinking{background:rgba(143,134,216,.14);color:#8f86d8}
+.exec-proc-icon.tool{background:rgba(60,60,67,.08);color:rgba(60,60,67,.55)}
+.exec-proc-name{font-size:12px;font-weight:400;color:rgba(60,60,67,.78)}
+.exec-proc-step.err .exec-proc-name{color:#d96a70}
+.exec-proc-dur{color:rgba(60,60,67,.4)}
+.exec-proc-status.ok{color:#5aa77b}
+.exec-proc-preview,.exec-proc-error{color:rgba(60,60,67,.45)}
+/* 运行中：旋转环替代纯文字闪烁 */
+.exec-process-live{
+  display:inline-flex;align-items:center;gap:6px;
+  font-size:12px;color:rgba(60,60,67,.55);animation:none;
+}
+.exec-process-live::before{
+  content:"";width:11px;height:11px;border-radius:50%;
+  border:1.5px solid rgba(60,60,67,.18);border-top-color:rgba(60,60,67,.6);
+  animation:exec-spin .7s linear infinite;
+}
+@keyframes exec-spin{to{transform:rotate(360deg)}}
+:root[data-theme="dark"] .exec-process{background:rgba(255,255,255,.06)}
+:root[data-theme="dark"] .exec-process-chip{color:rgba(235,235,245,.6)}
+:root[data-theme="dark"] .exec-process-chip.dur,
+:root[data-theme="dark"] .exec-proc-dur,
+:root[data-theme="dark"] .exec-process-toggle,
+:root[data-theme="dark"] .exec-process-live{color:rgba(235,235,245,.45)}
+:root[data-theme="dark"] .exec-process-list{border-top-color:rgba(255,255,255,.08)}
+:root[data-theme="dark"] .exec-proc-icon{background:rgba(255,255,255,.1);color:rgba(235,235,245,.6)}
+:root[data-theme="dark"] .exec-proc-name{color:rgba(235,235,245,.8)}
+:root[data-theme="dark"] .exec-process-live::before{border-color:rgba(255,255,255,.18);border-top-color:rgba(235,235,245,.7)}
+
+/* ============================================================
+   右侧三面板统一（头部/空态/加载态 + 按钮层级与禁用态）· 2026-09-12
+   ============================================================ */
+/* 空态：三面板同一居中口径（fp-empty 已居中；ib/pp 的孤立 Empty 用 margin:auto 居中） */
+.ib-wrap > .ui-empty,
+.pp-wrap > .ui-empty{margin:auto;min-height:220px}
+.ui-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:28px 20px;text-align:center}
+.ui-empty-icon{display:flex;align-items:center;justify-content:center}
+/* 加载态：骨架屏统一宽度口径 */
+.ib-wrap > .ui-skeleton,
+.pp-wrap > .ui-skeleton{width:100%;padding:4px 2px}
+/* 头部/小节标题统一字号/字重/字距 */
+.ib-sec-title,.pp-title,.fp-header-status{font-size:12.5px;font-weight:600;letter-spacing:.2px}
+/* 按钮层级与禁用/加载统一观感 */
+.ui-btn:disabled{opacity:.45;cursor:not-allowed;transform:none;box-shadow:none}
+.ui-btn-loading .ui-spinner{width:13px;height:13px}
+.pp-actions,.ib-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+
+/* ============================================================
+   左侧会话栏 · 简洁优雅精修（纯样式，不改组件/逻辑）· 2026-09-13
+   思路：去冗余圆点、收紧纵向节奏、弱化元信息与状态、选中态改平静软底+左细条，
+   悬停操作收成统一幽灵图标。
+   ============================================================ */
+/* 头部更轻 */
+#sidebar .sb-head{padding:14px 14px 8px;gap:9px}
+#sidebar .sb-title{font-size:16px;letter-spacing:.3px}
+#sidebar .sb-title small{font-size:11px;letter-spacing:1.4px}
+/* 新会话按钮与列表左右对齐 */
+#sidebar > .ui-btn-primary{margin:2px 12px 8px;padding:9px 0;font-size:14px;border-radius:10px}
+/* 列表区收紧 */
+#sidebar .session-list{padding:0 8px 8px}
+/* 分组小标题：轻、细、字距 */
+.sb-group{padding:12px 6px 3px;font-size:10.5px;font-weight:600;letter-spacing:1.2px;color:var(--txt3)}
+.sb-group-wrap:first-child .sb-group{padding-top:4px}
+/* 会话项：紧凑、平静 */
+.session{padding:7px 10px;margin-bottom:2px;border-radius:9px;gap:7px;align-items:center}
+.session:hover{background:var(--surface-hover)}
+/* 默认灰圆点是冗余信息，隐藏；仅标签着色圆点保留 */
+.session .s-dot{display:none}
+.session .s-dot.tagged{display:inline-block;width:7px;height:7px}
+/* 标题 */
+.s-body{gap:2px}
+.s-name{font-size:13.5px;font-weight:500;color:var(--txt)}
+/* 选中（当前）态：去渐变/重边框，改软底 + 左侧细条强调 */
+.session.active{background:rgba(201,100,145,.10);border-color:transparent;
+  box-shadow:inset 2px 0 0 var(--pink-text)}
+.session.active .s-name{color:var(--pink-text)}
+/* 元信息行：统一弱化、更细 */
+.s-meta{gap:7px;font-size:10.5px;color:var(--txt3)}
+.s-meta .s-cost{color:var(--txt3);font-weight:500}
+.s-meta .s-model{max-width:88px}
+/* 状态：去边框胶囊，改纯文字（仅以颜色区分） */
+.task-pill{border:none;background:transparent;padding:0;margin-left:auto;font-weight:500}
+.task-pill.running{color:var(--pink-text)}
+.task-pill.done{color:var(--green)}
+.task-pill.stopped,.task-pill.idle{color:var(--txt3)}
+/* 悬停操作：统一 24px 幽灵图标，弱化 */
+.s-tag-btn,.s-pin-btn,.s-ren-btn,.s-del{
+  width:24px;height:24px;border-radius:6px;color:var(--txt3);opacity:0;border:none;background:none}
+.session:hover .s-tag-btn,.session:hover .s-pin-btn,.session:hover .s-ren-btn,.session:hover .s-del,
+.session.active .s-tag-btn,.session.active .s-pin-btn,.session.active .s-ren-btn,.session.active .s-del{opacity:1}
+.s-tag-btn:hover,.s-pin-btn:hover,.s-ren-btn:hover,.s-del:hover{background:var(--surface-hover);color:var(--pink-text)}
+/* 底部：文字化幽灵按钮，弱化 */
+#sidebar .sb-foot{padding:8px 10px 10px;gap:4px}
+#sidebar .sb-foot .ui-btn-ghost{padding:7px 6px;border-radius:8px;font-size:11.5px;color:var(--txt3)}
+#sidebar .sb-foot .ui-btn-ghost svg{width:15px;height:15px}
+
+/* ============================================================
+   a11y · 全局键盘焦点环（仅键盘导航可见，鼠标点击不显示）· 2026-09-13
+   ============================================================ */
+:focus{outline:none}
+:focus-visible{outline:2px solid var(--pink-text);outline-offset:2px;border-radius:6px}
+.ui-btn:focus-visible,.stg-tab:focus-visible,.settings-sidenav-item:focus-visible,
+.cmk-item:focus-visible,.session:focus-visible{outline-offset:1px}
+/* 输入类焦点用内描边，避免外框被裁切 */
+input:focus-visible,textarea:focus-visible,select:focus-visible{
+  outline:none;box-shadow:0 0 0 2px rgba(176,64,106,.35)}
+/* 尊重用户「减少动态效果」偏好 */
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+
+/* 新版本提示条 */
+.update-prompt{position:fixed;right:18px;bottom:18px;z-index:120;display:flex;align-items:center;gap:10px;
+  padding:10px 12px;border-radius:12px;background:var(--surface-strong);border:1px solid var(--line);
+  box-shadow:0 8px 28px rgba(67,34,47,.18);backdrop-filter:blur(8px);font-size:13px}
+.update-prompt-text{color:var(--txt);font-weight:600}
+.update-prompt-go{border:none;border-radius:8px;padding:6px 12px;background:var(--grad);color:#fff;font-size:12.5px;font-weight:600;cursor:pointer}
+.update-prompt-x{border:none;background:none;color:var(--txt3);cursor:pointer;font-size:12px;padding:2px 4px}
+
+/* ============================================================
+   设计系统收口 · 控件/卡片统一口径 · 2026-09-13
+   ============================================================ */
+/* 表单控件统一圆角/字号 */
+.inp,input.inp,select.inp,textarea.inp{border-radius:9px;font-size:13.5px}
+/* 卡片统一圆角与边框口径 */
+.grp-card,.set-pane .grp-card{border-radius:12px}
+/* 提示/版本辅助文字统一弱化 */
+.set-hint{font-size:11px;line-height:1.7;color:var(--txt3)}
+/* 骨架屏统一圆角，避免方块感 */
+.ui-skeleton,.skeleton{border-radius:8px}
+/* 所有面板滚动条统一 */
+.session-list,.modal-body,.logs-box,.settings-subcontent{scrollbar-width:thin;scrollbar-color:rgba(0,0,0,.18) transparent}
+
+/* ============================================================
+   首启引导 Onboarding · 2026-09-13
+   ============================================================ */
+.onboard-mask{position:fixed;inset:0;z-index:130;display:flex;align-items:center;justify-content:center;
+  background:rgba(67,34,47,.32);backdrop-filter:blur(3px);padding:20px}
+.onboard-card{position:relative;width:min(560px,96vw);max-height:90vh;overflow-y:auto;
+  background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:26px 26px 22px;
+  box-shadow:0 18px 60px rgba(67,34,47,.28)}
+.onboard-x{position:absolute;right:14px;top:14px;border:none;background:none;color:var(--txt3);cursor:pointer;font-size:14px}
+.onboard-head{display:flex;flex-direction:column;align-items:center;gap:6px;margin-bottom:20px}
+.onboard-title{font-size:19px;font-weight:700;color:var(--txt)}
+.onboard-sub{font-size:12.5px;color:var(--txt3)}
+.onboard-tips{display:flex;flex-direction:column;gap:12px;margin-bottom:22px}
+.onboard-tip{display:flex;gap:12px;align-items:flex-start;padding:12px;border-radius:12px;background:var(--surface-hover)}
+.onboard-tip-ic{font-size:20px;line-height:1.2}
+.onboard-tip-title{font-size:13.5px;font-weight:600;color:var(--txt);margin-bottom:2px}
+.onboard-tip-desc{font-size:12px;line-height:1.6;color:var(--txt2)}
+.onboard-actions{display:flex;gap:10px;justify-content:flex-end}
+.onboard-never{border:1px solid var(--line);background:none;color:var(--txt2);border-radius:10px;padding:9px 16px;font-size:13px;cursor:pointer}
+.onboard-go{border:none;background:var(--grad);color:#fff;border-radius:10px;padding:9px 20px;font-size:13px;font-weight:600;cursor:pointer}

@@ -365,14 +365,14 @@ export default function ChatArea() {
           msgs={msgs}
           hiddenCount={hiddenCount}
           totalCount={allMsgs.length}
-          xeState={xeState}
+
           onLoadEarlier={() => setRenderCount((c) => c + VISIBLE_STEP)}
           matchIndices={matches}
           currentMatchIdx={matches[searchIdx]}
         />
       </div>
 
-      <InputArea />
+      {allMsgs.length > 0 && <InputArea />}
     </section>
   );
 }

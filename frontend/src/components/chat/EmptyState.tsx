@@ -1,38 +1,79 @@
+import { useEffect, useRef, useState } from "react";
+import { useConsole } from "../../store/console";
 import { XiaoE } from "../XiaoE";
-import { useUi } from "../../store/ui";
-import type { XiaoEState } from "../XiaoE";
 
-/* 空状态欢迎屏：XiaoE 大头像 + 问候语 + 能力说明 + 快捷提示 chips */
-export function EmptyState({ xeState }: { xeState: XiaoEState }) {
-  const setPrefillText = useUi((s) => s.setPrefillText);
-  const quickPrompts = [
-    "看看当前目录里有什么",
-    "用一句话介绍你自己",
-    "帮我写一个 Python 小脚本",
-    "画一张粉紫色的小猫",
-  ];
+/* 空状态：Codex 风格居中任务编排器（大输入框 + 模型/目录胶囊 + 对话/执行切换） */
+export function EmptyState() {
+  const [text, setText] = useState("");
+  const [mode, setMode] = useState<"ask" | "code">("code");
+  const [workdir, setWorkdir] = useState("");
+  const send = useConsole((s) => s.send);
+  const modelLabel = useConsole((s) => s.modelLabel);
+  const settingsModel = useConsole((s) => s.settings.model);
+  const taRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/settings")
+      .then((r) => r.json())
+      .then((j) => {
+        if (!alive) return;
+        const d = j.data ?? j;
+        setWorkdir(d?.workdir || "默认 workspace");
+      })
+      .catch(() => alive && setWorkdir("默认 workspace"));
+    return () => { alive = false; };
+  }, []);
+
+  const autoSize = () => {
+    const el = taRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 260) + "px";
+  };
+
+  const submit = async () => {
+    const t = text.trim();
+    if (!t) return;
+    setText("");
+    if (taRef.current) taRef.current.style.height = "auto";
+    await send(t, mode);
+  };
 
   return (
     <div className="hello">
-      <div className="xe-hello-avatar">
-        <XiaoE state={xeState} size={104} />
-      </div>
-      <div className="hello-bubble">
-        <span className="wave">嗨～我是小E 喵～</span>
-        <br />
-        今天想让我帮你做点什么？✨
-      </div>
-      <div className="hello-sub">可以让我读写文件 · 联网查资料 · 画图 · 跑代码 · 管理记忆</div>
-      <div className="hello-chips">
-        {quickPrompts.map((t) => (
-          <button
-            key={t}
-            className="hello-chip"
-            onClick={() => setPrefillText(t)}
-          >
-            {t}
+      <div className="hello-mascot"><XiaoE state="idle" size={84} /></div>
+      <div className="hello-title">接下来做什么？</div>
+      <div className="task-composer">
+        <textarea
+          ref={taRef}
+          className="task-input"
+          placeholder="描述任务，Enter 发送 · Shift+Enter 换行"
+          value={text}
+          onChange={(e) => { setText(e.target.value); autoSize(); }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              void submit();
+            }
+          }}
+        />
+        <div className="task-composer-foot">
+          <span className="task-capsule" title="当前模型">
+            模型 <b>{modelLabel || settingsModel}</b>
+          </span>
+          <span className="task-capsule" title="工作目录">
+            目录 <b>{workdir}</b>
+          </span>
+          <span className="task-spacer" />
+          <span className="task-seg">
+            <button className={mode === "ask" ? "on" : ""} onClick={() => setMode("ask")}>对话</button>
+            <button className={mode === "code" ? "on" : ""} onClick={() => setMode("code")}>执行</button>
+          </span>
+          <button className="task-send" disabled={!text.trim()} onClick={() => void submit()}>
+            {mode === "ask" ? "Ask" : "Code"}
           </button>
-        ))}
+        </div>
       </div>
     </div>
   );

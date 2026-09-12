@@ -111,10 +111,54 @@ def _init_static_ctype() -> Dict[str, str]:
         ".jpg": "image/jpeg",
         ".ico": "image/x-icon",
         ".txt": "text/plain; charset=utf-8",
+        ".webmanifest": "application/manifest+json; charset=utf-8",
     }
 
 
 # ============================================================================
+# 配置热加载监听
+# ============================================================================
+
+def start_config_watcher():
+    """后台监听 models.json / runtime_settings.json，变更即热加载，无需整进程重启。"""
+    import threading
+    base = Path(__file__).resolve().parents[1]
+    mp = base / "models.json"
+    rp = base / "runtime_settings.json"
+
+    def _mtime(p):
+        try:
+            return p.stat().st_mtime
+        except Exception:
+            return 0.0
+    snap = {"models": _mtime(mp), "rt": _mtime(rp)}
+
+    def loop():
+        while True:
+            time.sleep(3)
+            if _mtime(mp) != snap["models"]:
+                snap["models"] = _mtime(mp)
+                try:
+                    from app.llm_registry import hot_reload_router
+                    ids = hot_reload_router(AGENT.router, configured_default_model())
+                    logger.info(f"[config] models.json 已热加载，注册 {len(ids)} 个模型")
+                except Exception as exc:  # noqa: BLE001
+                    logger.info(f"[config] models.json 热加载失败: {exc}")
+            if _mtime(rp) != snap["rt"]:
+                snap["rt"] = _mtime(rp)
+                try:
+                    rt = load_runtime_settings()
+                    if rt.get("max_steps"):
+                        AGENT.max_steps = int(rt["max_steps"])
+                    if rt.get("max_context_tokens"):
+                        AGENT.max_context_tokens = int(rt["max_context_tokens"])
+                    logger.info("[config] runtime_settings 已热加载（工具组变更需重启生效）")
+                except Exception as exc:  # noqa: BLE001
+                    logger.info(f"[config] runtime_settings 热加载失败: {exc}")
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
 # 主初始化函数
 # ============================================================================
 
@@ -215,6 +259,7 @@ def init(force: bool = False) -> None:
     import app.runtime
     app.runtime.WORKERS = WORKERS
 
+    start_config_watcher()
     AGENT_STARTED = False
     AGENT_START_ERROR = None
 
@@ -477,6 +522,23 @@ def ensure_agent() -> str:
                 AGENT.scan_programs_dir()
             except Exception as exc:  # noqa: BLE001 - 程序扫描失败不影响主引擎
                 logger.info(f"[agent] 程序目录扫描失败: {exc}")
+            # 本地模型自动恢复 + 预热（后台线程，不阻塞引擎就绪）
+            def _restore_local():
+                global _RESTORED_MGR
+                try:
+                    from app.local_llm import get_manager
+                    mgr = get_manager()
+                    _RESTORED_MGR = mgr  # 模块级强引用：防止线程结束后 manager/Popen 被 GC
+                    r = mgr.auto_start()
+                    if r.get("ok"):
+                        w = mgr.warmup()
+                        logger.info(f"[local-llm] 自动恢复完成，预热={w.get('ok')}")
+                    else:
+                        logger.info(f"[local-llm] 自动恢复未成功: {r}")
+                except Exception as exc:  # noqa: BLE001
+                    logger.info(f"[local-llm] 自动恢复失败: {exc}")
+            import threading
+            threading.Thread(target=_restore_local, daemon=True).start()
             # 自注册到 A2A 生态（供本机其他实例通过 a2a_registry 发现本实例，同机用）
             # 引擎就绪后写入真实 AgentCard（含工具技能），避免伙伴目录里本机卡片技能为空
             # 本机 registry 自注册卡片 base 跟随 HOST：回环模式->127.0.0.1，真实IP模式->真实IP；

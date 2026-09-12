@@ -3,7 +3,7 @@ import type { ChatMessage } from "../types";
 import { useUi } from "../store/ui";
 import { useConsole } from "../store/console";
 import Markdown from "./Markdown";
-import { Clock, Wrench, BookOpen, AlertTriangle, XCircle } from "../lib/icons";
+import { Clock, Wrench, BookOpen, AlertTriangle, XCircle, Zap, Database } from "../lib/icons";
 import { MsgActions } from "./message/MsgActions";
 import { ExecutionTimeline } from "./message/ExecutionTimeline";
 import { ApprovalCard } from "./message/ApprovalCard";
@@ -174,10 +174,13 @@ export default memo(function MessageBubble({
             </div>
           )}
 
-          {(msg.step_count || hasTools || msg.degraded || msg.stopped ||
+          {(msg.step_count || hasTools || msg.degraded || msg.stopped || msg.total_tokens || msg.cache_hit_rate || msg.duration_s ||
             msg.skills_used?.length || msg.engine_warns?.length) && (
             <div className="meta">
               {msg.step_count ? <span><Clock size={11} /> {msg.step_count} 步</span> : null}
+              {msg.total_tokens ? <span title="本轮总 token（输入+输出）"><Zap size={11} /> {msg.total_tokens.toLocaleString()} tok</span> : null}
+              {msg.cache_hit_rate ? <span title="缓存命中率（本地与 API 同口径）"><Database size={11} /> 缓存 {Math.round(msg.cache_hit_rate * 100)}%</span> : null}
+              {msg.duration_s ? <span title="本轮耗时"><Clock size={11} /> {msg.duration_s.toFixed(1)}s</span> : null}
               {hasTools ? <span><Wrench size={11} /> {msg.tools!.length} 次工具</span> : null}
               {msg.skills_used?.length ? <span><BookOpen size={11} /> {msg.skills_used!.join("、")}</span> : null}
               {msg.degraded ? <span title="模型不可用，已切换备用通道"><AlertTriangle size={11} /> 降级</span> : null}

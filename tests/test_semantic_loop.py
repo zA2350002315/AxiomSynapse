@@ -39,7 +39,7 @@ def test_semantic_loop_hard_lock_after_repeats(tmp_path):
     from app.graph_runtime import _SEM_LOCK_N
     agent = _mk_agent(tmp_path)
     st = SynapseState(thread_id="t1", messages=[], scratchpad={})
-    log = st.scratchpad.setdefault("tool_calls_log", [])
+    log = st.tool_calls_log
 
     # 同一检索意图，各次参数各不相同但键同值近（换词但不换目的），词袋高度重叠
     variants = [
@@ -75,7 +75,7 @@ def test_semantic_loop_precise_args_not_flagged(tmp_path):
     """
     agent = _mk_agent(tmp_path)
     st = SynapseState(thread_id="t1", messages=[], scratchpad={})
-    log = st.scratchpad.setdefault("tool_calls_log", [])
+    log = st.tool_calls_log
     # 三次完全相同参数 → 语义检测应判定"非换词"（args_key 全等），不累计 → 不触发语义锁
     for _ in range(3):
         a = {"keyword": "pixel world"}
@@ -94,7 +94,7 @@ def test_semantic_loop_different_tools_not_confused(tmp_path):
     """不同工具即使参数词袋接近，也不混淆（按 name 过滤历史）。"""
     agent = _mk_agent(tmp_path)
     st = SynapseState(thread_id="t1", messages=[], scratchpad={})
-    log = st.scratchpad.setdefault("tool_calls_log", [])
+    log = st.tool_calls_log
     # 连续调 make_image（不同工具），search_models 无历史 → 不触发语义锁。
     # 注意 make_image 参数词袋高度重叠会累计，但 4 次 < _SEM_LOCK_N，不会锁。
     for i in range(4):
@@ -119,7 +119,7 @@ def test_semantic_loop_no_tool_log_noop(tmp_path):
     assert r2 is False, "空历史不误判"
     # 已有止损锁（失败/精确重复）时语义检测让位
     st3 = SynapseState(thread_id="t3", messages=[], scratchpad={"_stop_lock": "other_tool"})
-    log3 = st3.scratchpad.setdefault("tool_calls_log", [])
+    log3 = st3.tool_calls_log
     for v in [{"keyword": "a b c d"}, {"keyword": "a b c e"}, {"keyword": "a b c f"}]:
         log3.append({"name": "search_models", "ok": True, "error": None,
                      "args_key": _args_key(v)})

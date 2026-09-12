@@ -1,14 +1,18 @@
+import { useRef } from "react";
 import { useUi } from "../store/ui";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 
 /** 自定义确认弹层：沙箱 iframe 中浏览器原生 confirm 被禁，必须自实现 */
 export default function ConfirmDialog() {
   const msg = useUi((s) => s.confirmMsg);
   const yes = useUi((s) => s.confirmYes);
   const no = useUi((s) => s.confirmNo);
+  const boxRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(boxRef, !!msg);
 
   return (
     <div id="confirmMask" className={"confirm-mask" + (msg ? " show" : "")}>
-      <div className="confirm-box">
+      <div className="confirm-box" ref={boxRef} role="dialog" aria-modal="true" aria-label="确认操作">
         <div id="confirmText" className="confirm-text">
           {msg}
         </div>

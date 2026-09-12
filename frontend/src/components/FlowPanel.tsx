@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTrace } from "../store/trace";
+import { useConsole } from "../store/console";
 import type { TraceEvent } from "../types";
+import { Empty, Skeleton, Segmented } from "./ui";
 
 /* ================= 精致版 Agent 执行 Trace =================
    - 双视图：时间线 / 耗时瀑布图
@@ -19,6 +21,7 @@ interface ExecStep {
   tokens?: number;
   promptTokens?: number;
   completionTokens?: number;
+  cachedTokens?: number;
   cacheHit?: boolean;
   model?: string;
   toolName?: string;
@@ -83,7 +86,9 @@ function buildSteps(events: TraceEvent[]): ExecStep[] {
         step.tokens = ev.usage.total_tokens;
         step.promptTokens = ev.usage.prompt_tokens;
         step.completionTokens = ev.usage.completion_tokens;
-        step.cacheHit = (ev.usage as Record<string, unknown>).cache_read_input_tokens != null;
+        step.cachedTokens = ev.usage.prompt_cache_hit_tokens
+          || ev.usage.prompt_tokens_details?.cached_tokens || 0;
+        step.cacheHit = (step.cachedTokens || 0) > 0;
       }
       if (ev.model) step.model = ev.model;
       if (ev.tool) {
@@ -196,23 +201,53 @@ function WaterfallView({ steps, onSelect }: { steps: ExecStep[]; onSelect: (id: 
 /* ================= 主组件 ================= */
 export default function FlowPanel() {
   const { events, loading } = useTrace();
+  // 权威运行态：以引擎 busy（成功/停止/中断/异常都会复位）为准，而非仅靠事件配对
+  const busy = useConsole((s) => s.busy);
+  const busyThread = useConsole((s) => s.busyThread);
+  const activeThread = useConsole((s) => s.active);
+  const engineRunning = busy && busyThread === activeThread;
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [view, setView] = useState<"timeline" | "waterfall">("timeline");
   const [typeFilter, setTypeFilter] = useState<string | null>(null);
+  const [showFinished, setShowFinished] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const prevCount = useRef(0);
 
-  const allSteps = useMemo(() => buildSteps(events), [events]);
+  const allSteps = useMemo(() => {
+    const built = buildSteps(events);
+    // 引擎已不在跑：把缺 node_end、仍卡在 running 的步骤收尾（结束事件丢失/被停止的场景），
+    // 不再永久显示"执行中"。真有失败步骤会保留 failed。
+    if (!engineRunning) {
+      for (const st of built) if (st.status === "running") st.status = "success";
+    }
+    return built;
+  }, [events, engineRunning]);
   const steps = useMemo(() => typeFilter ? allSteps.filter((s) => s.type === typeFilter) : allSteps, [allSteps, typeFilter]);
   const runningStep = steps.find((s) => s.status === "running");
+  // Codex 工作块分组：已完成块（默认折叠成组）/ 正在执行块（常驻可见）
+  const finishedSteps = steps.filter((s) => s.status !== "running");
+  const runningSteps = steps.filter((s) => s.status === "running");
+  const visibleTimeline = [
+    ...(showFinished ? finishedSteps : []),
+    ...runningSteps,
+  ];
+  const finishedDur = finishedSteps.reduce((sum, s) => sum + (s.duration ?? 0), 0);
   const failedCount = steps.filter((s) => s.status === "failed").length;
   const toolCount = allSteps.filter((s) => s.type === "tool").length;
-  const llmCount = allSteps.filter((s) => s.type === "think").length;
+
   const totalTokens = allSteps.reduce((sum, s) => sum + (s.tokens ?? 0), 0);
   const totalDuration = allSteps.reduce((sum, s) => sum + (s.duration ?? 0), 0);
-  const cacheHits = allSteps.filter((s) => s.cacheHit).length;
-  const cacheRate = llmCount > 0 ? Math.round((cacheHits / llmCount) * 100) : 0;
-  const isRunning = !!runningStep;
+
+  const cacheHitTok = allSteps.reduce((sum, s) => sum + (s.cachedTokens ?? 0), 0);
+  const cachePromptTok = allSteps
+    .filter((s) => s.type === "think")
+    .reduce((sum, s) => sum + (s.promptTokens ?? 0), 0);
+  const cacheRate = cachePromptTok > 0 ? Math.round((cacheHitTok / cachePromptTok) * 100) : 0;
+  const isRunning = engineRunning;
+  // Codex 行为：正在执行的工作块自动展开（实时可见），新运行块出现时切换
+  useEffect(() => {
+    if (runningStep) setExpandedId(runningStep.id);
+  }, [runningStep?.id]);
   const isFailed = failedCount > 0 && !isRunning;
 
   useEffect(() => {
@@ -225,7 +260,7 @@ export default function FlowPanel() {
   if (loading && steps.length === 0) {
     return (
       <div className="fp-empty">
-        <div className="fp-loader" />
+        <div style={{ alignSelf: "stretch" }}><Skeleton variant="list" rows={4} /></div>
       </div>
     );
   }
@@ -233,13 +268,13 @@ export default function FlowPanel() {
   if (steps.length === 0) {
     return (
       <div className="fp-empty">
-        <div className="fp-empty-graphic">
-          <div className="fp-empty-orbit" />
-          <div className="fp-empty-orbit fp-empty-orbit-2" />
-          <span className="fp-empty-core">✨</span>
+        <Empty icon="✨" text="发送消息后，这里会实时展示 Agent 的执行链路" />{/*
+
+
+
         </div>
-        <div className="fp-empty-title">等待执行</div>
-        <div className="fp-empty-desc">发送消息后，这里会实时展示 Agent 的执行链路</div>
+        */}
+
       </div>
     );
   }
@@ -275,7 +310,7 @@ export default function FlowPanel() {
         <StatItem icon="⏱" label="总耗时" value={fmtDur(totalDuration) || "-"} />
         <StatItem icon="📊" label="总 Token" value={totalTokens > 0 ? totalTokens.toLocaleString() : "-"} />
         <StatItem icon="🔧" label="工具调用" value={String(toolCount)} />
-        <StatItem icon="⚡" label="缓存命中" value={llmCount > 0 ? `${cacheRate}%` : "-"} hint={llmCount > 0 ? `${cacheHits}/${llmCount} 次` : undefined} />
+        <StatItem icon="⚡" label="缓存命中" value={cachePromptTok > 0 ? `${cacheRate}%` : "-"} hint={cachePromptTok > 0 ? `${cacheHitTok}/${cachePromptTok} tok` : undefined} />
       </div>
 
       {/* ===== 工具栏：视图切换 + 类型筛选 ===== */}
@@ -284,7 +319,12 @@ export default function FlowPanel() {
         borderBottom: "1px solid var(--border, #e5e7eb)", flexWrap: "wrap",
       }}>
         {/* 视图切换 */}
-        <div style={{ display: "flex", gap: 2, background: "var(--surface-2)", borderRadius: 6, padding: 2 }}>
+        <Segmented
+          value={view}
+          onChange={(v) => setView(v)}
+          options={[{ id: "timeline", label: "时间线" }, { id: "waterfall", label: "瀑布图" }]}
+        />
+        {/*
           <button
             onClick={() => setView("timeline")}
             style={{
@@ -309,7 +349,7 @@ export default function FlowPanel() {
           </button>
         </div>
 
-        {/* 类型筛选 */}
+        */}
         <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
           <FilterChip active={typeFilter === null} onClick={() => setTypeFilter(null)} label="全部" count={allSteps.length} />
           {(["think", "tool", "verify", "answer"] as const).map((t) => {
@@ -335,12 +375,17 @@ export default function FlowPanel() {
         <WaterfallView steps={steps} onSelect={handleWaterfallSelect} />
       ) : (
         <div className="fp-timeline" ref={scrollRef}>
-          {steps.map((step, i) => {
+          {finishedSteps.length > 0 && (
+            <button className="fp-finished-toggle" onClick={() => setShowFinished((v) => !v)}>
+              {showFinished ? "▾" : "▸"} 已完成 {finishedSteps.length} 步 · {fmtDur(finishedDur) || "—"}
+            </button>
+          )}
+          {visibleTimeline.map((step, i) => {
             const color = TYPE_COLORS[step.type] ?? TYPE_COLORS.other;
             const isRunning = step.status === "running";
             const isFailed = step.status === "failed";
             const isExpanded = expandedId === step.id;
-            const isLast = i === steps.length - 1;
+            const isLast = i === visibleTimeline.length - 1;
             const subtitle = step.type === "tool"
               ? (summarizeArgs(step.toolArgs) || "工具调用")
               : step.type === "think" ? "推理" : step.type === "answer" ? "输出" : step.type === "verify" ? "校验" : "";

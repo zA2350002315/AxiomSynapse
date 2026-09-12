@@ -284,8 +284,9 @@ body{
 .chat-top{display:flex;align-items:center;justify-content:flex-end;padding:14px 20px;border-bottom:1px solid var(--line)}
 @keyframes mfloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
 #msgArea{flex:1;overflow-y:auto;padding:18px 20px;scroll-behavior:smooth;scrollbar-width:thin;scrollbar-color:rgba(0,0,0,.15) transparent}
-.msg{display:flex;gap:10px;margin-bottom:16px;animation:min .32s cubic-bezier(.34,1.56,.64,1)}
+.msg{display:flex;gap:10px;margin-bottom:16px;opacity:1;animation:minSoft .32s cubic-bezier(.34,1.56,.64,1)}
 @keyframes min{from{opacity:0;transform:translateY(10px) scale(.96)}to{opacity:1;transform:none}}
+@keyframes minSoft{from{transform:translateY(8px)}to{transform:none}}
 .msg.user{flex-direction:row-reverse}
 .avatar{width:44px;height:44px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;font-size:16px;position:relative}
 .avatar::after{content:"";position:absolute;inset:-2px;border-radius:50%;opacity:.4;filter:blur(4px);z-index:-1}
@@ -295,12 +296,12 @@ body{
 .msg.bot .avatar::after{background:rgba(214,140,173,.35)}
 .bubble{max-width:80%;padding:12px 16px;border-radius:17px;font-size:16px;line-height:1.75;word-break:break-word;border:1px solid var(--line)}
 .msg.user .bubble{background:var(--grad-user);color:#fff;border-color:transparent;border-top-right-radius:5px;box-shadow:0 3px 14px rgba(201,100,145,.25),inset 0 1px 0 rgba(255,255,255,.25)}
-.msg.bot .bubble{background:var(--surface);border:1px solid rgba(214,140,173,.28);border-top-left-radius:5px;box-shadow:0 2px 12px rgba(201,100,145,.07),inset 0 1px 0 rgba(255,255,255,.9)}
+.msg.bot .bubble{background:transparent;border:none;border-radius:0;box-shadow:none;padding:2px 2px;max-width:100%}
 .bubble p{margin:0 0 9px}.bubble p:last-child{margin-bottom:0}
 .bubble h1+p,.bubble h2+p,.bubble h3+p,.bubble h4+p{margin-top:0}
 .bubble h1,.bubble h2,.bubble h3,.bubble h4{margin:14px 0 7px;font-weight:700;line-height:1.4;letter-spacing:.01em}
-.bubble h1{font-size:19px}
-.bubble h2{font-size:17.5px;padding-left:8px;border-left:3px solid var(--pink)}
+.bubble h1{font-size:20px}
+.bubble h2{font-size:18px}
 .bubble h3{font-size:16px}
 .bubble h4{font-size:15px;color:var(--txt2)}
 .bubble code{background:var(--code-bg);padding:1.5px 6px;border-radius:var(--radius-xs);font-family:Consolas,Menlo,monospace;font-size:14px;color:var(--code-text)}
@@ -314,12 +315,12 @@ body{
 .bubble a{color:var(--link);text-decoration:none}
 .bubble a:hover{text-decoration:underline}
 .bubble strong{font-weight:700;color:var(--strong)}
-.bubble blockquote{margin:8px 0;padding:6px 12px;border-left:3px solid rgba(212,83,126,.45);background:rgba(212,83,126,.05);border-radius:0 8px 8px 0;color:var(--txt2)}
+.bubble blockquote{margin:8px 0;padding:6px 12px;border-left:3px solid var(--border-strong);background:var(--surface-2);border-radius:0 8px 8px 0;color:var(--txt2)}
 .bubble blockquote p{margin:0}
-.bubble hr{border:none;border-top:1px dashed rgba(212,83,126,.35);margin:12px 0}
+.bubble hr{border:none;border-top:1px solid var(--line);margin:14px 0}
 .bubble ul ul,.bubble ol ol,.bubble ul ol,.bubble ol ul{margin:3px 0 3px 18px}
 .bubble li>p{margin:2px 0}
-.bubble li::marker{color:var(--pink)}
+.bubble li::marker{color:var(--txt3)}
 .meta{font-size:13px;color:var(--txt2);margin-top:6px;display:flex;gap:10px;flex-wrap:wrap}
 .meta .meta-warn{color:var(--warning);cursor:help}
 .s-text{white-space:pre-wrap;word-break:break-word}
@@ -881,6 +882,7 @@ body{
 /* ===== 空状态欢迎屏 ===== */
 .hello{display:flex;flex-direction:column;align-items:center;gap:14px;padding:6vh 16px 30px;animation:helloIn .5s ease}
 @keyframes helloIn{from{opacity:0;transform:translateY(16px) scale(.97)}to{opacity:1;transform:none}}
+@keyframes helloInSoft{from{transform:translateY(14px)}to{transform:none}}
 .hello .xe-hello-avatar{animation:mfloat 3.4s ease-in-out infinite;filter:drop-shadow(0 12px 26px rgba(214,140,173,.38))}
 .hello-bubble{position:relative;background:var(--surface);border:1px solid rgba(214,140,173,.35);border-radius:18px;padding:13px 22px;font-size:15.5px;line-height:1.8;color:var(--txt);box-shadow:0 6px 24px rgba(201,100,145,.12);max-width:440px;text-align:center}
 .hello-bubble::before{content:"";position:absolute;top:-7px;left:50%;transform:translateX(-50%) rotate(45deg);width:12px;height:12px;background:var(--surface);border-left:1px solid rgba(214,140,173,.35);border-top:1px solid rgba(214,140,173,.35)}
@@ -898,6 +900,7 @@ body{
 /* ===== 消息操作条（复制 / 点赞 / 点踩 / 重新生成） ===== */
 .msg-col{display:flex;flex-direction:column;align-items:flex-start;max-width:80%;min-width:0}
 .msg.user .msg-col{align-items:flex-end}
+.msg.bot .msg-col{max-width:100%;align-items:stretch}
 .msg-col .bubble{max-width:100%}
 .msg-acts{display:flex;gap:2px;margin-top:3px;opacity:0;transition:opacity .15s}
 .msg:hover .msg-acts,.msg-acts.stay{opacity:1}
@@ -933,3 +936,26 @@ body{
 .ui-tabs-line .ui-tab:hover{color:var(--txt);background:var(--surface-hover)}
 .ui-tabs-line .ui-tab.on{color:var(--txt);font-weight:600;border-bottom-color:var(--pink);
   background:linear-gradient(180deg,rgba(214,140,173,.22),rgba(214,140,173,.05))}
+
+/* ================= Codex 风格：居中任务编排器 + 状态胶囊 ================= */
+.hello{display:flex;flex-direction:column;align-items:center;gap:22px;padding:10vh 16px 30px;animation:helloInSoft .4s ease;opacity:1;width:100%;box-sizing:border-box}
+.hello-title{font-size:28px;font-weight:700;color:var(--txt);letter-spacing:.3px}
+.hello-mascot{animation:mfloat 3.4s ease-in-out infinite;filter:drop-shadow(0 12px 26px rgba(214,140,173,.38));line-height:0}
+.task-composer{width:min(780px,100%);border:1px solid var(--border-strong);border-radius:20px;background:var(--surface);padding:18px;box-shadow:0 14px 44px rgba(160,112,143,.16);transition:border-color .15s ease,box-shadow .15s ease}
+.task-composer:focus-within{border-color:var(--pink);box-shadow:0 18px 52px rgba(214,140,173,.24)}
+.task-input{width:100%;box-sizing:border-box;border:none;outline:none;resize:none;background:transparent;font-family:inherit;font-size:16px;line-height:1.6;color:var(--txt);min-height:96px}
+.task-composer-foot{display:flex;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap}
+.task-capsule{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text-muted);background:var(--chip-bg);border:1px solid var(--line);border-radius:999px;padding:5px 11px;max-width:240px}
+.task-capsule b{color:var(--txt);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.task-spacer{flex:1}
+.task-seg{display:inline-flex;border:1px solid var(--line);border-radius:999px;overflow:hidden}
+.task-seg button{border:none;background:var(--surface);font-size:12.5px;padding:6px 14px;cursor:pointer;color:var(--txt2);font-family:inherit}
+.task-seg button.on{background:var(--grad);color:var(--on-accent)}
+.task-send{border:none;background:var(--grad);color:var(--on-accent);font-size:13px;font-weight:600;padding:7px 18px;border-radius:999px;cursor:pointer;font-family:inherit}
+.task-send:disabled{opacity:.45;cursor:not-allowed}
+
+/* 任务（会话）状态胶囊 */
+.task-pill{display:inline-flex;align-items:center;font-size:11.5px;font-weight:600;border-radius:999px;padding:3px 10px;border:1px solid var(--line);color:var(--txt2);margin-left:auto}
+.task-pill.running{color:var(--pink);background:rgba(255,92,158,.1);border-color:rgba(255,92,158,.3)}
+.task-pill.done{color:#15803d;background:rgba(34,197,94,.1);border-color:rgba(34,197,94,.28)}
+.task-pill.stopped,.task-pill.idle{color:var(--txt3);background:var(--chip-bg)}

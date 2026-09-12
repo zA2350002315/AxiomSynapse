@@ -21,6 +21,37 @@ os.environ.setdefault("SA_ENABLE_SECURITY", "true")
 
 # 确保项目根目录在 path 中
 sys.path.insert(0, ".")
+# stdout/stderr 同时落盘 data/logs/server.out（卡住/异常时可直接回看，不再只靠内存控制台）
+class _Tee:
+    def __init__(self, *streams):
+        self._streams = streams
+    def write(self, data):
+        for s in self._streams:
+            try:
+                s.write(data)
+                s.flush()
+            except Exception:
+                pass
+    def flush(self):
+        for s in self._streams:
+            try:
+                s.flush()
+            except Exception:
+                pass
+    def __getattr__(self, name):
+        return getattr(self._streams[0], name)
+
+_srv_log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "logs", "server.out")
+os.makedirs(os.path.dirname(_srv_log), exist_ok=True)
+_srv_f = open(_srv_log, "a", encoding="utf-8", buffering=1)
+sys.stdout = _Tee(sys.__stdout__, _srv_f)
+sys.stderr = _Tee(sys.__stderr__, _srv_f)
+#
+# 在导入任何 app 模块前先把 .env 注入 os.environ：graph_runtime 等会在 import 时
+# 按当时环境捕获配置（如节点超时），等到后面 init() 再加载，默认值已被固化。
+from app.config import load_dotenv_env as _load_env
+for _k, _v in _load_env().items():
+    os.environ.setdefault(_k, _v)
 
 # 崩溃日志：带时间戳，不被覆盖
 _crash_log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "crash.log")

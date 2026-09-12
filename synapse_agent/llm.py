@@ -233,6 +233,9 @@ class BaseLLMAdapter(ABC):
     # 为 None 表示配置未声明，回退到下面的关键词启发式。
     # 核心层不反向依赖 app / models.json，故只提供接收槽位、不自行读配置。
     _reasoning: Optional[bool] = None
+    # 是否把所有 system 消息合并到开头唯一一条（严格模板如 Qwen3.x 只允许开头
+    # 恰好一条 system）。默认关闭，云端宽松 provider 保持原顺序；仅本地适配器开启。
+    _merge_system_to_head: bool = False
 
     @abstractmethod
     async def chat(self, messages: List[Dict[str, Any]], **kwargs: Any) -> LLMResult:
@@ -334,6 +337,15 @@ class BaseLLMAdapter(ABC):
                     cleaned.append(nm)
             else:
                 cleaned.append(m)
+        if self._merge_system_to_head:
+            sys_msgs = [m for m in cleaned if m.get("role") == "system"]
+            rest = [m for m in cleaned if m.get("role") != "system"]
+            if sys_msgs:
+                head = dict(sys_msgs[0])
+                head["content"] = "\n\n".join(m.get("content", "") for m in sys_msgs)
+                head.pop("tool_calls", None)
+                head.pop("tool_call_id", None)
+                cleaned = [head] + rest
         return cleaned
 
     def _is_reasoning_model(self, model: Optional[str] = None) -> bool:
@@ -380,6 +392,8 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         temperature: float = 0.2,
         max_tokens: int = int(os.environ.get("SA_MAX_TOKENS", "8192")),
         reasoning: Optional[bool] = None,
+        top_p: Optional[float] = None,
+        extra_body: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.api_key = api_key
         self.model = model
@@ -388,6 +402,10 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         self.temperature = temperature
         self.max_tokens = max_tokens
         self._reasoning = reasoning
+        self.top_p = top_p
+        self._extra_body = extra_body
+        _b = (self.base_url or '').lower()
+        self._merge_system_to_head = "127.0.0.1" in _b or "localhost" in _b
 
     _PROVIDER_PREFIXES = (
         "openrouter/", "openai/", "anthropic/", "gemini/", "deepseek/", "groq/",
@@ -422,6 +440,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
             messages=payload["messages"],
             temperature=payload.get("temperature"),
             max_tokens=payload.get("max_tokens"),
+            top_p=payload.get("top_p"),
             api_base=self.base_url,
             api_key=self.api_key,
             timeout=self.timeout,
@@ -430,6 +449,8 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         if payload.get("tools"):
             params["tools"] = payload["tools"]
         try:
+            if payload.get("extra_body"):
+                params["extra_body"] = payload["extra_body"]
             resp = litellm.completion(**params)
             return _resp_to_dict(resp)
         except Exception as exc:  # noqa: BLE001 - litellm 异常族统一转 LLMError
@@ -478,10 +499,17 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
             "messages": self.normalize_input(messages, model),
             "temperature": kwargs.get("temperature", self.temperature),
             "max_tokens": kwargs.get("max_tokens", self.max_tokens),
+            "top_p": kwargs.get("top_p", self.top_p),
             "stream": stream,
         }
         if stream:
             payload["stream_options"] = {"include_usage": True}
+        _eb = dict(self._extra_body or {})
+        _kw_eb = kwargs.get("extra_body")
+        if _kw_eb:
+            _eb.update(_kw_eb)
+        if _eb:
+            payload["extra_body"] = _eb
         tools = kwargs.get("tools")
         if tools:
             payload["tools"] = tools
@@ -514,6 +542,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
             messages=payload["messages"],
             temperature=payload.get("temperature"),
             max_tokens=payload.get("max_tokens"),
+            top_p=payload.get("top_p"),
             api_base=self.base_url,
             api_key=self.api_key,
             timeout=self.timeout,
@@ -528,6 +557,8 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         tool_calls: List[Dict[str, Any]] = []
         usage: Optional[Dict[str, Any]] = None
         try:
+            if payload.get("extra_body"):
+                params["extra_body"] = payload["extra_body"]
             for chunk in litellm.completion(**params):
                 u = _objget(chunk, "usage")
                 if u:

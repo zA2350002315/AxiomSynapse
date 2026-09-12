@@ -69,8 +69,8 @@ class TestModuleImports:
     def test_fastapi_server_import(self):
         from app.fastapi_server import app  # noqa: F401
 
-    def test_fastapi_adapter_import(self):
-        from app.fastapi_adapter import HandlerAdapter  # noqa: F401
+    def test_http_utils_import(self):
+        from app.http_utils import ok, fail, get_auth_ctx  # noqa: F401
 
     def test_local_llm_import(self):
         from app.local_llm import LocalLLMManager  # noqa: F401

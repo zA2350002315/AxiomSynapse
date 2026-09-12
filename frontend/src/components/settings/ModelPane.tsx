@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { fetchModelsConfig } from "../../lib/api";
+import { fetchModelsConfig, saveDefaultModel } from "../../lib/api";
+import { useConsole } from "../../store/console";
 import type { ModelsConfig, ProviderDef } from "../../types";
 import ConnectionModal from "../ConnectionModal";
 import { Card, Chip, Empty, Skeleton } from "../ui";
@@ -16,6 +17,8 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
   const [connOpen, setConnOpen] = useState(false);
   const [connEditing, setConnEditing] = useState<ProviderDef | null>(null);
   const [localMgrOpen, setLocalMgrOpen] = useState(false);
+  const [defaultingId, setDefaultingId] = useState<string | null>(null);
+  const [setDefaultErr, setSetDefaultErr] = useState("");
 
   const load = () => {
     setLoading(true);
@@ -48,12 +51,27 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
     setConnOpen(true);
   };
 
+  const setDefault = (id: string) => {
+    setDefaultingId(id);
+    setSetDefaultErr("");
+    saveDefaultModel(id)
+      .then((updated) => {
+        setCfg(updated);
+        void useConsole.getState().syncDefaultModel();
+      })
+      .catch((e) => setSetDefaultErr(e?.message || "设置失败"))
+      .finally(() => setDefaultingId(null));
+  };
+
   return (
     <div className="set-pane">
       {view === "models" && (
         <>
           {/* 本地推理紧凑状态栏 */}
           <LocalLlmStatusBar onOpenManager={() => setLocalMgrOpen(true)} />
+          {setDefaultErr && (
+            <div style={{ color: "#c0392b", fontSize: 13, margin: "6px 2px" }}>{setDefaultErr}</div>
+          )}
 
           <Card
             title="已启用模型"
@@ -80,7 +98,7 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
                     </div>
                     <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
                       {!isDefault && (
-                        <button className="mini-btn" onClick={() => { /* setDefault */ }}>设为默认</button>
+                        <button className="mini-btn" disabled={defaultingId === m.id} onClick={() => setDefault(m.id)}>{defaultingId === m.id ? "设置中…" : "设为默认"}</button>
                       )}
                       <button className="mini-btn" onClick={() => openEdit(m.provider, cfg?.providers[m.provider] || {})}>编辑连接</button>
                     </div>

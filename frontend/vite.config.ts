@@ -46,6 +46,10 @@ function cleanOldAssets(): Plugin {
 
 export default defineConfig({
   plugins: [react(), cleanOldAssets()],
+  define: {
+    __APP_VERSION__: JSON.stringify("1.0.0"),
+    __APP_BUILD_AT__: JSON.stringify(new Date().toISOString()),
+  },
   resolve: {
     alias: { "@": path.resolve(__dirname, "src") },
   },

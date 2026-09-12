@@ -79,12 +79,13 @@ class ToolsMixin:
     # 使用线索（只追加说明，不剔除注入——区别于 SLOW_TOOL_HINT 的"默认不注入"）。
     # 2026-09-07：移除虚假的 disk 工具组引用（inspect_path/list_directory_entries/
     # summarize_directory_usage 从未实现），避免模型被引导调用不存在的工具。
-    # 磁盘分析直接用 powershell，注意控制范围避免超时。
+    # 磁盘垃圾分析优先用内建 scan_disk_junk（只读、快、无需管理员），自定义统计再用 powershell。
     TOOL_USAGE_HINT = {
-        "powershell": "（磁盘/目录大小统计：控制范围避免超时——先看单目录再逐层下钻，"
-                      "不要一次性扫全盘；大目录用 Get-ChildItem 配合 -Depth 参数限制递归深度）",
-        "code_exec": "（磁盘/目录大小统计：沙箱环境变量被裁剪（如 LOCALAPPDATA 不可用），"
-                     "且 Python 递归遍历大目录慢，优先用 powershell）",
+        "scan_disk_junk": "（磁盘垃圾/清理类需求【首选】：只读统计 Temp、Windows 更新缓存、浏览器缓存、回收站等真实大小，快速、无需管理员、不会因权限放弃。先用它拿到每项大小与可清理合计再报方案；删除必须另行确认）",
+        "powershell": "（磁盘/目录大小统计：常见垃圾目录优先用 scan_disk_junk；确需自定义统计时控制范围避免超时——先看单目录再逐层下钻，"
+                      "不要一次性扫全盘）",
+        "code_exec": "（磁盘/目录大小统计：常见垃圾目录优先用 scan_disk_junk；沙箱环境变量被裁剪，"
+                     "且 Python 递归遍历大目录慢，不建议自行递归统计）",
     }
 
     # 默认激活的核心工具组：仅常驻基础能力；其余组（github/browser/weather/fetch/a2a/...）
