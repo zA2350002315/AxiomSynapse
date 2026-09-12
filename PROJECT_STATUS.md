@@ -98,3 +98,22 @@
 - 全部改动**尚未 git commit**。
 - FlowPanel 仅展示当前**实时** trace，切换到历史会话不回放历史执行链路（当前设计）。
 - 云端 API 模式与本地模式相互独立，默认模式可由前端自选。
+
+
+## 十三、生产收尾进展（2026-09-13）
+
+1. **依赖锁定**：新增 `requirements-lock.txt`（161 个精确 `==` 版本），原 `requirements.txt`（`>=`）保留作为宽松声明。
+2. **版本管理**：两次提交落地，轻量 tag `v0.9.0-beta`；提交链 ae547e2 → 3c55247 → a41ff0c。
+3. **测试分层（关键）**：`pytest.ini` 默认 `addopts = -m "not e2e"`：
+   - **离线/快速套件（默认）**：814 过 / 2 跳过 / 57s，纯单测、无需后端、不耗 API 额度；
+   - **live 套件**：`pytest -m e2e`（126 项，需启动后端 + 真实 LLM），覆盖 e2e / 多轮 / 稳定性 / 浸泡。
+4. **顺带修复的生产健壮性问题**：
+   - `quality_gate` / `tools_builtin` 对 `plan / tools_used / tool_calls_log / messages` 全部 getattr 兜底，避免缺属性 AttributeError；
+   - `mcp_servers.load_env` 跳过 `.env` 空占位，不再用空值覆盖真实环境凭据；
+   - 清理已被 `state.history_summary` 取代的死代码（`_is_frozen_summary` / `_FROZEN_PREFIX`）与 3 个过时测试。
+5. **生产就绪度评估**：单机 / 内网自用约 85%（beta+，可日常使用）；对外多用户 SaaS 约 40–50%，仍缺认证授权、多租户、无状态化与 CI 全绿。
+
+### 仍待处理
+- live 多轮（test_multi_turn）真实 LLM 用例的稳定性 triage（慢、个别 ReadTimeout，偏 flaky）；
+- 是否清理 `data/checkpoint.db` 历史测试残留行（删数据，高风险，需用户确认）；
+- 对外 SaaS 化：认证授权 / 多租户 / 无状态部署 / CI 流水线。

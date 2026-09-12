@@ -38,6 +38,11 @@ def make_multi_agent(tmp_path, script, **kw):
         """获取城市天气。Args:\n        city: 城市名。"""
         return {"city": city, "temp_c": 26}
 
+    @engine.registry.tool
+    def always_fail(why: str) -> dict:
+        """总是失败（空产出）的工具，用于空产出计数回归。"""
+        raise RuntimeError(why)
+
     engine._build_graph()
     return engine
 
@@ -100,3 +105,15 @@ class TestParallelTools:
         engine._sanitize_messages(st)
         assert not any(m.get("role") == "tool" for m in st.messages)  # 部分配对块被整体清理
         assert not any(m.get("role") == "assistant" and m.get("tool_calls") for m in st.messages)
+
+    def test_parallel_empty_yields_accumulate(self, tmp_path):
+        """并行批次内多个空产出工具：计数应累加（修复前分支快照从同一基线各自 +1、
+        合并后写覆盖，计数永远停在 1，无法触发强制收尾）。"""
+        engine = make_multi_agent(tmp_path, [
+            [tc("always_fail", {"why": "x"}, cid="f1"),
+             tc("always_fail", {"why": "y"}, cid="f2")],
+            "收尾",
+        ])
+        asyncio.run(engine.run("t", "查"))
+        st = engine.sessions["t"]
+        assert st.scratchpad.get("_empty_yield_streak") == 2

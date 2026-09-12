@@ -1427,6 +1427,9 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
         # （锁为 None、wrapup/done 为 False），后写覆盖会把先完成分支刚置位的
         # 熔断抹掉，导致熔断失效与 done 丢失（走 __END__ 吞掉最终答复）。
         _STICKY_KEYS = ("_stop_lock", "_forced_wrapup", "done")
+        # 空产出计数不做后写覆盖（并行分支从同一过期基线各自 +1，覆盖会使计数永远停在 1）；
+        # 批次合并后据各分支结果统一重算（见 gather 之后）。
+        _STREAK_KEY = "_empty_yield_streak"
 
         async def _exec_isolated(call: Dict[str, Any]) -> Dict[str, Any]:
             """在隔离容器中执行单个工具调用，返回结果快照（整份 scratchpad + 新增消息）。"""
@@ -1485,11 +1488,14 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
                     if _k == "_stop_lock" and sp.get(state, "_stop_lock"):
                         continue
                     state.scratchpad[_k] = _v
+                elif _k == _STREAK_KEY:
+                    continue  # 并行批次结束后统一重算，不用分支快照覆盖
                 else:
                     state.scratchpad[_k] = _v
 
         # 并发执行所有工具调用。return_exceptions=True：单个工具抛未捕获异常时隔离，
         # 不牵连整批成功分支（裸异常转 engine_warns + 占位 tool 消息维持配对）。
+        _streak_base = sp.get(state, _STREAK_KEY, 0)  # 进入批次时的空产出基线
         results = await asyncio.gather(
             *[_exec_isolated(c) for c in calls], return_exceptions=True)
         for i, r in enumerate(results):
@@ -1508,6 +1514,25 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
                 continue
             state.messages.extend(r["messages"])  # 保持消息顺序
             _merge_scratch(r["scratch"])
+        # 空产出计数统一重算：分支快照从同一基线各自 +1，不能直接覆盖。
+        # 规则：批次内任一分支遇到非空（有实质进展）→ 计数清零；否则基线 + 空产出分支数。
+        _empties = 0
+        _progress = False
+        for _r in results:
+            if isinstance(_r, BaseException):
+                continue
+            _bs = _r["scratch"].get(_STREAK_KEY, _streak_base)
+            if _bs == 0:
+                _progress = True
+            elif _bs > _streak_base:
+                _empties += 1
+        _new_streak = 0 if _progress else _streak_base + _empties
+        sp.set(state, _STREAK_KEY, _new_streak)
+        if _new_streak >= ctx.max_empty_yields:
+            state.done = True
+            sp.set(state, "_forced_wrapup", True)
+            print(f"[yield:{state.thread_id[-8:]}] 连续 {_new_streak} 次无产出，强制收尾",
+                  flush=True)
         _run_anomaly_locks()  # 全部合并完成后统一检测（主 state 完整历史）
         await _maybe_persist()  # 状态已完整，可安全落盘
         return state

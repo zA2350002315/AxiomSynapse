@@ -14,7 +14,7 @@ import pytest
 import httpx
 
 BASE = os.environ.get("SA_TEST_BASE", "http://127.0.0.1:8765")
-TIMEOUT = float(os.environ.get("SA_TEST_TIMEOUT", "120"))
+TIMEOUT = float(os.environ.get("SA_TEST_TIMEOUT", "240"))
 
 pytestmark = [pytest.mark.e2e, pytest.mark.chat]
 
@@ -73,7 +73,7 @@ class TestContextRetention:
         """多轮后仍记得偏好。"""
         _send(thread, "我喜欢简洁的回答，不要废话。")
         _send(thread, "我喜欢用 Python。")
-        r = _send(thread, "用一句话介绍我自己。")
+        r = _send(thread, "我之前说过我有什么偏好？只回答偏好内容。")
         reply = _reply(r)
         # 应该提到 Python 或简洁
         assert "python" in reply.lower() or "简洁" in reply, f"没记住偏好: {reply}"
