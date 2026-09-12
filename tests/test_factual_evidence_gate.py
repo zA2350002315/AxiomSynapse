@@ -23,8 +23,10 @@ class _St:
 
     def __init__(self, user_text: str = "", plan=None):
         self.scratchpad = {}
-        if plan is not None:
-            self.scratchpad["plan"] = plan
+        self.plan = plan  # plan 已提升为显式字段（原 scratchpad["plan"]）
+        self.tools_used = []
+
+
         self.messages = [{"role": "user", "content": user_text}] if user_text else []
 
 

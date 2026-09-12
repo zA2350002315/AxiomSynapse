@@ -15,15 +15,24 @@ from synapse_agent.tools import ToolResult  # noqa: E402
 from tests.test_agent_engine import ScriptedLLM, tc  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _force_strict_tier(monkeypatch):
+    # 本文件统一按 strict 档（failure_n=3）；monkeypatch 自动恢复，不污染同进程后续测试
+    monkeypatch.setenv("SA_TOOL_LOCK_TIER", "strict")
+
+
 def _mk_agent(script):
     """构造最小 agent（ScriptedLLM 驱动，无 MCP/规划/经验）。"""
-    return ToolAgent(
+    agent = ToolAgent(
         api_key="x", echo=False,
         memory=MemoryStore(str(Path(__file__).parent / "_t_mem.db")),
         llm_adapter=ScriptedLLM(script),
         active_groups=[],
         enable_planning=False,
     )
+
+
+    return agent
 
 
 async def _run(agent, prompt="t"):

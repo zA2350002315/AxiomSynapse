@@ -207,9 +207,9 @@ def _is_refusal(text: str) -> bool:
 
 def _session_used_tools(state: Any) -> bool:
     """本轮会话是否已调用过工具（拒绝前有尝试 → 不纠正，避免误伤）。"""
-    if state.tool_calls_log:
+    if getattr(state, "tool_calls_log", None):
         return True
-    return any(m.get("role") == "tool" for m in state.messages)
+    return any(m.get("role") == "tool" for m in getattr(state, "messages", []))
 
 
 def _last_user_text(state: Any) -> str:

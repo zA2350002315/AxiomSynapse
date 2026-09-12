@@ -128,7 +128,10 @@ def load_env(path: Path = ENV_PATH) -> Dict[str, str]:
             # 支持行内注释：`KEY=value   # comment`
             if " #" in value:
                 value = value.split(" #")[0].strip()
-            env[key.strip()] = value
+            k = key.strip()
+            if not value:
+                continue  # 空占位=未配置，不覆盖 os.environ 里可能存在的真实凭据
+            env[k] = value
     return env
 
 

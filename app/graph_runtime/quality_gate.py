@@ -136,7 +136,7 @@ SOURCE_DECLARATION = re.compile(
 
 def plan_pending(state: SynapseState) -> List[Dict[str, Any]]:
     """返回计划中仍未完成的步骤（无 expect_tools 的步骤视为自动完成）。"""
-    plan = state.plan
+    plan = getattr(state, "plan", None)
     if not isinstance(plan, list):
         return []
     out = []
@@ -150,10 +150,10 @@ def plan_pending(state: SynapseState) -> List[Dict[str, Any]]:
 
 def reconcile_plan(state: SynapseState) -> None:
     """收尾前用「实际调用过的工具」给计划对账（幂等，覆盖所有执行路径）。"""
-    plan = state.plan
+    plan = getattr(state, "plan", None)
     if not isinstance(plan, list) or not plan:
         return
-    used = list(state.tools_used or [])
+    used = list(getattr(state, "tools_used", None) or [])
     if not used:
         return
     pending = [s for s in plan

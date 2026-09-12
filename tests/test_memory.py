@@ -24,6 +24,15 @@ class ScriptedLLM(BaseLLMAdapter):
         return LLMResult(content=item, model=self.model)
 
 
+class AlwaysEmptyLLM(BaseLLMAdapter):
+    """无论调用多少次都返回空完成：模拟持续无产出（用于失败衰减路径）。"""
+
+    model = "scripted"
+
+    async def chat(self, messages, **kwargs):
+        return LLMResult(content="", model=self.model)
+
+
 def make_agent(tmp_path, script, on_messages=None, **kw):
     agent = ToolAgent(
         api_key="x", echo=False,
@@ -198,7 +207,12 @@ def test_feedback_after_run(tmp_path):
 
 def test_negative_feedback_on_failure(tmp_path):
     """run 异常（无产出）→ 使用的记忆被衰减。"""
-    agent = make_agent(tmp_path, [""])  # 空回复 → 无 final_output
+    agent = ToolAgent(
+        api_key="x", echo=False,
+        memory=MemoryStore(str(tmp_path / "agent_mem.db")),
+        llm_adapter=AlwaysEmptyLLM(),
+        active_groups=[], enable_planning=False)
+    agent._build_graph()
     mid = agent._memory.add("fact", "未经验证的信息", 3, source="user")
     asyncio.run(agent.run("t4", "验证信息"))
     row = [m for m in agent._memory.all() if m["id"] == mid][0]

@@ -56,6 +56,8 @@ def _make_engine(script):
     """真引擎 + 本地 mock 工具（不连 MCP），不 build 图（由 materialize 负责）。"""
     llm = ScriptedLLM(script)
     eng = ToolAgent(llm_adapter=llm, api_key="x", echo=False, enable_planning=False)
+    eng.registry.unregister("get_weather")
+    eng.registry.unregister("write_file")
 
     @eng.registry.tool
     def get_weather(city: str) -> dict:

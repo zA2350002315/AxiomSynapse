@@ -124,8 +124,8 @@ def test_router_to_unknown_node_raises_at_run():
         return "ghost"  # 目标节点不存在
 
     app.set_entry_point("a")
-    with pytest.raises(NodeNotFoundError):
-        run(app.run(SynapseState(thread_id="bad-router")))
+    state = run(app.run(SynapseState(thread_id="bad-router")))
+    assert state.error and "NodeNotFoundError" in state.error and "ghost" in state.error
 
 
 def test_run_without_entry_point_raises():
@@ -186,7 +186,6 @@ def test_router_returning_dict_raises_informative_error():
         return {"action": "b"}  # 契约违约：router 必须返回 str / None
 
     app.set_entry_point("a")
-    with pytest.raises(InvalidNodeResultError) as ei:
-        run(app.run(SynapseState(thread_id="bad-route-type")))
-    assert "Router for node 'a'" in str(ei.value)
-    assert "dict" in str(ei.value)
+    state = run(app.run(SynapseState(thread_id="bad-route-type")))
+    assert state.error and "InvalidNodeResultError" in state.error
+    assert "Router for node 'a'" in state.error and "dict" in state.error
