@@ -191,6 +191,7 @@ from app.tools_builtin import (
     state_set,
     state_diff,
     budget_status,
+    program_call,
     _HTTP_MAX_BYTES,
     PLANNER_PROMPT,
     PlannerOutput,
@@ -501,6 +502,8 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         self.registry.register(with_context(state_set, self._tool_ctx))
         self.registry.register(with_context(state_diff, self._tool_ctx))
         self.registry.register(with_context(budget_status, self._tool_ctx))
+        # 程序组合（隔离子线程、防递归，同门控）
+        self.registry.register(with_context(program_call, self._tool_ctx))
 
         self.router = LLMRouter(default_model=model)
         # 未显式指定模型时，注入的适配器挂到合成键上：

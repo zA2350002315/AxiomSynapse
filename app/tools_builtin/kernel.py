@@ -318,3 +318,56 @@ def budget_status(ctx: ToolContext) -> str:
         return "\n".join(lines)
     return (f"引擎默认预算: 步数 {used_steps}/{state.max_steps}"
             f"（剩 {max(0, state.max_steps-used_steps)}）· token {used_tok}（程序未声明预算）")
+
+
+# ============================================================================
+# 程序组合：program_call —— 把已编译程序当子过程调用（隔离子线程，防重入/递归环）
+# ============================================================================
+_MAX_CALL_DEPTH = 3
+
+
+async def program_call(ctx: ToolContext, program_id: str, input: str = "") -> str:
+    """调用已编译程序作为子过程并返回结果摘要（组合/复用）。
+
+    - 会执行子过程、可能产生工具副作用，故沿用写类门控；
+    - 在独立子线程运行（避免与外层同线程锁重入死锁、状态互不污染）；
+    - 有递归环检测与嵌套深度上限。
+    """
+    state = _active_state()
+    if state is None:
+        return "[call] 无运行态"
+    if not _write_allowed(state):
+        return "[call] 已门控：program_call 会执行子过程，默认仅程序场景放开"
+    programs = getattr(ctx.agent, "_programs", {}) or {}
+    if program_id not in programs:
+        avail = ", ".join(list(programs)[:8]) or "-"
+        return f"[call] 程序 {program_id} 未注册（现有: {avail}）"
+    chain = sp.setdefault(state, "_program_call_chain", [])
+    if program_id in chain:
+        return f"[call] 检测到递归环 {' -> '.join(chain + [program_id])}，已中止"
+    if len(chain) >= _MAX_CALL_DEPTH:
+        return f"[call] 嵌套深度已达上限 {_MAX_CALL_DEPTH}"
+    user_message = input
+    if not user_message:
+        for m in state.messages:
+            if m.get("role") == "user":
+                user_message = str(m.get("content") or "")
+                break
+    if not user_message:
+        return "[call] 缺少输入：请提供 input"
+    chain.append(program_id)
+    child = f"{state.thread_id}#call#{program_id}"
+    try:
+        res = await ctx.agent.run_program(
+            program_id, child, str(user_message), model=getattr(ctx, "model", None))
+    except Exception as exc:  # noqa: BLE001 - 子过程失败可读返回
+        return f"[call] 子过程异常：{type(exc).__name__}: {str(exc)[:200]}"
+    finally:
+        chain.pop()
+    if res.get("error"):
+        return f"[call] 程序 {program_id} 运行失败：{str(res['error'])[:200]}"
+    _audit(state, "program_call", program_id)
+    reply = str(res.get("reply") or "")
+    return (f"程序 {program_id} 完成（{res.get('step_count')} 步、"
+            f"{res.get('total_tokens')} token、工具 {len(res.get('tools_used') or [])} 个）：\n"
+            f"{reply[:1200]}")
