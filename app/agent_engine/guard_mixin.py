@@ -89,11 +89,17 @@ class GuardMixin:
                 json.loads(stripped)
             except (ValueError, json.JSONDecodeError):
                 return "返回内容声明为 JSON 但解析失败"
-        # 强错误标记（刻意避开正常文本里的 "Error" 一词，仅匹配确定性失败信号）
-        strong = ("Traceback (most recent call last)", "exit code 1", "Exception raised",
-                  "FAILED", "Error:", "error:", "ERROR:")
-        if any(m in text for m in strong):
-            return "输出含执行失败标记"
+        # 测试运行器（pytest/mocha/jest）跑出完成汇总 = 工具执行成功，
+        # 其中的 FAILED/Error:/断言标签都是结果数据（TDD 红阶段本应如此）；
+        # 仅当夹带原始 Traceback（运行器自身崩溃）时才拦截。
+        test_summary = (" passed", " failed", "passing", "failing", "Tests:", "no tests ran")
+        if any(m in text for m in test_summary) and "Traceback (most recent call last)" not in text:
+            pass  # 落到下方 hook 前先视为成功的测试报告
+        else:
+            crash = ("Traceback (most recent call last)", "exit code 1", "Exception raised",
+                     "Error:", "error:", "ERROR:", "FAILED")
+            if any(m in text for m in crash):
+                return "输出含执行失败标记"
         hook = self._verify_hooks.get(tool_name)
         if hook:
             return hook(text)
