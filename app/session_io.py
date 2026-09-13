@@ -320,7 +320,58 @@ def _append_transcript_fallback(agent, dropped: List[Dict[str, Any]], summary: s
 
 
 # 本地 llama.cpp 以 -c 32768 建 KV 窗口；预留系统前缀+输出空间，安全预算取 28000。
-# 仅作用于本地模型，云端 provider 走 agent.max_context_tokens（不受此值影响）。
+# 仅作用于本地模型；云端走 effective_context_budget（跟随模型窗口，未知回退预算线）。
+# 上下文预算跟随模型窗口：有效触发线 = 模型输入窗口 * 比例（约 80%），对齐
+# Claude Code/Cursor 的"按窗口比例压缩"。窗口未知时回退 agent.max_context_tokens。
+_CONTEXT_WINDOW_RATIO = 0.8
+_CONTEXT_BUDGET_FLOOR = 8000
+
+
+def _model_context_window(model_id: Optional[str]) -> Optional[int]:
+    """取模型输入上下文窗口（token）。
+
+    顺序：models.json 模型条目可选字段 ``context_window``（显式最可靠）；其次
+    litellm 内置模型表（标准模型）；都没有返回 None（调用方回退，不编造）。
+    """
+    if not model_id:
+        return None
+    try:
+        from app.models_config import load_models
+        data = load_models()
+        entry = next((m for m in data.get("models", []) if m.get("id") == model_id), None)
+        cw = entry.get("context_window") if entry else None
+        if isinstance(cw, int) and cw > 0:
+            return cw
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import litellm
+        import io as _io
+        import contextlib
+        with contextlib.redirect_stdout(_io.StringIO()), contextlib.redirect_stderr(_io.StringIO()):
+            info = litellm.get_model_info(model_id)
+            v = info.get("max_input_tokens")
+            if isinstance(v, int) and v > 0:
+                return v
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def effective_context_budget(agent, model_id: Optional[str] = None) -> int:
+    """有效压缩触发线：模型窗口 * 0.8；窗口未知则回退 agent.max_context_tokens（行为不变）。"""
+    mid = model_id
+    if not mid:
+        try:
+            mid = agent._active_model()
+        except Exception:  # noqa: BLE001
+            mid = None
+    window = _model_context_window(mid)
+    if window:
+        return max(_CONTEXT_BUDGET_FLOOR, int(window * _CONTEXT_WINDOW_RATIO))
+    return int(getattr(agent, "max_context_tokens", 60000))
+
+
 _LOCAL_CTX_BUDGET = 28000
 
 
@@ -374,7 +425,7 @@ async def maybe_compress_budget(agent, state: SynapseState,
     不做压缩本身——模型上下文窗口远大于预算线，单次超限通常可正常处理。
     """
     is_local = _active_is_local(agent)
-    budget = _LOCAL_CTX_BUDGET if is_local else agent.max_context_tokens
+    budget = _LOCAL_CTX_BUDGET if is_local else effective_context_budget(agent)
     total = estimate_tokens(json.dumps(msgs, ensure_ascii=False))
     if total <= budget:
         return msgs

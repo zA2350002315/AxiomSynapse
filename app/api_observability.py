@@ -59,9 +59,9 @@ async def handle_health(request: Request, ctx=Depends(get_auth_ctx)):
 
 async def handle_context_stats(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/context/stats?thread_id=xxx —— 上下文 token 用量 + 压缩历史。"""
-    from app.session_io import estimate_tokens
+    from app.session_io import estimate_tokens, effective_context_budget
     agent = ctx.agent
-    budget = getattr(agent, "max_context_tokens", 60000) if agent else 60000
+    budget = effective_context_budget(agent) if agent else 60000
     thread_id = request.query_params.get("thread_id", "")
     if not thread_id:
         sessions = getattr(agent, "sessions", {}) if agent else {}

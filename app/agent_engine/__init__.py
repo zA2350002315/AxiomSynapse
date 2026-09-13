@@ -1440,6 +1440,11 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         if mode not in VALID_MODES:
             return self.hitl_mode
         self.hitl_mode = mode
+        # 同步到图构建时缓存的 NodeContext：节点闭包读 ctx.hitl_mode，
+        # 不回写则运行时切换不生效（需重启重建图）。
+        _node_ctx = getattr(self, "_node_ctx", None)
+        if _node_ctx is not None:
+            _node_ctx.hitl_mode = mode
         return self.hitl_mode
 
     def _apply_adapter_sensitive(self, adapter: "MCPToolAdapter") -> set:

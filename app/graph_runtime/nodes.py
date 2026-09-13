@@ -1297,7 +1297,9 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
                         ctx._global_group_failures.get(spec.source, 0) + 1
                     # Record last failure time for reconnect throttling
                     import time as _t
-                    ctx._adapter_last_failure[spec.source] = _t.time()
+                    _agent = getattr(ctx, "agent", None)
+                    if _agent is not None and hasattr(_agent, "_adapter_last_failure"):
+                        _agent._adapter_last_failure[spec.source] = _t.time()
         # 错误也回填，由 LLM 读取后自愈（无需专门的 fixer 节点）
         text = f"[工具 {result.name} 报错] {result.error}"
     # 异常序列检测已移至 tool_node（_run_anomaly_locks）：工具合并回主 state 后

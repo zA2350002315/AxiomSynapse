@@ -432,6 +432,39 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
             return f"openai/{m}"
         return f"openai/{m}"
 
+    _RETRYABLE_NAMES = (
+        "Timeout", "TimeoutError", "ReadTimeout", "ConnectTimeout", "PoolTimeout",
+        "WriteTimeout", "ConnectError", "RemoteProtocolError", "APIConnectionError",
+        "APITimeoutError", "ServiceUnavailableError", "InternalServerError",
+    )
+
+    def _request_timeout(self):
+        """分段超时：连接/写/池快速失败；read 限制相邻字节的最大间隔，
+        僵死连接在 read 上限内断开，避免一条死连接空等整体 timeout（可长达数百秒）。"""
+        try:
+            import httpx
+            import os
+            read_cap = float(os.getenv("SA_LLM_READ_TIMEOUT", "180"))
+            return httpx.Timeout(connect=15, read=read_cap, write=60, pool=30)
+        except Exception:
+            return self.timeout
+
+    def _is_retryable(self, exc) -> bool:
+        if any(k in type(exc).__name__ for k in self._RETRYABLE_NAMES):
+            return True
+        return getattr(exc, "status_code", None) in (500, 502, 503, 504)
+
+    def _complete_with_retry(self, litellm, params, attempts: int = 2):
+        for i in range(attempts):
+            try:
+                return litellm.completion(**params)
+            except Exception as exc:  # noqa: BLE001 - 仅重试死连接/瞬时错误
+                if i + 1 >= attempts or not self._is_retryable(exc):
+                    raise
+                import sys as _sys
+                print(f"[llm:retry] {type(exc).__name__} on attempt "
+                      f"{i + 1}/{attempts}, retrying", file=_sys.stderr, flush=True)
+
     def _post(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """litellm 内核：请求变换/响应归一/重试与怪癖兼容全部交其兼容矩阵。"""
         litellm = _litellm_mod()
@@ -443,15 +476,15 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
             top_p=payload.get("top_p"),
             api_base=self.base_url,
             api_key=self.api_key,
-            timeout=self.timeout,
-            num_retries=0,  # 重试语义归引擎，litellm 不叠加
+            timeout=self._request_timeout(),
+            num_retries=0,  # 重试由 _complete_with_retry 处理，litellm 不叠加
         )
         if payload.get("tools"):
             params["tools"] = payload["tools"]
         try:
             if payload.get("extra_body"):
                 params["extra_body"] = payload["extra_body"]
-            resp = litellm.completion(**params)
+            resp = self._complete_with_retry(litellm, params)
             return _resp_to_dict(resp)
         except Exception as exc:  # noqa: BLE001 - litellm 异常族统一转 LLMError
             status = getattr(exc, "status_code", None)

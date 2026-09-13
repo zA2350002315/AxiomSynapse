@@ -251,6 +251,9 @@ def build_graph(agent, *, spec: Optional[Dict[str, Any]] = None,
     # P0-2 节点闭包解耦：将 agent 的依赖注入到 NodeContext 中
     # 节点函数通过 ctx 访问依赖，不再直接引用 agent
     ctx = NodeContext.from_agent(agent)
+    # 保存活动 ctx 到 agent：运行时切换 hitl_mode（set_hitl_mode）需即时回写到
+    # 本闭包读取的 ctx，否则节点仍按图构建时缓存的旧模式审批，必须重启才生效。
+    agent._node_ctx = ctx
     # ctx.graph_spec 与下方装配消费的 spec 保持同一对象（见 spec 解析块）
 
     # ------------------------------------------------------------------
