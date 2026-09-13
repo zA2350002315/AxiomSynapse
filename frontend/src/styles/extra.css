@@ -4110,62 +4110,66 @@ body.focus-mode .chat-area{
    执行过程 · 豆包风格内嵌（2026-09-12）：无边框、柔和中性填充卡片，扁平内联摘要，
    运行中带旋转环；组件结构不变，仅覆盖视觉。
 ============================================================================ */
+/* —— 气泡内执行过程：默认折叠为一行低强调文字（去盒化）；展开为细边时间线卡片 —— */
 .exec-process{
-  border:none;
-  border-radius:10px;
-  background:rgba(60,60,67,.06);
-  margin:4px 0 10px;
+  border:none;background:transparent;margin:2px 0 8px;border-radius:10px;
 }
-.exec-process-header{padding:7px 12px;font-size:12.5px}
-.exec-process-summary{gap:10px}
+.exec-process-header{padding:4px 2px;font-size:12.5px;gap:8px}
+.exec-process-summary{gap:8px}
 .exec-process-chip{
-  background:transparent;border:none;border-radius:0;
-  padding:0;font-size:12px;font-weight:400;color:rgba(60,60,67,.62);gap:4px;
+  background:transparent;border:none;border-radius:0;padding:0;
+  font-size:12.5px;font-weight:400;color:rgba(60,60,67,.55);gap:4px;
 }
-.exec-process-chip svg{opacity:.55}
-.exec-process-chip.dur{color:rgba(60,60,67,.4)}
+.exec-process-chip svg{opacity:.6}
+.exec-process-chip.dur{color:rgba(60,60,67,.38)}
 .exec-process-chip.err{color:#d96a70}
 .exec-process-toggle{
-  color:rgba(60,60,67,.5);font-weight:400;
-  padding:2px 6px;border-radius:6px;transition:background .15s;
+  color:rgba(60,60,67,.42);font-weight:400;padding:1px 4px;border-radius:6px;
+  transition:color .15s,background .15s;
 }
+.exec-process-header:hover .exec-process-toggle{color:rgba(60,60,67,.72)}
 .exec-process-toggle:hover{background:rgba(60,60,67,.06)}
+/* 展开列表：细边框 + 极浅底 + 左侧时间线引导线 */
 .exec-process-list{
-  border-top:1px solid rgba(60,60,67,.08);
-  padding:6px 12px 9px;gap:3px;background:transparent;
+  border:1px solid rgba(60,60,67,.10);border-radius:10px;
+  padding:7px 10px 8px;margin-top:3px;gap:1px;background:rgba(60,60,67,.025);
 }
+.exec-proc-step{position:relative;padding:0 0 2px 22px}
 .exec-proc-icon{
-  width:17px;height:17px;border-radius:50%;
-  background:rgba(60,60,67,.08);color:rgba(60,60,67,.55);
+  width:17px;height:17px;border-radius:50%;position:absolute;left:0;top:3px;
+  background:rgba(60,60,67,.07);color:rgba(60,60,67,.55);
 }
 .exec-proc-icon.thinking{background:rgba(143,134,216,.14);color:#8f86d8}
-.exec-proc-icon.tool{background:rgba(60,60,67,.08);color:rgba(60,60,67,.55)}
-.exec-proc-name{font-size:12px;font-weight:400;color:rgba(60,60,67,.78)}
+.exec-proc-icon.tool{background:rgba(201,100,145,.12);color:#c96491}
+.exec-proc-step::before{
+  content:"";position:absolute;left:8px;top:21px;bottom:-2px;width:1px;background:rgba(60,60,67,.10);
+}
+.exec-proc-step:last-child::before{display:none}
+.exec-proc-name{font-size:12.5px;font-weight:400;color:rgba(60,60,67,.82)}
 .exec-proc-step.err .exec-proc-name{color:#d96a70}
 .exec-proc-dur{color:rgba(60,60,67,.4)}
 .exec-proc-status.ok{color:#5aa77b}
 .exec-proc-preview,.exec-proc-error{color:rgba(60,60,67,.45)}
-/* 运行中：旋转环替代纯文字闪烁 */
-.exec-process-live{
-  display:inline-flex;align-items:center;gap:6px;
-  font-size:12px;color:rgba(60,60,67,.55);animation:none;
-}
-.exec-process-live::before{
-  content:"";width:11px;height:11px;border-radius:50%;
-  border:1.5px solid rgba(60,60,67,.18);border-top-color:rgba(60,60,67,.6);
-  animation:exec-spin .7s linear infinite;
-}
+.exec-proc-preview{padding-left:0}
+/* 运行中：细旋转环 */
+.exec-process-live{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:rgba(60,60,67,.55);animation:none}
+.exec-process-live::before{content:"";width:11px;height:11px;border-radius:50%;border:1.5px solid rgba(60,60,67,.16);border-top-color:rgba(60,60,67,.6);animation:exec-spin .7s linear infinite}
 @keyframes exec-spin{to{transform:rotate(360deg)}}
-:root[data-theme="dark"] .exec-process{background:rgba(255,255,255,.06)}
-:root[data-theme="dark"] .exec-process-chip{color:rgba(235,235,245,.6)}
+.exec-proc-detail{background:var(--surface,#fff);border:1px solid rgba(60,60,67,.10);border-radius:8px;margin-left:0}
+/* dark */
+:root[data-theme="dark"] .exec-process{background:transparent}
+:root[data-theme="dark"] .exec-process-chip{color:rgba(235,235,245,.55)}
 :root[data-theme="dark"] .exec-process-chip.dur,
 :root[data-theme="dark"] .exec-proc-dur,
 :root[data-theme="dark"] .exec-process-toggle,
-:root[data-theme="dark"] .exec-process-live{color:rgba(235,235,245,.45)}
-:root[data-theme="dark"] .exec-process-list{border-top-color:rgba(255,255,255,.08)}
+:root[data-theme="dark"] .exec-process-live{color:rgba(235,235,245,.42)}
+:root[data-theme="dark"] .exec-process-list{border-color:rgba(255,255,255,.10);background:rgba(255,255,255,.03)}
+:root[data-theme="dark"] .exec-proc-step::before{background:rgba(255,255,255,.10)}
 :root[data-theme="dark"] .exec-proc-icon{background:rgba(255,255,255,.1);color:rgba(235,235,245,.6)}
-:root[data-theme="dark"] .exec-proc-name{color:rgba(235,235,245,.8)}
-:root[data-theme="dark"] .exec-process-live::before{border-color:rgba(255,255,255,.18);border-top-color:rgba(235,235,245,.7)}
+:root[data-theme="dark"] .exec-proc-icon.tool{background:rgba(201,100,145,.18);color:#e07aa0}
+:root[data-theme="dark"] .exec-proc-name{color:rgba(235,235,245,.82)}
+:root[data-theme="dark"] .exec-proc-detail{background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.1)}
+:root[data-theme="dark"] .exec-process-live::before{border-color:rgba(255,255,255,.16);border-top-color:rgba(235,235,245,.7)}
 
 /* ============================================================
    右侧三面板统一（头部/空态/加载态 + 按钮层级与禁用态）· 2026-09-12

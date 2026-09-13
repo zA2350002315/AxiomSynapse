@@ -95,7 +95,7 @@ export function ExecutionTimeline({
   const toolGroups = useMemo(() => {
     const map = new Map<string, number>();
     for (const t of toolSteps) {
-      const key = simplifyToolName(t.title);
+      const key = friendlyToolLabel(t.title);
       map.set(key, (map.get(key) || 0) + 1);
     }
     return Array.from(map.entries()).slice(0, 3);
@@ -147,7 +147,7 @@ export function ExecutionTimeline({
                   <span className={"exec-proc-icon " + s.type}>
                     {s.type === "thinking" ? <Brain size={10} /> : <Wrench size={10} />}
                   </span>
-                  <span className="exec-proc-name">{s.title}</span>
+                  <span className="exec-proc-name">{s.type === "tool" ? friendlyToolLabel(s.title) : "思考"}</span>
                   {s.dur !== undefined && (
                     <span className="exec-proc-dur"><Clock size={9} />{s.dur < 1000 ? `${s.dur}ms` : `${(s.dur / 1000).toFixed(1)}s`}</span>
                   )}
@@ -182,18 +182,20 @@ export function ExecutionTimeline({
   );
 }
 
-/* 工具名简化：tavily_search → 搜索，read_file → 读文件 */
-function simplifyToolName(name: string): string {
+
+/* 单步友好标签：scan_disk_junk → 扫描磁盘（展开列表里替代裸露的原始函数名） */
+function friendlyToolLabel(name: string): string {
   const n = name.toLowerCase();
-  if (n.includes("search") || n.includes("tavily") || n.includes("web") || n.includes("http")) return "搜索";
-  if (n.includes("read") || n.includes("file") || n.includes("filesystem")) return "文件";
-  if (n.includes("write") || n.includes("save")) return "写文件";
-  if (n.includes("bash") || n.includes("shell") || n.includes("cmd") || n.includes("powershell")) return "命令";
-  if (n.includes("code") || n.includes("edit")) return "代码";
-  if (n.includes("db") || n.includes("database") || n.includes("sql")) return "数据库";
-  if (n.includes("git")) return "Git";
-  if (n.includes("mcp")) return "MCP";
-  return name.split("_")[0].slice(0, 6);
+  if (n.includes("search") || n.includes("tavily") || n.includes("web") || n.includes("http")) return "联网搜索";
+  if (n.includes("scan") || n.includes("disk") || n.includes("junk")) return "扫描磁盘";
+  if (n.includes("read")) return "读取文件";
+  if (n.includes("write") || n.includes("save")) return "写入文件";
+  if (n.includes("bash") || n.includes("shell") || n.includes("cmd") || n.includes("powershell") || n.includes("exec")) return "执行命令";
+  if (n.includes("edit") || n.includes("code")) return "编辑代码";
+  if (n.includes("db") || n.includes("database") || n.includes("sql")) return "查询数据库";
+  if (n.includes("git")) return "Git 操作";
+  if (n.includes("remember") || n.includes("memory")) return "写入记忆";
+  return name.replace(/[_-]+/g, " ");
 }
 
 function previewArgs(args: unknown): string {
