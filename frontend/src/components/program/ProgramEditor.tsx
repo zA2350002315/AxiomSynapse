@@ -1,78 +1,35 @@
 import { useCallback, useMemo, useState } from "react";
-import ReactFlow, {
-  Background, Controls, MiniMap,
+import {
   useNodesState, useEdgesState,
-  type Connection, type Edge, type Node,
+  type Connection, type Edge,
 } from "reactflow";
-import "reactflow/dist/style.css";
 import { fetchTools, programPost } from "../../lib/api";
 import type { ProgramDetail } from "../../types";
+import FlowCanvas from "./FlowCanvas";
+import {
+  KIND_META, KIND_ORDER, nodeLabel, layoutArtifact,
+  type FlowNodeData, type NodeKind,
+} from "./flowModel";
 
-/* ============== 程序可视化编排编辑器（React Flow） ==============
+/* ============== 程序可视化编排编辑器（基于通用 FlowCanvas） ==============
    - 节点 kind ∈ tool/llm/verify/hitl，与 ProgramArtifact.NodeSpec 对齐
    - 每个节点最多一条出边（内核约束）：新连接自动替换旧出边
-   - 保存为 compiled_by="manual" 工件，经 POST /api/program {action:"register"} 登记        */
-
-type Kind = "tool" | "llm" | "verify" | "hitl";
-interface PData {
-  kind: Kind;
-  tool?: string;
-  prompt?: string;
-  condition?: string;
-  label: string;
-}
-
-const KIND_COLOR: Record<Kind, string> = {
-  tool: "#7c9eff",
-  llm: "#e07aa0",
-  verify: "#1f9d61",
-  hitl: "#faad14",
-};
-const KIND_LABEL: Record<Kind, string> = {
-  tool: "工具", llm: "推理", verify: "验证", hitl: "审批",
-};
-
-function nodeLabel(kind: Kind, tool?: string, prompt?: string): string {
-  if (kind === "tool") return `🔧 ${tool || "选工具"}`;
-  if (kind === "llm") return `🧠 ${prompt ? prompt.slice(0, 14) : "LLM"}`;
-  if (kind === "verify") return "✓ 验证";
-  return "👤 审批";
-}
-
-/** 工件 → React Flow（简单纵向布局，位置仅本次编辑有效，不写回工件） */
-function artifactToFlow(detail: ProgramDetail | null): {
-  nodes: Node<PData>[]; edges: Edge[];
-} {
-  if (!detail) return { nodes: [], edges: [] };
-  const art = detail.artifact;
-  const nodes: Node<PData>[] = art.nodes.map((n, i) => {
-    const kind = (n.kind as Kind) || "llm";
-    return {
-      id: n.id,
-      position: { x: 60, y: i * 120 },
-      data: {
-        kind, tool: n.tool ?? undefined, prompt: n.prompt ?? undefined,
-        label: nodeLabel(kind, n.tool ?? undefined, n.prompt ?? undefined),
-      },
-      style: { borderColor: KIND_COLOR[kind] },
-    };
-  });
-  const edges: Edge[] = (art.edges ?? []).map(([f, t]) => ({
-    id: `${f}-${t}`, source: f, target: t,
-  }));
-  return { nodes, edges };
-}
+   - 保存为 compiled_by="manual" 工件，经 POST /api/program {action:"register"} 登记 */
 
 interface EditorProps {
   initial: ProgramDetail | null;
   initialId: string;
   onClose: () => void;
   onSaved: (id: string) => void;
+  fill?: boolean;
 }
 
-export default function ProgramEditor({ initial, initialId, onClose, onSaved }: EditorProps) {
-  const init = useMemo(() => artifactToFlow(initial), [initial]);
-  const [nodes, setNodes, onNodesChange] = useNodesState<PData>(init.nodes);
+export default function ProgramEditor({ initial, initialId, onClose, onSaved, fill }: EditorProps) {
+  const init = useMemo(
+    () => (initial ? layoutArtifact(initial.artifact) : { nodes: [], edges: [] }),
+    [initial],
+  );
+  const [nodes, setNodes, onNodesChange] = useNodesState<FlowNodeData>(init.nodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(init.edges);
   const [pid, setPid] = useState(initial?.id || initialId || "");
   const [toolNames, setToolNames] = useState<string[]>([]);
@@ -89,11 +46,11 @@ export default function ProgramEditor({ initial, initialId, onClose, onSaved }: 
       .catch(() => undefined);
   }, [toolNames.length]);
 
-  const addNode = (kind: Kind) => {
+  const addNode = (kind: NodeKind) => {
     ensureTools();
-    let id = `n${seq + 1}`;
     const exist = new Set(nodes.map((n) => n.id));
     let k = seq + 1;
+    let id = `n${k}`;
     while (exist.has(id)) id = `n${++k}`;
     const tool = kind === "tool" ? toolNames[0] : undefined;
     setSeq(k);
@@ -101,7 +58,7 @@ export default function ProgramEditor({ initial, initialId, onClose, onSaved }: 
       id,
       position: { x: 40 + ((k - 1) % 2) * 190, y: 40 + Math.floor((k - 1) / 2) * 130 },
       data: { kind, tool, label: nodeLabel(kind, tool) },
-      style: { borderColor: KIND_COLOR[kind] },
+      style: { borderColor: KIND_META[kind].color },
       selected: true,
     }));
   };
@@ -115,7 +72,7 @@ export default function ProgramEditor({ initial, initialId, onClose, onSaved }: 
     });
   }, [setEdges]);
 
-  const patchSelected = (patch: Partial<PData>) => {
+  const patchSelected = (patch: Partial<FlowNodeData>) => {
     if (!selected) return;
     setNodes((ns) => ns.map((n) => {
       if (n.id !== selected.id) return n;
@@ -161,14 +118,14 @@ export default function ProgramEditor({ initial, initialId, onClose, onSaved }: 
   };
 
   return (
-    <div className="pe-wrap" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+    <div className="pe-wrap" style={{ display: "flex", flexDirection: "column", gap: 8, ...(fill ? { flex: 1, minHeight: 0 } : {}) }}>
       <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
         <input value={pid} onChange={(e) => setPid(e.target.value)}
           placeholder="程序 ID" style={{ width: 130 }} />
-        {(["tool", "llm", "verify", "hitl"] as Kind[]).map((k) => (
+        {KIND_ORDER.map((k) => (
           <button key={k} className="btn-sm" onClick={() => addNode(k)}
-            style={{ borderColor: KIND_COLOR[k] }}>
-            + {KIND_LABEL[k]}
+            style={{ borderColor: KIND_META[k].color }}>
+            + {KIND_META[k].label}
           </button>
         ))}
         <span style={{ flex: 1 }} />
@@ -180,21 +137,20 @@ export default function ProgramEditor({ initial, initialId, onClose, onSaved }: 
 
       {err && <div style={{ color: "#e24b4a", fontSize: 12 }}>{err}</div>}
 
-      <div style={{ display: "flex", gap: 8 }}>
-        <div style={{ flex: 1, height: 440, border: "1px solid var(--line,#e5d9e0)", borderRadius: 10 }}>
-          <ReactFlow
+      <div style={{ display: "flex", gap: 8, ...(fill ? { flex: 1, minHeight: 0 } : {}) }}>
+        <div style={{ flex: 1, ...(fill ? { minHeight: 0 } : { height: 440 }), border: "1px solid var(--line,#e5d9e0)", borderRadius: 10 }}>
+          <FlowCanvas
             nodes={nodes} edges={edges}
             onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
-            onConnect={onConnect} fitView deleteKeyCode={["Backspace", "Delete"]}
-          >
-            <Background />
-            <Controls />
-            <MiniMap pannable zoomable />
-          </ReactFlow>
+            onConnect={onConnect}
+            showMinimap
+            fitView={false}
+            deleteKeyCode={["Backspace", "Delete"]}
+          />
         </div>
 
         {selected && (
-          <div style={{ width: 200, display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
+          <div style={{ width: 200, display: "flex", flexDirection: "column", gap: 6, fontSize: 12, flex: "none" }}>
             <div>节点 <b>{selected.id}</b></div>
             {selected.data.kind === "tool" && (
               <label>

@@ -4,8 +4,8 @@ import type { AbBenchState, AmortizeCurve, ProgramDetail, ProgramSummary, RunPro
 import { Badge, Button, Empty, Skeleton, Switch } from "./ui";
 import Markdown from "./Markdown";
 import { Trash2, AlertTriangle } from "../lib/icons";
-import ProgramFlowChart from "./program/ProgramFlowChart";
-import ProgramEditor from "./program/ProgramEditor";
+import ProgramReadOnlyGraph from "./program/ProgramReadOnlyGraph";
+import { useUi } from "../store/ui";
 
 /* ================= 程序面板（Agent 即编译器的脸面） =================
    程序卡片：版本/验收徽标/触发词 + 摊销曲线（程序 vs loop 累计成本，交叉点标注）。
@@ -212,7 +212,7 @@ function ProgramManage({ p, detail, detailErr, busy, onToggle, onDelete, onClose
   detailErr: string;
   busy: boolean;
   onToggle: (enabled: boolean) => void;
-  onEdit: (detail: ProgramDetail | null) => void;
+  onEdit: () => void;
   onDelete: () => void;
   onClose: () => void;
 }) {
@@ -241,7 +241,7 @@ function ProgramManage({ p, detail, detailErr, busy, onToggle, onDelete, onClose
     <div className="pm-panel">
       <div className="pm-head">
         <span className="pm-title">管理 · {p.id} v{p.version}</span>
-        <Button size="sm" variant="ghost" onClick={() => onEdit(detail)} title="在画布中可视化编排此程序">画布编辑</Button>
+        <Button size="sm" variant="ghost" onClick={() => onEdit()} title="在全屏工作台中可视化编排此程序">画布编辑</Button>
         <Button size="sm" variant="ghost" onClick={onClose}>收起</Button>
       </div>
 
@@ -312,7 +312,7 @@ function ProgramManage({ p, detail, detailErr, busy, onToggle, onDelete, onClose
             {/* 程序流程图 */}
             <div className="pm-flow-section">
               <div className="pm-flow-title">📊 执行流程图</div>
-              <ProgramFlowChart detail={detail} />
+              <ProgramReadOnlyGraph detail={detail} />
             </div>
             {/* 节点详情列表（折叠式，保留原始信息） */}
             <details className="pm-nodes-detail">
@@ -359,7 +359,7 @@ export default function ProgramsPanel() {
   // 管理抽屉：详情 get + 路由开关/触发词/删除
   const [managePid, setManagePid] = useState<string | null>(null);
   const [detail, setDetail] = useState<ProgramDetail | null>(null);
-  const [editing, setEditing] = useState<{ id: string; detail: ProgramDetail | null } | null>(null);
+  const openStudio = useUi((s) => s.openStudio);
   const [detailErr, setDetailErr] = useState("");
   const [mgmtBusy, setMgmtBusy] = useState("");
 
@@ -496,18 +496,9 @@ export default function ProgramsPanel() {
           <span title="开启后：命中已注册程序的请求自动走编译路径（未命中仍走 loop）">自动路由</span>
           <Switch checked={!!data?.routing_enabled} onChange={(v) => void setRouting(v)} />
         </div>
-        <Button size="sm" variant="primary" onClick={() => setEditing({ id: "", detail: null })}>＋ 新建</Button>
+        <Button size="sm" variant="primary" onClick={() => openStudio(null)}>＋ 新建</Button>
         <Button size="sm" variant="ghost" onClick={load} title="重新加载注册表">刷新</Button>
       </div>
-
-      {editing && (
-        <ProgramEditor
-          initial={editing.detail}
-          initialId={editing.id}
-          onClose={() => setEditing(null)}
-          onSaved={() => { setEditing(null); setManagePid(null); setDetail(null); load(); }}
-        />
-      )}
 
       {showBench && (
         <AbBench
@@ -584,7 +575,7 @@ export default function ProgramsPanel() {
                   busy={!!mgmtBusy}
                   onToggle={(v) => void toggleEnabled(currManage, v)}
                   onDelete={() => void deleteProg(currManage)}
-                  onEdit={(d) => setEditing({ id: p.id, detail: d })}
+                  onEdit={() => openStudio(p.id)}
                   onClose={() => { setManagePid(null); setDetail(null); setDetailErr(""); }}
                 />
               )}

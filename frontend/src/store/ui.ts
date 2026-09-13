@@ -61,6 +61,12 @@ interface UiState {
   artifactsOpen: boolean;
   openArtifacts: () => void;
   closeArtifacts: () => void;
+
+  /* 程序编排工作台（独立全屏视图） */
+  studioOpen: boolean;
+  studioProgramId: string | null;
+  openStudio: (id: string | null) => void;
+  closeStudio: () => void;
   focusMode: boolean;
   toggleFocusMode: () => void;
 
@@ -159,6 +165,10 @@ export const useUi = create<UiState>((set, get) => ({
   artifactsOpen: false,
   openArtifacts: () => set({ artifactsOpen: true }),
   closeArtifacts: () => set({ artifactsOpen: false }),
+  studioOpen: false,
+  studioProgramId: null,
+  openStudio: (id) => set({ studioOpen: true, studioProgramId: id }),
+  closeStudio: () => set({ studioOpen: false, studioProgramId: null }),
   focusMode: false,
   toggleFocusMode: () => set((s) => { const v = !s.focusMode; document.body.classList.toggle("focus-mode", v); return { focusMode: v }; }),
 
