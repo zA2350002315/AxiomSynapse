@@ -180,6 +180,9 @@ from app.tools_builtin import (
     read_skill_file,
     run_skill_script,
     session_info,
+    graph_inspect,
+    cost_here,
+    program_inspect,
     _HTTP_MAX_BYTES,
     PLANNER_PROMPT,
     PlannerOutput,
@@ -476,6 +479,10 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         # 依赖注入：会话级 ToolContext（每轮 run 更新 thread_id/model），session_info 工具演示注入
         self._tool_ctx = ToolContext(agent=self, env=self._env, started_at=time.time())
         self.registry.register(with_context(session_info, self._tool_ctx))
+        # 内核自省只读工具（仅 DAG 内核使能：拓扑/成本/程序池，零副作用）
+        self.registry.register(with_context(graph_inspect, self._tool_ctx))
+        self.registry.register(with_context(cost_here, self._tool_ctx))
+        self.registry.register(with_context(program_inspect, self._tool_ctx))
 
         self.router = LLMRouter(default_model=model)
         # 未显式指定模型时，注入的适配器挂到合成键上：
