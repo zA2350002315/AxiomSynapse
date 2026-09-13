@@ -360,7 +360,6 @@ export default function ProgramsPanel() {
   const [managePid, setManagePid] = useState<string | null>(null);
   const [detail, setDetail] = useState<ProgramDetail | null>(null);
   const openStudio = useUi((s) => s.openStudio);
-  const openWorkflow = useUi((s) => s.openWorkflow);
   const [detailErr, setDetailErr] = useState("");
   const [mgmtBusy, setMgmtBusy] = useState("");
 
@@ -498,7 +497,6 @@ export default function ProgramsPanel() {
           <Switch checked={!!data?.routing_enabled} onChange={(v) => void setRouting(v)} />
         </div>
         <Button size="sm" variant="primary" onClick={() => openStudio(null)}>＋ 新建</Button>
-        <Button size="sm" variant="ghost" onClick={() => openWorkflow()} title="Dify 式通用工作流画布">画布</Button>
         <Button size="sm" variant="ghost" onClick={load} title="重新加载注册表">刷新</Button>
       </div>
 

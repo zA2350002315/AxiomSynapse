@@ -62,6 +62,11 @@ interface UiState {
   openArtifacts: () => void;
   closeArtifacts: () => void;
 
+  /* 工作流画布（与产物库/设置平级的顶层全屏视图） */
+  canvasOpen: boolean;
+  openCanvas: () => void;
+  closeCanvas: () => void;
+
   /* 程序编排工作台（独立全屏视图） */
   studioOpen: boolean;
   studioProgramId: string | null;
@@ -167,6 +172,9 @@ export const useUi = create<UiState>((set, get) => ({
   artifactsOpen: false,
   openArtifacts: () => set({ artifactsOpen: true }),
   closeArtifacts: () => set({ artifactsOpen: false }),
+  canvasOpen: false,
+  openCanvas: () => set({ canvasOpen: true }),
+  closeCanvas: () => set({ canvasOpen: false }),
   studioOpen: false,
   studioProgramId: null,
   studioMode: "program",

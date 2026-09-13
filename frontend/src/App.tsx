@@ -5,6 +5,7 @@ import ChatArea from "./components/ChatArea";
 const SettingsModal = lazy(() => import("./components/SettingsModal"));
 const TracePanel = lazy(() => import("./components/TracePanel"));
 const ArtifactsView = lazy(() => import("./components/ArtifactsView"));
+const CanvasView = lazy(() => import("./components/CanvasView"));
 const ProgramStudio = lazy(() => import("./components/program/ProgramStudio"));
 import StarField from "./components/StarField";
 import Toast from "./components/Toast";
@@ -206,6 +207,9 @@ export default function App() {
       </Suspense>
       <Suspense fallback={null}>
         <ArtifactsView />
+      </Suspense>
+      <Suspense fallback={null}>
+        <CanvasView />
       </Suspense>
       <Suspense fallback={null}>
         <ProgramStudio />
