@@ -7,24 +7,26 @@ import { fetchTools, programPost } from "../../lib/api";
 import type { ProgramDetail } from "../../types";
 import FlowCanvas from "./FlowCanvas";
 import {
-  KIND_META, KIND_ORDER, nodeLabel, layoutArtifact,
-  type FlowNodeData, type NodeKind,
+  KIND_META, KIND_ORDER, WORKFLOW_ORDER, nodeLabel, layoutArtifact,
+  type FlowNodeData, type NodeKind, type ProgramKind, type WorkflowKind,
+  type BranchCase,
 } from "./flowModel";
 
-/* ============== 程序可视化编排编辑器（基于通用 FlowCanvas） ==============
-   - 节点 kind ∈ tool/llm/verify/hitl，与 ProgramArtifact.NodeSpec 对齐
-   - 每个节点最多一条出边（内核约束）：新连接自动替换旧出边
-   - 保存为 compiled_by="manual" 工件，经 POST /api/program {action:"register"} 登记 */
+/* ============== 编排编辑器：程序模式 / Dify 工作流模式 ==============
+   mode="program"  -> tool/llm/verify/hitl（每节点单出边）
+   mode="workflow" -> start/llm_call/knowledge/code/branch/answer
+                      branch 节点允许多条带 case 标签出边（择一），其余单出边 */
 
 interface EditorProps {
   initial: ProgramDetail | null;
   initialId: string;
+  mode: "program" | "workflow";
   onClose: () => void;
   onSaved: (id: string) => void;
   fill?: boolean;
 }
 
-export default function ProgramEditor({ initial, initialId, onClose, onSaved, fill }: EditorProps) {
+export default function ProgramEditor({ initial, initialId, mode, onClose, onSaved, fill }: EditorProps) {
   const init = useMemo(
     () => (initial ? layoutArtifact(initial.artifact) : { nodes: [], edges: [] }),
     [initial],
@@ -38,13 +40,14 @@ export default function ProgramEditor({ initial, initialId, onClose, onSaved, fi
   const [seq, setSeq] = useState(nodes.length);
 
   const selected = nodes.find((n) => n.selected) || null;
+  const palette: NodeKind[] = mode === "workflow" ? WORKFLOW_ORDER : KIND_ORDER;
 
   const ensureTools = useCallback(() => {
-    if (toolNames.length) return;
+    if (toolNames.length || mode !== "program") return;
     fetchTools()
       .then((r) => setToolNames(r.tools.map((t) => t.name)))
       .catch(() => undefined);
-  }, [toolNames.length]);
+  }, [toolNames.length, mode]);
 
   const addNode = (kind: NodeKind) => {
     ensureTools();
@@ -53,24 +56,43 @@ export default function ProgramEditor({ initial, initialId, onClose, onSaved, fi
     let id = `n${k}`;
     while (exist.has(id)) id = `n${++k}`;
     const tool = kind === "tool" ? toolNames[0] : undefined;
+    const extra: Partial<FlowNodeData> = kind === "branch"
+      ? { cases: [{ id: "true", conditions: [{ left: "", op: "not_empty", right: "" }] }], default_case: "false" }
+      : {};
     setSeq(k);
     setNodes((ns) => ns.concat({
       id,
-      position: { x: 40 + ((k - 1) % 2) * 190, y: 40 + Math.floor((k - 1) / 2) * 130 },
-      data: { kind, tool, label: nodeLabel(kind, tool) },
+      position: { x: 40 + ((k - 1) % 2) * 200, y: 40 + Math.floor((k - 1) / 2) * 140 },
+      data: { kind, tool, label: nodeLabel(kind, tool), ...extra },
       style: { borderColor: KIND_META[kind].color },
       selected: true,
     }));
   };
 
-  // 单出边约束：连接时移除 source 已有出边
+  const kindById = useMemo(() => {
+    const m = new Map<string, NodeKind>();
+    nodes.forEach((n) => m.set(n.id, n.data.kind));
+    return m;
+  }, [nodes]);
+
   const onConnect = useCallback((c: Connection) => {
     if (!c.source || !c.target) return;
+    const srcKind = kindById.get(c.source);
     setEdges((es) => {
-      const rest = es.filter((e) => e.source !== c.source);
-      return rest.concat({ id: `${c.source}-${c.target}`, source: c.source, target: c.target } as Edge);
+      let label: string | undefined;
+      if (srcKind === "branch") {
+        // branch 多出边：按已有条数取下一个 case id 作为标签
+        const srcNode = nodes.find((n) => n.id === c.source);
+        const idx = es.filter((e) => e.source === c.source).length;
+        label = srcNode?.data.cases?.[idx]?.id || `case${idx + 1}`;
+      }
+      const rest = srcKind === "branch" ? es : es.filter((e) => e.source !== c.source);
+      return rest.concat({
+        id: label ? `${c.source}-${c.target}-${label}` : `${c.source}-${c.target}`,
+        source: c.source, target: c.target, label,
+      } as Edge);
     });
-  }, [setEdges]);
+  }, [setEdges, kindById, nodes]);
 
   const patchSelected = (patch: Partial<FlowNodeData>) => {
     if (!selected) return;
@@ -85,26 +107,51 @@ export default function ProgramEditor({ initial, initialId, onClose, onSaved, fi
   const save = async () => {
     setErr("");
     const id = pid.trim();
-    if (!id) return setErr("请填写程序 ID");
+    if (!id) return setErr("请填写 ID");
     if (nodes.length === 0) return setErr("至少需要一个节点");
     const ids = new Set<string>();
     for (const n of nodes) {
       if (ids.has(n.id)) return setErr(`节点 id 重复：${n.id}`);
       ids.add(n.id);
-      if (n.data.kind === "tool" && !n.data.tool) return setErr(`节点 ${n.id} 是工具节点但未选工具`);
+      if (mode === "program" && n.data.kind === "tool" && !n.data.tool)
+        return setErr(`节点 ${n.id} 是工具节点但未选工具`);
+    }
+    let outNodes: Record<string, unknown>[];
+    let outEdges: string[][];
+    if (mode === "program") {
+      outNodes = nodes.map((n) => ({
+        id: n.id, kind: n.data.kind,
+        tool: n.data.kind === "tool" ? n.data.tool : null,
+        prompt: n.data.kind === "llm" ? (n.data.prompt || null) : null,
+        condition: n.data.kind === "verify" ? (n.data.condition || null) : null,
+      }));
+      outEdges = edges.map((e) => [e.source, e.target]);
+    } else {
+      outNodes = nodes.map((n) => {
+        const d = n.data;
+        return {
+          id: n.id, kind: d.kind,
+          system: d.kind === "llm_call" ? d.system || null : null,
+          prompt: (d.kind === "llm_call" || d.kind === "knowledge") ? d.prompt || null : null,
+          template: d.kind === "answer" ? d.template || null : null,
+          cases: d.kind === "branch" ? d.cases || [] : null,
+          default_case: d.kind === "branch" ? d.default_case || null : null,
+          params: d.kind === "code" ? d.params || {} : null,
+          code: d.kind === "code" ? d.code || null : null,
+          top_k: d.kind === "knowledge" ? d.top_k ?? 4 : null,
+          max_tokens: d.kind === "llm_call" ? d.max_tokens ?? 1024 : null,
+        };
+      });
+      outEdges = edges.map((e) =>
+        e.label ? [e.source, e.target, String(e.label)] : [e.source, e.target]);
     }
     const artifact = {
       schema_version: "synapse.program/v1",
       id,
       version: initial?.artifact.version || 1,
       task: { description: id },
-      nodes: nodes.map((n) => ({
-        id: n.id, kind: n.data.kind,
-        tool: n.data.kind === "tool" ? n.data.tool : null,
-        prompt: n.data.kind === "llm" ? (n.data.prompt || null) : null,
-        condition: n.data.kind === "verify" ? (n.data.condition || null) : null,
-      })),
-      edges: edges.map((e) => [e.source, e.target]),
+      nodes: outNodes,
+      edges: outEdges,
       provenance: { compiled_by: "manual" },
     };
     setSaving(true);
@@ -121,8 +168,8 @@ export default function ProgramEditor({ initial, initialId, onClose, onSaved, fi
     <div className="pe-wrap" style={{ display: "flex", flexDirection: "column", gap: 8, ...(fill ? { flex: 1, minHeight: 0 } : {}) }}>
       <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
         <input value={pid} onChange={(e) => setPid(e.target.value)}
-          placeholder="程序 ID" style={{ width: 130 }} />
-        {KIND_ORDER.map((k) => (
+          placeholder={mode === "workflow" ? "工作流 ID" : "程序 ID"} style={{ width: 130 }} />
+        {palette.map((k) => (
           <button key={k} className="btn-sm" onClick={() => addNode(k)}
             style={{ borderColor: KIND_META[k].color }}>
             + {KIND_META[k].label}
@@ -150,36 +197,127 @@ export default function ProgramEditor({ initial, initialId, onClose, onSaved, fi
         </div>
 
         {selected && (
-          <div style={{ width: 200, display: "flex", flexDirection: "column", gap: 6, fontSize: 12, flex: "none" }}>
+          <div style={{ width: 220, display: "flex", flexDirection: "column", gap: 6, fontSize: 12, flex: "none", overflowY: "auto" }}>
             <div>节点 <b>{selected.id}</b></div>
-            {selected.data.kind === "tool" && (
-              <label>
-                工具
-                <select value={selected.data.tool || ""}
-                  onFocus={ensureTools}
-                  onChange={(e) => patchSelected({ tool: e.target.value })}>
-                  {toolNames.map((t) => <option key={t} value={t}>{t}</option>)}
-                </select>
-              </label>
-            )}
-            {selected.data.kind === "llm" && (
-              <label>
-                提示
-                <textarea rows={5} value={selected.data.prompt || ""}
-                  onChange={(e) => patchSelected({ prompt: e.target.value })} />
-              </label>
-            )}
-            {selected.data.kind === "verify" && (
-              <label>
-                验证契约
-                <input value={selected.data.condition || ""}
-                  placeholder='如 {"type":"non_empty"}'
-                  onChange={(e) => patchSelected({ condition: e.target.value })} />
-              </label>
-            )}
+            {mode === "program"
+              ? <ProgramInspector data={selected.data} toolNames={toolNames} ensureTools={ensureTools} patch={patchSelected} />
+              : <WorkflowInspector data={selected.data} patch={patchSelected} />}
           </div>
         )}
       </div>
     </div>
   );
 }
+
+/* ---------- 程序模式检查器 ---------- */
+function ProgramInspector({ data, toolNames, ensureTools, patch }: {
+  data: FlowNodeData; toolNames: string[]; ensureTools: () => void;
+  patch: (p: Partial<FlowNodeData>) => void;
+}) {
+  return (
+    <>
+      {data.kind === "tool" && (
+        <label>工具
+          <select value={data.tool || ""} onFocus={ensureTools}
+            onChange={(e) => patch({ tool: e.target.value })}>
+            {toolNames.map((t) => <option key={t} value={t}>{t}</option>)}
+          </select>
+        </label>
+      )}
+      {data.kind === "llm" && (
+        <label>提示
+          <textarea rows={5} value={data.prompt || ""}
+            onChange={(e) => patch({ prompt: e.target.value })} />
+        </label>
+      )}
+      {data.kind === "verify" && (
+        <label>验证契约
+          <input value={data.condition || ""} placeholder='{"type":"non_empty"}'
+            onChange={(e) => patch({ condition: e.target.value })} />
+        </label>
+      )}
+    </>
+  );
+}
+
+/* ---------- Dify 工作流检查器 ---------- */
+function WorkflowInspector({ data, patch }: {
+  data: FlowNodeData; patch: (p: Partial<FlowNodeData>) => void;
+}) {
+  if (data.kind === "start")
+    return <div style={{ color: "#9c8995" }}>开始节点：自动接收用户输入（{"{{sys.query}}"}）</div>;
+  if (data.kind === "llm_call")
+    return (
+      <>
+        <label>System
+          <textarea rows={3} value={data.system || ""}
+            onChange={(e) => patch({ system: e.target.value })} />
+        </label>
+        <label>Prompt（可用 {"{{节点.字段}}"}）
+          <textarea rows={4} value={data.prompt || ""}
+            onChange={(e) => patch({ prompt: e.target.value })} />
+        </label>
+        <label>max_tokens
+          <input type="number" value={data.max_tokens ?? 1024}
+            onChange={(e) => patch({ max_tokens: Number(e.target.value) })} />
+        </label>
+      </>
+    );
+  if (data.kind === "knowledge")
+    return (
+      <>
+        <label>检索 Query（留空=用户输入）
+          <input value={data.prompt || ""}
+            onChange={(e) => patch({ prompt: e.target.value })} />
+        </label>
+        <label>top_k
+          <input type="number" value={data.top_k ?? 4}
+            onChange={(e) => patch({ top_k: Number(e.target.value) })} />
+        </label>
+      </>
+    );
+  if (data.kind === "code")
+    return (
+      <>
+        <label>代码（用 params 取入参，result 作为产出）
+          <textarea rows={6} value={data.code || ""}
+            onChange={(e) => patch({ code: e.target.value })} />
+        </label>
+        <label>params（JSON）
+          <textarea rows={3} value={safeJson(data.params)}
+            onChange={(e) => patch({ params: parseJson(e.target.value) as Record<string, unknown> })} />
+        </label>
+      </>
+    );
+  if (data.kind === "branch")
+    return (
+      <>
+        <label>cases（JSON：id + conditions）
+          <textarea rows={6} value={safeJson(data.cases ?? [])}
+            onChange={(e) => patch({ cases: parseJson(e.target.value) as BranchCase[] })} />
+        </label>
+        <label>default_case
+          <input value={data.default_case || ""}
+            onChange={(e) => patch({ default_case: e.target.value })} />
+        </label>
+        <div style={{ color: "#9c8995" }}>从本节点拉线到目标即按 cases 顺序标注分支</div>
+      </>
+    );
+  if (data.kind === "answer")
+    return (
+      <label>输出模板（{"{{节点.字段}}"}）
+        <textarea rows={5} value={data.template || ""}
+          onChange={(e) => patch({ template: e.target.value })} />
+      </label>
+    );
+  return null;
+}
+
+function safeJson(v: unknown): string {
+  try { return JSON.stringify(v, null, 2); } catch { return ""; }
+}
+function parseJson(s: string): unknown {
+  try { return JSON.parse(s); } catch { return undefined; }
+}
+
+export type { ProgramKind, WorkflowKind };

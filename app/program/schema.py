@@ -86,6 +86,7 @@ class NodeSpec(BaseModel):
     cases: Optional[List[Dict[str, Any]]] = None   # branch 的 case 列表
     default_case: Optional[str] = None  # branch 兜底 case id
     params: Dict[str, Any] = Field(default_factory=dict)  # code 入参
+    code: Optional[str] = None        # code 节点源码
     top_k: Optional[int] = None         # knowledge 返回条数
     max_tokens: Optional[int] = None    # llm_call 单次上限
 
@@ -254,6 +255,7 @@ class ProgramArtifact(BaseModel):
                 "cases": n.cases,
                 "default_case": n.default_case,
                 "params": n.params,
+                "code": n.code,
                 "top_k": n.top_k,
                 "max_tokens": n.max_tokens,
             })

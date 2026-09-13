@@ -5,36 +5,63 @@ import type { ProgramDetail } from "../../types";
    编辑器（可写）与只读流程图共用同一套 kind 元数据与 BFS 分层布局，
    渲染统一交给 React Flow（开源），不再手写 SVG。 */
 
-export type NodeKind = "tool" | "llm" | "verify" | "hitl";
+export type ProgramKind = "tool" | "llm" | "verify" | "hitl";
+export type WorkflowKind = "start" | "llm_call" | "knowledge" | "code" | "branch" | "answer";
+export type NodeKind = ProgramKind | WorkflowKind;
 export type NodeStatus = "running" | "failed" | "completed" | null;
+
+export interface BranchCase {
+  id: string;
+  conditions?: Array<{ left?: string; op?: string; right?: string }>;
+}
 
 export interface FlowNodeData {
   kind: NodeKind;
   tool?: string;
   prompt?: string;
   condition?: string;
+  // 工作流扩展
+  system?: string;
+  template?: string;
+  cases?: BranchCase[];
+  default_case?: string;
+  params?: Record<string, unknown>;
+  code?: string;
+  top_k?: number;
+  max_tokens?: number;
   label: string;
   status?: NodeStatus;
 }
 
 export const KIND_META: Record<NodeKind, { color: string; icon: string; label: string }> = {
+  // 程序模式
   tool: { color: "#7c9eff", icon: "🔧", label: "工具" },
   llm: { color: "#e07aa0", icon: "🧠", label: "推理" },
   verify: { color: "#1f9d61", icon: "✓", label: "验证" },
   hitl: { color: "#faad14", icon: "👤", label: "审批" },
+  // Dify 工作流模式
+  start: { color: "#1f9d61", icon: "▶", label: "开始" },
+  llm_call: { color: "#e07aa0", icon: "🧠", label: "LLM" },
+  knowledge: { color: "#8b6fd6", icon: "📚", label: "知识检索" },
+  code: { color: "#d98a3d", icon: "</>", label: "代码" },
+  branch: { color: "#3d9ad9", icon: "⑂", label: "IF/ELSE" },
+  answer: { color: "#1f9d61", icon: "↥", label: "输出" },
 };
 
-export const KIND_ORDER: NodeKind[] = ["tool", "llm", "verify", "hitl"];
+export const KIND_ORDER: ProgramKind[] = ["tool", "llm", "verify", "hitl"];
+export const WORKFLOW_ORDER: WorkflowKind[] = ["start", "llm_call", "knowledge", "code", "branch", "answer"];
 
 export function asKind(s: string | undefined | null): NodeKind {
   return (s && (s in KIND_META) ? s : "llm") as NodeKind;
 }
 
 export function nodeLabel(kind: NodeKind, tool?: string, prompt?: string): string {
+  const meta = KIND_META[kind];
   if (kind === "tool") return `🔧 ${tool || "选工具"}`;
   if (kind === "llm") return `🧠 ${prompt ? prompt.slice(0, 14) : "LLM"}`;
-  if (kind === "verify") return "✓ 验证";
-  return "👤 审批";
+  if (kind === "llm_call") return `🧠 ${prompt ? prompt.slice(0, 12) : "LLM 单次"}`;
+  if (kind === "branch") return "⑂ IF/ELSE";
+  return `${meta.icon} ${meta.label}`;
 }
 
 const NODE_W = 168;
@@ -51,7 +78,7 @@ export function layoutArtifact(
   statusFor?: (id: string) => NodeStatus,
 ): { nodes: Node<FlowNodeData>[]; edges: Edge[] } {
   const srcNodes = artifact.nodes;
-  const rawEdges = artifact.edges ?? [];
+  const rawEdges = (artifact.edges ?? []) as string[][];
   if (srcNodes.length === 0) return { nodes: [], edges: [] };
 
   // 邻接表 / 入度
@@ -104,6 +131,14 @@ export function layoutArtifact(
           kind,
           tool: raw.tool ?? undefined,
           prompt: raw.prompt ?? undefined,
+          system: (raw as Record<string, unknown>).system as string | undefined,
+          template: (raw as Record<string, unknown>).template as string | undefined,
+          cases: (raw as Record<string, unknown>).cases as BranchCase[] | undefined,
+          default_case: (raw as Record<string, unknown>).default_case as string | undefined,
+          params: (raw as Record<string, unknown>).params as Record<string, unknown> | undefined,
+          code: (raw as Record<string, unknown>).code as string | undefined,
+          top_k: (raw as Record<string, unknown>).top_k as number | undefined,
+          max_tokens: (raw as Record<string, unknown>).max_tokens as number | undefined,
           label: nodeLabel(kind, raw.tool ?? undefined, raw.prompt ?? undefined),
           status,
         },
@@ -120,11 +155,14 @@ export function layoutArtifact(
   });
 
   const edges: Edge[] = rawEdges
-    .filter(([f, t]) => adj.has(f) && adj.has(t))
-    .map(([f, t]) => {
+    .filter((e) => adj.has(e[0]) && adj.has(e[1]))
+    .map((e) => {
+      const f = e[0], t = e[1], caseId = e[2];
       const active = statusFor?.(t) === "running";
       return {
-        id: `${f}-${t}`, source: f, target: t,
+        id: caseId ? `${f}-${t}-${caseId}` : `${f}-${t}`,
+        source: f, target: t,
+        label: caseId || undefined,
         animated: active,
         style: { stroke: active ? KIND_META.llm.color : undefined, strokeWidth: active ? 2 : 1 },
       };

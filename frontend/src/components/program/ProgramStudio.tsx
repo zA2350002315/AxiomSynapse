@@ -12,6 +12,7 @@ import { X, Network } from "../../lib/icons";
 export default function ProgramStudio() {
   const open = useUi((s) => s.studioOpen);
   const targetId = useUi((s) => s.studioProgramId);
+  const mode = useUi((s) => s.studioMode);
   const close = useUi((s) => s.closeStudio);
   const [detail, setDetail] = useState<ProgramDetail | null>(null);
   const [loadErr, setLoadErr] = useState("");
@@ -48,7 +49,7 @@ export default function ProgramStudio() {
         <div className="art-view-head">
           <div className="art-view-title">
             <Network size={18} />
-            <span>程序编排工作台{targetId ? ` · ${targetId}` : " · 新建"}</span>
+            <span>{mode === "workflow" ? "工作流画布（Dify 模式）" : "程序编排工作台"}{targetId ? ` · ${targetId}` : mode === "workflow" ? "" : " · 新建"}</span>
           </div>
           <button className="art-view-close" onClick={close} title="关闭 (Esc)">
             <X size={18} />
@@ -59,6 +60,7 @@ export default function ProgramStudio() {
           <ProgramEditor
             initial={detail}
             initialId={targetId ?? ""}
+            mode={mode}
             onClose={close}
             onSaved={() => close()}
             fill
