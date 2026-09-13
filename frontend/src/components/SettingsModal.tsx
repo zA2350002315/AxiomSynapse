@@ -21,6 +21,7 @@ const RealtimeCollabPane = lazy(() => import("./settings/RealtimeCollabPane"));
 const EvalPane = lazy(() => import("./settings/EvalPane"));
 const ApiKeysPane = lazy(() => import("./settings/ApiKeysPane"));
 const ReplaysPane = lazy(() => import("./settings/ReplaysPane"));
+const SnapshotsPane = lazy(() => import("./settings/SnapshotsPane"));
 const ArtifactsPanel = lazy(() => import("./ArtifactsPanel"));
 const SkillsPane = lazy(() => import("./settings/SkillsPane"));
 const PluginsPane = lazy(() => import("./settings/PluginsPane"));
@@ -130,6 +131,7 @@ const SUB: Partial<Record<SettingsTab, { id: string; label: string; icon: ReactN
     { id: "workers", label: "子 Agent", icon: <Bot size={14} />, desc: "专用子 Agent 管理" },
     { id: "api-keys", label: "API 密钥", icon: <Key size={14} />, desc: "API 密钥管理" },
     { id: "artifacts", label: "产出物", icon: <Archive size={14} />, desc: "图片/文档/代码/应用管理" },
+    { id: "snapshots", label: "文件快照", icon: <FileText size={14} />, desc: "改动前自动备份，一键回滚" },
   ],
   diagnosis: [
     { id: "runtime", label: "运行日志", icon: <Terminal size={14} />, desc: "引擎实时日志（WS 推送）" },
@@ -245,6 +247,10 @@ const SEARCH_INDEX: SearchEntry[] = [
     tab: "diagnosis", sub: "usage", label: "用量监控", icon: <Activity size={14} />,
     keywords: ["用量", "usage", "统计", "token", "成本", "花费", "趋势"],
   },
+  {
+    tab: "system", sub: "snapshots", label: "文件快照", icon: <FileText size={14} />,
+    keywords: ["快照", "snapshot", "回滚", "还原", "备份", "撤销改动", "rollback"],
+  },
 ];
 
 /* ================= 内容渲染映射 ================= */
@@ -289,6 +295,7 @@ function renderContent(tab: SettingsTab, sub: string) {
     if (sub === "workers") return <WorkersPane />;
     if (sub === "api-keys") return <ApiKeysPane />;
     if (sub === "artifacts") return <div style={{ height: "100%", minHeight: 500 }}><ArtifactsPanel /></div>;
+    if (sub === "snapshots") return <SnapshotsPane />;
   }
   if (tab === "diagnosis") {
     if (sub === "runtime") return <RuntimeLogsPane />;

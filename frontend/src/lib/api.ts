@@ -767,3 +767,20 @@ export const addLocalModel = (model: { id: string; name: string; url: string; fi
 
 export const removeLocalModel = (model_id: string) =>
   delJson<{ ok: boolean; message?: string; error?: string }>(`/api/local-llm/models/${encodeURIComponent(model_id)}`);
+
+/* ================= 文件级快照 ================= */
+export interface FileSnapshot {
+  id: string;
+  ts: string;
+  thread_id: string;
+  operation: string;
+  target: string;
+  kind: "file" | "dir" | "missing";
+  restored: boolean;
+}
+
+export const fetchSnapshots = (thread_id = "") =>
+  getJson<FileSnapshot[]>(`/api/snapshots${thread_id ? `?thread_id=${encodeURIComponent(thread_id)}` : ""}`);
+
+export const restoreSnapshot = (snapshot_id: string) =>
+  postJson<{ ok: boolean; id: string; target: string; kind: string }>("/api/snapshots/restore", { snapshot_id });
