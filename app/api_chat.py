@@ -557,6 +557,24 @@ async def handle_program_post(request: Request, ctx=Depends(get_auth_ctx)):
         except Exception as exc:  # noqa: BLE001
             return fail(502, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
 
+    if action == "debug_run":
+        art_dict = body.get("artifact")
+        if art_dict is None:
+            art = agent._programs.get(body.get("program_id"))
+            if art is None:
+                return fail(404, "程序未在册（也可直接传当前画布 artifact）", "NOT_FOUND")
+            art_dict = art.model_dump(mode="json")
+        query = body.get("message") or body.get("query") or ""
+        try:
+            from app.program.debug_run import run_workflow_debug
+            result = await asyncio.wait_for(
+                run_workflow_debug(agent, art_dict, query,
+                                   max_steps=int(body.get("max_steps", 60))),
+                _API_RUN_TIMEOUT)
+        except Exception as exc:  # noqa: BLE001
+            return fail(502, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
+        return ok(result)
+
     if action == "amortize":
         pid = body.get("program_id")
         if not pid:

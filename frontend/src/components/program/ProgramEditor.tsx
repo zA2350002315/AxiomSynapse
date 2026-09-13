@@ -3,7 +3,7 @@ import {
   useNodesState, useEdgesState,
   type Connection, type Edge,
 } from "reactflow";
-import { fetchTools, programPost } from "../../lib/api";
+import { fetchTools, programPost, debugRunWorkflow, type WorkflowDebugResult } from "../../lib/api";
 import type { ProgramDetail } from "../../types";
 import FlowCanvas from "./FlowCanvas";
 import {
@@ -38,6 +38,9 @@ export default function ProgramEditor({ initial, initialId, mode, onClose, onSav
   const [err, setErr] = useState("");
   const [saving, setSaving] = useState(false);
   const [seq, setSeq] = useState(nodes.length);
+  const [runInput, setRunInput] = useState("");
+  const [debug, setDebug] = useState<WorkflowDebugResult | null>(null);
+  const [debugging, setDebugging] = useState(false);
 
   const selected = nodes.find((n) => n.selected) || null;
   const palette: NodeKind[] = mode === "workflow" ? WORKFLOW_ORDER : KIND_ORDER;
@@ -104,17 +107,15 @@ export default function ProgramEditor({ initial, initialId, mode, onClose, onSav
     }));
   };
 
-  const save = async () => {
-    setErr("");
-    const id = pid.trim();
-    if (!id) return setErr("请填写 ID");
-    if (nodes.length === 0) return setErr("至少需要一个节点");
+  /** 由当前画布组装 artifact；校验失败抛 Error（消息直接展示）。 */
+  const buildArtifact = (id: string) => {
+    if (nodes.length === 0) throw new Error("至少需要一个节点");
     const ids = new Set<string>();
     for (const n of nodes) {
-      if (ids.has(n.id)) return setErr(`节点 id 重复：${n.id}`);
+      if (ids.has(n.id)) throw new Error(`节点 id 重复：${n.id}`);
       ids.add(n.id);
       if (mode === "program" && n.data.kind === "tool" && !n.data.tool)
-        return setErr(`节点 ${n.id} 是工具节点但未选工具`);
+        throw new Error(`节点 ${n.id} 是工具节点但未选工具`);
     }
     let outNodes: Record<string, unknown>[];
     let outEdges: string[][];
@@ -145,7 +146,7 @@ export default function ProgramEditor({ initial, initialId, mode, onClose, onSav
       outEdges = edges.map((e) =>
         e.label ? [e.source, e.target, String(e.label)] : [e.source, e.target]);
     }
-    const artifact = {
+    return {
       schema_version: "synapse.program/v1",
       id,
       version: initial?.artifact.version || 1,
@@ -154,6 +155,15 @@ export default function ProgramEditor({ initial, initialId, mode, onClose, onSav
       edges: outEdges,
       provenance: { compiled_by: "manual" },
     };
+  };
+
+  const save = async () => {
+    setErr("");
+    const id = pid.trim();
+    if (!id) return setErr("请填写 ID");
+    let artifact: Record<string, unknown>;
+    try { artifact = buildArtifact(id); }
+    catch (e) { return setErr(String((e as Error).message)); }
     setSaving(true);
     try {
       await programPost({ action: "register", artifact });
@@ -163,6 +173,32 @@ export default function ProgramEditor({ initial, initialId, mode, onClose, onSav
     }
     setSaving(false);
   };
+
+  /** 试运行：用当前未保存画布 + 输入跑一遍，回收逐节点产出。 */
+  const runDebug = async () => {
+    setErr("");
+    let artifact: Record<string, unknown>;
+    try { artifact = buildArtifact(pid.trim() || "debug-untitled"); }
+    catch (e) { return setErr((e as Error).message); }
+    setDebugging(true);
+    setDebug(null);
+    try {
+      const r = await debugRunWorkflow(artifact, runInput);
+      setDebug(r);
+    } catch (e) {
+      setErr(String(e));
+    }
+    setDebugging(false);
+  };
+
+  // 试运行高亮：在执行顺序里的节点标 completed
+  const displayNodes = useMemo(() => {
+    if (!debug) return nodes;
+    const done = new Set(debug.order);
+    return nodes.map((n) => done.has(n.id)
+      ? { ...n, className: "flow-status-completed" } : n);
+  }, [nodes, debug]);
+
 
   return (
     <div className="pe-wrap" style={{ display: "flex", flexDirection: "column", gap: 8, ...(fill ? { flex: 1, minHeight: 0 } : {}) }}>
@@ -184,10 +220,33 @@ export default function ProgramEditor({ initial, initialId, mode, onClose, onSav
 
       {err && <div style={{ color: "#e24b4a", fontSize: 12 }}>{err}</div>}
 
+      {/* 试运行栏 */}
+      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+        <input value={runInput} onChange={(e) => setRunInput(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter") void runDebug(); }}
+          placeholder="试运行输入（模拟用户问题）" style={{ flex: 1 }} />
+        <button className="btn-sm" disabled={debugging} onClick={runDebug}>
+          {debugging ? "运行中…" : "▶ 试运行"}
+        </button>
+        {debug && (
+          <button className="btn-sm" onClick={() => setDebug(null)} title="清除高亮">清除</button>
+        )}
+      </div>
+      {debug && (debug.final || debug.error) && (
+        <div className="wf-debug-result" style={{
+          fontSize: 12, padding: "6px 9px", borderRadius: 8,
+          background: debug.error ? "rgba(226,75,74,.08)" : "var(--bg-sub,#f6eef3)",
+          color: debug.error ? "#e24b4a" : "var(--text)",
+          maxHeight: 96, overflowY: "auto", whiteSpace: "pre-wrap",
+        }}>
+          {debug.error ? `✗ ${debug.error}` : `最终输出：${debug.final}`}
+        </div>
+      )}
+
       <div style={{ display: "flex", gap: 8, ...(fill ? { flex: 1, minHeight: 0 } : {}) }}>
         <div style={{ flex: 1, ...(fill ? { minHeight: 0 } : { height: 440 }), border: "1px solid var(--line,#e5d9e0)", borderRadius: 10 }}>
           <FlowCanvas
-            nodes={nodes} edges={edges}
+            nodes={displayNodes} edges={edges}
             onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
             onConnect={onConnect}
             showMinimap
@@ -202,6 +261,9 @@ export default function ProgramEditor({ initial, initialId, mode, onClose, onSav
             {mode === "program"
               ? <ProgramInspector data={selected.data} toolNames={toolNames} ensureTools={ensureTools} patch={patchSelected} />
               : <WorkflowInspector data={selected.data} patch={patchSelected} />}
+            {debug?.outputs[selected.id] && (
+              <NodeOutputs outputs={debug.outputs[selected.id]} />
+            )}
           </div>
         )}
       </div>
@@ -318,6 +380,19 @@ function safeJson(v: unknown): string {
 }
 function parseJson(s: string): unknown {
   try { return JSON.parse(s); } catch { return undefined; }
+}
+
+/* 节点试运行产出（只读 JSON） */
+function NodeOutputs({ outputs }: { outputs: Record<string, unknown> }) {
+  return (
+    <div style={{ borderTop: "1px solid var(--line)", paddingTop: 6 }}>
+      <div style={{ fontWeight: 650, marginBottom: 3 }}>本节点产出</div>
+      <pre style={{
+        margin: 0, fontSize: 10.5, background: "var(--bg-sub,#f6eef3)",
+        padding: 6, borderRadius: 6, maxHeight: 200, overflow: "auto", whiteSpace: "pre-wrap",
+      }}>{safeJson(outputs)}</pre>
+    </div>
+  );
 }
 
 export type { ProgramKind, WorkflowKind };

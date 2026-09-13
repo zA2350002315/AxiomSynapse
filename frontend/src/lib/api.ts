@@ -571,6 +571,19 @@ export const fetchPrograms = () =>
 export const programPost = (body: Record<string, unknown>) =>
   postJson<Record<string, unknown>>("/api/program", body);
 
+/** 画布试运行：传入当前 artifact + 输入，返回逐节点产出/顺序/最终输出 */
+export interface WorkflowDebugResult {
+  order: string[];
+  outputs: Record<string, Record<string, unknown>>;
+  branch_choice?: string | null;
+  final?: string | null;
+  error?: string | null;
+}
+export const debugRunWorkflow = (artifact: Record<string, unknown>, message: string) =>
+  postJson<WorkflowDebugResult>("/api/program",
+    { action: "debug_run", artifact, message });
+
+
 /* ---------------- RAG 知识库 ---------------- */
 
 /** 获取知识库文档列表 */
