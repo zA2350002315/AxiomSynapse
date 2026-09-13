@@ -148,6 +148,12 @@ class MiscConfig(BaseModel):
     trace_echo: bool = False
 
 
+class SnapshotConfig(BaseModel):
+    """文件级快照配置。"""
+    enabled: bool = True
+    keep: int = 100
+
+
 # ============================================================================
 # 主配置模型
 # ============================================================================
@@ -197,6 +203,9 @@ class Settings(BaseSettings):
 
     # 其他
     misc: MiscConfig = Field(default_factory=MiscConfig)
+
+    # 文件快照
+    snapshot: SnapshotConfig = Field(default_factory=SnapshotConfig)
 
     # 图拓扑（从 graph_config.json 加载）
     graph_spec: Optional[Dict[str, Any]] = None

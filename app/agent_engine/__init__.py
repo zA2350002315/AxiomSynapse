@@ -722,6 +722,8 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         self._reasoning_cb_ctx.set(on_reasoning if stream else None)
         self._run_model_ctx.set(model or self.model)
         self._thread_id_ctx.set(thread_id)
+        from app.file_snapshot import set_thread_id as _set_snap_thread
+        _set_snap_thread(thread_id)
         # 会话级依赖注入：session_info 等 ctx 工具经 ContextVar 读本线程状态
         # （ctx.model 曾在此被赋值共享 ToolContext——并发会话交叉覆盖 + 无消费方
         # （session_info 已直接读 _run_model_ctx），已删除，竞态根除）
@@ -1040,6 +1042,8 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
                               "请重新发起")}
         self._run_model_ctx.set(model or self.model)
         self._thread_id_ctx.set(thread_id)
+        from app.file_snapshot import set_thread_id as _set_snap_thread
+        _set_snap_thread(thread_id)
         try:
             final = await _app.resume(state, decision=decision, note=note)
             if sp.get(final, INTERRUPT_KEY) is None:

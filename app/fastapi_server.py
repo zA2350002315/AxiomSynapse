@@ -348,6 +348,13 @@ app.add_api_route("/api/durable/tasks/{tail:path}",
                   api_durable.durable_task_route,
                   methods=["GET", "POST", "DELETE"])
 
+# 文件级快照路由（列出 / 还原）
+from app import api_snapshots  # noqa: E402
+app.add_api_route("/api/snapshots", api_snapshots.handle_snapshots_list,
+                  methods=["GET"])
+app.add_api_route("/api/snapshots/restore", api_snapshots.handle_snapshot_restore,
+                  methods=["POST"])
+
 
 # ============================================================================
 # POST 精确路由

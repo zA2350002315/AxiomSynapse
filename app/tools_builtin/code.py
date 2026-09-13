@@ -190,6 +190,8 @@ def edit_file(path: str, old_text: str, new_text: str, occurrence: int = 0) -> s
     if idx == -1:
         return f"[edit_file] 第 {occ} 处命中不存在（共 {n} 处）"
     new_full = text[:idx] + new_text + text[idx + len(old_text):]
+    from app import file_snapshot
+    file_snapshot.snapshot_target(fp, "edit")
     try:
         fp.write_text(new_full, encoding="utf-8")
     except Exception as exc:  # noqa: BLE001
@@ -266,6 +268,8 @@ def delete_file(path: str, recursive: bool = False, dry_run: bool = False) -> st
     if p.is_dir():
         if not recursive:
             return f"[delete_file] {p} 是目录，删除需置 recursive=true（会递归删除整个目录树，慎用）"
+        from app import file_snapshot
+        file_snapshot.snapshot_target(p, "delete")
         try:
             for f in sorted(p.rglob("*"), reverse=True):
                 if f.is_dir():
@@ -276,6 +280,8 @@ def delete_file(path: str, recursive: bool = False, dry_run: bool = False) -> st
             return f"[delete_file] 已删除目录：{p}"
         except OSError as exc:
             return f"[delete_file] 目录删除失败（可能被占用）：{exc}"
+    from app import file_snapshot
+    file_snapshot.snapshot_target(p, "delete")
     try:
         p.unlink()
         return f"[delete_file] 已删除：{p}"
@@ -300,6 +306,8 @@ def write_file(path: str, content: str) -> str:
         p = p.resolve()
     except Exception as exc:  # noqa: BLE001
         return tool_error("invalid_params", f"write_file 非法路径：{exc}")
+    from app import file_snapshot
+    file_snapshot.snapshot_target(p, "write")
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
@@ -332,6 +340,8 @@ def move_file(source: str, destination: str) -> str:
         return tool_error("invalid_params", f"move_file 非法路径：{exc}")
     if not src.exists():
         return f"[move_file] 源不存在：{src}"
+    from app import file_snapshot
+    file_snapshot.snapshot_target(src, "move")
     try:
         dst.parent.mkdir(parents=True, exist_ok=True)
         if dst.exists():
