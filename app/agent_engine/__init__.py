@@ -183,6 +183,10 @@ from app.tools_builtin import (
     graph_inspect,
     cost_here,
     program_inspect,
+    graph_goto,
+    graph_add_correction,
+    materialize_now,
+    restore_to,
     _HTTP_MAX_BYTES,
     PLANNER_PROMPT,
     PlannerOutput,
@@ -483,6 +487,11 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         self.registry.register(with_context(graph_inspect, self._tool_ctx))
         self.registry.register(with_context(cost_here, self._tool_ctx))
         self.registry.register(with_context(program_inspect, self._tool_ctx))
+        # 内核写类工具（有界/留痕/可回滚，默认仅程序场景放开）
+        self.registry.register(with_context(graph_goto, self._tool_ctx))
+        self.registry.register(with_context(graph_add_correction, self._tool_ctx))
+        self.registry.register(with_context(materialize_now, self._tool_ctx))
+        self.registry.register(with_context(restore_to, self._tool_ctx))
 
         self.router = LLMRouter(default_model=model)
         # 未显式指定模型时，注入的适配器挂到合成键上：

@@ -530,6 +530,21 @@ class SynapseGraph:
                     f"expected node name (str), None, or '__END__'")
         else:
             nxt = self._edges.get(name)
+        pad = getattr(state, "scratchpad", None)
+        if pad:
+            # 写类内核工具注入：一次性 _force_next（graph_goto）优先；
+            # _route_overrides（graph_add_correction）按当前节点匹配、逐次消耗。
+            # 未写入时 nxt 保持路由器原决策，主 API 路径零变化。
+            forced = pad.get("_force_next")
+            if forced:
+                pad["_force_next"] = None
+                nxt = forced
+            else:
+                for _rule in pad.get("_route_overrides") or []:
+                    if _rule.get("at") == name and _rule.get("times", 0) > 0:
+                        _rule["times"] -= 1
+                        nxt = _rule.get("to", nxt)
+                        break
         if nxt is not None and nxt != END and nxt not in self._nodes:
             raise NodeNotFoundError(f"Node '{name}' routed to unknown node '{nxt}'")
         return nxt

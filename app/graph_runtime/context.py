@@ -7,6 +7,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Optional, Set
+import contextvars
+
+_ACTIVE_STATE: "contextvars.ContextVar[Any]" = contextvars.ContextVar("active_state", default=None)
+
+def active_state() -> Any:
+    """返回当前工具调用所属的 state（无运行上下文时为 None）。"""
+    return _ACTIVE_STATE.get()
 
 
 @dataclass

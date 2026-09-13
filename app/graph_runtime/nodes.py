@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 
 from synapse_agent import SynapseState
 from app import skills_lib
-from app.graph_runtime.context import NodeContext
+from app.graph_runtime.context import NodeContext, _ACTIVE_STATE
 from app.state_schema import (
     sp,
     KEY_DEFERRED_CALLS,
@@ -1130,7 +1130,11 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
             _tool_timeout = float(get_config().tools.tool_timeout)
             try:
                 async with asyncio.timeout(_tool_timeout):
-                    result = await ctx.registry.acall_with(call["action"], args)
+                    _stok = _ACTIVE_STATE.set(state)
+                    try:
+                        result = await ctx.registry.acall_with(call["action"], args)
+                    finally:
+                        _ACTIVE_STATE.reset(_stok)
             except TimeoutError:
                 result = ToolResult(
                     ok=False, name=call["action"],

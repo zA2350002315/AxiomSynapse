@@ -8,6 +8,15 @@ from __future__ import annotations
 from typing import Any
 
 from app.structured import ToolContext
+import time
+from app.config import get_config
+from app.state_schema import sp
+
+
+def _active_state():
+    # 懒加载：避免 tools_builtin 初始化期反向触发 graph_runtime 包的循环导入
+    from app.graph_runtime.context import active_state
+    return active_state()
 
 
 def graph_inspect(ctx: ToolContext) -> str:
@@ -100,3 +109,106 @@ def program_inspect(ctx: ToolContext, program_id: str = "") -> str:
         lines.append(f"  - {n.id} [{n.kind}] {str(detail)[:60]}")
     lines.append("边: " + (", ".join(f"{a}->{b}" for a, b in art.edges) or "-"))
     return "\n".join(lines)
+
+
+# ============================================================================
+# 写类内核工具：有界、留痕、可回滚，默认仅在程序运行场景放开
+# ============================================================================
+_WRITE_LOG_KEY = "_kernel_write_log"
+_MAX_RULES = 10
+
+
+def _write_allowed(state) -> bool:
+    pid = sp.get(state, "_program_id")
+    in_program = bool(pid) and pid != state.thread_id
+    return in_program or bool(get_config().program.allow_kernel_write_tools)
+
+
+def _audit(state, tool, detail) -> None:
+    log = sp.setdefault(state, _WRITE_LOG_KEY, [])
+    log.append({"tool": tool, "detail": str(detail)[:120],
+                "ts": time.strftime("%H:%M:%S")})
+    if len(log) > 50:
+        del log[:len(log) - 50]
+
+
+def graph_goto(ctx: ToolContext, node: str) -> str:
+    """下一路由一次性跳转到指定的现有节点（确定性改路，权威校验在引擎 _route）。"""
+    state = _active_state()
+    if state is None:
+        return "[goto] 无运行态"
+    if not _write_allowed(state):
+        return "[goto] 已门控：写类工具默认仅程序场景放开（program.allow_kernel_write_tools 可显式开启）"
+    spec = getattr(ctx.agent, "graph_spec", None) or {}
+    valid = {n.get("id") for n in spec.get("nodes", [])} | {"final_node"}
+    if valid and node not in valid:
+        return f"[goto] 节点 {node} 不在当前拓扑：{sorted(x for x in valid if x)}"
+    state.scratchpad["_force_next"] = node
+    _audit(state, "graph_goto", node)
+    return f"已安排：下一路由一次性跳转到 {node}"
+
+
+def graph_add_correction(ctx: ToolContext, at: str, to: str, times: int = 1) -> str:
+    """在节点 at 处改走现有节点 to，生效 times 次（1~5）；规则总数有上限。"""
+    state = _active_state()
+    if state is None:
+        return "[correction] 无运行态"
+    if not _write_allowed(state):
+        return "[correction] 已门控：默认仅程序场景放开"
+    t = max(1, min(int(times), 5))
+    rules = sp.setdefault(state, "_route_overrides", [])
+    if len(rules) >= _MAX_RULES:
+        return f"[correction] 规则数已达上限 {_MAX_RULES}，请先清理"
+    rules.append({"at": at, "to": to, "times": t})
+    _audit(state, "graph_add_correction", f"{at}->{to} x{t}")
+    return f"已加纠错：在 {at} 改走 {to}（生效 {t} 次），现共 {len(rules)} 条"
+
+
+async def materialize_now(ctx: ToolContext) -> str:
+    """把当前任务立即编译并登记为程序（复用 produce_program 正门，不等自动判定）。"""
+    state = _active_state()
+    if state is None:
+        return "[materialize] 无运行态"
+    if not _write_allowed(state):
+        return "[materialize] 已门控：默认仅程序场景放开"
+    task = ""
+    for m in state.messages:
+        if m.get("role") == "user":
+            task = str(m.get("content") or "")
+            break
+    if not task:
+        return "[materialize] 未找到任务文本"
+    try:
+        out = await ctx.agent.produce_program(task, register=True)
+    except Exception as exc:  # noqa: BLE001 - 编译失败可读返回，交由模型决策
+        return f"[materialize] 编译失败：{type(exc).__name__}: {str(exc)[:200]}"
+    pid = out.get("_registered_as") or out.get("id")
+    _audit(state, "materialize_now", pid)
+    return f"已编译并登记程序 {pid} v{out.get('version')} · 节点 {len(out.get('nodes', []))}"
+
+
+def restore_to(ctx: ToolContext, snapshot_id: str) -> str:
+    """把指定文件快照还原到目标路径；先存当前 state 撤销点（可回滚）。
+
+    仅还原文件（快照 meta 无 step 对齐信息）；图状态整体回滚请在轮次边界走
+    rollback_thread，避免在运行中静默替换活动 state。
+    """
+    state = _active_state()
+    if state is None:
+        return "[restore] 无运行态"
+    if not _write_allowed(state):
+        return "[restore] 已门控：默认仅程序场景放开"
+    from app.file_snapshot import list_snapshots, restore_snapshot
+    snaps = list_snapshots(state.thread_id)
+    if not any(s.get("id") == snapshot_id for s in snaps):
+        avail = ", ".join(s.get("id", "") for s in snaps[:5]) or "-"
+        return f"[restore] 未找到快照 {snapshot_id}（最近: {avail}）"
+    try:  # 撤销点：保留当前 state 深拷贝，便于回滚本次还原
+        sp.set(state, "_restore_undo", state.model_copy(deep=True))
+    except Exception:  # noqa: BLE001
+        pass
+    r = restore_snapshot(snapshot_id)
+    if not r.get("ok"):
+        return f"[restore] 文件还原失败：{r.get('error')}"
+    _audit(state, "restore_to", snapshot_id)
+    return f"已还原文件快照 {snapshot_id} → {r.get('target')}"
