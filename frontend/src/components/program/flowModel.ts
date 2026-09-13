@@ -126,6 +126,7 @@ export function layoutArtifact(
       const status = statusFor?.(id) ?? null;
       nodes.push({
         id,
+        type: "card",
         position: { x: startX + i * (NODE_W + NODE_GAP), y: PAD + l * (NODE_H + LAYER_GAP) },
         data: {
           kind,
@@ -142,13 +143,6 @@ export function layoutArtifact(
           label: nodeLabel(kind, raw.tool ?? undefined, raw.prompt ?? undefined),
           status,
         },
-        style: {
-          borderColor: status === "failed" ? "#e24b4a"
-            : status === "running" ? KIND_META[kind].color
-            : KIND_META[kind].color,
-          borderWidth: status && status !== "completed" ? 2 : 1,
-          opacity: status === "completed" ? 0.75 : 1,
-        },
         className: status ? `flow-status-${status}` : "",
       });
     });
@@ -164,7 +158,7 @@ export function layoutArtifact(
         source: f, target: t,
         label: caseId || undefined,
         animated: active,
-        style: { stroke: active ? KIND_META.llm.color : undefined, strokeWidth: active ? 2 : 1 },
+        style: { stroke: active ? "#7c9eff" : undefined, strokeWidth: active ? 2 : undefined },
       };
     });
 

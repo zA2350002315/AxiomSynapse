@@ -62,9 +62,9 @@ export default function ProgramEditor({ initial, initialId, mode, onClose, onSav
     setSeq(k);
     setNodes((ns) => ns.concat({
       id,
+      type: "card",
       position: { x: 40 + ((k - 1) % 2) * 200, y: 40 + Math.floor((k - 1) / 2) * 140 },
       data: { kind, tool, label: nodeLabel(kind, tool), ...extra },
-      style: { borderColor: KIND_META[kind].color },
       selected: true,
     }));
   };

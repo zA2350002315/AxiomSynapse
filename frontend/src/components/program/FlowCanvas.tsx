@@ -1,12 +1,15 @@
+import { useMemo } from "react";
 import ReactFlow, {
-  Background, Controls, MiniMap,
+  Background, Controls, MiniMap, MarkerType,
   type Edge, type Node,
+  type DefaultEdgeOptions,
   type OnConnect, type OnEdgesChange, type OnNodesChange,
 } from "reactflow";
 import "reactflow/dist/style.css";
+import CardNode from "./CardNode";
 
 /* ============== 通用 React Flow 画布（编辑 / 只读复用） ==============
-   纯展示与交互壳：节点/边数据与布局由外部传入，
+   纯展示与交互壳：节点/边数据与布局由外部传入，统一卡片式节点；
    readOnly 时锁定拖拽/连线/选择，用于流程图只读渲染。 */
 
 interface FlowCanvasProps {
@@ -28,10 +31,23 @@ export default function FlowCanvas({
   showControls = true, showMinimap = false,
   fitView = true, deleteKeyCode,
 }: FlowCanvasProps) {
+  const nodeTypes = useMemo(() => ({ card: CardNode }), []);
+  const defaultEdgeOptions: DefaultEdgeOptions = useMemo(() => ({
+    type: "smoothstep",
+    style: { stroke: "#b9a9b4", strokeWidth: 1.5 },
+    labelStyle: { fontSize: 11, fill: "#6b5b66", fontWeight: 600 },
+    labelBgStyle: { fill: "var(--bg-elev, #fff)", fillOpacity: 0.95 },
+    labelBgPadding: [5, 3] as [number, number],
+    labelBgBorderRadius: 6,
+    markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: "#b9a9b4" },
+  }), []);
+
   return (
     <ReactFlow
       nodes={nodes}
       edges={edges}
+      nodeTypes={nodeTypes}
+      defaultEdgeOptions={defaultEdgeOptions}
       onNodesChange={onNodesChange}
       onEdgesChange={onEdgesChange}
       onConnect={onConnect}
@@ -44,9 +60,10 @@ export default function FlowCanvas({
       zoomOnScroll
       proOptions={{ hideAttribution: false }}
     >
-      <Background />
+      <Background gap={20} size={1.2} color="#d9cdd5" />
       {showControls && <Controls />}
-      {showMinimap && <MiniMap pannable zoomable />}
+      {showMinimap && <MiniMap pannable zoomable
+        maskColor="rgba(120,90,110,0.08)" nodeColor="#cbb8c5" />}
     </ReactFlow>
   );
 }

@@ -4297,3 +4297,30 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{
 .onboard-actions{display:flex;gap:10px;justify-content:flex-end}
 .onboard-never{border:1px solid var(--line);background:none;color:var(--txt2);border-radius:10px;padding:9px 16px;font-size:13px;cursor:pointer}
 .onboard-go{border:none;background:var(--grad);color:#fff;border-radius:10px;padding:9px 20px;font-size:13px;font-weight:600;cursor:pointer}
+
+/* ================= 工作流画布：卡片式节点（Dify/n8n 风格） ================= */
+.wf-card{width:196px;background:var(--bg-elev,#fff);border:1px solid var(--line,#e8dde5);
+  border-radius:12px;box-shadow:0 1px 2px rgba(120,90,110,.05),0 6px 16px rgba(120,90,110,.07);
+  transition:box-shadow .15s ease,border-color .15s ease;cursor:grab}
+.wf-card:hover{box-shadow:0 2px 4px rgba(120,90,110,.08),0 10px 24px rgba(120,90,110,.10)}
+.wf-card.selected{border-color:var(--wf,#7c9eff);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--wf,#7c9eff) 22%,transparent),0 8px 22px rgba(120,90,110,.12)}
+.wf-card-head{display:flex;align-items:center;gap:8px;padding:9px 10px 3px}
+.wf-chip{width:24px;height:24px;border-radius:7px;display:flex;align-items:center;justify-content:center;flex:none}
+.wf-card-title{font-size:12.5px;font-weight:650;color:var(--text,#332a30);line-height:1;white-space:nowrap}
+.wf-card-sub{padding:1px 10px 10px 10px;font-size:11px;color:var(--text-dim,#9c8995);
+  line-height:1.4;min-height:18px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}
+.wf-handle{width:9px!important;height:9px!important;background:var(--wf,#7c9eff)!important;
+  border:2px solid var(--bg-elev,#fff)!important;box-shadow:0 1px 3px rgba(0,0,0,.18)}
+.wf-handle:hover{transform:scale(1.25)}
+/* 运行状态 */
+.flow-status-running .wf-card{border-color:var(--wf)}
+.flow-status-failed .wf-card{border-color:#e24b4a}
+.flow-status-failed .wf-handle{background:#e24b4a!important}
+.flow-status-completed .wf-card{opacity:.82}
+.react-flow__edge-textbg{rx:6px}
+.react-flow__edge-path{transition:stroke .15s ease}
+.react-flow__edge.selected .react-flow__edge-path,.react-flow__edge:hover .react-flow__edge-path{stroke:#7c9eff!important}
+.react-flow__controls{border-radius:10px!important;overflow:hidden;box-shadow:0 4px 14px rgba(120,90,110,.12)!important;border:1px solid var(--line)!important}
+.react-flow__controls-button{background:var(--bg-elev,#fff)!important;border-bottom:1px solid var(--line)!important;color:var(--text)!important}
+.react-flow__minimap{border-radius:10px!important;overflow:hidden;border:1px solid var(--line)!important;background:var(--bg-elev,#fff)!important}
