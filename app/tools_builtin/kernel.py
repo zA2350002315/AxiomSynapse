@@ -9,6 +9,8 @@ from typing import Any
 
 from app.structured import ToolContext
 import time
+import json
+import re
 from app.config import get_config
 from app.state_schema import sp
 
@@ -212,3 +214,107 @@ def restore_to(ctx: ToolContext, snapshot_id: str) -> str:
         return f"[restore] 文件还原失败：{r.get('error')}"
     _audit(state, "restore_to", snapshot_id)
     return f"已还原文件快照 {snapshot_id} → {r.get('target')}"
+
+
+# ============================================================================
+# 结构化状态通道 + 预算（state_get/state_diff/budget_status 只读，state_set 同门控写）
+# ============================================================================
+_READ_CHANNELS = {
+    "step_count", "max_steps", "done", "plan", "plan_incomplete", "tools_used",
+    "skills_used", "used_memories", "total_tokens", "input_tokens",
+    "generated_images", "error", "next_node",
+}
+_STATE_CH_PREFIX = "_state_ch_"
+
+
+def state_get(ctx: ToolContext, key: str) -> str:
+    """读取指定状态通道：核心字段白名单或 state_set 写入的工作通道。"""
+    state = _active_state()
+    if state is None:
+        return "[state] 无运行态"
+    val = None
+    if key in _READ_CHANNELS:
+        val = getattr(state, key, None)
+    elif f"{_STATE_CH_PREFIX}{key}" in state.scratchpad:
+        val = state.scratchpad[f"{_STATE_CH_PREFIX}{key}"]
+    elif key in state.scratchpad:
+        val = state.scratchpad[key]
+    else:
+        return f"[state] 无通道 {key}（可读核心字段: {sorted(_READ_CHANNELS)}）"
+    blob = json.dumps(val, ensure_ascii=False, default=str)
+    return f"{key} = {blob[:800]}"
+
+
+def state_set(ctx: ToolContext, key: str, value: Any) -> str:
+    """写入有界工作通道（不覆盖引擎核心字段）；键名受限、值体积有上限。"""
+    state = _active_state()
+    if state is None:
+        return "[state] 无运行态"
+    if not _write_allowed(state):
+        return "[state] 已门控：写类工具默认仅程序场景放开"
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,31}", str(key)):
+        return "[state] 非法键名：需字母/下划线开头、≤32 位"
+    blob = json.dumps(value, ensure_ascii=False, default=str)
+    if len(blob) > 2000:
+        return "[state] 值过大（上限 2000 字符），请精简"
+    state.scratchpad[f"{_STATE_CH_PREFIX}{key}"] = value
+    _audit(state, "state_set", f"{key}={blob[:60]}")
+    return f"已写入工作通道 {key}（{len(blob)} 字符），用 state_get 回读"
+
+
+def state_diff(ctx: ToolContext) -> str:
+    """对比当前与上一节点结束时的状态：步数/token/新增工具/计划勾减/新增图片。"""
+    state = _active_state()
+    if state is None:
+        return "[diff] 无运行态"
+    hist = (getattr(ctx.agent, "_rollback_history", {}) or {}).get(
+        state.thread_id, [])
+    if not hist:
+        return "[diff] 暂无基线（尚未完成任何节点）"
+    prev = hist[-1]["state"]
+    lines = [f"相对上一节点 {hist[-1]['node']} 的变化:"]
+    lines.append(f"步数: {prev.step_count} -> {state.step_count}")
+    lines.append(f"累计 token: {prev.total_tokens} -> {state.total_tokens}")
+    new_tools = [t for t in state.tools_used if t not in prev.tools_used]
+    if new_tools:
+        lines.append(f"新增工具: {', '.join(new_tools)}")
+    new_imgs = [i for i in state.generated_images if i not in prev.generated_images]
+    if new_imgs:
+        lines.append(f"新增图片: {len(new_imgs)} 张")
+    prev_done = sum(1 for s in prev.plan if isinstance(s, dict) and s.get("done"))
+    now_done = sum(1 for s in state.plan if isinstance(s, dict) and s.get("done"))
+    if now_done != prev_done:
+        lines.append(f"计划完成: {prev_done} -> {now_done} / {len(state.plan)}")
+    if len(lines) == 1:
+        lines.append("（关键通道无变化）")
+    return "\n".join(lines)
+
+
+def budget_status(ctx: ToolContext) -> str:
+    """查看预算余量：程序场景对声明预算（token/步数/时限），否则对引擎默认步数上限。"""
+    state = _active_state()
+    if state is None:
+        return "[budget] 无运行态"
+    ledger = getattr(ctx.agent, "ledger", None)
+    s = ledger.summarize(state.thread_id) if ledger is not None else {}
+    pid = sp.get(state, "_program_id")
+    used_tok = s.get("total_tokens", state.total_tokens)
+    used_steps = state.step_count
+    if pid and pid != state.thread_id:
+        art = (getattr(ctx.agent, "_programs", {}) or {}).get(pid)
+        b = art.budget if art is not None else None
+        max_tok = getattr(b, "max_tokens", 0) or 0
+        max_steps = getattr(b, "max_steps", 0) or state.max_steps
+        deadline = getattr(b, "deadline_s", 0) or 0
+        lines = [f"程序 {pid} 预算状态:"]
+        lines.append(
+            f"步数 {used_steps}/{max_steps}"
+            + (f"（剩 {max_steps-used_steps}）" if max_steps else "（不封顶）"))
+        lines.append(
+            f"token {used_tok}/{max_tok}"
+            + (f"（{round(100*used_tok/max_tok,1)}%）" if max_tok else "（不封顶）"))
+        if deadline:
+            lines.append(f"时限上限 {deadline}s")
+        return "\n".join(lines)
+    return (f"引擎默认预算: 步数 {used_steps}/{state.max_steps}"
+            f"（剩 {max(0, state.max_steps-used_steps)}）· token {used_tok}（程序未声明预算）")

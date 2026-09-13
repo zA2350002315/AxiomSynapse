@@ -16,7 +16,8 @@ from .code import grep_code, read_file_lines, edit_file, glob_files, delete_file
 from .exec import code_exec, estimate_tokens, powershell
 from .disk import scan_disk_junk
 from .kernel import (graph_inspect, cost_here, program_inspect,
-                     graph_goto, graph_add_correction, materialize_now, restore_to)
+                     graph_goto, graph_add_correction, materialize_now, restore_to,
+                     state_get, state_set, state_diff, budget_status)
 from .db import db_query, db_execute
 from .extras import (
     session_info, _offload_tool_output, read_tool_output,

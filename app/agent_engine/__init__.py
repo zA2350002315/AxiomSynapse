@@ -187,6 +187,10 @@ from app.tools_builtin import (
     graph_add_correction,
     materialize_now,
     restore_to,
+    state_get,
+    state_set,
+    state_diff,
+    budget_status,
     _HTTP_MAX_BYTES,
     PLANNER_PROMPT,
     PlannerOutput,
@@ -492,6 +496,11 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         self.registry.register(with_context(graph_add_correction, self._tool_ctx))
         self.registry.register(with_context(materialize_now, self._tool_ctx))
         self.registry.register(with_context(restore_to, self._tool_ctx))
+        # 状态通道 + 预算（state_set 同门控写，其余只读）
+        self.registry.register(with_context(state_get, self._tool_ctx))
+        self.registry.register(with_context(state_set, self._tool_ctx))
+        self.registry.register(with_context(state_diff, self._tool_ctx))
+        self.registry.register(with_context(budget_status, self._tool_ctx))
 
         self.router = LLMRouter(default_model=model)
         # 未显式指定模型时，注入的适配器挂到合成键上：
