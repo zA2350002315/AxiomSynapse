@@ -516,14 +516,17 @@ def build_graph(agent, *, spec: Optional[Dict[str, Any]] = None,
         def _prog_route_llm(state: SynapseState, _back: str = _n["id"],
                             _tn: str = _tn,
                             _next: Optional[str] = _edges_next.get(_n["id"])) -> str:
-            if state.tool_calls:
+            if state.tool_calls and not state.done:
                 return _tn                      # 有待执行工具调用 → 执行后回本节点
             if state.done or _next is None:
                 return "final_node"             # 收尾（含"无出边"的尽头 llm）
             return _next                        # 正常前进：走工件声明的边
 
         app.add_router(_n["id"], _prog_route_llm)
-        app.add_edge(_tn, _n["id"])
+        def _prog_route_tool_exec(state: SynapseState, _back: str = _n["id"]) -> str:
+            # 工具执行期间触发强制收尾（连续无产出）→ 直接终结，不再回 llm 空转
+            return "final_node" if state.done else _back
+        app.add_router(_tn, _prog_route_tool_exec)
         _node_ids.add(_tn)
         _has_out.add(_tn)
     if "final_node" not in _node_ids:

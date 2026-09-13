@@ -475,6 +475,28 @@ async def planner_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Syn
     return state
 
 
+_PROG_TMPL_RE = __import__("re").compile(r"\{\{\s*([^{}]+?)\s*\}\}")
+
+
+def _render_program_args(value, node_out: dict):
+    """程序工具节点参数渲染：把 ``{{node.output}} / {{node}}`` 替换为上游节点产出。
+
+    递归处理 str/dict/list；未命中的占位符原样保留（fail-loud，便于发现断链）。
+    """
+    if isinstance(value, str):
+        def _sub(m):
+            key = m.group(1).strip()
+            if key.endswith(".output"):
+                key = key[: -len(".output")]
+            return str(node_out.get(key, m.group(0)))
+        return _PROG_TMPL_RE.sub(_sub, value)
+    if isinstance(value, dict):
+        return {k: _render_program_args(x, node_out) for k, x in value.items()}
+    if isinstance(value, list):
+        return [_render_program_args(x, node_out) for x in value]
+    return value
+
+
 async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> SynapseState:
     """LLM 节点：消息组装、前缀缓存、动态注入、流式生成、工具调用解析。"""
     TOOL_CALL_KEY = deps["TOOL_CALL_KEY"]
@@ -675,6 +697,13 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
     # 模型（tier 档实测选中上游超时的模型且违背"模型全链路配置驱动"铁律），
     # NodeSpec.tier 字段保留仅为旧工件 JSON 解析兼容，运行期零消费。
     result = None  # 初始化：3 次 LLM 调用全超时后仍为 None，据此优雅降级
+    # 程序 llm 节点：产出会被下游节点逐字消费（写文件/再推理），只输出被要求的内容本身——
+    # 不要解释、不要 markdown 代码围栏、不要前后缀寒暄，否则元文本会被原样写进产物。
+    if _is_program_node:
+        msgs.append({"role": "system", "content":
+            "你是程序图中的一个处理节点，你的输出会被系统直接交给下一个节点逐字使用，"
+            "不会有人阅读你的解释。因此只输出最终需要的内容本身：不加开场白/结语，"
+            "不用代码围栏，不重复题目，直接给出结果。"})
     for _attempt in range(3):
         _t0 = time.time()
         if cb:
@@ -685,6 +714,11 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         # （synapse_agent/tools.py 出口 _slim_json_schema：~108k → ~30k 字符）。
         # 程序节点同走全量——档位差异已不值得维护两套路径。
         _tools_for_round = ctx._build_tools(state.thread_id)
+        # 程序图 llm 节点：工具一律由独立 tool 节点经声明式边执行，llm 只做推理/文本——
+        # 摘除 schema，防止末步 llm 自发重发工具调用形成自我循环（实测统计任务已写出
+        # 正确报告却反复 write_file 空转 29+ 步）。
+        if _is_program_node:
+            _tools_for_round = []
         _round_extra_body = None
         # 纯对话(Ask)模式：摘除全部工具 schema，模型只能用文本作答（零副作用）；提示只注入一次
         if sp.get(state, "_chat_only"):
@@ -949,7 +983,10 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
             # 观测，不再追加引擎提醒徽标——提醒通道已按 2026-09-03 决策移除
             for _k, _v in _q.get("tags", {}).items():
                 state.scratchpad[_k] = _v
-        state.done = True
+        # 程序 llm 节点产出文本是中间结果（沿边到下一 tool 节点），不是最终答案——
+        # 不置 done，由程序路由/拓扑尽头决定收尾。
+        if not _is_program_node:
+            state.done = True
         break
     # 节点级守卫：3 次 LLM 调用全失败 → result 仍为 None，无有效回复。
     # 优雅降级为错误说明，避免引用未定义的 assistant_msg 导致崩溃。
@@ -975,7 +1012,7 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
     # 已是各门"配额用尽放行"的可用产出——若不设 done，route_llm 走 __END__
     # 绕过 final_node → reply=None 且答案丢失（实测 P2d：plan×2 + cite×1）。
     # 工具调用路径经 break 走到此处时 tool_calls 已设置，不受影响。
-    if not state.tool_calls:
+    if not state.tool_calls and not _is_program_node:
         state.done = True
     state.messages.append(assistant_msg)
     return state
@@ -1384,7 +1421,8 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
     sp.pop(state, "_program_call_pending", None)  # 审批放行后的重入：清待审批标记
     if _pcfg and _pcfg.get("tool") and not calls and not single and not _deferred:
         _syn = {"id": f"prog_{_pcfg.get('id')}", "action": str(_pcfg["tool"]),
-                "args": dict(_pcfg.get("args") or {})}
+                "args": _render_program_args(
+                    dict(_pcfg.get("args") or {}), sp.get(state, "_node_out") or {})}
         if (_syn["action"] in FORCE_APPROVE
                 or ctx.hitl_mode == "strict"
                 or (ctx.hitl_mode != "full" and _syn["action"] in ctx.sensitive)):

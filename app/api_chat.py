@@ -68,12 +68,20 @@ async def _chat_json(ctx, thread_id, user_msg, model, request_id, mode="code"):
     if err:
         # 降级纯聊天
         return await _fallback_chat(ctx, user_msg, err)
+    task = asyncio.create_task(
+        ctx.agent.run(thread_id, user_msg, model=model, mode=mode))
+    ctx.running[thread_id] = task  # 登记：/api/stop 可取消非流式任务
     try:
-        result = await ctx.agent.run(thread_id, user_msg, model=model, mode=mode)
+        result = await task
         return ok(result)
+    except asyncio.CancelledError:
+        return fail(499, "任务已被终止（/api/stop）", "CANCELLED")
     except Exception as exc:  # noqa: BLE001
         logger.info("[chat] %s: %s", type(exc).__name__, exc)
         return await _fallback_chat(ctx, user_msg, str(exc))
+    finally:
+        if ctx.running.get(thread_id) is task:
+            ctx.running.pop(thread_id, None)
 
 
 async def _fallback_chat(ctx, user_msg, reason):
