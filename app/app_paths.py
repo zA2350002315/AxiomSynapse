@@ -77,8 +77,10 @@ def _seed_llama_bin() -> None:
             return
         BIN_DIR.mkdir(parents=True, exist_ok=True)
         import shutil
-        for _exe in src.glob("*.exe"):
-            shutil.copy2(_exe, BIN_DIR / _exe.name)
+        # exe 与 dll 都要复制：llama-server.exe 依赖 impl/common/ggml/libomp 等 DLL
+        for _f in src.iterdir():
+            if _f.is_file():
+                shutil.copy2(_f, BIN_DIR / _f.name)
     except OSError:
         pass
 

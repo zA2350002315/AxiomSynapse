@@ -1,9 +1,8 @@
 // AxiomSynapse 桌面壳：启动 Python sidecar（FastAPI :8765），端口就绪后导航到它，
-// 应用退出时回收 sidecar 进程。
-use futures_util::StreamExt;
+// 主窗口销毁时回收 sidecar 进程。
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
-use tauri::{Manager, RunEvent};
+use tauri::{Manager, WindowEvent};
 use tauri_plugin_shell::{process::CommandChild, ShellExt};
 
 const PORT: u16 = 8765;
@@ -32,21 +31,37 @@ pub fn run() {
                 .env("SA_HOST", "127.0.0.1")
                 .env("SA_PORT", PORT.to_string());
             let (mut rx, child) = sidecar.spawn()?;
-            app.manage(child);
+            app.manage(std::sync::Mutex::new(Some(child)));
 
             // 排空 sidecar 事件/输出，避免管道阻塞
             tauri::async_runtime::spawn(async move {
-                while let Some(_ev) = rx.next().await {}
+                while rx.recv().await.is_some() {}
             });
+
+            // 主窗口销毁时杀掉 sidecar，避免后台残留
+            if let Some(win) = app.get_webview_window("main") {
+                let h = app.handle().clone();
+                win.on_window_event(move |event| {
+                    if let WindowEvent::Destroyed = event {
+                        if let Some(state) =
+                            h.try_state::<std::sync::Mutex<Option<CommandChild>>>()
+                        {
+                            if let Ok(mut g) = state.lock() {
+                                if let Some(c) = g.take() {
+                                    let _ = c.kill();
+                                }
+                            }
+                        }
+                    }
+                });
+            }
 
             // 等后端就绪再导航，避免提前加载出现错误页
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 if wait_for_port(90) {
                     if let Some(win) = handle.get_webview_window("main") {
-                        if let Ok(u) =
-                            tauri::Url::parse(&format!("http://127.0.0.1:{PORT}/"))
-                        {
+                        if let Ok(u) = tauri::Url::parse(&format!("http://127.0.0.1:{PORT}/")) {
                             let _ = win.navigate(u);
                         }
                     }
@@ -55,11 +70,6 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![])
-        .run(tauri::generate_context!(), |app_handle, event| {
-            if let RunEvent::ExitRequested { .. } = event {
-                if let Some(state) = app_handle.try_state::<CommandChild>() {
-                    let _ = state.kill();
-                }
-            }
-        });
+        .run(tauri::generate_context!())
+        .expect("error while running AxiomSynapse");
 }
