@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 
 # 项目根 = 本文件上两级（app/ → 项目根）
-_ROOT = Path(__file__).resolve().parents[1]
+from app.app_paths import WRITABLE_DIR as _ROOT
 _CONFIG_PATH = _ROOT / "hitl_config.json"
 
 VALID_MODES = ("default", "full", "strict")

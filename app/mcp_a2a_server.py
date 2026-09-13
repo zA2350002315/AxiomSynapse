@@ -7,7 +7,7 @@
 import sys
 from pathlib import Path
 
-_ROOT = Path(__file__).resolve().parents[1]
+from app.app_paths import WRITABLE_DIR as _ROOT
 sys.path.insert(0, str(_ROOT))
 
 from mcp.server.mcpserver import MCPServer

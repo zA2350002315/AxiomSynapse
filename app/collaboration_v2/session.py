@@ -27,7 +27,7 @@ from .types import (
 )
 
 # 项目根目录（app/collaboration_v2/session.py -> parents[2] = 项目根）
-_COLLAB_ROOT = Path(__file__).resolve().parents[2]
+from app.app_paths import WRITABLE_DIR as _COLLAB_ROOT
 _COLLAB_HISTORY_DIR = _COLLAB_ROOT / "data" / "collab_v2"
 
 logger = logging.getLogger(__name__)

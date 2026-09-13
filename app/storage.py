@@ -23,7 +23,8 @@ from typing import Dict, List, Optional, Protocol, Sequence, Tuple, runtime_chec
 
 logger = logging.getLogger("synapse.storage")
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+# 可写根：开发态=项目根；冻结安装态=%APPDATA%/AxiomSynapse（详见 app_paths）
+from app.app_paths import WRITABLE_DIR as PROJECT_ROOT
 
 # 存储库注册表：name -> (config.storage 属性, 环境变量, 默认相对路径)
 _DBS: Dict[str, Tuple[str, str, str]] = {

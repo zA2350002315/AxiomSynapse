@@ -28,7 +28,7 @@ from typing import Any, Callable, Dict, List, Optional
 # 导致 `import synapse_agent` 失败（ModuleNotFoundError）。主进程用 `python -m app.fastapi_server`
 # 启动时项目根在 sys.path 里，但子进程不会继承这个差异；
 # 显式把项目根插入搜索路径，兼容「脚本启动」与「-m 启动」两种方式。
-_ROOT = Path(__file__).resolve().parents[1]
+from app.app_paths import WRITABLE_DIR as _ROOT
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 

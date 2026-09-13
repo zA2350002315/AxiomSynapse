@@ -122,7 +122,8 @@ def _init_static_ctype() -> Dict[str, str]:
 def start_config_watcher():
     """后台监听 models.json / runtime_settings.json，变更即热加载，无需整进程重启。"""
     import threading
-    base = Path(__file__).resolve().parents[1]
+    from app.app_paths import WRITABLE_DIR
+    base = WRITABLE_DIR
     mp = base / "models.json"
     rp = base / "runtime_settings.json"
 
@@ -188,7 +189,7 @@ def init(force: bool = False) -> None:
     HOST = os.environ.get("SA_HOST", "127.0.0.1")
     PORT = int(os.environ.get("SA_PORT", "8765"))
     _SELF_IPS = _get_self_ips()
-    WEB_DIR = Path(__file__).resolve().parents[1] / "web"
+    from app.app_paths import WEB_DIR  # 只读前端资源（冻结态位于 _MEIPASS）
     os.makedirs(WEB_DIR / "generated", exist_ok=True)
     DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY")
     DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com/v1"
@@ -202,6 +203,13 @@ def init(force: bool = False) -> None:
     # 3. 日志环初始化（sys.stdout/stderr 拦截）
     # ------------------------------------------------------------------
     from app.log_ring import _TeeStream
+    # windowed 冻结（console=False）下 stdout/stderr 为 None：落盘到日志文件
+    if sys.stdout is None:
+        from app.app_paths import LOG_DIR
+        sys.stdout = open(LOG_DIR / 'backend_stdout.log', 'a', encoding='utf-8', buffering=1)
+    if sys.stderr is None:
+        from app.app_paths import LOG_DIR
+        sys.stderr = open(LOG_DIR / 'backend_stderr.log', 'a', encoding='utf-8', buffering=1)
     if not isinstance(sys.stdout, _TeeStream):
         sys.stdout = _TeeStream(sys.stdout)
     if not isinstance(sys.stderr, _TeeStream):

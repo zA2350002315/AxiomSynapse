@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-ROOT = Path(__file__).resolve().parents[1]
+from app.app_paths import WRITABLE_DIR as ROOT
 REGISTRY_FILE = ROOT / "a2a_registry.json"
 _LOCK = threading.Lock()
 

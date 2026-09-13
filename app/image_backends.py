@@ -25,7 +25,7 @@ import urllib.request
 from pathlib import Path
 from typing import Dict, List, Optional
 
-GEN_DIR = Path(__file__).resolve().parents[1] / "web" / "generated"
+from app.app_paths import GEN_DIR  # 生成图写入可写目录（非只读 web）
 GEN_URL_PREFIX = "/generated"
 
 # 工具结果里出现这些后缀的 /generated/ 链接，会被自动收集为消息图片

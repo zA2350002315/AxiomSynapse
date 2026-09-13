@@ -25,6 +25,7 @@ from app.bootstrap import (  # noqa: E402
     AppContext, get_context,
     HOST, PORT, WEB_DIR, _static_ctype,
 )
+from app.app_paths import GEN_DIR  # noqa: E402
 
 # 原生 API 模块
 from app import (  # noqa: E402
@@ -464,6 +465,18 @@ app.add_api_route("/api/replays/{thread_id}",
 
 @app.get("/{path:path}")
 async def serve_static(request: Request, path: str):
+    # 生成产物位于可写目录（DATA_DIR/generated），不在只读 web 内
+    if path.startswith("generated/"):
+        gfile = (GEN_DIR / path[len("generated/"):]).resolve()
+        if GEN_DIR.resolve() not in gfile.parents and gfile != GEN_DIR.resolve():
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        if not gfile.is_file():
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return Response(
+            content=gfile.read_bytes(),
+            media_type=_static_ctype(gfile),
+            headers={"Cache-Control": "no-store"},
+        )
     if path in ("", "index.html"):
         file = WEB_DIR / "index.html"
     else:

@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-ROOT = Path(__file__).resolve().parents[1]
+from app.app_paths import WRITABLE_DIR as ROOT
 STORE_FILE = ROOT / "a2a_delegations.jsonl"
 
 # 单条转录保护上限（防止极端长对话撑爆 jsonl / 前端渲染）

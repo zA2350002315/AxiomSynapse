@@ -32,7 +32,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-ROOT = Path(__file__).resolve().parents[1]
+from app.app_paths import WRITABLE_DIR as ROOT
 # 旧版单文件路径（兼容 SA_HISTORY_FILE 覆盖；仅用于首次迁移与回滚识别）
 HISTORY_FILE = Path(os.environ.get("SA_HISTORY_FILE") or (ROOT / "chat_history.json"))
 # 分片目录：SA_HISTORY_DIR 优先；否则在旧文件同级派生 <stem>.d/

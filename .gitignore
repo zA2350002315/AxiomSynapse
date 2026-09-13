@@ -166,3 +166,12 @@ data/local_llm_status.json
 data/bench_*.txt
 # 历史迁移一次性备份
 chat_history.json.premigrate-*
+
+# ===== Tauri / PyInstaller 构建产物（2026-09-13） =====
+build/
+dist/
+src-tauri/target/
+src-tauri/gen/
+src-tauri/binaries/*.exe
+
+!src-tauri/icons/*.png

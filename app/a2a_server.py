@@ -19,7 +19,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 PROTOCOL_VERSION = "1.0.1"  # 声明以 1.0.1 为准；supportedVersions 同时兼容 1.0（向后互通）
 
-ROOT = Path(__file__).resolve().parents[1]
+from app.app_paths import WRITABLE_DIR as ROOT
 TASKS_FILE = ROOT / "a2a_tasks.json"      # 任务持久化（重启不丢；保留最近 _MAX_TASKS 条）
 _MAX_TASKS = 300
 

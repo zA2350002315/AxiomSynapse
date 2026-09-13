@@ -7,7 +7,7 @@ import logging
 
 logger = logging.getLogger("synapse.db-maintenance")
 
-_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+from app.app_paths import WRITABLE_DIR as _PROJECT_ROOT
 
 
 def prune_checkpoints(db_path: str | None = None, max_age_days: float = 30.0, keep_recent: int = 20) -> int:

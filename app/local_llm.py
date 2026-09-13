@@ -22,10 +22,8 @@ from pathlib import Path
 from typing import Optional
 
 # 项目根目录
-ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT / "data"
-MODELS_DIR = DATA_DIR / "models"
-BIN_DIR = DATA_DIR / "bin"
+# 可写目录统一来自 app_paths（冻结安装态在 %APPDATA%；ROOT 保留为可写根别名）
+from app.app_paths import WRITABLE_DIR as ROOT, DATA_DIR, BIN_DIR, MODELS_DIR
 MODELS_DIR.mkdir(parents=True, exist_ok=True)
 BIN_DIR.mkdir(parents=True, exist_ok=True)
 
