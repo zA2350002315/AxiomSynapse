@@ -134,6 +134,7 @@ class ProgramConfig(BaseModel):
     auto_compile: bool = True
     program_routing: bool = False
     allow_kernel_write_tools: bool = False  # 内核写类工具总开关：False=仅程序场景放开，True=普通loop也允许
+    allow_code_node: bool = False  # 工作流 code 节点开关：默认关闭，True=允许受限执行用户代码
 
 
 class ProxyConfig(BaseModel):

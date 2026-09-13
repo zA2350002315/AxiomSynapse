@@ -108,6 +108,15 @@ from .nodes import (
     _exec_one as _exec_one_impl,
     tool_node as _tool_node_impl,
 )
+from .workflow_nodes import (
+    start_node as _start_node_impl,
+    llm_call_node as _llm_call_node_impl,
+    knowledge_node as _knowledge_node_impl,
+    code_node as _code_node_impl,
+    branch_node as _branch_node_impl,
+    answer_node as _answer_node_impl,
+    branch_router as _branch_router_fn,
+)
 
 logger = logging.getLogger("synapse_agent.graph_runtime")
 
@@ -448,6 +457,25 @@ def build_graph(agent, *, spec: Optional[Dict[str, Any]] = None,
     async def route_fan(state: SynapseState) -> str:
         return await _route_fan_impl(state, ctx)
 
+    # Dify 风格工作流节点（签名 state,ctx，纯增量；默认 loop 不会路由到）
+    async def start_node(state: SynapseState) -> SynapseState:
+        return await _start_node_impl(state, ctx)
+
+    async def llm_call_node(state: SynapseState) -> SynapseState:
+        return await _llm_call_node_impl(state, ctx)
+
+    async def knowledge_node(state: SynapseState) -> SynapseState:
+        return await _knowledge_node_impl(state, ctx)
+
+    async def code_node(state: SynapseState) -> SynapseState:
+        return await _code_node_impl(state, ctx)
+
+    async def branch_node(state: SynapseState) -> SynapseState:
+        return await _branch_node_impl(state, ctx)
+
+    async def answer_node(state: SynapseState) -> SynapseState:
+        return await _answer_node_impl(state, ctx)
+
     # U5: 图可配置化——拓扑（节点/边/router）由 graph_config.json 定义，handler 由代码/技能注册。
     # 注意：若调用方已显式设置 agent.graph_spec（如程序物化 runner.materialize），
     # 则尊重之——否则无条件回落 _load_graph_spec()（默认/手工拓扑）。
@@ -466,6 +494,9 @@ def build_graph(agent, *, spec: Optional[Dict[str, Any]] = None,
         "tool_node": tool_node, "verify_node": verify_node,
         "fan_node": fan_node,
         "final_node": final_node,
+        "start_node": start_node, "llm_call_node": llm_call_node,
+        "knowledge_node": knowledge_node, "code_node": code_node,
+        "branch_node": branch_node, "answer_node": answer_node,
         "route_planner": route_planner, "route_llm": route_llm,
         "route_tool": route_tool, "route_verify": route_verify,
         "route_fan": route_fan,
@@ -488,8 +519,40 @@ def build_graph(agent, *, spec: Optional[Dict[str, Any]] = None,
         rk = n.get("router")
         if rk and rk in _HANDLERS:
             app.add_router(n["id"], _HANDLERS[rk])
+    # branch（IF/ELSE）节点的多条出边不能作为静态边（引擎静态边 {source:单目标}，
+    # 第二条即 EdgeConflict）——其出边仅用于构造择一路由器，由 router 动态返回目标。
+    # answer 节点是工作流终点：直接路由到 __END__，保留其模板化 final_output，
+    # 不连 final_node（否则 final_node 会用 messages[-1] 覆盖 answer 的输出）。
+    _branch_ids = {n["id"] for n in spec.get("nodes", [])
+                   if n.get("handler") == "branch_node"}
+    _answer_ids = {n["id"] for n in spec.get("nodes", [])
+                   if n.get("handler") == "answer_node"}
+    _skip_static = _branch_ids | _answer_ids
     for e in spec.get("edges", []):
+        if e["from"] in _skip_static:
+            continue
         app.add_edge(e["from"], e["to"])
+    for _bid in _branch_ids:
+        case_targets: Dict[str, Optional[str]] = {}
+        default_target: Optional[str] = None
+        for e in spec.get("edges", []):
+            if e["from"] != _bid:
+                continue
+            _c = e.get("case")
+            if _c:
+                case_targets[_c] = e["to"]
+            else:
+                default_target = e["to"]
+        _bnode = next(n for n in spec["nodes"] if n["id"] == _bid)
+        _dc = _bnode.get("default_case")
+        if _dc and default_target is None:
+            default_target = case_targets.get(_dc)
+        app.add_router(_bid, _branch_router_fn(case_targets, default_target))
+
+    async def _answer_to_end(state: SynapseState) -> str:
+        return "__END__"
+    for _aid in _answer_ids:
+        app.add_router(_aid, _answer_to_end)
     # 程序图可能不含 final_node（其节点都是业务节点），但程序运行需在拓扑尽头收尾
     # （final_node 负责把 messages[-1] 组装成 final_output，直达 __END__ 会让 API reply 为 None）。
     # 默认图已含 final_node；程序图若缺则补一个无路由的终结节点。

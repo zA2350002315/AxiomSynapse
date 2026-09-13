@@ -23,7 +23,8 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 SchemaVersion = Literal["synapse.program/v1"]
-NodeKind = Literal["tool", "llm", "verify", "hitl"]
+NodeKind = Literal["tool", "llm", "verify", "hitl",
+                   "start", "llm_call", "knowledge", "code", "branch", "answer"]
 # kind=llm 的 tier 字段已废弃（2026-09-06 用户拍板：程序不自选模型，统一走
 # 项目配置链路 agent._active_model）——字段仅为旧工件 JSON 解析兼容保留，
 # to_graph_spec 不透传、运行期零消费。
@@ -41,7 +42,7 @@ def _entry_node_id(nodes: List["NodeSpec"]) -> str:
     NodeNotFoundError。
     """
     for n in nodes:
-        if n.kind in ("llm", "tool"):
+        if n.kind in ("start", "llm", "tool", "llm_call"):
             return n.id
     return nodes[0].id if nodes else "llm_node"
 
@@ -51,6 +52,13 @@ _KIND_TO_HANDLER = {
     "llm": "llm_node",
     "verify": "verify_node",
     "hitl": "approval_node",
+    # Dify 风格通用工作流节点
+    "start": "start_node",
+    "llm_call": "llm_call_node",
+    "knowledge": "knowledge_node",
+    "code": "code_node",
+    "branch": "branch_node",
+    "answer": "answer_node",
 }
 # 引擎既有的 router 名（与 _load_graph_spec 默认一致）
 _KIND_TO_ROUTER = {
@@ -72,6 +80,14 @@ class NodeSpec(BaseModel):
     on_fail: OnFail = "retry"
     output_schema: Optional[Dict[str, Any]] = None
     condition: Optional[str] = None      # kind=verify 时的验证条件标识
+    # —— Dify 风格工作流扩展（对应 kind 使用，其余忽略）——
+    system: Optional[str] = None        # llm_call 的 system 模板
+    template: Optional[str] = None      # answer 的输出模板
+    cases: Optional[List[Dict[str, Any]]] = None   # branch 的 case 列表
+    default_case: Optional[str] = None  # branch 兜底 case id
+    params: Dict[str, Any] = Field(default_factory=dict)  # code 入参
+    top_k: Optional[int] = None         # knowledge 返回条数
+    max_tokens: Optional[int] = None    # llm_call 单次上限
 
     @field_validator("condition")
     @classmethod
@@ -158,28 +174,34 @@ class ProgramArtifact(BaseModel):
                 # 弱约束：llm 节点建议有 prompt 或 tier；不致命
                 pass
         for e in self.edges:
-            if len(e) != 2:
-                errs.append(f"edge 形状应为 [from,to]: {e}")
+            if len(e) not in (2, 3):
+                errs.append(f"edge 形状应为 [from,to] 或 [from,to,case]: {e}")
                 continue
             if e[0] not in ids:
                 errs.append(f"edge 起点不存在: {e[0]}")
             if e[1] not in ids:
                 errs.append(f"edge 终点不存在: {e[1]}")
         # 静态边单后继（内核 SynapseGraph._edges 是 {source: target} dict，同一
-        # 节点第二条出边抛 EdgeConflictError——实测编译器产出 fan-out 工件
-        # scan_project → search_github / search_other，运行期才炸）。把约束前移
-        # 到编译期，错误随 last_errors 喂回重编译；fan-in（多节点汇入同一节点）
-        # 合法，不受影响。
-        fan_out: Dict[str, List[str]] = {}
+        # 节点第二条出边抛 EdgeConflictError）。约束前移到编译期；fan-in 合法。
+        # 例外：branch（IF/ELSE）节点是"择一多分支"，允许多条带 case 标签的出边，
+        # 运行期由 branch_router 只选其一（并非并行 fan-out）。
+        kind_by_id = {n.id: n.kind for n in self.nodes}
+        fan_out: Dict[str, List[List[Any]]] = {}
         for e in self.edges:
-            if len(e) == 2 and e[0] in ids:
-                fan_out.setdefault(e[0], []).append(e[1])
-        for src, dsts in fan_out.items():
+            if len(e) in (2, 3) and e[0] in ids:
+                fan_out.setdefault(e[0], []).append(e)
+        for src, outs in fan_out.items():
+            if kind_by_id.get(src) == "branch":
+                unlabeled = [e for e in outs if len(e) != 3]
+                if unlabeled:
+                    errs.append(
+                        f"branch node '{src}' 的出边必须带 case 标签 [from,to,case]")
+                continue
+            dsts = [e[1] for e in outs]
             if len(dsts) > 1:
                 errs.append(
                     f"node '{src}' 有 {len(dsts)} 条出边（{', '.join(dsts)}）——"
-                    f"每个节点最多一条出边；并行分支请改为多个工具节点各自独立、"
-                    f"共同汇入同一个后续节点（fan-in 合法）")
+                    f"除 branch 外每个节点最多一条出边；并行请改为 fan-in 汇聚")
         return errs
 
     # ---------- 映射到引擎 graph_spec ----------
@@ -227,6 +249,13 @@ class ProgramArtifact(BaseModel):
                 "on_fail": n.on_fail,
                 "output_schema": n.output_schema,
                 "condition": n.condition,
+                "system": n.system,
+                "template": n.template,
+                "cases": n.cases,
+                "default_case": n.default_case,
+                "params": n.params,
+                "top_k": n.top_k,
+                "max_tokens": n.max_tokens,
             })
         return {
             "version": self.version,
@@ -235,8 +264,10 @@ class ProgramArtifact(BaseModel):
             "entry_default": _entry_node_id(self.nodes),
             "entry_no_plan": _entry_node_id(self.nodes),
             "nodes": spec_nodes,
-            # build_graph 按 {"from","to"} 字典消费边；输出必须对齐，否则物化即崩。
-            "edges": [{"from": e[0], "to": e[1]} for e in self.edges],
+            # build_graph 按 {"from","to"} 字典消费边；branch 边额外带 case。
+            "edges": [
+                {"from": e[0], "to": e[1], **({"case": e[2]} if len(e) == 3 else {})}
+                for e in self.edges],
             "extensions": {
                 "budget": self.budget.model_dump(),
                 "acceptance": self.acceptance.model_dump(),
