@@ -29,6 +29,19 @@ AxiomSynapse 把同样的经验编译为**带验收门的可执行程序**：
 
 复现：`python scripts/run_golden.py --min-pass 0.8`（需 ARK_API_KEY）
 
+### 多轮实测（5 轮 A/B）
+
+同一任务（统计目录下 txt 并生成报告，模型 ark/glm-5.3-flash）连续 5 轮，默认 loop 与程序路由逐轮对比；R1 程序为含编译的首次，R2–R5 为程序复用。稳态（R2–R5）均值：
+
+| 指标 | 默认 loop | 程序复用 | 优化 |
+|------|----------|---------|------|
+| 单次耗时 | 39.2s | **4.9s** | **快 8.1×** |
+| 总 token | 69.3k | **4.9k** | **省 92.9%（14.1×）** |
+
+![多轮实测：默认 loop vs 程序路由（左：耗时，右：token，对数轴）](docs/perf_loop_vs_program.svg)
+
+> 程序复用每次只发 1 次 LLM、llm 节点不带工具 schema（输入稳定在 ~4.5k），前缀缓存命中率 98.7%；默认 loop 每轮都要重新携带完整工具 schema 并多轮决策，步数与 token 随模型决策波动。优势仅对**可重复的固定流水线任务**成立，开放任务/闲聊不触发程序路由。复现：`python scripts/bench_multi_round.py`，绘图 `python scripts/plot_bench.py`
+
 ---
 
 ## 快速开始
