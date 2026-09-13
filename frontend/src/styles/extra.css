@@ -3219,6 +3219,9 @@ button:active:not(:disabled), .ui-btn:active:not(:disabled), .c-ok:active:not(:d
 .panel-resizer:active{
   background:linear-gradient(90deg,transparent,rgba(224,122,160,.25));
 }
+body.resizing #tracePanel{transition:none !important}
+body.resizing #tracePanel *{user-select:none}
+body.resizing .panel-resizer{background:linear-gradient(90deg,transparent,rgba(224,122,160,.32))}
 #tracePanel{
   position:relative;
 }

@@ -22,6 +22,7 @@ export default function TracePanel() {
   const onResizerMouseDown = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     draggingRef.current = true;
+    document.body.classList.add("resizing");
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
 
@@ -33,6 +34,7 @@ export default function TracePanel() {
     };
     const onUp = () => {
       draggingRef.current = false;
+      document.body.classList.remove("resizing");
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
       window.removeEventListener("mousemove", onMove);
