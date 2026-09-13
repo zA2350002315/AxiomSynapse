@@ -402,6 +402,7 @@ class GraphLedger:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=max_age_days)).isoformat()
         deleted = 0
         try:
+            self._init_db()  # 全新库先建表，避免 prune 早于首次记账时报 no such table
             with self._lock, sqlite3.connect(self._db) as c:
                 cur = c.execute("DELETE FROM ledger_events WHERE ts < ?", (cutoff,))
                 deleted = cur.rowcount

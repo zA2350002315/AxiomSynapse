@@ -20,15 +20,34 @@ datas = collect_data_files('app')
 # 前端构建产物（只读资源）-> 解包根 web/
 datas += [(os.path.join(ROOT, 'web'), 'web')]
 
-# llama.cpp 二进制（体积小），冻结后由 app_paths 首次运行播种到可写目录
+# llama.cpp 二进制：仅打 CPU 核心（约 40MB），排除 CUDA 运行时三件套
+# （ggml-cuda/cublasLt/cublas 合计约 1.07GB）。GPU 加速可由用户把 CUDA DLL
+# 放入可写 BIN_DIR 后启用（开发机 data/bin 已自带）。
 _llama_src = os.path.join(ROOT, 'data', 'bin')
+_CUDA_DLLS = {'ggml-cuda.dll', 'cublasLt64_12.dll', 'cublas64_12.dll', 'cudart64_12.dll'}
 if os.path.isdir(_llama_src):
-    datas += [(_llama_src, 'llama-bin')]
+    _llama_tmp = os.path.join(ROOT, 'build', 'llama-filtered')
+    os.makedirs(_llama_tmp, exist_ok=True)
+    import shutil
+    for _f in os.listdir(_llama_src):
+        if _f in _CUDA_DLLS:
+            continue
+        shutil.copy2(os.path.join(_llama_src, _f), os.path.join(_llama_tmp, _f))
+    datas += [(_llama_tmp, 'llama-bin')]
 
-# 瘦身：排除语义记忆 / 训练重依赖栈（桌面默认 SA_MEMORY_SEMANTIC=0，不加载这些）
+# 瘦身：排除语义记忆 / 训练 / 可选重依赖栈（桌面默认 SA_MEMORY_SEMANTIC=0）。
+# 已核查 app/synapse_agent 核心不直接依赖这些；playwright 仅被可选 web_tools 惰性
+# 引用（浏览器自动化主路径走 npx @playwright/mcp，不受影响）。
 excludes = [
-    'torch', 'torchvision', 'transformers', 'chromadb', 'onnxruntime',
-    'fastembed', 'sentence_transformers', 'spacy', 'matplotlib', 'pandas',
+    # 语义记忆 / 训练栈
+    'torch', 'torchvision', 'transformers', 'sympy', 'hf_xet',
+    'chromadb', 'chromadb_rust_bindings', 'onnxruntime',
+    'fastembed', 'sentence_transformers', 'sklearn', 'skimage',
+    # 科学计算（核心未用）
+    'scipy', 'pandas', 'matplotlib',
+    # 可选浏览器 / 网络 / 字体
+    'playwright', 'primp', 'fontTools', 'kubernetes',
+    # 开发 / 杂项
     'notebook', 'pytest', 'IPython', 'tkinter',
 ]
 
