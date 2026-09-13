@@ -53,6 +53,13 @@ async def lifespan(app: FastAPI):
         _err = ensure_agent()
         logger.info(f"[boot] ensure_agent -> {'ok' if not _err else _err}")
     threading.Thread(target=_boot_agent, daemon=True).start()
+    # N 卡按需启用 GPU 组件（后台、fail-safe，绝不拖慢启动/影响云端模式）
+    def _boot_gpu():
+        from app.gpu_runtime import ensure_gpu_runtime
+        st = ensure_gpu_runtime(auto=True)
+        if st.get('enabled'):
+            logger.info(f'[gpu] GPU 加速已启用（{st.get("action")} {st.get("detail")}）')
+    threading.Thread(target=_boot_gpu, daemon=True).start()
     yield
     logger.info("[server] shutting down…")
 
@@ -292,6 +299,19 @@ _GET_EXACT = {
 }
 for _p, _h in _GET_EXACT.items():
     app.add_api_route(_p, _h, methods=["GET"])
+
+
+# GPU 运行时按需启用（状态查询 / 手动触发安装）
+def _gpu_status():
+    from app.gpu_runtime import detect_nvidia, gpu_enabled
+    return {"has_nvidia": detect_nvidia() is not None, "enabled": gpu_enabled()}
+
+def _gpu_install():
+    from app.gpu_runtime import ensure_gpu_runtime
+    return ensure_gpu_runtime(auto=True)
+
+app.add_api_route("/api/gpu/status", _gpu_status, methods=["GET"])
+app.add_api_route("/api/gpu/install", _gpu_install, methods=["POST"])
 
 
 # GET 路径参数路由（精确路由之后注册）
