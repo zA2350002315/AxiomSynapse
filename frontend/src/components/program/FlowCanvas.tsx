@@ -33,13 +33,14 @@ export default function FlowCanvas({
 }: FlowCanvasProps) {
   const nodeTypes = useMemo(() => ({ card: CardNode }), []);
   const defaultEdgeOptions: DefaultEdgeOptions = useMemo(() => ({
-    type: "smoothstep",
-    style: { stroke: "#b9a9b4", strokeWidth: 1.5 },
-    labelStyle: { fontSize: 11, fill: "#6b5b66", fontWeight: 600 },
-    labelBgStyle: { fill: "var(--bg-elev, #fff)", fillOpacity: 0.95 },
+    type: "bezier",
+    animated: false,
+    style: { stroke: "#c4bfd4", strokeWidth: 1.8 },
+    labelStyle: { fontSize: 11, fill: "#8b8599", fontWeight: 500 },
+    labelBgStyle: { fill: "var(--bg-elev, #fff)", fillOpacity: 0.92 },
     labelBgPadding: [5, 3] as [number, number],
     labelBgBorderRadius: 6,
-    markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: "#b9a9b4" },
+    markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: "#c4bfd4" },
   }), []);
 
   return (
@@ -60,7 +61,7 @@ export default function FlowCanvas({
       zoomOnScroll
       proOptions={{ hideAttribution: false }}
     >
-      <Background gap={20} size={1.2} color="#d9cdd5" />
+      <Background gap={22} size={1.5} color="#e2dfea" />
       {showControls && <Controls />}
       {showMinimap && <MiniMap pannable zoomable
         maskColor="rgba(120,90,110,0.08)" nodeColor="#cbb8c5" />}

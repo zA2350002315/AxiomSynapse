@@ -5,7 +5,7 @@ import {
 } from "reactflow";
 import { fetchTools, programPost, debugRunWorkflow, type WorkflowDebugResult } from "../../lib/api";
 import type { ProgramDetail } from "../../types";
-import FlowCanvas from "./FlowCanvas";
+import LogicFlowCanvas from "./LogicFlowCanvas";
 import {
   KIND_META, KIND_ORDER, WORKFLOW_ORDER, nodeLabel, layoutArtifact,
   type FlowNodeData, type NodeKind, type ProgramKind, type WorkflowKind,
@@ -245,7 +245,7 @@ export default function ProgramEditor({ initial, initialId, mode, onClose, onSav
 
       <div style={{ display: "flex", gap: 8, ...(fill ? { flex: 1, minHeight: 0 } : {}) }}>
         <div style={{ flex: 1, ...(fill ? { minHeight: 0 } : { height: 440 }), border: "1px solid var(--line,#e5d9e0)", borderRadius: 10 }}>
-          <FlowCanvas
+          <LogicFlowCanvas
             nodes={displayNodes} edges={edges}
             onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
             onConnect={onConnect}

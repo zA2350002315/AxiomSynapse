@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import FlowCanvas from "./FlowCanvas";
+import LogicFlowCanvas from "./LogicFlowCanvas";
 import { layoutArtifact } from "./flowModel";
 import type { ProgramDetail } from "../../types";
 
@@ -9,7 +9,7 @@ export default function ProgramReadOnlyGraph({ detail }: { detail: ProgramDetail
   const { nodes, edges } = useMemo(() => layoutArtifact(detail.artifact), [detail]);
   return (
     <div style={{ height: 260, border: "1px solid var(--line,#e5d9e0)", borderRadius: 10 }}>
-      <FlowCanvas nodes={nodes} edges={edges} readOnly showControls={false} fitView />
+      <LogicFlowCanvas nodes={nodes} edges={edges} readOnly showControls={false} fitView />
     </div>
   );
 }

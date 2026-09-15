@@ -6,9 +6,9 @@ import {
 } from "lucide-react";
 import { KIND_META, type FlowNodeData, type NodeKind } from "./flowModel";
 
-/* ============== 卡片式节点（Dify / n8n 风格） ==============
-   顶部彩色图标块 + 标题，下方一行灰色摘要；
-   连接点为小圆点；选中由 .selected 描边。 */
+/* ============== 卡片式节点（n8n / Dify 风格） ==============
+   左侧 3px 彩色竖条 + 图标 + 标题 + 右侧状态指示灯；
+   下方摘要行；连接点为带光晕的圆点。 */
 
 const KIND_ICON: Record<NodeKind, LucideIcon> = {
   start: Play, llm_call: Brain, knowledge: BookOpen, code: Code,
@@ -38,20 +38,31 @@ function CardNode({ data, selected }: NodeProps) {
   const Icon = KIND_ICON[d.kind];
   const noTarget = d.kind === "start";
   const noSource = d.kind === "answer";
+  const status = (d as any).status as string | undefined; // running / completed / failed
 
   return (
-    <div className={"wf-card" + (selected ? " selected" : "")}
-      style={{ "--wf": color } as CSSProperties}>
+    <div
+      className={"wf-card" + (selected ? " selected" : "") + (status ? ` wf-${status}` : "")}
+      style={{ "--wf": color } as CSSProperties}
+    >
+      {/* 左侧彩色竖条 */}
+      <div className="wf-bar" style={{ background: color }} />
+
       {!noTarget && (
         <Handle type="target" position={Position.Top} className="wf-handle" />
       )}
+
       <div className="wf-card-head">
-        <span className="wf-chip" style={{ background: `${color}1f`, color }}>
-          <Icon size={13} strokeWidth={2.2} />
+        <span className="wf-chip" style={{ background: `${color}1a`, color }}>
+          <Icon size={14} strokeWidth={2.2} />
         </span>
         <span className="wf-card-title">{KIND_META[d.kind].label}</span>
+        {/* 状态指示灯 */}
+        {status && <span className={`wf-dot wf-dot-${status}`} />}
       </div>
+
       <div className="wf-card-sub">{summary(d)}</div>
+
       {!noSource && (
         <Handle type="source" position={Position.Bottom} className="wf-handle" />
       )}
