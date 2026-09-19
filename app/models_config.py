@@ -36,6 +36,8 @@ import re
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from app.security.crypto import encrypt_value, decrypt_value
+
 MODELS_FILE = Path(__file__).resolve().parents[1] / "models.json"
 
 WIRE_APIS = ["chat", "responses", "anthropic"]
@@ -56,7 +58,10 @@ def _default_data() -> Dict[str, Any]:
 
 
 def load_models() -> Dict[str, Any]:
-    """读取 models.json（不存在/损坏则返回空结构）。"""
+    """读取 models.json（不存在/损坏则返回空结构）。
+
+    加载时自动解密 provider 的 api_key 字段。
+    """
     if not MODELS_FILE.exists():
         return _default_data()
     try:
@@ -68,6 +73,12 @@ def load_models() -> Dict[str, Any]:
     d.setdefault("providers", {})
     d.setdefault("models", [])
     d.setdefault("default_model", None)
+
+    # 解密所有 provider 的 api_key
+    for pid, provider in d.get("providers", {}).items():
+        if provider.get("api_key"):
+            provider["api_key"] = decrypt_value(provider["api_key"])
+
     return d
 
 
@@ -125,6 +136,12 @@ def save_models(data: Dict[str, Any]) -> None:
     data.setdefault("providers", {})
     data.setdefault("models", [])
     data.setdefault("default_model", None)
+
+    # 保存前加密所有 provider 的 api_key
+    for pid, provider in data.get("providers", {}).items():
+        if provider.get("api_key"):
+            provider["api_key"] = encrypt_value(provider["api_key"])
+
     MODELS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 

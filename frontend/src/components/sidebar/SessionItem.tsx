@@ -1,4 +1,4 @@
-import { useState } from "react";
+﻿import { useState } from "react";
 import { sessionCost } from "../../lib/costStore";
 import { Pin, PinOff, Pencil, Trash2, Radio, Tag } from "../../lib/icons";
 import { SESSION_TAGS, getTag } from "../../lib/tags";
@@ -16,7 +16,7 @@ type TaskStatus = "running" | "stopped" | "done" | "idle";
 function statusOf(s: Session): TaskStatus {
   const m = lastAssistant(s);
   if (!m) return s.messages.length ? "done" : "idle";
-  if (m.streaming) return "running";
+  // 刷新页面后不再显示"执行中"，只判断是否已停止
   if (typeof m.content === "string" && m.content.trim().startsWith("⏹")) return "stopped";
   return "done";
 }

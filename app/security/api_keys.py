@@ -27,6 +27,9 @@ class APIKey:
     usage_today: int = 0
     usage_day: str = ""
     metadata: Dict[str, Any] = field(default_factory=dict)
+    # 限流计数器（内存，单机用）
+    _minute_usage: int = field(default=0, repr=False)
+    _minute_window: int = field(default=0, repr=False)
 
     def is_valid(self) -> bool:
         """检查 key 是否有效。"""
@@ -37,9 +40,16 @@ class APIKey:
         return True
 
     def check_rate_limit(self) -> bool:
-        """检查速率限制（简单实现）。"""
-        # 实际实现需要 Redis 或内存计数器
-        return True
+        """检查速率限制（滑动窗口，每分钟）。"""
+        now = int(time.time())
+        current_minute = now // 60
+
+        # 新的一分钟，重置计数器
+        if current_minute != self._minute_window:
+            self._minute_window = current_minute
+            self._minute_usage = 0
+
+        return self._minute_usage < self.rate_limit
 
     def check_daily_limit(self) -> bool:
         """检查每日限制。"""
@@ -57,6 +67,14 @@ class APIKey:
             self.usage_today = 0
         self.usage_today += 1
         self.last_used_at = time.time()
+
+        # 同时增加分钟级计数
+        now = int(time.time())
+        current_minute = now // 60
+        if current_minute != self._minute_window:
+            self._minute_window = current_minute
+            self._minute_usage = 0
+        self._minute_usage += 1
 
 
 class APIKeyManager:

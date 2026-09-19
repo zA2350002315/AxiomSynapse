@@ -11,8 +11,9 @@ build/
 .env
 # 备份变体（.env.bak / .env.bak2 等）同样直存 API Key，一并排除
 .env*
-# 例外：.env.example 是配置模板，需要入库
+# 例外：所有 .env.*.example 模板文件需要入库
 !.env.example
+!.env.*.example
 *.pem
 *.key
 # 本地技能/插件注册表（运行时生成，含本地路径）

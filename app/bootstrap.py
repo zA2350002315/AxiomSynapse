@@ -530,23 +530,19 @@ def ensure_agent() -> str:
                 AGENT.scan_programs_dir()
             except Exception as exc:  # noqa: BLE001 - 程序扫描失败不影响主引擎
                 logger.info(f"[agent] 程序目录扫描失败: {exc}")
-            # 本地模型自动恢复 + 预热（后台线程，不阻塞引擎就绪）
-            def _restore_local():
+            # 本地模型懒加载：不在服务启动时自动启动，用户配置/选择后才启动
+            def _init_local():
                 global _RESTORED_MGR
                 try:
                     from app.local_llm import get_manager
                     mgr = get_manager()
-                    _RESTORED_MGR = mgr  # 模块级强引用：防止线程结束后 manager/Popen 被 GC
-                    r = mgr.auto_start()
-                    if r.get("ok"):
-                        w = mgr.warmup()
-                        logger.info(f"[local-llm] 自动恢复完成，预热={w.get('ok')}")
-                    else:
-                        logger.info(f"[local-llm] 自动恢复未成功: {r}")
+                    _RESTORED_MGR = mgr  # 模块级强引用
+                    # 不在服务启动时自动启动，改成按需启动
+                    logger.info(f"[local-llm] 已初始化，按需启动模式")
                 except Exception as exc:  # noqa: BLE001
-                    logger.info(f"[local-llm] 自动恢复失败: {exc}")
+                    logger.info(f"[local-llm] 初始化失败: {exc}")
             import threading
-            threading.Thread(target=_restore_local, daemon=True).start()
+            threading.Thread(target=_init_local, daemon=True).start()
             # 自注册到 A2A 生态（供本机其他实例通过 a2a_registry 发现本实例，同机用）
             # 引擎就绪后写入真实 AgentCard（含工具技能），避免伙伴目录里本机卡片技能为空
             # 本机 registry 自注册卡片 base 跟随 HOST：回环模式->127.0.0.1，真实IP模式->真实IP；

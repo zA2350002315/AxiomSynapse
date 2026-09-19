@@ -1,0 +1,51 @@
+{
+  "schema_version": "synapse.program/v1",
+  "id": "demo-flow",
+  "version": 1,
+  "task": {
+    "description": "demo-flow"
+  },
+  "budget": {
+    "max_tokens": 0,
+    "max_steps": 0,
+    "deadline_s": 0
+  },
+  "nodes": [
+    {
+      "id": "n1",
+      "kind": "llm",
+      "tool": null,
+      "args": {},
+      "tier": null,
+      "prompt": null,
+      "retry": 0,
+      "on_fail": "retry",
+      "output_schema": null,
+      "condition": null
+    },
+    {
+      "id": "n2",
+      "kind": "tool",
+      "tool": "automation_create",
+      "args": {},
+      "tier": null,
+      "prompt": null,
+      "retry": 0,
+      "on_fail": "retry",
+      "output_schema": null,
+      "condition": null
+    }
+  ],
+  "edges": [],
+  "acceptance": {
+    "tests": [],
+    "pass_n": 1
+  },
+  "provenance": {
+    "compiled_by": "manual",
+    "trace_ref": null,
+    "source_task": null,
+    "run_verified": false
+  },
+  "match": null
+}

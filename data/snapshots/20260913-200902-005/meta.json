@@ -1,0 +1,9 @@
+{
+  "id": "20260913-200902-005",
+  "ts": "2026-09-13T20:09:02",
+  "thread_id": "bench-prog-repeat",
+  "operation": "write",
+  "target": "D:\\AxiomSynapse\\workspace\\report_program_route.txt",
+  "kind": "file",
+  "restored": false
+}

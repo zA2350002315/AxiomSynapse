@@ -6,6 +6,7 @@ import {
   removeLocalModel,
   startLocalLlm,
   stopLocalLlm,
+  setLocalLlmAutoStart,
   type LocalLlmStatus,
 } from "../../lib/api";
 import { toast } from "../../store/ui";
@@ -24,13 +25,19 @@ export function LocalLlmManager() {
   const [port, setPort] = useState(18080);
   const [gpuLayers, setGpuLayers] = useState(-1);
   const [nCtx, setNCtx] = useState(4096);
+  const [autoStart, setAutoStart] = useState(false);
+  const [idleTimeout, setIdleTimeout] = useState(30);
   const [showAddForm, setShowAddForm] = useState(false);
   const [newModel, setNewModel] = useState({ id: "", name: "", url: "", filename: "", size: "", desc: "" });
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const load = () => {
     setError(null);
-    return fetchLocalLlmStatus().then(setData).catch((e) => setError(e?.message || "加载失败"));
+    return fetchLocalLlmStatus().then((d) => {
+      setData(d);
+      setAutoStart(d.auto_start_enabled ?? false);
+      setIdleTimeout(d.idle_timeout_minutes ?? 30);
+    }).catch((e) => setError(e?.message || "加载失败"));
   };
 
   useEffect(() => {
@@ -80,6 +87,42 @@ export function LocalLlmManager() {
     }
   };
 
+  const doToggleAutoStart = async (enabled: boolean) => {
+    setBusy("auto-start");
+    try {
+      const r = await setLocalLlmAutoStart(enabled, idleTimeout);
+      if (r.ok) {
+        toast(enabled ? "自动启动已开启" : "自动启动已关闭");
+        setAutoStart(enabled);
+      } else {
+        toast(`设置失败: ${r.message || "未知错误"}`);
+      }
+    } catch (e: any) {
+      toast(`设置失败: ${e?.message || e}`);
+    } finally {
+      setBusy(null);
+      void load();
+    }
+  };
+
+  const doUpdateIdleTimeout = async (minutes: number) => {
+    setIdleTimeout(minutes);
+    setBusy("idle-timeout");
+    try {
+      const r = await setLocalLlmAutoStart(autoStart, minutes);
+      if (r.ok) {
+        toast(`空闲超时已设为 ${minutes} 分钟`);
+      } else {
+        toast(`设置失败: ${r.message || "未知错误"}`);
+      }
+    } catch (e: any) {
+      toast(`设置失败: ${e?.message || e}`);
+    } finally {
+      setBusy(null);
+      void load();
+    }
+  };
+
   const doAddModel = async () => {
     if (!newModel.id.trim() || !newModel.name.trim() || !newModel.url.trim() || !newModel.filename.trim()) {
       toast("请填写 ID、名称、下载地址、文件名");
@@ -121,6 +164,13 @@ export function LocalLlmManager() {
   const pct = (dl: { total: number; downloaded: number }) =>
     dl.total > 0 ? Math.round((dl.downloaded / dl.total) * 100) : 0;
 
+  const formatLastRequest = (sec: number | null | undefined) => {
+    if (sec === null || sec === undefined) return "从未请求";
+    if (sec < 60) return `${sec} 秒前`;
+    if (sec < 3600) return `${Math.round(sec / 60)} 分钟前`;
+    return `${Math.round(sec / 3600)} 小时前`;
+  };
+
   return (
     <div className="set-pane" style={{ maxHeight: "70vh", overflowY: "auto" }}>
       {/* 二进制状态 */}
@@ -154,6 +204,52 @@ export function LocalLlmManager() {
               style={{ width: 90, marginTop: 4 }} />
           </label>
         </div>
+      </div>
+
+      {/* 自动启动配置 */}
+      <div className="inline-box" style={{ marginBottom: 12, borderColor: autoStart ? "#22c55e" : undefined }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 13 }}>⚡ 自动启动（懒加载）</div>
+            <div className="set-hint" style={{ marginTop: 2 }}>
+              服务启动时不自动启动 llama-server，第一次调用时才启动
+            </div>
+          </div>
+          <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={autoStart}
+              onChange={(e) => void doToggleAutoStart(e.target.checked)}
+              disabled={busy === "auto-start"}
+              style={{ width: 16, height: 16, cursor: "pointer" }}
+            />
+            <span style={{ fontSize: 12, color: autoStart ? "#22c55e" : "var(--text-muted)" }}>
+              {autoStart ? "已开启" : "已关闭"}
+            </span>
+          </label>
+        </div>
+
+        {autoStart && (
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--border)" }}>
+            <label style={{ fontSize: 12 }}>
+              空闲超时（分钟）
+              <input
+                className="inp"
+                type="number"
+                value={idleTimeout}
+                onChange={(e) => void doUpdateIdleTimeout(Number(e.target.value))}
+                disabled={busy === "idle-timeout"}
+                style={{ width: 80, marginTop: 4 }}
+                min={5}
+                max={240}
+                step={5}
+              />
+            </label>
+            <div style={{ fontSize: 11, opacity: 0.6, alignSelf: "flex-end", marginBottom: 6 }}>
+              最后请求：{formatLastRequest(data.last_request_ago_sec)}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 添加自定义模型 */}
@@ -307,6 +403,9 @@ export function LocalLlmStatusBar({ onOpenManager }: { onOpenManager: () => void
             ? "本地推理 · 下载中…"
             : "本地推理 · 未运行"}
       </span>
+      {data.auto_start_enabled && (
+        <span style={{ fontSize: 10, color: "#3b82f6", opacity: 0.8 }}>自动启动已开</span>
+      )}
       {data.running && (
         <button
           className="w-edit danger"

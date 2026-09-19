@@ -150,6 +150,43 @@ class MiscConfig(BaseModel):
     trace_echo: bool = False
 
 
+class SecurityConfig(BaseModel):
+    """安全配置。"""
+    # CORS 允许的来源，逗号分隔，生产环境必须改成具体域名
+    # 例: https://your-domain.com,https://admin.your-domain.com
+    cors_origins: str = "*"
+    # 允许的 Host 头，逗号分隔，生产环境不能用 *
+    allowed_hosts: str = "*"
+    # 是否开启 API 文档（生产环境建议关闭）
+    enable_docs: bool = True
+    # 是否开启 debug 模式
+    debug: bool = False
+    # JWT 密钥（生产环境必须通过环境变量设置）
+    jwt_secret_key: Optional[str] = None
+    # API Key 限流：每分钟最大请求数，0 表示不限流
+    rate_limit_per_minute: int = 0
+    # 是否允许前端编辑模型配置（生产环境建议关闭）
+    # 关闭后：前端只能查看模型列表，不能修改 provider/api_key
+    # 生产环境用环境变量注入 API Key，通过 .env 配置
+    allow_model_config_edit: bool = True
+    # 是否启用全局 JWT 认证（生产环境开启，开发环境关闭方便调试）
+    enable_auth: bool = False
+
+    @property
+    def cors_origins_list(self) -> List[str]:
+        """解析 CORS 来源为列表。"""
+        if self.cors_origins == "*":
+            return ["*"]
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def allowed_hosts_list(self) -> List[str]:
+        """解析允许的 Host 为列表。"""
+        if self.allowed_hosts == "*":
+            return ["*"]
+        return [h.strip() for h in self.allowed_hosts.split(",") if h.strip()]
+
+
 class SnapshotConfig(BaseModel):
     """文件级快照配置。"""
     enabled: bool = True
@@ -206,6 +243,9 @@ class Settings(BaseSettings):
     # 其他
     misc: MiscConfig = Field(default_factory=MiscConfig)
 
+    # 安全配置
+    security: SecurityConfig = Field(default_factory=SecurityConfig)
+
     # 文件快照
     snapshot: SnapshotConfig = Field(default_factory=SnapshotConfig)
 
@@ -223,11 +263,16 @@ _config_instance: Optional[Settings] = None
 def get_config() -> Settings:
     """获取全局配置单例。
 
-    首次调用时从环境变量和默认值初始化配置。
+    首次调用时从 .env 文件 + 环境变量初始化配置。
     后续调用返回同一个实例。
     """
     global _config_instance
     if _config_instance is None:
+        # 先加载 .env 文件到环境变量（pydantic-settings 会自动读取）
+        env_vars = load_dotenv_env()
+        for k, v in env_vars.items():
+            if k not in os.environ:  # 系统环境变量优先级更高
+                os.environ[k] = v
         _config_instance = Settings()
     return _config_instance
 
@@ -236,17 +281,50 @@ def project_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
+def _get_env_file() -> Path:
+    """根据 ENV 环境变量选择加载哪个配置文件。
+
+    优先级：
+      ENV=dev / development / local  → .env.dev
+      ENV=prod / production         → .env.prod
+      ENV=staging / stage           → .env.staging
+      其他 / 不设置                  → .env（默认，兼容旧逻辑）
+
+    如果指定环境的文件不存在，回退到默认 .env。
+    """
+    env_name = os.getenv("ENV", "").lower().strip()
+    root = project_root()
+
+    if env_name in ("dev", "development", "local"):
+        candidate = root / ".env.dev"
+        if candidate.is_file():
+            return candidate
+    elif env_name in ("prod", "production"):
+        candidate = root / ".env.prod"
+        if candidate.is_file():
+            return candidate
+    elif env_name in ("staging", "stage"):
+        candidate = root / ".env.staging"
+        if candidate.is_file():
+            return candidate
+
+    return root / ".env"
+
+
 def load_dotenv_env(path: Optional[Path] = None) -> Dict[str, str]:
     """极简 .env 解析（与 mcp_servers.load_env 同语义，config 层不反向依赖上层）。
 
+    - 自动根据 ENV 环境变量选择配置文件（.env.dev / .env.prod / .env）
     - 跳过空行/注释行，行内 ``# comment`` 注释按 ``" #"`` 切分；
     - 值去首尾空白与成对引号；只读不写 os.environ。
     """
-    env_path = path or (project_root() / ".env")
+    env_path = path or _get_env_file()
     out: Dict[str, str] = {}
     try:
         if not env_path.is_file():
+            logger.debug("配置文件不存在: %s", env_path)
             return out
+        logger.info("加载配置文件: %s (ENV=%s)", env_path.name, os.getenv("ENV", "default"))
         for line in env_path.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:

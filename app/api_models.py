@@ -84,13 +84,16 @@ async def handle_models_config_get(request: Request, ctx=Depends(get_auth_ctx)):
                     details={"detail": err})
     try:
         from app.models_config import load_models, WIRE_APIS
+        from app.config import get_config
         d = load_models()
+        allow_edit = get_config().security.allow_model_config_edit
         return ok({
             "providers": _sanitize_providers(d.get("providers", {})),
             "models": d.get("models", []),
             "default_model": d.get("default_model"),
             "default_image_model": d.get("default_image_model"),
             "wire_apis": WIRE_APIS,
+            "allow_edit": allow_edit,
         })
     except Exception as exc:  # noqa: BLE001
         return fail(500, str(exc), "INTERNAL_ERROR")
@@ -102,6 +105,12 @@ async def handle_models_config_post(request: Request, ctx=Depends(get_auth_ctx))
     if err:
         return fail(503, "agent 未就绪", "SERVICE_UNAVAILABLE",
                     details={"detail": err})
+    # 生产环境只读检查
+    from app.config import get_config
+    if not get_config().security.allow_model_config_edit:
+        return fail(403, "生产环境不允许修改模型配置，请通过环境变量配置",
+                    "FORBIDDEN",
+                    details={"hint": "请设置 SA_SECURITY__ALLOW_MODEL_CONFIG_EDIT=true 开启编辑"})
     body = await body_json(request)
     try:
         from app.models_config import (upsert_provider, upsert_model,

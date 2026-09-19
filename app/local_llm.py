@@ -166,6 +166,10 @@ class LocalLLMManager:
         self._load_status()
         self._supervise_on = False
         self._sup_thread = None
+        # 懒加载相关
+        self._last_request_time: float = 0  # 最后一次请求时间
+        self._idle_timeout: int = 30 * 60  # 空闲超时时间（秒），默认 30 分钟
+        self._auto_start_enabled: bool = False  # 是否启用自动启动
 
     # ------------------------------------------------------------------ status
 
@@ -194,6 +198,9 @@ class LocalLLMManager:
             "preset_models": self._models,
             "local_models": self.list_local_models(),
             "downloads": self._download_state,
+            "auto_start_enabled": self._auto_start_enabled,
+            "idle_timeout_minutes": self._idle_timeout // 60,
+            "last_request_ago_sec": int(time.time() - self._last_request_time) if self._last_request_time > 0 else None,
         }
 
     # ------------------------------------------------------------------ models
@@ -491,8 +498,73 @@ class LocalLLMManager:
         _save_models(self._models)
         return {"ok": True, "message": "已删除"}
 
+    def ensure_started(self) -> dict:
+        """确保服务已启动（懒加载模式：第一次调用时才启动）。
+
+        如果服务已在运行，更新最后请求时间。
+        如果没运行，检查是否有配置的模型，有的话自动启动。
+        """
+        # 更新最后请求时间
+        self._last_request_time = time.time()
+
+        # 服务已在运行
+        if self._proc is not None and self._proc.poll() is None:
+            return {"ok": True, "message": "服务已在运行", "already_running": True}
+
+        # 没启用自动启动
+        if not self._auto_start_enabled:
+            return {"ok": False, "message": "自动启动未启用", "auto_start": False}
+
+        # 没有保存的模型配置
+        if not self._saved.get("model"):
+            return {"ok": False, "message": "未配置本地模型", "no_model": True}
+
+        # 自动启动
+        return self.auto_start()
+
+    def set_auto_start(self, enabled: bool, idle_timeout_minutes: int = 30) -> dict:
+        """设置自动启动开关。
+
+        Args:
+            enabled: 是否启用自动启动
+            idle_timeout_minutes: 空闲超时时间（分钟），超过后自动停止
+        """
+        self._auto_start_enabled = enabled
+        self._idle_timeout = idle_timeout_minutes * 60
+
+        # 保存配置
+        self._saved["auto_start_enabled"] = enabled
+        self._saved["idle_timeout_minutes"] = idle_timeout_minutes
+        self._save_status()
+
+        return {
+            "ok": True,
+            "auto_start_enabled": enabled,
+            "idle_timeout_minutes": idle_timeout_minutes,
+        }
+
+    def check_idle_timeout(self) -> bool:
+        """检查是否空闲超时，如果是则自动停止。
+
+        Returns:
+            True: 已停止
+            False: 还在运行
+        """
+        if self._proc is None or self._proc.poll() is not None:
+            return False  # 没在运行
+
+        if self._last_request_time == 0:
+            return False  # 还没开始计时
+
+        elapsed = time.time() - self._last_request_time
+        if elapsed > self._idle_timeout:
+            self.stop()
+            return True
+
+        return False
+
     def auto_start(self) -> dict:
-        """服务启动时，如果上次有运行的本地模型，自动恢复。"""
+        """自动启动本地模型服务（从保存的配置恢复）。"""
         if not self._saved.get("model"):
             return {"ok": False, "message": "无保存的本地模型"}
         if not LLAMA_SERVER_EXE.exists():
@@ -501,6 +573,11 @@ class LocalLLMManager:
         model_path = _saved_path if _saved_path.is_absolute() else MODELS_DIR / self._saved["model"]
         if not model_path.exists():
             return {"ok": False, "message": f"模型文件丢失: {self._saved['model']}"}
+
+        # 恢复自动启动配置
+        self._auto_start_enabled = self._saved.get("auto_start_enabled", False)
+        self._idle_timeout = self._saved.get("idle_timeout_minutes", 30) * 60
+
         return self.start(
             self._saved["model"],
             port=self._saved.get("port", DEFAULT_PORT),

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+﻿import { useMemo, useState } from "react";
 import { Brain, Wrench, Check, X, ChevronDown, ChevronRight, Clock } from "../../lib/icons";
 import { useTrace } from "../../store/trace";
 
@@ -129,7 +129,7 @@ export function ExecutionTimeline({
             <span className="exec-process-chip dur"><Clock size={10} /> {totalDur < 1000 ? `${totalDur}ms` : `${(totalDur / 1000).toFixed(1)}s`}</span>
           )}
           {failCount > 0 && <span className="exec-process-chip err"><X size={11} /> {failCount}失败</span>}
-          {streaming && <span className="exec-process-live">思考中…</span>}
+
         </span>
         <span className="exec-process-toggle">
           {open ? "收起" : "过程"} {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}

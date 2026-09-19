@@ -1,4 +1,4 @@
-﻿import { useMemo, useState } from "react";
+﻿import { useMemo, useState, useEffect } from "react";
 import { useConsole } from "../store/console";
 import { useUi, askConfirm } from "../store/ui";
 import { XiaoE, useXiaoEState } from "./XiaoE";
@@ -6,6 +6,8 @@ import { Button } from "./ui";
 import { Plus, X, Pin, Settings, Archive, Network } from "../lib/icons";
 import type { Session } from "../types";
 import { SessionItem } from "./sidebar/SessionItem";
+import { collabV2Api } from "../lib/collabV2Api";
+import { useCollabStore } from "../store/collab";
 import { SearchBar } from "./sidebar/SearchBar";
 
 /* ================= 左侧会话栏 =================
@@ -72,6 +74,15 @@ export default function Sidebar() {
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [showEmpties, setShowEmpties] = useState(false);
+  const [collabHistory, setCollabHistory] = useState<any[]>([]);
+  const openCollabRoom = useCollabStore((s) => s.setRoomOpen);
+
+  // 加载协作历史
+  useEffect(() => {
+    collabV2Api.listHistory().then((data: any) => {
+      if (Array.isArray(data)) setCollabHistory(data.slice(0, 10));
+    }).catch(() => {});
+  }, []);
 
   const entries = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -265,6 +276,27 @@ export default function Sidebar() {
             <Button variant="ghost" size="sm" onClick={() => setSelected(new Set())} disabled={!selected.size}>清空</Button>
             <Button variant="danger" size="sm" onClick={doBatchDel} disabled={!selected.size}>删除选中</Button>
           </div>
+        </div>
+      )}
+
+      {/* 智能体协作历史 */}
+      {collabHistory.length > 0 && (
+        <div className="sb-group-wrap">
+          <div className="sb-group">🤝 智能体协作</div>
+          {collabHistory.map((item: any) => (
+            <div
+              key={item.session_id}
+              className="session"
+              onClick={tap(() => openCollabRoom(true))}
+              style={{ cursor: "pointer", padding: "8px 10px", borderRadius: "6px" }}
+            >
+              <div className="s-title">{item.user_request?.slice(0, 20) || "协作会话"}</div>
+              <div className="s-meta">
+                <span className="s-time">{new Date(item.created_at * 1000).toLocaleDateString()}</span>
+                <span className="s-cost">{item.status === "completed" ? "✅ 完成" : item.status === "running" ? "🟢 运行中" : "⏹️ 已停止"}</span>
+              </div>
+            </div>
+          ))}
         </div>
       )}
 

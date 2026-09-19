@@ -760,11 +760,15 @@ export interface LocalLlmStatus {
   preset_models: Array<{ id: string; name: string; size: string; desc: string; url: string; filename: string }>;
   local_models: Array<{ filename: string; path: string; size_mb: number; size: string }>;
   downloads: Record<string, { total: number; downloaded: number; status: string; filename: string; error?: string }>;
+  auto_start_enabled?: boolean;
+  idle_timeout_minutes?: number;
+  last_request_ago_sec?: number | null;
 }
 
 export const fetchLocalLlmStatus = () => safeGet<LocalLlmStatus>("/api/local-llm/status", {
   running: false, port: null, model: null, binary_exists: false,
   models_dir: "", preset_models: [], local_models: [], downloads: {},
+  auto_start_enabled: false, idle_timeout_minutes: 30, last_request_ago_sec: null,
 });
 
 export const downloadLocalModel = (model_id: string) =>
@@ -774,6 +778,12 @@ export const startLocalLlm = (model: string, port = 18080, n_gpu_layers = -1, n_
   postJson<{ ok: boolean; message?: string; error?: string; port?: number }>("/api/local-llm/start", { model, port, n_gpu_layers, n_ctx });
 
 export const stopLocalLlm = () => postJson<{ ok: boolean; message?: string }>("/api/local-llm/stop", {});
+
+export const setLocalLlmAutoStart = (enabled: boolean, idle_timeout_minutes = 30) =>
+  postJson<{ ok: boolean; message?: string; auto_start_enabled?: boolean; idle_timeout_minutes?: number }>("/api/local-llm/auto-start", { enabled, idle_timeout_minutes });
+
+export const ensureLocalLlmStarted = () =>
+  getJson<{ ok: boolean; message?: string; already_running?: boolean; auto_start?: boolean; no_model?: boolean }>("/api/local-llm/ensure-started");
 
 export const addLocalModel = (model: { id: string; name: string; url: string; filename: string; size?: string; desc?: string }) =>
   postJson<{ ok: boolean; message?: string; error?: string }>("/api/local-llm/models/add", model);

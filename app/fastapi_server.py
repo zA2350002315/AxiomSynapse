@@ -1,4 +1,4 @@
-"""AxiomSynapse FastAPI 服务入口（原生路由，无 legacy Handler / Adapter 兼容层）。
+﻿"""AxiomSynapse FastAPI 服务入口（原生路由，无 legacy Handler / Adapter 兼容层）。
 
 运行::
     python -m app.fastapi_server   # http://127.0.0.1:8765
@@ -34,6 +34,8 @@ from app import (  # noqa: E402
     api_sessions, api_skills,
 )
 from app.collaboration_v2.api import router as collab_v2_router  # noqa: E402
+from app.api_auth import router as auth_router  # noqa: E402
+from app.api_health import router as health_router  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -64,17 +66,36 @@ async def lifespan(app: FastAPI):
     logger.info("[server] shutting down…")
 
 
-app = FastAPI(title="AxiomSynapse", docs_url="/api/docs",
-              redoc_url=None, lifespan=lifespan)
+# 从配置读取安全设置
+from app.config import get_config
+_security_cfg = get_config().security
 
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["*"])
+# API 文档开关：生产环境可关闭
+_docs_url = "/api/docs" if _security_cfg.enable_docs else None
+
+app = FastAPI(
+    title="AxiomSynapse",
+    docs_url=_docs_url,
+    redoc_url=None,
+    lifespan=lifespan,
+)
+
+# 安全中间件配置
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=_security_cfg.allowed_hosts_list)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_security_cfg.cors_origins_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+)
+
+logger.info(
+    "[security] CORS origins: %s, allowed_hosts: %s, docs: %s",
+    _security_cfg.cors_origins_list,
+    _security_cfg.allowed_hosts_list,
+    "on" if _security_cfg.enable_docs else "off",
 )
 
 
@@ -99,6 +120,70 @@ async def request_timing(request: Request, call_next):
             logger.debug(f"[req] {request.method} {request.url.path} "
                          f"{elapsed:.0f}ms status={response.status_code}")
     return response
+
+
+# ===== JWT 认证白名单（不需要登录就能访问的路径）=====
+_AUTH_WHITELIST = [
+    "/api/auth/login",
+    "/api/auth/register",
+    "/api/auth/refresh",
+    "/api/health/live",
+    "/api/health/ready",
+    "/api/docs",
+    "/openapi.json",
+    "/redoc",
+    "/metrics",
+]
+
+
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    """全局 JWT 认证中间件。
+
+    拦截所有 /api/ 请求，白名单路径放行，其他都需要带 Token。
+    静态文件（/assets、/artifacts 等）不需要认证。
+    """
+    path = request.url.path
+
+    # 只保护 /api/ 开头的路径
+    if not path.startswith("/api/"):
+        return await call_next(request)
+
+    # 白名单放行
+    if path in _AUTH_WHITELIST or any(path.startswith(w) for w in _AUTH_WHITELIST):
+        return await call_next(request)
+
+    # 生产环境才启用认证（开发环境默认关闭，方便调试）
+    from app.config import get_config
+    if not get_config().security.enable_auth:
+        return await call_next(request)
+
+    # 验证 Token
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        return JSONResponse(
+            {"ok": False, "error": "未认证，请先登录", "status_code": 401},
+            status_code=401,
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    token = auth_header[7:]
+    from app.security.auth import get_auth_manager
+    payload = get_auth_manager().verify_token(token)
+
+    if not payload or payload.get("type") != "access":
+        return JSONResponse(
+            {"ok": False, "error": "Token 无效或已过期", "status_code": 401},
+            status_code=401,
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    # 把用户信息注入 request.state，后续接口可以用
+    request.state.user_id = payload.get("sub")
+    request.state.username = payload.get("username")
+    request.state.user_role = payload.get("role")
+
+    return await call_next(request)
 
 
 # ============================================================================
@@ -178,6 +263,8 @@ async def websocket_endpoint(websocket: WebSocket):
 
 
 app.include_router(collab_v2_router)
+app.include_router(auth_router)
+app.include_router(health_router)
 
 
 # ============================================================================
@@ -240,6 +327,24 @@ async def local_llm_add_model(request: Request):
 @app.delete("/api/local-llm/models/{model_id}")
 async def local_llm_remove_model(model_id: str):
     result = get_llm_manager().remove_model(model_id)
+    return JSONResponse({"ok": result.get("ok", False), "data": result})
+
+
+@app.post("/api/local-llm/auto-start")
+async def local_llm_set_auto_start(request: Request):
+    """设置自动启动开关。"""
+    body = await request.json()
+    result = get_llm_manager().set_auto_start(
+        enabled=body.get("enabled", True),
+        idle_timeout_minutes=body.get("idle_timeout_minutes", 30),
+    )
+    return JSONResponse({"ok": result.get("ok", False), "data": result})
+
+
+@app.get("/api/local-llm/ensure-started")
+async def local_llm_ensure_started():
+    """确保服务已启动（懒加载模式：第一次调用时才启动）。"""
+    result = get_llm_manager().ensure_started()
     return JSONResponse({"ok": result.get("ok", False), "data": result})
 
 
@@ -566,3 +671,5 @@ if __name__ == "__main__":
     asyncio.set_event_loop(_loop)
 
     uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
+
+

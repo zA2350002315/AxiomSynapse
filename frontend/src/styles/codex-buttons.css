@@ -1,0 +1,83 @@
+/* ================= Codex 按钮风格覆盖 ================= */
+
+/* 主按钮：纯绿色，无渐变 */
+.ui-btn-primary {
+  background: #10a37f !important;
+  background-image: none !important;
+  color: white !important;
+  font-weight: 500 !important;
+  border-radius: 6px !important;
+}
+
+.ui-btn-primary:hover {
+  background: #0d8a6a !important;
+  transform: none !important;
+}
+
+/* Ghost 按钮 */
+.ui-btn-ghost {
+  background: transparent !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  color: #c0c0c0 !important;
+  border-radius: 6px !important;
+}
+
+.ui-btn-ghost:hover {
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: #fff !important;
+}
+
+/* 普通按钮 */
+.ui-btn {
+  border-radius: 6px !important;
+  font-size: 13px !important;
+}
+
+/* 侧边栏新会话按钮 */
+#sidebar > .ui-btn-primary {
+  margin: 2px 12px 8px !important;
+  padding: 9px 0 !important;
+  font-size: 14px !important;
+  border-radius: 6px !important;
+}
+
+/* 侧边栏底部按钮 */
+#sidebar .sb-foot .ui-btn-ghost {
+  padding: 7px 6px !important;
+  border-radius: 6px !important;
+  font-size: 11.5px !important;
+  color: #a0a0a0 !important;
+  border: none !important;
+}
+
+#sidebar .sb-foot .ui-btn-ghost:hover {
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: #fff !important;
+}
+
+/* 危险按钮 */
+.ui-btn-danger {
+  background: rgba(239, 68, 68, 0.1) !important;
+  color: #ef4444 !important;
+  border-radius: 6px !important;
+}
+
+.ui-btn-danger:hover {
+  background: rgba(239, 68, 68, 0.2) !important;
+}
+
+/* 会话列表的操作按钮（删除、重命名等） */
+.s-del, .s-ren-btn, .s-pin-btn, .s-tag-btn {
+  color: #808080 !important;
+}
+
+.s-del:hover, .s-ren-btn:hover, .s-pin-btn:hover, .s-tag-btn:hover {
+  color: #fff !important;
+  background: rgba(255, 255, 255, 0.1) !important;
+}
+
+/* 设置面板完成按钮 */
+.settings-modal .ui-btn-primary,
+.set-pane .ui-btn-primary {
+  background: #10a37f !important;
+}

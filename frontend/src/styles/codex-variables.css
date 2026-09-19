@@ -1,0 +1,91 @@
+/* ================= Codex 变量直接覆盖（干净版） ================= */
+
+:root[data-theme="dark"] {
+  /* 主色：Codex 绿色，只用于主按钮和重点 */
+  --pink: #10a37f !important;
+  --pink-text: #10a37f !important;
+  --green: #10a37f !important;
+
+  /* 渐变：主按钮用纯绿色 */
+  --grad: #10a37f !important;
+  --grad-user: #10a37f !important;
+  --grad-avatar-user: #0d8a6a !important;
+  --grad-active: rgba(16, 163, 127, 0.15) !important;
+
+  /* 背景色：纯黑/深灰 */
+  --bg1: #0a0a0a !important;
+  --bg2: #0f0f0f !important;
+  --surface: #141414 !important;
+  --surface-2: #1a1a1a !important;
+  --surface-hover: rgba(255, 255, 255, 0.05) !important;
+
+  /* 边框：浅灰色，不要绿色 */
+  --line: rgba(255, 255, 255, 0.1) !important;
+
+  /* 文字 */
+  --txt: #e0e0e0 !important;
+  --txt2: #a0a0a0 !important;
+  --txt3: #707070 !important;
+
+  /* 圆角 */
+  --radius-sm: 6px !important;
+  --radius-md: 8px !important;
+}
+
+/* ================= 会话卡片：不要绿色边框 ================= */
+:root[data-theme="dark"] .session {
+  border: 1px solid transparent !important;
+  background: transparent !important;
+}
+
+:root[data-theme="dark"] .session:hover {
+  background: rgba(255, 255, 255, 0.05) !important;
+  border-color: transparent !important;
+}
+
+:root[data-theme="dark"] .session.active {
+  background: rgba(16, 163, 127, 0.1) !important;
+  border-left: 2px solid #10a37f !important;
+}
+
+/* ================= 会话操作按钮：hover 时显示 ================= */
+:root[data-theme="dark"] .s-del,
+:root[data-theme="dark"] .s-pin-btn,
+:root[data-theme="dark"] .s-ren-btn,
+:root[data-theme="dark"] .s-tag-btn {
+  opacity: 0 !important;
+  color: #a0a0a0 !important;
+  background: transparent !important;
+}
+
+:root[data-theme="dark"] .session:hover .s-del,
+:root[data-theme="dark"] .session:hover .s-pin-btn,
+:root[data-theme="dark"] .session:hover .s-ren-btn,
+:root[data-theme="dark"] .session:hover .s-tag-btn,
+:root[data-theme="dark"] .session.active .s-del,
+:root[data-theme="dark"] .session.active .s-pin-btn,
+:root[data-theme="dark"] .session.active .s-ren-btn,
+:root[data-theme="dark"] .session.active .s-tag-btn {
+  opacity: 1 !important;
+}
+
+:root[data-theme="dark"] .s-del:hover,
+:root[data-theme="dark"] .s-pin-btn:hover,
+:root[data-theme="dark"] .s-ren-btn:hover,
+:root[data-theme="dark"] .s-tag-btn:hover {
+  color: #fff !important;
+  background: rgba(255, 255, 255, 0.1) !important;
+}
+
+/* ================= 模型标签：不要绿色背景 ================= */
+:root[data-theme="dark"] .s-model {
+  color: #707070 !important;
+  background: transparent !important;
+}
+
+/* ================= 新会话按钮：纯绿色，无边框 ================= */
+:root[data-theme="dark"] #sidebar > .ui-btn-primary {
+  background: #10a37f !important;
+  border: none !important;
+  border-radius: 6px !important;
+}

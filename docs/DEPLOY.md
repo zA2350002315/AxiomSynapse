@@ -1,59 +1,111 @@
-# 生产部署（AxiomSynapse Portable）
+﻿# AxiomSynapse 生产部署指南
 
-基于 FastAPI 的 Web 服务（`python launcher.py start` 或 `python start_with_integrations.py`），支持自动文档 / 中间件 / WebSocket / SSE 流式。
+本文档介绍如何将 AxiomSynapse 部署到生产环境。
 
-## 前置
+---
 
+## 环境要求
 
-* 复制 `.env.example` 为 `.env`，填入 `DEEPSEEK_API_KEY`（必需）及其它可选 key。
+| 组件 | 最低要求 | 推荐配置 |
+|---|---|---|
+| CPU | 2 核 | 4 核 |
+| 内存 | 4 GB | 8 GB |
+| 磁盘 | 20 GB | 50 GB SSD |
+| 操作系统 | Ubuntu 20.04 | Ubuntu 22.04 LTS |
+| Python | 3.11+ | 3.11 |
 
-* 端口由 `SA_HOST` / `SA_PORT` 控制，默认 `127.0.0.1:8765`。
-* 进程管理：`python launcher.py start/stop/restart/status`（Windows 下推荐）。
+---
 
-## 方式一：Docker（推荐，一键部署）
+## 部署方式
 
+### 方式一：Docker Compose（推荐）
 
-```
-docker compose up -d --build      # 构建并后台启动，restart: unless-stopped 进程守护
+1. 安装 Docker
+2. 拉取代码
+3. 配置环境变量：
+   `ash
+   cp .env.prod.example .env.prod
+   vi .env.prod
+   `
+4. 启动服务：
+   `ash
+   docker compose -f deploy/docker-compose.yml up -d
+   `
 
-curl http://localhost:8765/api/models   # 健康检查
+### 方式二：直接部署（裸机）
 
-docker compose down               # 停止
-```
+1. 安装 Python 3.11 和 Nginx
+2. 创建虚拟环境，安装依赖
+3. 配置 systemd 服务：
+   `ini
+   [Unit]
+   Description=AxiomSynapse
+   After=network.target
+   [Service]
+   User=axiom
+   WorkingDirectory=/home/axiom/axiomsynapse
+   Environment="ENV=prod"
+   ExecStart=.venv/bin/python -m app.fastapi_server
+   Restart=always
+   [Install]
+   WantedBy=multi-user.target
+   `
 
+---
 
-* 容器内固定 `SA_HOST=0.0.0.0`，对外暴露 8765。
+## Nginx 反向代理
 
-* 真实密钥经 `env_file: .env` 注入（`.env` 已被 `.dockerignore` 排除，切勿提交）。
+配置文件：
+- HTTP 版本：deploy/nginx/nginx-http.conf
+- HTTPS 版本：deploy/nginx/nginx.conf
 
-* 存活探针：`curl -f /api/models`，异常自动重启。
+启用步骤：
+`ash
+sudo cp deploy/nginx/nginx-http.conf /etc/nginx/sites-available/axiomsynapse
+sudo ln -s /etc/nginx/sites-available/axiomsynapse /etc/nginx/sites-enabled/
+sudo nginx -t
+sudo systemctl reload nginx
+`
 
-## 方式二：裸机 / 虚拟机（supervisor）
+---
 
+## 数据库备份
 
-```
-pip install supervisor
+`ash
+# 手动备份
+python scripts/db_backup.py backup
 
-supervisord -c deploy/supervisord.conf     # autostart + autorestart 守护
+# 查看备份列表
+python scripts/db_backup.py list
 
-supervisorctl status axiom-synapse
-```
+# 恢复备份
+python scripts/db_backup.py restore 20240101_120000
+`
 
+定时备份（crontab）：
+`
+0 2 * * * cd /path/to/axiomsynapse && .venv/bin/python scripts/db_backup.py backup --auto-cleanup --keep-days 7
+`
 
-* 等价 systemd 单元只需把 `command` 包进 `ExecStart=`，`Restart=always` 即可。
+---
 
-## 多模型
+## 健康检查端点
 
+| 端点 | 说明 |
+|---|---|
+| /api/health/live | 存活探针 |
+| /api/health/ready | 就绪探针 |
+| /api/health/detailed | 详细健康检查 |
 
-* 聊天后端默认 `ark/glm-5.3-flash`（火山方舟，需 `ARK_API_KEY`）。
+---
 
-* 原生适配器（OpenAI / Claude / GLM / Qwen）在对应 `OPENAI_API_KEY` 等存在时自动注册。
+## 上线前检查清单
 
-* OpenRouter 中转站：本 key 对应 nanobanana pro（图像模型，不作聊天后端）；
-
-  设 `OPENROUTER_CHAT_MODEL=<聊天模型>` 可把中转站当聊天中继接入。
-
-## CI
-
-
-* `.github/workflows/ci.yml`：推送 / PR 自动跑 `pytest`（离线 mock，无需 key）。
+- [ ] 修改所有默认密钥（JWT、API Key）
+- [ ] 关闭 API 文档（SA_SECURITY__ENABLE_DOCS=false）
+- [ ] 关闭 debug 模式（SA_SECURITY__DEBUG=false）
+- [ ] 配置 CORS 为具体域名
+- [ ] 配置允许的 Host
+- [ ] 配置 HTTPS 和 SSL 证书
+- [ ] 设置数据库自动备份
+- [ ] 验证健康检查端点

@@ -202,12 +202,19 @@ export default function ProgramEditor({ initial, initialId, mode, onClose, onSav
 
   return (
     <div className="pe-wrap" style={{ display: "flex", flexDirection: "column", gap: 8, ...(fill ? { flex: 1, minHeight: 0 } : {}) }}>
-      <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+      <div className="codex-toolbar" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
         <input value={pid} onChange={(e) => setPid(e.target.value)}
-          placeholder={mode === "workflow" ? "工作流 ID" : "程序 ID"} style={{ width: 130 }} />
+          placeholder={mode === "workflow" ? "工作流 ID" : "程序 ID"}
+           style={{ width: 140 }} />
         {palette.map((k) => (
-          <button key={k} className="btn-sm" onClick={() => addNode(k)}
-            style={{ borderColor: KIND_META[k].color }}>
+          <button key={k}
+            className="btn-sm"
+            onClick={() => addNode(k)}
+            style={{
+              borderLeft: `3px solid ${KIND_META[k].color}`,
+              background: "rgba(255,255,255,0.05)",
+              color: "#e0e0e0",
+            }}>
             + {KIND_META[k].label}
           </button>
         ))}
@@ -221,11 +228,12 @@ export default function ProgramEditor({ initial, initialId, mode, onClose, onSav
       {err && <div style={{ color: "#e24b4a", fontSize: 12 }}>{err}</div>}
 
       {/* 试运行栏 */}
-      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
         <input value={runInput} onChange={(e) => setRunInput(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter") void runDebug(); }}
-          placeholder="试运行输入（模拟用户问题）" style={{ flex: 1 }} />
-        <button className="btn-sm" disabled={debugging} onClick={runDebug}>
+          placeholder="试运行输入（模拟用户问题）"
+           style={{ flex: 1 }} />
+        <button className="btn-sm primary" disabled={debugging} onClick={runDebug}>
           {debugging ? "运行中…" : "▶ 试运行"}
         </button>
         {debug && (

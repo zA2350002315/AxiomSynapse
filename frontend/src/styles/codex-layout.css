@@ -1,0 +1,117 @@
+/* ================= Codex 1:1 布局覆盖 ================= */
+
+/* 全局布局：去掉圆角、去掉间距、去掉背景渐变 */
+:root[data-theme="dark"] body {
+  background: #0a0a0a !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
+}
+
+:root[data-theme="dark"] #stars {
+  display: none !important;
+}
+
+/* 主布局：三栏，无间距，无圆角 */
+:root[data-theme="dark"] #app {
+  display: grid !important;
+  grid-template-columns: 260px 1fr auto !important;
+  height: 100vh !important;
+  gap: 0 !important;
+  padding: 0 !important;
+}
+
+/* 面板：去掉圆角和阴影 */
+:root[data-theme="dark"] .panel {
+  background: #0a0a0a !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+/* 侧边栏 */
+:root[data-theme="dark"] #sidebar {
+  background: #0f0f0f !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.08) !important;
+}
+
+/* 侧边栏头部 */
+:root[data-theme="dark"] .sb-head {
+  padding: 12px 12px 8px !important;
+}
+
+:root[data-theme="dark"] .logo {
+  width: 28px !important;
+  height: 28px !important;
+  border-radius: 6px !important;
+  background: #10a37f !important;
+  box-shadow: none !important;
+}
+
+:root[data-theme="dark"] .sb-title {
+  font-size: 15px !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+}
+
+:root[data-theme="dark"] .sb-title small {
+  font-size: 11px !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+}
+
+/* 新建会话按钮 */
+:root[data-theme="dark"] .btn-new {
+  margin: 4px 12px 8px !important;
+  padding: 8px 12px !important;
+  border-radius: 6px !important;
+  background: #1f1f1f !important;
+  color: #e0e0e0 !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  font-size: 13px !important;
+  font-weight: 500 !important;
+}
+
+:root[data-theme="dark"] .btn-new:hover {
+  background: #2a2a2a !important;
+  box-shadow: none !important;
+  transform: none !important;
+}
+
+/* 会话列表 */
+:root[data-theme="dark"] .session-list {
+  padding: 0 8px 8px !important;
+}
+
+:root[data-theme="dark"] .session {
+  padding: 8px 10px !important;
+  border-radius: 6px !important;
+  margin-bottom: 2px !important;
+}
+
+:root[data-theme="dark"] .session:hover {
+  background: rgba(255, 255, 255, 0.05) !important;
+}
+
+:root[data-theme="dark"] .session.active {
+  background: rgba(16, 163, 127, 0.15) !important;
+  border-color: rgba(16, 163, 127, 0.3) !important;
+}
+
+:root[data-theme="dark"] .s-name {
+  font-size: 13px !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+}
+
+/* 侧边栏底部 */
+:root[data-theme="dark"] .sb-foot {
+  padding: 8px 12px 12px !important;
+  border-top: 1px solid rgba(255, 255, 255, 0.08) !important;
+}
+
+/* 中间主区域 */
+:root[data-theme="dark"] #chat-area {
+  background: #0a0a0a !important;
+}
+
+/* 右侧面板 */
+:root[data-theme="dark"] #trace-panel {
+  background: #0f0f0f !important;
+  border-left: 1px solid rgba(255, 255, 255, 0.08) !important;
+}
