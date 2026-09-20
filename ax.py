@@ -38,6 +38,7 @@ class AxiomCLI:
         self.thread_id = f"cli-{uuid.uuid4().hex[:8]}"
         self.agent = None
         self._initialized = False
+        self.cwd = os.getcwd()  # 当前工作目录
 
     def _init_engine(self):
         """初始化引擎（只做一次）"""
@@ -172,6 +173,51 @@ class AxiomCLI:
         except Exception as e:
             print(f"{RED}清空失败: {e}{RESET}")
 
+    def _exec_shell(self, cmd: str):
+        """执行 shell 命令"""
+        import subprocess
+        try:
+            result = subprocess.run(
+                cmd, shell=True, cwd=self.cwd,
+                capture_output=True, text=True, timeout=30,
+            )
+            if result.stdout:
+                print(result.stdout.rstrip())
+            if result.stderr:
+                print(f"{RED}{result.stderr.rstrip()}{RESET}")
+            if result.returncode != 0:
+                print(f"{GRAY}[exit: {result.returncode}]{RESET}")
+        except subprocess.TimeoutExpired:
+            print(f"{RED}命令超时（30s）{RESET}")
+        except Exception as e:
+            print(f"{RED}执行失败: {e}{RESET}")
+
+    def _cd(self, path: str):
+        """切换目录"""
+        target = os.path.expanduser(path)
+        if not os.path.isabs(target):
+            target = os.path.join(self.cwd, target)
+        target = os.path.normpath(target)
+        if os.path.isdir(target):
+            self.cwd = target
+            print(f"{GRAY}工作目录: {self.cwd}{RESET}")
+        else:
+            print(f"{RED}目录不存在: {target}{RESET}")
+
+    def _ls(self, path: str = "."):
+        """列出文件"""
+        target = os.path.join(self.cwd, path) if path else self.cwd
+        try:
+            entries = sorted(os.listdir(target))
+            for entry in entries:
+                full = os.path.join(target, entry)
+                if os.path.isdir(full):
+                    print(f"{BLUE}{entry}/{RESET}")
+                else:
+                    print(f"  {entry}")
+        except Exception as e:
+            print(f"{RED}列出失败: {e}{RESET}")
+
     def interactive(self):
         """交互式 REPL"""
         print(f"{BOLD}{GREEN}⚡ AxiomSynapse CLI v{VERSION}{RESET}")
@@ -186,6 +232,22 @@ class AxiomCLI:
                 break
 
             if not user:
+                continue
+
+            # Shell 命令（! 开头）
+            if user.startswith("!"):
+                self._exec_shell(user[1:].strip())
+                continue
+
+            # cd 命令
+            if user.startswith("cd "):
+                self._cd(user[3:].strip())
+                continue
+
+            # ls 命令
+            if user == "ls" or user.startswith("ls "):
+                path = user[2:].strip()
+                self._ls(path)
                 continue
 
             if user in ("/exit", "/quit"):
@@ -203,6 +265,11 @@ class AxiomCLI:
   /stop          停止当前任务
   /history       查看当前会话历史
   /clear         清空当前会话
+
+{BOLD}Shell:{RESET}
+  !<command>     执行 shell 命令（如 !git status）
+  cd <path>      切换目录
+  ls [path]      列出文件
                 """)
                 continue
 
