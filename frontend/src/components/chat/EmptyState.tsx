@@ -1,15 +1,22 @@
 import { useEffect, useRef, useState } from "react";
 import { useConsole } from "../../store/console";
+import { useUi } from "../../store/ui";
 import { XiaoE } from "../XiaoE";
+import { ModelSelector } from "../input/ModelSelector";
+import { fetchModelsConfig, saveDefaultModel } from "../../lib/api";
+import type { ModelsConfig } from "../../types";
 
 /* 空状态：Codex 风格居中任务编排器（大输入框 + 模型/目录胶囊 + 对话/执行切换） */
 export function EmptyState() {
   const [text, setText] = useState("");
   const [mode, setMode] = useState<"ask" | "code">("code");
   const [workdir, setWorkdir] = useState("");
+  const [mOpen, setMOpen] = useState(false);
+  const [mCfg, setMCfg] = useState<ModelsConfig | null>(null);
   const send = useConsole((s) => s.send);
   const modelLabel = useConsole((s) => s.modelLabel);
   const settingsModel = useConsole((s) => s.settings.model);
+  const openDirPicker = useUi((s) => s.openDirPicker);
   const taRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -24,6 +31,29 @@ export function EmptyState() {
       .catch(() => alive && setWorkdir("默认 workspace"));
     return () => { alive = false; };
   }, []);
+
+  const openModels = () => {
+    if (!mOpen) {
+      fetchModelsConfig()
+        .then(setMCfg)
+        .catch(() => setMCfg({ providers: {}, models: [] }));
+    }
+    setMOpen(!mOpen);
+  };
+
+  const chatModels = (() => {
+    if (!mCfg) return [];
+    return Object.entries(mCfg.providers).flatMap(([pid, p]) =>
+      mCfg.models
+        .filter((m) => m.provider === pid && (m.purpose || "chat") !== "image")
+        .map((m) => ({ id: m.id, label: m.label || m.model, conn: p.name || pid })),
+    );
+  })();
+
+  const pickModel = async (m: { id: string; label: string }) => {
+    await saveDefaultModel(m.id);
+    setMOpen(false);
+  };
 
   const autoSize = () => {
     const el = taRef.current;
@@ -59,12 +89,17 @@ export function EmptyState() {
           }}
         />
         <div className="task-composer-foot">
-          <span className="task-capsule" title="当前模型">
-            模型 <b>{modelLabel || settingsModel}</b>
-          </span>
-          <span className="task-capsule" title="工作目录">
+          <ModelSelector
+            currentLabel={modelLabel || settingsModel}
+            model={settingsModel}
+            open={mOpen}
+            chatModels={chatModels}
+            onToggle={openModels}
+            onPick={(m) => { void pickModel(m); }}
+          />
+          <button className="task-capsule" title="点击选择工作目录" onClick={openDirPicker}>
             目录 <b>{workdir}</b>
-          </span>
+          </button>
           <span className="task-spacer" />
           <span className="task-seg">
             <button className={mode === "ask" ? "on" : ""} onClick={() => setMode("ask")}>对话</button>
