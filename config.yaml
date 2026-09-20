@@ -1,0 +1,63 @@
+# AxiomSynapse 统一配置文件
+# 
+# 所有配置集中在这里，修改后重启生效。
+# API Key 等敏感信息仍在 .env 里，不要提交到 git。
+#
+# 配置优先级：环境变量 > config.yaml > 旧文件（runtime_settings.json 等）> 内置默认值
+
+# ============ 运行时 ============
+runtime:
+  # 最大执行步数（智能体一次任务最多走多少步）
+  max_steps: 120
+  
+  # 上下文预算（token，超过触发压缩）
+  max_context_tokens: 60000
+  
+  # 工具锁定策略：strict（严格）/ medium（中等）/ loose（宽松）
+  tool_lock_tier: medium
+  
+  # 默认激活的工具组（空数组 = 全量激活）
+  # 可选：filesystem, tavily, context7, local, comfyui, browser, a2a
+  active_tool_groups:
+    - filesystem
+    - tavily
+    - context7
+    - local
+
+# ============ 人机协作（HITL）============
+hitl:
+  # 模式：off（自动）/ confirm（关键操作确认）/ full（每步确认）
+  mode: full
+
+# ============ MCP 服务器 ============
+mcp:
+  # 自定义 MCP 服务器（覆盖 mcp.json）
+  servers: {}
+  # 示例：
+  # comfyui:
+  #   command: npx
+  #   args: ["-y", "@comfyorg/comfyui-mcp"]
+  #   env:
+  #     COMFYUI_BASE_URL: "http://127.0.0.1:8188"
+
+# ============ 子 Agent（工作者）============
+workers:
+  # 自定义子 Agent（覆盖 workers.json）
+  # 示例：
+  # researcher:
+  #   name: 研究员
+  #   prompt: 你是研究员子 Agent，负责联网查证与数据查询。
+  #   tools: [http_get, db_query]
+  #   model: ark/glm-5.3-flash
+
+# ============ 模型 ============
+# 模型配置在 models.json 里，这里只放默认选择
+models:
+  # 默认模型（格式：provider/model-name）
+  default: ark/glm-5.3-flash
+  
+  # 快速模型（用于简单任务）
+  fast: ark/glm-5.3-flash
+  
+  # 推理模型（用于复杂任务）
+  reasoning: ark/doubao-seed-2.0-pro

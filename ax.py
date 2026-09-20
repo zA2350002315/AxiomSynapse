@@ -218,6 +218,21 @@ class AxiomCLI:
         except Exception as e:
             print(f"{RED}列出失败: {e}{RESET}")
 
+    def _show_config(self):
+        """显示当前配置"""
+        try:
+            from app.config_loader import load_config
+            config = load_config()
+            print(f"{BOLD}当前配置:{RESET}")
+            print(f"  模型: {config.get('models', {}).get('default', '?')}")
+            print(f"  最大步数: {config.get('runtime', {}).get('max_steps', '?')}")
+            print(f"  上下文预算: {config.get('runtime', {}).get('max_context_tokens', '?')} tokens")
+            print(f"  HITL 模式: {config.get('hitl', {}).get('mode', '?')}")
+            groups = config.get('runtime', {}).get('active_tool_groups', [])
+            print(f"  工具组: {', '.join(groups) if groups else '全量'}")
+        except Exception as e:
+            print(f"{RED}读取配置失败: {e}{RESET}")
+
     def interactive(self):
         """交互式 REPL"""
         print(f"{BOLD}{GREEN}⚡ AxiomSynapse CLI v{VERSION}{RESET}")
@@ -265,6 +280,7 @@ class AxiomCLI:
   /stop          停止当前任务
   /history       查看当前会话历史
   /clear         清空当前会话
+  /config        查看当前配置
 
 {BOLD}Shell:{RESET}
   !<command>     执行 shell 命令（如 !git status）
@@ -303,6 +319,10 @@ class AxiomCLI:
 
             if user == "/clear":
                 self._clear_thread()
+                continue
+
+            if user == "/config":
+                self._show_config()
                 continue
 
             # 正常对话
