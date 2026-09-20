@@ -176,3 +176,9 @@ src-tauri/gen/
 src-tauri/binaries/*.exe
 
 !src-tauri/icons/*.png
+
+# ===== 一次性调试文件 =====
+.sa_*.json
+*.premigrate-*
+server.err
+server_out.log
