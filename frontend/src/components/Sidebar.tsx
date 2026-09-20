@@ -74,6 +74,8 @@ export default function Sidebar() {
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [showEmpties, setShowEmpties] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const RECENT_LIMIT = 8;
   const [collabHistory, setCollabHistory] = useState<any[]>([]);
   const openCollabRoom = useCollabStore((s) => s.setRoomOpen);
 
@@ -111,10 +113,14 @@ export default function Sidebar() {
       week: [],
       older: [],
     };
+    let nonPinnedCount = 0;
+    let hiddenCount = 0;
     for (const [id, s] of entries) {
-      if (s.pinned) pinned.push([id, s]);
-      else if (!q && (s.messages ?? []).length === 0 && id !== active) empties.push([id, s]);
-      else byBucket[bucketOf(s.ts)].push([id, s]);
+      if (s.pinned) { pinned.push([id, s]); continue; }
+      if (!q && (s.messages ?? []).length === 0 && id !== active) { empties.push([id, s]); continue; }
+      nonPinnedCount++;
+      if (!showAll && nonPinnedCount > RECENT_LIMIT) { hiddenCount++; continue; }
+      byBucket[bucketOf(s.ts)].push([id, s]);
     }
     const sortDesc = (a: [string, Session], b: [string, Session]) => b[1].ts - a[1].ts;
     pinned.sort(sortDesc);
@@ -125,8 +131,8 @@ export default function Sidebar() {
     (["today", "yesterday", "week", "older"] as const).forEach((k) => {
       if (byBucket[k].length) out.push([k, byBucket[k]]);
     });
-    return { groups: out, empties };
-  }, [entries, active, query]);
+    return { groups: out, empties, hiddenCount };
+  }, [entries, active, query, showAll]);
 
   const startRename = (id: string, title: string) => {
     setRenaming(id);
@@ -268,6 +274,17 @@ export default function Sidebar() {
           </div>
         )}
       </div>
+
+      {!showAll && (groups.hiddenCount ?? 0) > 0 && (
+        <button className="sb-view-all" onClick={() => setShowAll(true)}>
+          查看全部 {groups.hiddenCount} 个会话 ▾
+        </button>
+      )}
+      {showAll && (
+        <button className="sb-view-all" onClick={() => setShowAll(false)}>
+          收起 ▴
+        </button>
+      )}
 
       {selectMode && (
         <div className="sb-bulkbar">

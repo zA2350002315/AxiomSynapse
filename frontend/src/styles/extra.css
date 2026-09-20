@@ -4401,3 +4401,6 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{
 :root[data-theme="dark"] .settings-search-empty{color:var(--txt3)}
 :root[data-theme="dark"] .btn-sm.danger:hover{background:rgba(239,68,68,.15);border-color:#ef4444;color:#ef4444}
 :root[data-theme="dark"] .wf-dot-running{background:#f59e0b}
+
+.sb-view-all{width:calc(100% - 16px);margin:4px 8px;padding:8px;text-align:center;font-size:12px;color:var(--txt2);background:transparent;border:1px solid var(--line);border-radius:8px;cursor:pointer;transition:all .15s ease}
+.sb-view-all:hover{background:var(--surface-2);color:var(--txt)}
