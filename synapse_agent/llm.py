@@ -1,4 +1,4 @@
-"""AxiomSynapse · LLM 调用抽象：BaseLLMAdapter / DeepSeekAdapter（litellm 内核）/ LLMRouter 多模型路由。
+﻿"""AxiomSynapse · LLM 调用抽象：BaseLLMAdapter / DeepSeekAdapter（litellm 内核）/ LLMRouter 多模型路由。
 """
 from __future__ import annotations
 
@@ -362,7 +362,14 @@ class BaseLLMAdapter(ABC):
         if self._reasoning is not None:
             return bool(self._reasoning)
         m = (model or self.model or "").lower()
-        return any(k in m for k in _REASONING_MODEL_HINTS)
+        result = any(k in m for k in _REASONING_MODEL_HINTS)
+        # 兜底猜测时打警告，提醒应该显式声明
+        import logging
+        logging.getLogger(__name__).warning(
+            "模型 %s 未在 models.json 显式声明 reasoning，用子串猜测=%s。"
+            "请在 models.json 里加 reasoning: true/false", m, result
+        )
+        return result
 
     def parse_output(self, raw: Any) -> LLMResult:
         """解析供应商原始响应为 LLMResult（子类可覆写）。"""
