@@ -4428,3 +4428,61 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{
 
 .sb-view-all{width:calc(100% - 16px);margin:4px 8px;padding:8px;text-align:center;font-size:12px;color:var(--txt2);background:transparent;border:1px solid var(--line);border-radius:8px;cursor:pointer;transition:all .15s ease}
 .sb-view-all:hover{background:var(--surface-2);color:var(--txt)}
+
+
+/* ===== P1-1: 空状态示例卡片 ===== */
+.hello-examples {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  max-width: 520px;
+  margin: 24px auto 0;
+}
+.hello-example-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  cursor: pointer;
+  transition: all .15s ease;
+  text-align: left;
+  font-size: 13px;
+  color: var(--txt);
+}
+.hello-example-card:hover {
+  border-color: var(--pink);
+  background: var(--surface-2);
+  transform: translateY(-1px);
+  box-shadow: 0 2px 8px rgba(0,0,0,.15);
+}
+.hello-example-icon {
+  font-size: 18px;
+  flex-shrink: 0;
+}
+.hello-example-title {
+  font-weight: 500;
+}
+@media (max-width: 600px) {
+  .hello-examples { grid-template-columns: 1fr; }
+}
+
+
+/* ===== P1-3: 会话列表精简 ===== */
+/* 活跃会话左边框高亮 */
+.session.active {
+  border-left: 2px solid var(--pink);
+  padding-left: 8px;
+}
+/* meta 行更紧凑 */
+.s-meta {
+  font-size: 11px;
+  color: var(--txt3);
+  gap: 8px;
+}
+.s-meta .task-pill {
+  font-size: 10px;
+  padding: 1px 6px;
+}
