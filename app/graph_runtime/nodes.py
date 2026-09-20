@@ -315,7 +315,7 @@ async def planner_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Syn
     from datetime import date as _date
 
     if ctx.scene_hint == "dialogue":
-        print(f"[planner:{state.thread_id[-8:]}] 跳过规划（scene_hint=dialogue）", flush=True)
+        logger.info(f"[planner:{state.thread_id[-8:]}] 跳过规划（scene_hint=dialogue）")
         return state
     # 线程级跳过：协作 agent 角色明确，无需预规划拆子任务
     if state.thread_id in getattr(ctx.agent, "_thread_no_plan", set()):
@@ -387,7 +387,7 @@ async def planner_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Syn
                 r = await ctx.router.chat(_pmsgs, model=ctx._active_model(),
                                             max_tokens=_PLANNER_MAX_TOKENS)
         except asyncio.TimeoutError:
-            print(f"[planner:{state.thread_id[-8:]}] 规划 LLM 超时，跳过规划", flush=True)
+            logger.info(f"[planner:{state.thread_id[-8:]}] 规划 LLM 超时，跳过规划")
             sp.set(state, "_planner_timeout", True)
             return state
         sp.set(state, LAST_MODEL_KEY, ctx._active_model())
@@ -396,9 +396,9 @@ async def planner_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Syn
             _u = r.usage
             _cr = (_u.get("cache_read_tokens") or _u.get("prompt_cache_hit_tokens")
                    or (_u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
-            print(f"[planner:{state.thread_id[-8:]}] in={_u.get('prompt_tokens')} "
+            logger.info(f"[planner:{state.thread_id[-8:]}] in={_u.get('prompt_tokens')} "
                   f"out={_u.get('completion_tokens')} 命中={_cr} "
-                  f"单次命中率={round(100 * (_cr or 0) / max(1, (_u.get('prompt_tokens') or 1)), 1)}%", flush=True)
+                  f"单次命中率={round(100 * (_cr or 0) / max(1, (_u.get('prompt_tokens') or 1)), 1)}%")
         data = validate_json(r.content or "", PlannerOutput)
         steps = []
         if data.needed:
@@ -430,15 +430,15 @@ async def planner_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Syn
                 _factor = float(get_config().graph.step_budget_factor)
                 _need = int(len(steps) * _factor)
                 if _need > state.max_steps:
-                    print(f"[budget:{state.thread_id[-8:]}] 步数预算自适应 "
-                          f"{state.max_steps} → {_need}（计划 {len(steps)} 步 × {_factor:g}）", flush=True)
+                    logger.info(f"[budget:{state.thread_id[-8:]}] 步数预算自适应 "
+                          f"{state.max_steps} → {_need}（计划 {len(steps)} 步 × {_factor:g}）")
                     state.max_steps = _need
             except Exception:
                 pass
             state.plan_origin = next(
                 (m.get("content", "") for m in reversed(state.messages)
                  if m.get("role") == "user"), "")
-        print(f"[planner:{state.thread_id[-8:]}] needed={bool(steps)} 步骤={len(steps)}", flush=True)
+        logger.info(f"[planner:{state.thread_id[-8:]}] needed={bool(steps)} 步骤={len(steps)}")
         pgs = getattr(data, "parallel_groups", None)
         if isinstance(pgs, list):
             clean = [
@@ -471,7 +471,7 @@ async def planner_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Syn
         sp.pop(state, "_force_replan", None)
         sp.pop(state, "_replan_reason", None)
         state.parallel_groups = []
-        print(f"[planner:{state.thread_id[-8:]}] ⚠ 规划降级: {type(exc).__name__}: {exc}", flush=True)
+        logger.info(f"[planner:{state.thread_id[-8:]}] ⚠ 规划降级: {type(exc).__name__}: {exc}")
     return state
 
 
@@ -595,7 +595,7 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         _dup_tool = _sigs[-1].split("|", 1)[0]
         sp.setdefault(state, ENGINE_WARNS_KEY, []).append(
             f"引擎拦截：{_dup_tool} 已用相同参数连续调用 3 次，已要求换思路")
-        print(f"[dup:{state.thread_id[-8:]}] 重复调用检测命中 {_dup_tool}，注入改道提示", flush=True)
+        logger.info(f"[dup:{state.thread_id[-8:]}] 重复调用检测命中 {_dup_tool}，注入改道提示")
         msgs.append({"role": "system", "content": (
             f"⚠ 你已经用**完全相同的参数**连续调用 {_dup_tool} 三次——再调一次也不会有新结果。\n"
             "立刻改道：① 换参数（更精确的关键词/路径/范围）；② 换工具；③ 如果已有足够信息，"
@@ -603,7 +603,7 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
     # 思考循环打破：同一段思考连续3次相同 -> 强制模型停止重复、立即行动
     if sp.get(state, "_break_thinking_loop"):
         sp.pop(state, "_break_thinking_loop", None)
-        print(f"[think-loop:{state.thread_id[-8:]}] 注入打破循环指令", flush=True)
+        logger.info(f"[think-loop:{state.thread_id[-8:]}] 注入打破循环指令")
         msgs.append({"role": "system", "content": (
             "[警告] 你已经连续重复了相同的思考内容，继续思考不会产生新结果。"
             "立刻行动：1) 如果已有可用信息，直接调用工具执行；"
@@ -618,7 +618,7 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         if _left > 0 and _left <= max(2, int(state.max_steps * 0.3)) \
                 and not sp.get(state, "_step_budget_hinted"):
             sp.set(state, "_step_budget_hinted", True)
-            print(f"[budget:{state.thread_id[-8:]}] 剩余步数提示：还剩 {_left} 步", flush=True)
+            logger.info(f"[budget:{state.thread_id[-8:]}] 剩余步数提示：还剩 {_left} 步")
             msgs.append({"role": "system", "content": (
                 f"⚠ 本轮执行预算只剩 {_left} 步（上限 {state.max_steps}）。"
                 "请立刻收敛：优先产出已有进展的阶段性结论，不要再开启新的探索分支；"
@@ -638,14 +638,14 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         _p0 = len(msgs[0].get("content", "")) if msgs else 0
         _p1 = len(msgs[1].get("content", "")) if len(msgs) > 1 else 0
         _p2 = len(msgs[2].get("content", "")) if len(msgs) > 2 else 0
-        print(f"[tail_sizes:{state.thread_id[-8:]}] {_ts} | total_dynamic={sum(tail_sizes.values())} | prefix sys={_p0} skillcat={_p1} toolcat={_p2}", flush=True)
+        logger.info(f"[tail_sizes:{state.thread_id[-8:]}] {_ts} | total_dynamic={sum(tail_sizes.values())} | prefix sys={_p0} skillcat={_p1} toolcat={_p2}")
     import hashlib as _hl, json as _json
     def _md5(s): return _hl.md5(str(s).encode("utf-8")).hexdigest()[:8]
     _prefix_blob = (msgs[0].get("content", "") if msgs else "") + (msgs[1].get("content", "") if len(msgs) > 1 else "") + (msgs[2].get("content", "") if len(msgs) > 2 else "")
     _hist_blob = _json.dumps(state.messages, ensure_ascii=False)
     _hist_head_blob = _json.dumps(state.messages[:24], ensure_ascii=False)  # 锚头（frozen anchor=12轮×2）
     _tools_blob = _json.dumps(ctx._build_tools(state.thread_id), ensure_ascii=False)
-    print(f"[preq:{state.thread_id[-8:]}] prefix_md5={_md5(_prefix_blob)} hist_head_md5={_md5(_hist_head_blob)} hist_md5={_md5(_hist_blob)} hist_len={len(_hist_blob)} tools_md5={_md5(_tools_blob)} tools_len={len(_tools_blob)}", flush=True)
+    logger.info(f"[preq:{state.thread_id[-8:]}] prefix_md5={_md5(_prefix_blob)} hist_head_md5={_md5(_hist_head_blob)} hist_md5={_md5(_hist_blob)} hist_len={len(_hist_blob)} tools_md5={_md5(_tools_blob)} tools_len={len(_tools_blob)}")
     cb = ctx._stream_cb_ctx.get()
     cb_r = ctx._reasoning_cb_ctx.get()
     if sp.get(state, "_subgraph"):
@@ -769,15 +769,14 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
             else:
                 result = await _call(**_call_kwargs)
         except asyncio.TimeoutError:
-            print(f"[llm:{state.thread_id[-8:]}] 节点超时（>{_NODE_TIMEOUT:.0f}s），注入提示重试",
-                  flush=True)
+            logger.info(f"[llm:{state.thread_id[-8:]}] 节点超时（>{_NODE_TIMEOUT:.0f}s），注入提示重试")
             sp.set(state, "_llm_timeout", True)
             msgs.append({"role": "system", "content":
                 "⚠ 模型响应超时，请直接基于已有信息给出简短回答，或说明需要稍后重试，不要继续等待。"})
             continue
         except Exception as exc:  # noqa: BLE001 - API 错误/上下文超限等必须捕获，否则整图崩溃前端转圈
             err_msg = f"{type(exc).__name__}: {exc}"
-            print(f"[llm:{state.thread_id[-8:]}] 调用异常: {err_msg}", flush=True)
+            logger.info(f"[llm:{state.thread_id[-8:]}] 调用异常: {err_msg}")
             # 上下文超限：不再重试（重试也会超限），标记后跳出循环由后续降级处理
             if "context" in err_msg.lower() and ("length" in err_msg.lower() or "exceed" in err_msg.lower() or "window" in err_msg.lower()):
                 sp.set(state, "_context_overflow", True)
@@ -806,8 +805,8 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
                     and not sp.get(state, "_budget_hit")):
                 sp.set(state, "_budget_hit", True)
                 state.done = True
-                print(f"[budget:{state.thread_id[-8:]}] token 预算熔断："
-                      f"{state.total_tokens} > {_budget}，本轮任务终止", flush=True)
+                logger.info(f"[budget:{state.thread_id[-8:]}] token 预算熔断："
+                      f"{state.total_tokens} > {_budget}，本轮任务终止")
             # 缓存命中遥测：累计输入 token 与命中缓存的输入 token（跨轮），供命中率计算
             _cr = (_u.get("cache_read_tokens") or _u.get("prompt_cache_hit_tokens")
                    or (_u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
@@ -821,10 +820,10 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
             _u = result.usage
             _hr = (state.cache_read_tokens / state.input_tokens
                    if state.input_tokens else 0.0)
-            print(f"[llm:{state.thread_id[-8:]}] {_m} in={_u.get('prompt_tokens')} "
+            logger.info(f"[llm:{state.thread_id[-8:]}] {_m} in={_u.get('prompt_tokens')} "
                   f"out={_u.get('completion_tokens')} 命中={sp.get(state, 'cache_read_tokens', 0)} "
                   f"命中率={round(_hr, 4)} 耗时={time.time() - _t0:.1f}s "
-                  f"step={state.step_count}", flush=True)
+                  f"step={state.step_count}")
         cleaned, thoughts = ctx._cot.extract(result.content)
         # 推理模型的 reasoning_content（独立思考通道）优先于 content 内嵌 <thought>
         if result.reasoning:
@@ -962,8 +961,7 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         # 3 次尝试内直接注入提示要求补出简短总结，避免前端空气泡。
         if not cleaned.strip() and not result.tool_calls:
             if _attempt < 2:
-                print(f"[llm:{state.thread_id[-8:]}] 空完成（无文本/无工具），注入提示重试",
-                      flush=True)
+                logger.info(f"[llm:{state.thread_id[-8:]}] 空完成（无文本/无工具），注入提示重试")
                 msgs.append({"role": "system", "content":
                     "⚠ 你上一条回复内容为空。请直接用简短中文给出最终答复：说明刚完成了"
                     "什么操作、结果如何；不要留空，也不要再调用工具。"})
@@ -1084,7 +1082,7 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
     if call["action"] == "load_skill":
         _sk_name = args.get("skill_name") or args.get("name") or "?"
         state.skills_used.append(_sk_name)
-        print(f"[skill:{state.thread_id[-8:]}] 加载技能 {_sk_name}", flush=True)
+        logger.info(f"[skill:{state.thread_id[-8:]}] 加载技能 {_sk_name}")
     lock = sp.get(state, "_stop_lock") or ctx._tool_stop_locks.get(state.thread_id)  # U4: 失败硬锁（per-state 优先，per-thread 隔离）
     note = sp.pop(state, APPROVAL_NOTE_KEY, None)  # 人类修正意见（dict 时覆盖参数）
     if isinstance(note, dict):
@@ -1116,7 +1114,7 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
             except Exception:  # noqa: BLE001
                 pass
             sp.set(state, "_tool_cache_hits", sp.get(state, "_tool_cache_hits", 0) + 1)
-            print(f"[tool:{state.thread_id[-8:]}] {call['action']} ⟲ TTL缓存命中", flush=True)
+            logger.info(f"[tool:{state.thread_id[-8:]}] {call['action']} ⟲ TTL缓存命中")
     if _hit is None:
         if lock and call["action"] == lock:
             result = ToolResult(
@@ -1166,8 +1164,8 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
                 _dlg = None
             # 就地剥离标记，避免标记残留在工具消息里糊给模型
             result.result = _A2A_DLG_RE.sub("", result.result).strip()
-    print(f"[tool:{state.thread_id[-8:]}] {call['action']} {'✓' if result.ok else '✗'} {_dur:.2f}s"
-          + (f" 错误={str(result.error)[:70]}" if not result.ok else ""), flush=True)
+    logger.info(f"[tool:{state.thread_id[-8:]}] {call['action']} {'✓' if result.ok else '✗'} {_dur:.2f}s"
+          + (f" 错误={str(result.error)[:70]}" if not result.ok else ""))
     # 收集工具结果里落盘的图片 URL（/generated/...）→ 消息 images 字段，前端直接渲染画廊
     if result.ok:
         _res_txt = str(result.result)
@@ -1219,25 +1217,23 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
     # 达阈值→熔断+收尾；窗口稀释→解锁。详参模块底部 _cmd_circuit_update。
     _cb = _cmd_circuit_update(state, ctx.agent, result.name, result.ok)
     if _cb == "break":
-        print(f"[circuit:{state.thread_id[-8:]}] 命令类工具 {result.name} 窗口失败达阈值，"
-              f"强制熔断并收尾", flush=True)
+        logger.info(f"[circuit:{state.thread_id[-8:]}] 命令类工具 {result.name} 窗口失败达阈值，"
+              f"强制熔断并收尾")
     elif _cb == "release":
-        print(f"[circuit:{state.thread_id[-8:]}] 命令类工具 {result.name} 窗口稀释，解除熔断",
-              flush=True)
+        logger.info(f"[circuit:{state.thread_id[-8:]}] 命令类工具 {result.name} 窗口稀释，解除熔断")
     # 空产出计数（2026-09-04）：失败/超时/空返回统一计为"无产出"，连续达阈值
     # 即强制收尾——模型依据可见的失败历史如实总结，引擎**不注入任何文字提醒**
     # （教训/纠偏类注入已于 09-03 全砍，此处只做客观计数与行为约束）。
     if _is_empty_yield(result):
         _streak = sp.get(state, "_empty_yield_streak", 0) + 1
         sp.set(state, "_empty_yield_streak", _streak)
-        print(f"[yield:{state.thread_id[-8:]}] 无产出 {_streak}/{ctx.max_empty_yields}"
-              f"（{result.name}）", flush=True)
+        logger.info(f"[yield:{state.thread_id[-8:]}] 无产出 {_streak}/{ctx.max_empty_yields}"
+              f"（{result.name}）")
         if _streak >= ctx.max_empty_yields:
             # 强制收尾：不再让模型继续换方法试错（历史里已有 N 次失败证据）
             state.done = True
             sp.set(state, "_forced_wrapup", True)
-            print(f"[yield:{state.thread_id[-8:]}] 连续 {_streak} 次无产出，强制收尾",
-                  flush=True)
+            logger.info(f"[yield:{state.thread_id[-8:]}] 连续 {_streak} 次无产出，强制收尾")
     else:
         sp.set(state, "_empty_yield_streak", 0)
     if result.ok:
@@ -1575,8 +1571,7 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
         if _new_streak >= ctx.max_empty_yields:
             state.done = True
             sp.set(state, "_forced_wrapup", True)
-            print(f"[yield:{state.thread_id[-8:]}] 连续 {_new_streak} 次无产出，强制收尾",
-                  flush=True)
+            logger.info(f"[yield:{state.thread_id[-8:]}] 连续 {_new_streak} 次无产出，强制收尾")
         _run_anomaly_locks()  # 全部合并完成后统一检测（主 state 完整历史）
         await _maybe_persist()  # 状态已完整，可安全落盘
         return state

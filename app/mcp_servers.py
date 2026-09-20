@@ -142,11 +142,12 @@ def build_adapters(env: Dict[str, str], which: str = "all") -> List[MCPToolAdapt
     adapters: List[MCPToolAdapter] = []
 
     if which in ("all", "filesystem"):
-        # 白名单目录优先；ALLOW_LIST 为空且 ROOT=unrestricted 时放开全盘
+        # 白名单目录优先；未配置时默认只放开项目目录（启动快、安全）
+        # 需要全盘访问请在 .env 设 MCP_FILESYSTEM_ALLOW_LIST=D:\;E:\
         dirs = [d.strip() for d in env.get("MCP_FILESYSTEM_ALLOW_LIST", "").split(";") if d.strip()]
-        if not dirs and env.get("MCP_FILESYSTEM_ROOT", "").strip().lower() == "unrestricted":
-            roots = [f"{d}:\\" for d in "CDEFGH" if Path(f"{d}:\\").exists()] if os.name == "nt" else ["/"]
-            dirs = roots
+        if not dirs:
+            project_root = str(Path(__file__).resolve().parents[1])
+            dirs = [project_root]
         existing = [d for d in dirs if Path(d).is_dir()]
         if dirs and not existing:
             logger.info(f"[filesystem] 目录均不存在（{dirs}），跳过该 server；请在 .env 配置本机存在的目录")
@@ -154,9 +155,8 @@ def build_adapters(env: Dict[str, str], which: str = "all") -> List[MCPToolAdapt
             adapters.append(MCPToolAdapter(
                 _mcp_cmd("@modelcontextprotocol/server-filesystem", existing),
                 name="filesystem",
-                timeout=60.0,  # unrestricted 模式传多盘符，server 启动扫描可能慢
+                timeout=30.0,
             ))
-
     if which in ("all", "github") and env.get("GITHUB_PERSONAL_ACCESS_TOKEN"):
         adapters.append(MCPToolAdapter(
             _mcp_cmd("@modelcontextprotocol/server-github", []),

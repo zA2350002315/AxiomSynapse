@@ -353,7 +353,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         _disabled = set(get_config().tools.disable_tools)
         if _disabled:
             self.registry.disabled = _disabled
-            print(f"[agent] 已禁用工具: {sorted(_disabled)}", flush=True)
+            logger.info(f"[agent] 已禁用工具: {sorted(_disabled)}")
         # 内建本地工具（source=None 常驻）：HTTP 万能接口 + SQLite 记忆库 + 沙箱执行 + 生图
         # （生图 2026-08-29 统一：image_gen 内建直调，不再经 MCP server / 子代理）
         # automation_*：定时任务（对齐 WorkBuddy automation 能力，调度器在 server 启动）
@@ -620,7 +620,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
                         logger.warning("[mcp] server 启动失败跳过: %s", exc)
                         last_exc = exc
                         if attempt < max_attempts - 1:
-                            print(f"[agent] server '{adapter.name}' 第{attempt+1}次启动失败，2s后重试: {type(exc).__name__}: {str(exc)[:80]}")
+                            logger.info(f"[agent] server '{adapter.name}' 第{attempt+1}次启动失败，2s后重试: {type(exc).__name__}: {str(exc)[:80]}")
                             await asyncio.sleep(2)
                 if last_exc:
                     print(f"[agent] server '{adapter.name}' 启动失败，跳过（运行期将自动重连）: {type(last_exc).__name__}: {str(last_exc)[:120]}")
@@ -883,7 +883,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
                     if _cap:
                         self._memory.add("preference", _cap, importance=4,
                                          source="user", evidence=_cap)
-                        print(f"[memory:{thread_id[-8:]}] 捕获用户指令/偏好（source=user）：{_cap[:60]}", flush=True)
+                        print(f"[memory:{thread_id[-8:]}] 捕获用户指令/偏好（source=user）：{_cap[:60]}")
                 except Exception as exc:  # noqa: BLE001 - 捕获失败不影响主流程
                     logger.warning("[engine] 产物捕获失败: %s", exc)
                     logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
@@ -955,7 +955,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
             sp.pop(state, TOOL_CALL_KEY, None)
             state.tool_calls = None
             err_msg = f"{type(exc).__name__}: {exc}"
-            print(f"[engine:{thread_id[-8:]}] 运行异常: {err_msg}", flush=True)
+            logger.info(f"[engine:{thread_id[-8:]}] 运行异常: {err_msg}")
             # 上下文超限：提示用户清理会话或开启摘要压缩
             if "context" in err_msg.lower() and ("length" in err_msg.lower() or "exceed" in err_msg.lower() or "window" in err_msg.lower()):
                 state.final_output = (
@@ -1244,7 +1244,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
                         from app import skills_lib
                         n = await asyncio.to_thread(skills_lib.prune_distilled)
                         if n:
-                            print(f"[skills] 蒸馏技能淘汰 {n} 个（上限/闲置策略）", flush=True)
+                            logger.info(f"[skills] 蒸馏技能淘汰 {n} 个（上限/闲置策略）")
                     except Exception as exc:  # noqa: BLE001
                         logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
 
@@ -1265,7 +1265,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
         try:
             n = self._transcripts.log_messages(thread_id, state.messages)
             if n:
-                print(f"[transcript:{thread_id[-8:]}] 新增 {n} 条原文存档", flush=True)
+                logger.info(f"[transcript:{thread_id[-8:]}] 新增 {n} 条原文存档")
         except Exception as exc:  # noqa: BLE001 - 存档失败不影响主流程
             print(f"[transcript] 存档异常: {type(exc).__name__}: {str(exc)[:200]}")
         if intr:

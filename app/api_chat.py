@@ -228,14 +228,21 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
         yield _write({"type": "done", "stopped": True})
         return
     except Exception as exc:  # noqa: BLE001
+        client_gone = True  # 连接断开（yield 抛异常）
         logger.info("[sse-error:%s] %s\n%s", thread_id[-8:], exc,
                     traceback.format_exc())
-        yield _write({"type": "error", "error": str(exc)})
+        try:
+            yield _write({"type": "error", "error": str(exc)})
+        except Exception:
+            pass  # 客户端已断开，无法写入
         if request_id:
             _cache_request(thread_id, request_id,
                            {"result": {"reply": "", "error": str(exc),
                                        "cached": True}})
     finally:
+        # 客户端断开/异常退出时取消后台任务，避免 LLM 继续消耗 token
+        if not task.done():
+            task.cancel()
         ctx.running.pop(thread_id, None)
 
 
