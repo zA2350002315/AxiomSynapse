@@ -166,7 +166,7 @@ export default function MemoryGraph() {
           onClick={() => setView("scenes")}
           style={{
             padding: "5px 14px", fontSize: 12, borderRadius: 6, border: "none", cursor: "pointer",
-            background: view === "scenes" ? "var(--bg, #fff)" : "transparent",
+            background: view === "scenes" ? "var(--bg1, #fff)" : "transparent",
             fontWeight: view === "scenes" ? 600 : 400,
             boxShadow: view === "scenes" ? "0 1px 3px rgba(0,0,0,0.1)" : "none",
           }}
@@ -177,7 +177,7 @@ export default function MemoryGraph() {
           onClick={() => setView("graph")}
           style={{
             padding: "5px 14px", fontSize: 12, borderRadius: 6, border: "none", cursor: "pointer",
-            background: view === "graph" ? "var(--bg, #fff)" : "transparent",
+            background: view === "graph" ? "var(--bg1, #fff)" : "transparent",
             fontWeight: view === "graph" ? 600 : 400,
             boxShadow: view === "graph" ? "0 1px 3px rgba(0,0,0,0.1)" : "none",
           }}
@@ -203,17 +203,17 @@ export default function MemoryGraph() {
                   {/* 时间线圆点 */}
                   <div style={{
                     position: "absolute", left: -20, top: 14, width: 12, height: 12,
-                    borderRadius: "50%", background: "var(--bg, #fff)",
+                    borderRadius: "50%", background: "var(--bg1, #fff)",
                     border: `3px solid ${i === 0 ? "var(--accent, #3b82f6)" : "var(--border, #d1d5db)"}`,
                     boxShadow: i === 0 ? "0 0 8px var(--accent, #3b82f6)" : "none",
                   }} />
 
                   <div style={{
-                    padding: "10px 14px", borderRadius: 8, border: "1px solid var(--border, #e5e7eb)",
+                    padding: "10px 14px", borderRadius: 8, border: "1px solid var(--line, #e5e7eb)",
                     background: "var(--bg-secondary, #fafafa)", transition: "all 0.15s",
                   }}
                   onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--accent, #3b82f6)"; e.currentTarget.style.boxShadow = "0 2px 8px rgba(0,0,0,0.06)"; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border, #e5e7eb)"; e.currentTarget.style.boxShadow = "none"; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--line, #e5e7eb)"; e.currentTarget.style.boxShadow = "none"; }}
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
                       <span style={{ fontSize: 11, fontWeight: 600, color: "var(--accent, #3b82f6)" }}>
@@ -239,8 +239,8 @@ export default function MemoryGraph() {
       {view === "graph" && (
         <div className="mg-layout" style={{ display: "grid", gridTemplateColumns: "180px 1fr", gap: 12 }}>
           {/* 左侧：记忆列表 */}
-          <div style={{ border: "1px solid var(--border, #e5e7eb)", borderRadius: 8, overflow: "hidden" }}>
-            <div style={{ padding: "8px 10px", background: "var(--bg-secondary, #f9fafb)", borderBottom: "1px solid var(--border, #e5e7eb)", fontSize: 12, fontWeight: 600 }}>
+          <div style={{ border: "1px solid var(--line, #e5e7eb)", borderRadius: 8, overflow: "hidden" }}>
+            <div style={{ padding: "8px 10px", background: "var(--bg-secondary, #f9fafb)", borderBottom: "1px solid var(--line, #e5e7eb)", fontSize: 12, fontWeight: 600 }}>
               记忆列表（{memories.length}）
             </div>
             <div style={{ maxHeight: 400, overflowY: "auto" }}>
@@ -274,7 +274,7 @@ export default function MemoryGraph() {
           {/* 右侧：图谱 + 详情 */}
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             {/* 图谱 */}
-            <div style={{ border: "1px solid var(--border, #e5e7eb)", borderRadius: 8, padding: 12, minHeight: 280, background: "var(--bg, #fff)" }}>
+            <div style={{ border: "1px solid var(--line, #e5e7eb)", borderRadius: 8, padding: 12, minHeight: 280, background: "var(--bg1, #fff)" }}>
               {linkLoading ? (
                 <div style={{ textAlign: "center", padding: 60, opacity: 0.5 }}>
                   <div style={{ fontSize: 24, marginBottom: 8, animation: "spin 1s linear infinite" }}>🕸️</div>
@@ -287,7 +287,7 @@ export default function MemoryGraph() {
 
             {/* 详情 */}
             {detail && (
-              <div style={{ border: "1px solid var(--border, #e5e7eb)", borderRadius: 8, padding: 12, background: "var(--bg-secondary, #fafafa)" }}>
+              <div style={{ border: "1px solid var(--line, #e5e7eb)", borderRadius: 8, padding: 12, background: "var(--bg-secondary, #fafafa)" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
                   <span style={{
                     fontSize: 11, padding: "2px 8px", borderRadius: 4, fontWeight: 600,
@@ -304,7 +304,7 @@ export default function MemoryGraph() {
                   {detail.content}
                 </div>
                 {linkData && linkData.related && linkData.related.length > 0 && (
-                  <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--border, #e5e7eb)" }}>
+                  <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--line, #e5e7eb)" }}>
                     <div style={{ fontSize: 11, fontWeight: 600, opacity: 0.6, marginBottom: 6 }}>相关记忆</div>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                       {linkData.related.slice(0, 5).map((r) => (

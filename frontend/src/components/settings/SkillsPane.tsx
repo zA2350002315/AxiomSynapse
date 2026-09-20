@@ -174,7 +174,7 @@ export default function SkillsPane() {
             onClick={() => setView("mine")}
             style={{
               padding: "5px 14px", fontSize: 12, borderRadius: 6, border: "none", cursor: "pointer",
-              background: view === "mine" ? "var(--bg, #fff)" : "transparent",
+              background: view === "mine" ? "var(--bg1, #fff)" : "transparent",
               fontWeight: view === "mine" ? 600 : 400,
               boxShadow: view === "mine" ? "0 1px 3px rgba(0,0,0,0.1)" : "none",
             }}
@@ -185,7 +185,7 @@ export default function SkillsPane() {
             onClick={() => setView("market")}
             style={{
               padding: "5px 14px", fontSize: 12, borderRadius: 6, border: "none", cursor: "pointer",
-              background: view === "market" ? "var(--bg, #fff)" : "transparent",
+              background: view === "market" ? "var(--bg1, #fff)" : "transparent",
               fontWeight: view === "market" ? 600 : 400,
               boxShadow: view === "market" ? "0 1px 3px rgba(0,0,0,0.1)" : "none",
             }}
@@ -218,7 +218,7 @@ export default function SkillsPane() {
       {importOpen && (
         <div style={{ padding: 14, background: "var(--bg-secondary, #f9fafb)", borderRadius: 10, marginBottom: 14, border: "1px solid var(--border, #e5e7eb)" }}>
           {/* Tab 切换 */}
-          <div style={{ display: "flex", gap: 2, marginBottom: 12, background: "var(--bg, #fff)", borderRadius: 6, padding: 2, width: "fit-content" }}>
+          <div style={{ display: "flex", gap: 2, marginBottom: 12, background: "var(--bg1, #fff)", borderRadius: 6, padding: 2, width: "fit-content" }}>
             <button
               onClick={() => setImportTab("git")}
               style={{
@@ -263,7 +263,7 @@ export default function SkillsPane() {
                     onClick={() => setImportUrl(r.url)}
                     style={{
                       padding: "3px 10px", fontSize: 11, borderRadius: 4, border: "1px solid var(--border, #d1d5db)",
-                      background: "var(--bg, #fff)", cursor: "pointer", opacity: 0.8,
+                      background: "var(--bg1, #fff)", cursor: "pointer", opacity: 0.8,
                     }}
                   >
                     {r.label}
@@ -483,7 +483,7 @@ function SkillCard({ icon, name, description, tags, meta, actions, highlight }: 
         padding: 14,
         borderRadius: 10,
         border: `1px solid ${highlight ? "var(--accent, #3b82f6)40" : "var(--border, #e5e7eb)"}`,
-        background: "var(--bg, #fff)",
+        background: "var(--bg1, #fff)",
         transition: "all 0.15s",
         display: "flex",
         flexDirection: "column",
@@ -539,7 +539,7 @@ function Modal({ title, children, onClose, width = 560 }: {
     >
       <div
         style={{
-          background: "var(--bg, #fff)", borderRadius: 12, padding: 20,
+          background: "var(--bg1, #fff)", borderRadius: 12, padding: 20,
           width: "100%", maxWidth: width, maxHeight: "85vh", overflow: "auto",
           boxShadow: "0 20px 60px rgba(0,0,0,0.2)",
         }}

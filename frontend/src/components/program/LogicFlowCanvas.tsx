@@ -68,7 +68,7 @@ export default function LogicFlowCanvas({
     lf.setTheme({
       rect: {
         rx: 12, ry: 12,
-        fill: "#ffffff",
+        fill: "var(--surface, #ffffff)",
         stroke: "#e5e1ea",
         strokeWidth: 1.5,
         fontSize: 12.5,
@@ -78,7 +78,7 @@ export default function LogicFlowCanvas({
         height: 56,
       },
       anchor: {
-        r: 4, fill: "#6366f1", stroke: "#fff", strokeWidth: 2,
+        r: 4, fill: "#6366f1", stroke: "var(--line, #ffffff)", strokeWidth: 2,
       },
     });
 

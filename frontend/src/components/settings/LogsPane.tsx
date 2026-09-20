@@ -121,7 +121,7 @@ export default function LogsPane() {
               padding: "5px 8px 5px 28px",
               borderRadius: 6,
               border: "1px solid var(--border, #e5e7eb)",
-              background: "var(--input-bg, #fff)",
+              background: "var(--surface, #fff)",
               fontSize: 12,
               boxSizing: "border-box",
             }}

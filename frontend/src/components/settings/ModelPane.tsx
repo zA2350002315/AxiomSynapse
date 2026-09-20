@@ -184,7 +184,7 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
         >
           <div
             style={{
-              background: "var(--bg, #fff)",
+              background: "var(--bg1, #fff)",
               borderRadius: 12,
               width: "min(560px, 90vw)",
               maxHeight: "85vh",
