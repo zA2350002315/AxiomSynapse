@@ -269,7 +269,7 @@ export default function AbilityPane() {
                         border: "1px solid var(--border, #e5e7eb)",
                         borderRadius: 8,
                         padding: "8px 12px",
-                        background: "var(--surface, #fff)",
+                        background: "var(--surface)",
                       }}
                     >
                       {/* 第一行：名称 + 状态 */}
@@ -355,7 +355,7 @@ export default function AbilityPane() {
                           border: "1px solid var(--border, #e5e7eb)",
                           borderRadius: 10,
                           padding: 12,
-                          background: it.installed ? "var(--surface-2, #f9fafb)" : "var(--surface, #fff)",
+                          background: it.installed ? "var(--surface-2, #f9fafb)" : "var(--surface)",
                           opacity: it.installed ? 0.75 : 1,
                           display: "flex",
                           flexDirection: "column",

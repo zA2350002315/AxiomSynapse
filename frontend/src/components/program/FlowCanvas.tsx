@@ -37,7 +37,7 @@ export default function FlowCanvas({
     animated: false,
     style: { stroke: "#c4bfd4", strokeWidth: 1.8 },
     labelStyle: { fontSize: 11, fill: "#8b8599", fontWeight: 500 },
-    labelBgStyle: { fill: "var(--bg-elev, #fff)", fillOpacity: 0.92 },
+    labelBgStyle: { fill: "var(--surface)", fillOpacity: 0.92 },
     labelBgPadding: [5, 3] as [number, number],
     labelBgBorderRadius: 6,
     markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: "#c4bfd4" },

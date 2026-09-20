@@ -323,7 +323,7 @@ export default function FlowPanel() {
             onClick={() => setView("timeline")}
             style={{
               padding: "3px 10px", fontSize: 11, borderRadius: 4, border: "none", cursor: "pointer",
-              background: view === "timeline" ? "var(--bg, #fff)" : "transparent",
+              background: view === "timeline" ? "var(--bg1)" : "transparent",
               fontWeight: view === "timeline" ? 600 : 400,
               boxShadow: view === "timeline" ? "0 1px 2px rgba(0,0,0,0.1)" : "none",
             }}
@@ -334,7 +334,7 @@ export default function FlowPanel() {
             onClick={() => setView("waterfall")}
             style={{
               padding: "3px 10px", fontSize: 11, borderRadius: 4, border: "none", cursor: "pointer",
-              background: view === "waterfall" ? "var(--bg, #fff)" : "transparent",
+              background: view === "waterfall" ? "var(--bg1)" : "transparent",
               fontWeight: view === "waterfall" ? 600 : 400,
               boxShadow: view === "waterfall" ? "0 1px 2px rgba(0,0,0,0.1)" : "none",
             }}
