@@ -44,7 +44,8 @@
         "preset": false,
         "download_url": "",
         "filename": "Qwen3.8-27B-Q4_K_M"
-      }
+      },
+      "reasoning": false
     },
     {
       "id": "local/qwen3-14b",
@@ -58,7 +59,8 @@
         "preset": false,
         "download_url": "",
         "filename": "Qwen3-14B-Q4_K_M"
-      }
+      },
+      "reasoning": false
     },
     {
       "id": "comfyui/dreamshaper-8",
@@ -72,35 +74,40 @@
       "label": "DeepSeek V4 Flash",
       "provider": "deepseek",
       "model": "deepseek-v4-flash",
-      "purpose": "chat"
+      "purpose": "chat",
+      "reasoning": false
     },
     {
       "id": "deepseek-reasoner",
       "label": "DeepSeek Reasoner",
       "provider": "deepseek",
       "model": "deepseek-reasoner",
-      "purpose": "chat"
+      "purpose": "chat",
+      "reasoning": true
     },
     {
       "id": "ark/ark-code-latest",
       "label": "方舟代码路由（最新）",
       "provider": "ark",
       "model": "ark-code-latest",
-      "purpose": "chat"
+      "purpose": "chat",
+      "reasoning": false
     },
     {
       "id": "ark/doubao-seed-2.0-pro",
       "label": "Doubao Seed 2.0 Pro",
       "provider": "ark",
       "model": "doubao-seed-2.0-pro",
-      "purpose": "chat"
+      "purpose": "chat",
+      "reasoning": false
     },
     {
       "id": "ark/kimi-k2.6",
       "label": "Kimi K2.6",
       "provider": "ark",
       "model": "kimi-k2.6",
-      "purpose": "chat"
+      "purpose": "chat",
+      "reasoning": false
     },
     {
       "id": "ark/glm-5.3-flash",
@@ -109,7 +116,8 @@
       "model": "glm-5.3-flash",
       "purpose": "chat",
       "context_window": 1000000,
-      "max_tokens": 4096
+      "max_tokens": 4096,
+      "reasoning": false
     }
   ],
   "default_model": "ark/glm-5.3-flash"
