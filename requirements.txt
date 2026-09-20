@@ -6,3 +6,4 @@ pytest>=8.0
 pypdf>=6
 fpdf2>=2.8
 litellm>=1.40
+PyYAML>=6.0
