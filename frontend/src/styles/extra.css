@@ -4430,36 +4430,6 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{
 .sb-view-all:hover{background:var(--surface-2);color:var(--txt)}
 
 
-/* ===== P1-1: 空状态示例 pill 按钮 ===== */
-.hello-examples {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
-  max-width: 480px;
-  margin: 20px auto 0;
-}
-.hello-example-card {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 14px;
-  border: 1px solid var(--line);
-  border-radius: 20px;
-  background: transparent;
-  cursor: pointer;
-  transition: all .15s ease;
-  font-size: 12.5px;
-  color: var(--txt2);
-}
-.hello-example-card:hover {
-  border-color: var(--pink);
-  color: var(--txt);
-  background: var(--surface-2);
-}
-.hello-example-icon {
-  font-size: 14px;
-}
 
 
 /* ===== P1-3: 会话列表精简 ===== */

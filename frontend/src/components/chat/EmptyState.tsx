@@ -111,22 +111,6 @@ export function EmptyState() {
         </div>
       </div>
 
-      {/* 示例任务卡片 */}
-      <div className="hello-examples">
-        {EXAMPLES.map((ex) => (
-          <button key={ex.title} className="hello-example-card" onClick={() => { setText(ex.prompt); taRef.current?.focus(); }}>
-            <span className="hello-example-icon">{ex.icon}</span>
-            <span className="hello-example-title">{ex.title}</span>
-          </button>
-        ))}
-      </div>
     </div>
   );
 }
-
-const EXAMPLES = [
-  { icon: "🔍", title: "分析代码仓库", prompt: "帮我分析这个项目的代码结构，找出潜在问题和改进建议" },
-  { icon: "📝", title: "写个脚本", prompt: "写一个 Python 脚本，批量重命名当前目录下的图片文件" },
-  { icon: "🌐", title: "调研技术方案", prompt: "调研一下当前主流的 RAG 框架对比，给出选型建议" },
-  { icon: "🎨", title: "生成网页", prompt: "做一个简洁的个人主页，深色风格，带动画效果" },
-];
