@@ -617,6 +617,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
                         last_exc = None
                         break
                     except Exception as exc:  # noqa: BLE001 - 单 server 失败跳过
+                        logger.warning("[mcp] server 启动失败跳过: %s", exc)
                         last_exc = exc
                         if attempt < max_attempts - 1:
                             print(f"[agent] server '{adapter.name}' 第{attempt+1}次启动失败，2s后重试: {type(exc).__name__}: {str(exc)[:80]}")
@@ -847,6 +848,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
                 try:
                     await session_io.compress_history(self, state, dropped)
                 except Exception as exc:  # noqa: BLE001 - 压缩失败不影响主流程
+                    logger.warning("[engine] 历史摘要压缩失败: %s", exc)
                     logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
             # 路由前置（Agent 即编译器）：仅开启 + 未在程序/baseline 运行中（防递归）
             # + 命中已注册程序时，接管流量走编译路径；否则维持默认 loop。默认关闭 → 零行为变化。
@@ -883,6 +885,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
                                          source="user", evidence=_cap)
                         print(f"[memory:{thread_id[-8:]}] 捕获用户指令/偏好（source=user）：{_cap[:60]}", flush=True)
                 except Exception as exc:  # noqa: BLE001 - 捕获失败不影响主流程
+                    logger.warning("[engine] 产物捕获失败: %s", exc)
                     logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
             # 程序运行期预算注入（仅程序 run 经 ``program`` 参数传入时生效；默认 loop 为 None）。
             # max_steps 直接收紧 state.max_steps；max_tokens/deadline_s 经 _program_budget 交给
@@ -1007,7 +1010,8 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
                 # 监视而不新增 task 层，同一分片内即可跑完，同时保留超时护栏。
                 async with asyncio.timeout(self._bg_timeout):
                     await awaitable
-            except Exception:  # noqa: BLE001 - 后台任务失败不影响主流程，只计数
+            except Exception as exc:  # noqa: BLE001 - 后台任务失败不影响主流程，只计数
+                logger.warning("[engine] 后台任务失败: %s", exc)
                 self._bg_failures += 1
             finally:
                 sem.release()
