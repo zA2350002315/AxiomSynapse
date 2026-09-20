@@ -7,7 +7,7 @@
   right: 12px;
   z-index: 999;
   max-width: 70vw;
-  background: #fff0f0;
+  background: rgba(201,100,145,.08);
   border: 1px solid #e58a8a;
   color: #c0392b;
   font-size: 17.25px;
@@ -26,7 +26,7 @@
   padding: 12px;
   border: 1px solid #f0cfe0;
   border-radius: 10px;
-  background: #fffafc;
+  background: var(--surface);
 }
 .inline-box .set-hint {
   margin: 0 0 8px;
@@ -59,7 +59,7 @@
   padding: 10px;
   border: 1px solid #f0cfe0;
   border-radius: 10px;
-  background: #fffafc;
+  background: var(--surface);
 }
 .skill-prev pre {
   max-height: 50vh;
@@ -290,7 +290,7 @@
 }
 .art-del:hover:not(:disabled) {
   opacity: 1;
-  background: #ffe1ec;
+  background: rgba(201,100,145,.12);
   color: #d6336c;
 }
 .art-del:disabled {
@@ -349,7 +349,7 @@
   width: 100%;
   text-align: left;
   border: none;
-  background: #f7f1f5;
+  background: var(--surface-2);
   color: #b23a72;
   font-size: 11px;
   padding: 4px 7px;
@@ -4374,7 +4374,7 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{
 .btn-sm.primary:hover{background:#5558e6;border-color:#5558e6;color:#fff;
   box-shadow:0 4px 14px rgba(99,102,241,.35)}
 .btn-sm.danger{color:#ef4444;border-color:#fecaca}
-.btn-sm.danger:hover{background:#fef2f2;border-color:#ef4444;color:#ef4444;box-shadow:0 2px 8px rgba(239,68,68,.15)}
+.btn-sm.danger:hover{background:rgba(239,68,68,.1);border-color:#ef4444;color:#ef4444;box-shadow:0 2px 8px rgba(239,68,68,.15)}
 
 /* ===== LogicFlow 控制面板美化 ===== */
 .lf-control{border-radius:10px!important;overflow:hidden;
