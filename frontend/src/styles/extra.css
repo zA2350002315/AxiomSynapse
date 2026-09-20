@@ -4448,3 +4448,33 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{
   font-size: 10px;
   padding: 1px 6px;
 }
+
+
+/* ===== P2-2: Toast 错误详情展开 ===== */
+#toast.toast-error {
+  border-color: #d96a70;
+  box-shadow: 0 10px 30px rgba(217,106,112,.25);
+}
+#toast.toast-error .toast-msg {
+  color: #d96a70;
+}
+.toast-detail-toggle {
+  background: none;
+  border: none;
+  color: var(--pink);
+  cursor: pointer;
+  font-size: 11px;
+  padding: 0 4px;
+  text-decoration: underline;
+}
+.toast-detail {
+  margin-top: 6px;
+  padding: 8px;
+  background: var(--surface-2);
+  border-radius: 6px;
+  font-size: 11px;
+  max-height: 200px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}

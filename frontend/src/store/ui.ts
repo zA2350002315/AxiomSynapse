@@ -18,7 +18,7 @@ export type SettingsTab =
 
 interface UiState {
   /* toast */
-  toastMsg: string | { msg: string; actionLabel?: string; actionCb?: () => void };
+  toastMsg: string | { msg: string; actionLabel?: string; actionCb?: () => void; detail?: string; type?: "info" | "error" };
   toastSeq: number;
   toast: (msg: string | { msg: string; actionLabel?: string; actionCb?: () => void }) => void;
 

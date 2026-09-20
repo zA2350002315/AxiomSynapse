@@ -1,6 +1,6 @@
 /* ================= Codex 变量直接覆盖（干净版） ================= */
 
-:root[data-theme="dark"] {
+:root {
   /* 主色：Codex 绿色，只用于主按钮和重点 */
   --pink: #10a37f !important;
   --pink-text: #10a37f !important;

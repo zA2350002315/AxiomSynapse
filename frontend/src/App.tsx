@@ -157,6 +157,19 @@ export default function App() {
         ui.openSettings();
         return;
       }
+      // Ctrl/Cmd + N → 新会话
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        useConsole.getState().newSession();
+        return;
+      }
+      // Ctrl/Cmd + L → 新建会话（快速重开）
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        useConsole.getState().newSession();
+        toast("已开始新会话");
+        return;
+      }
       // Esc → 优先关弹窗（设置/命令面板），不拦截输入框内的 Esc（由组件处理）
       if (e.key === "Escape") {
         const tag = (e.target as HTMLElement)?.tagName;
