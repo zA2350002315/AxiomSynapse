@@ -30,6 +30,29 @@
   /* 圆角 */
   --radius-sm: 6px !important;
   --radius-md: 8px !important;
+
+  /* 变量别名：兼容旧组件的命名 */
+  --text: #e0e0e0 !important;
+  --text-dim: #a0a0a0 !important;
+  --text-secondary: #a0a0a0 !important;
+  --text-tertiary: #707070 !important;
+  --text-primary: #e0e0e0 !important;
+  --bg: #0a0a0a !important;
+  --bg-primary: #141414 !important;
+  --bg-secondary: #1a1a1a !important;
+  --bg-tertiary: #242424 !important;
+  --bg-sub: #1a1a1a !important;
+  --bg-soft: #1a1a1a !important;
+  --bg-elev: #141414 !important;
+  --bg-input: #1a1a1a !important;
+  --bg-hover: #242424 !important;
+  --border-color: rgba(255, 255, 255, 0.1) !important;
+  --border-strong: rgba(255, 255, 255, 0.2) !important;
+  --hover: #242424 !important;
+  --card-bg: #141414 !important;
+  --input-bg: #1a1a1a !important;
+  --surface-strong: #1a1a1a !important;
+  --shadow: 0 4px 16px rgba(0,0,0,.3) !important;
 }
 
 /* ================= 会话卡片：不要绿色边框 ================= */

@@ -3632,7 +3632,7 @@ body.focus-mode .chat-area{
   border-radius: 6px; cursor: pointer; font-size: 14px; color: var(--text-dim, #999);
   display: flex; align-items: center; justify-content: center;
 }
-.dir-card-x:hover { background: var(--hover, #f0f0f0); color: var(--text, #333); }
+.dir-card-x:hover { background: var(--surface-2); color: var(--txt); }
 
 .dir-card-current {
   display: flex; align-items: center; gap: 8px;
@@ -3646,7 +3646,7 @@ body.focus-mode .chat-area{
 }
 .dir-card-current-path {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--text-dim, #666); font-family: monospace; font-size: 12px;
+  color: var(--txt2); font-family: monospace; font-size: 12px;
 }
 
 .dir-card-pathrow {
@@ -3655,16 +3655,16 @@ body.focus-mode .chat-area{
 .dir-card-input {
   flex: 1; padding: 7px 10px; border: 1px solid var(--line);
   border-radius: 7px; font-size: 13px; font-family: monospace;
-  background: var(--bg-input, #fafafa); color: var(--text, #333);
+  background: var(--bg-input, #fafafa); color: var(--txt);
   outline: none; transition: border-color .15s;
 }
 .dir-card-input:focus { border-color: var(--pink); }
 .dir-card-btn {
   padding: 7px 12px; border: 1px solid var(--line); border-radius: 7px;
-  background: var(--bg1); color: var(--text, #333); font-size: 12px;
+  background: var(--bg1); color: var(--txt); font-size: 12px;
   cursor: pointer; white-space: nowrap; transition: all .15s;
 }
-.dir-card-btn:hover { background: var(--hover, #f0f0f0); }
+.dir-card-btn:hover { background: var(--surface-2); }
 .dir-card-btn.primary { background: var(--pink); color: #fff; border-color: var(--pink); }
 .dir-card-btn.primary:hover { opacity: .9; }
 .dir-card-btn.primary:disabled { opacity: .4; cursor: not-allowed; }
@@ -3678,8 +3678,8 @@ body.focus-mode .chat-area{
   padding: 3px 7px; border-radius: 5px; cursor: pointer;
   color: var(--text-dim, #888); transition: background .12s;
 }
-.dir-crumb:hover { background: var(--hover, #f0f0f0); color: var(--text, #333); }
-.dir-crumb.last { color: var(--text, #333); font-weight: 500; cursor: default; background: transparent; }
+.dir-crumb:hover { background: var(--surface-2); color: var(--txt); }
+.dir-crumb.last { color: var(--txt); font-weight: 500; cursor: default; background: transparent; }
 .dir-crumb.up { font-size: 14px; padding: 3px 8px; }
 .dir-crumb-slash { display: inline-flex; align-items: center; color: var(--text-dim, #aaa); }
 
@@ -3688,7 +3688,7 @@ body.focus-mode .chat-area{
 }
 .dir-quick-btn {
   padding: 5px 12px; border: 1px solid var(--line); border-radius: 14px;
-  background: var(--bg-soft, #f8f8f8); color: var(--text-dim, #666);
+  background: var(--surface-2); color: var(--txt2);
   font-size: 12px; cursor: pointer; transition: all .15s;
 }
 .dir-quick-btn:hover { border-color: var(--pink); color: var(--pink); background: rgba(16, 163, 127, 0.1); }
@@ -3706,7 +3706,7 @@ body.focus-mode .chat-area{
   padding: 7px 10px; border-radius: 7px; cursor: pointer;
   transition: background .12s;
 }
-.dir-card-item:hover { background: var(--hover, #f0f0f0); }
+.dir-card-item:hover { background: var(--surface-2); }
 .dir-card-item.active { background: rgba(16, 163, 127, 0.1); }
 .dir-card-item-ic { font-size: 15px; }
 .dir-card-item-name {
