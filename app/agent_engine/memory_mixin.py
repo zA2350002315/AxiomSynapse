@@ -1,4 +1,4 @@
-"""memory_mixin.py — 记忆蒸馏、会话提炼、长任务存档相关方法。
+﻿"""memory_mixin.py — 记忆蒸馏、会话提炼、长任务存档相关方法。
 
 从 agent_engine.py 拆分，包含 4 个方法 + 4 个类常量：
 - 长任务自动存档（_autosave_long_task）
@@ -109,8 +109,9 @@ class MemoryMixin:
             _ts = __import__("datetime").datetime.now().strftime("%H:%M:%S")
             with open(_path, "a", encoding="utf-8") as _f:
                 _f.write("[" + _ts + "] " + msg + "\n")
-        except Exception:
-            pass
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning("写蒸馏调试日志失败: %s", e)
 
     async def _maybe_distill_conversation(self, thread_id: str, user_text: str,
                                           reply: str) -> None:

@@ -1,4 +1,4 @@
-"""AxiomSynapse 全局状态初始化 —— 从 server.py 抽离（2026-09-08）。
+﻿"""AxiomSynapse 全局状态初始化 —— 从 server.py 抽离（2026-09-08）。
 
 所有全局状态（AGENT / _LOOP / 配置等）统一在这里初始化，
 server.py 和 fastapi_server.py 从这里导入，避免重复初始化。
@@ -486,8 +486,8 @@ def ensure_agent() -> str:
             try:
                 from app.ws_manager import bus
                 bus.publish("agent", {"status": "ready", "tools": len(names), "ts": time.time()})
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("发布 agent ready WS 事件失败: %s", e)
             # 初始化新模块集成（RAG / 多智能体 / 预构建工具集 / 可观测性）
             # 所有集成都通过环境变量控制，默认禁用，不影响现有功能
             try:
