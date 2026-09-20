@@ -2039,7 +2039,7 @@ a.ap-endpoint-v{color:#7c9eff;text-decoration:underline}
   width: 28px;
   height: 28px;
   border: 3px solid var(--line);
-  border-top-color: #d4799f;
+  border-top-color: var(--pink);
   border-radius: 50%;
   animation: app-spin 0.8s linear infinite;
 }
@@ -2631,16 +2631,38 @@ button:active:not(:disabled), .ui-btn:active:not(:disabled), .c-ok:active:not(:d
   50% { box-shadow: 0 0 16px 2px rgba(212,83,126,.12); }
 }
 
-/* 流式光标渐变升级 */
+/* P0-3: 流式打字指示器（三点跳动 + 呼吸光标） */
 .s-caret {
-  display: inline-block; width: 3px; height: 1.1em;
-  background: linear-gradient(180deg, var(--pink), var(--pink));
-  vertical-align: -2px; margin-left: 2px; border-radius: 2px;
-  animation: none;
-  box-shadow: 0 0 6px rgba(212,83,126,.4);
+  display: inline-flex; align-items: center; gap: 3px;
+  margin-left: 4px; vertical-align: middle;
 }
-@keyframes caret-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
-@keyframes caret-glow { 0%, 100% { box-shadow: 0 0 4px rgba(212,83,126,.3); } 50% { box-shadow: 0 0 10px rgba(212,83,126,.6); } }
+.s-caret::before,
+.s-caret::after,
+.s-caret .dot {
+  content: "";
+  display: inline-block; width: 4px; height: 4px;
+  border-radius: 50%; background: var(--pink);
+  animation: typing-bounce 1.2s ease-in-out infinite;
+}
+.s-caret::before { animation-delay: 0s; }
+.s-caret .dot { animation-delay: .2s; }
+.s-caret::after { animation-delay: .4s; }
+@keyframes typing-bounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: .4; }
+  30% { transform: translateY(-4px); opacity: 1; }
+}
+/* 有实际文本输出时的呼吸光标（末尾） */
+.s-caret.typing-text::before,
+.s-caret.typing-text::after { display: none; }
+.s-caret.typing-text {
+  width: 3px; height: 1.1em; background: var(--pink);
+  border-radius: 2px; margin-left: 2px;
+  animation: caret-breathe 1.5s ease-in-out infinite;
+}
+@keyframes caret-breathe {
+  0%, 100% { opacity: 1; box-shadow: 0 0 4px rgba(16,163,127,.3); }
+  50% { opacity: .5; box-shadow: 0 0 8px rgba(16,163,127,.6); }
+}
 
 /* 工具执行卡片：active 步骤用背景色区分，不再加扫描线 */
 .exec-proc-step.active { position: relative; overflow: hidden; }
@@ -4155,8 +4177,10 @@ body.focus-mode .chat-area{
 .exec-proc-preview,.exec-proc-error{color:rgba(60,60,67,.45)}
 .exec-proc-preview{padding-left:0}
 /* 运行中：细旋转环 */
-.exec-process-live{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:rgba(60,60,67,.55);animation:none}
-.exec-process-live::before{content:"";width:11px;height:11px;border-radius:50%;border:1.5px solid rgba(60,60,67,.16);border-top-color:rgba(60,60,67,.6);animation:exec-spin .7s linear infinite}
+.exec-process-live{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--txt3)}
+.exec-process-live::before{content:"";width:4px;height:4px;border-radius:50%;background:var(--pink);display:inline-block;animation:typing-bounce 1.2s ease-in-out infinite}
+.exec-process-live{position:relative;padding-left:20px}
+.exec-process-live::after{content:"";width:4px;height:4px;border-radius:50%;background:var(--pink);display:inline-block;animation:typing-bounce 1.2s ease-in-out .2s infinite}
 @keyframes exec-spin{to{transform:rotate(360deg)}}
 .exec-proc-detail{background:var(--surface);border:1px solid rgba(60,60,67,.10);border-radius:8px;margin-left:0}
 /* dark */

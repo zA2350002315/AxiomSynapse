@@ -36,11 +36,16 @@ function formatExactTime(ts: number): string {
  *  纯文本光标保留在末尾，给用户"正在打字"的感知。 */
 function StreamingMarkdown({ text }: { text: string }) {
   const mdText = useThrottledValue(text, 150, true);
+  const hasText = mdText.trim().length > 0;
   return (
     <>
-      <Markdown text={mdText} />
-      {/* streaming 时空文本也显示光标，给用户"正在输出"的感知 */}
-      <span className="s-caret" />
+      {hasText && <Markdown text={mdText} />}
+      {/* streaming 时：空文本显示三点跳动，有文本显示呼吸光标 */}
+      {hasText ? (
+        <span className="s-caret typing-text" />
+      ) : (
+        <span className="s-caret"><span className="dot" /></span>
+      )}
     </>
   );
 }
