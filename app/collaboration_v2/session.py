@@ -152,8 +152,8 @@ class CollaborationSession:
         for agent in self.agents.values():
             try:
                 agent.cleanup_engine_thread()
-            except Exception:
-                pass
+            except Exception as e:
+                    logger.warning("操作失败: %s", e)
 
     def _cancel_background_tasks(self) -> None:
         """安全取消后台任务（speech_task / silence_timer）
@@ -491,8 +491,8 @@ class CollaborationSession:
         if agent and self.on_agent_state:
             try:
                 await self.on_agent_state(agent_id, state, action)
-            except Exception:
-                pass
+            except Exception as e:
+                    logger.warning("操作失败: %s", e)
 
     # ========================================================================
     # Agent 状态回调

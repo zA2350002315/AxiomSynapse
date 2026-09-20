@@ -405,8 +405,8 @@ class SessionReplayManager:
                 try:
                     file_path.unlink()
                     deleted = True
-                except Exception:
-                    pass
+                except Exception as e:
+                        logger.warning("操作失败: %s", e)
 
         return deleted
 
@@ -428,8 +428,8 @@ class SessionReplayManager:
                     if file_path.stat().st_mtime < cutoff:
                         file_path.unlink()
                         deleted += 1
-                except Exception:
-                    pass
+                except Exception as e:
+                        logger.warning("操作失败: %s", e)
 
         return deleted
 

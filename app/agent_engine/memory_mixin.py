@@ -277,8 +277,8 @@ class MemoryMixin:
             # 无 active user 事实时清掉旧摘要，避免过期内容残留
             try:
                 self._memory.set_doc("")
-            except Exception:
-                pass
+            except Exception as e:
+                    logger.warning("操作失败: %s", e)
             return ""
         facts.sort(key=lambda mm: mm.get("score") or 0, reverse=True)
         listing = "\n".join(

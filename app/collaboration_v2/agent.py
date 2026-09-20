@@ -428,8 +428,8 @@ class AgentInstance:
             from app.bootstrap import AGENT
             AGENT.set_thread_tool_groups(self.thread_id, None)
             AGENT.set_thread_no_plan(self.thread_id, False)
-        except Exception:
-            pass
+        except Exception as e:
+                logger.warning("操作失败: %s", e)
 
     def cancel(self) -> None:
         """取消当前发言（打断）"""

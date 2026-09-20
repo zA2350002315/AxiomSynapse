@@ -42,8 +42,9 @@ def _load() -> None:
                 _LATEST[f"{e.get('thread_id')}|{e.get('msg_index')}"] = e
     except FileNotFoundError:
         pass
-    except Exception:
-        pass  # 读失败降级为空表（不阻塞反馈写入）
+    except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning("操作失败: %s", e)  # 读失败降级为空表（不阻塞反馈写入）
 
 
 def _append(e: Dict[str, Any]) -> None:

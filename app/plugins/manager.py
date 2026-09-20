@@ -267,8 +267,9 @@ class PluginManager:
                 unregister_func = getattr(instance.module, "unregister")
                 if callable(unregister_func) and self._registry:
                     unregister_func(self._registry)
-            except Exception:
-                pass
+            except Exception as e:
+                    import logging
+                    logging.getLogger(__name__).warning("操作失败: %s", e)
 
         instance.module = None
         instance.loaded = False

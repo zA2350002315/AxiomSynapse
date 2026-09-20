@@ -433,8 +433,8 @@ async def planner_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Syn
                     logger.info(f"[budget:{state.thread_id[-8:]}] 步数预算自适应 "
                           f"{state.max_steps} → {_need}（计划 {len(steps)} 步 × {_factor:g}）")
                     state.max_steps = _need
-            except Exception:
-                pass
+            except Exception as e:
+                    logger.warning("操作失败: %s", e)
             state.plan_origin = next(
                 (m.get("content", "") for m in reversed(state.messages)
                  if m.get("role") == "user"), "")

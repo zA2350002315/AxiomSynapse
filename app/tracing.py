@@ -194,8 +194,8 @@ class Tracer:
             try:
                 otel_span = self._otel_tracer.start_span(name)
                 span._otel_span = otel_span
-            except Exception:
-                pass
+            except Exception as e:
+                    logger.warning("操作失败: %s", e)
 
         return span
 
@@ -221,8 +221,8 @@ class Tracer:
                     if error_message:
                         span._otel_span.record_exception(Exception(error_message))
                 span._otel_span.end()
-            except Exception:
-                pass
+            except Exception as e:
+                    logger.warning("操作失败: %s", e)
 
         # 恢复父 span 上下文
         if span.context.parent_span_id:

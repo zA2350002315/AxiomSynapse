@@ -105,8 +105,9 @@ def _load_models() -> list:
         ]
         if local_models:
             return local_models
-    except Exception:
-        pass
+    except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning("操作失败: %s", e)
     return []
 
 
@@ -382,8 +383,9 @@ class LocalLLMManager:
             try:
                 if f is not None:
                     f.close()
-            except Exception:
-                pass
+            except Exception as e:
+                    import logging
+                    logging.getLogger(__name__).warning("操作失败: %s", e)
         self._out_f = self._err_f = None
         return {"ok": True, "message": "服务已停止"}
 

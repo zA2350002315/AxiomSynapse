@@ -94,8 +94,8 @@ def _get_self_ips() -> set:
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None):
             ips.add(info[4][0])
-    except Exception:
-        pass
+    except Exception as e:
+            logger.warning("操作失败: %s", e)
     return ips
 
 
@@ -565,8 +565,8 @@ def ensure_agent() -> str:
             try:
                 from app.ws_manager import bus
                 bus.publish("agent", {"status": "failed", "error": AGENT_START_ERROR, "ts": time.time()})
-            except Exception:
-                pass
+            except Exception as e:
+                    logger.warning("操作失败: %s", e)
             return AGENT_START_ERROR
 
 

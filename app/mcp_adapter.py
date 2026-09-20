@@ -350,8 +350,8 @@ class MCPToolAdapter:
         if errlog is not None:
             try:
                 errlog.close()
-            except Exception:
-                pass
+            except Exception as e:
+                    logger.warning("操作失败: %s", e)
             self._errlog = None
 
     async def reconnect(self) -> bool:
@@ -405,8 +405,8 @@ class MCPToolAdapter:
             try:
                 if self._session is not None:
                     await self._session.close()
-            except Exception:
-                pass
+            except Exception as e:
+                    logger.warning("操作失败: %s", e)
             self._session = None
             self._initialized = False
             raise MCPRPCError(

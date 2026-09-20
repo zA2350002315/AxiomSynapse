@@ -765,8 +765,9 @@ class MemoryStore(BaseMemoryStore):
         try:
             with self._conn() as c:
                 c.execute("VACUUM")
-        except Exception:
-            pass
+        except Exception as e:
+                import logging
+                logging.getLogger(__name__).warning("操作失败: %s", e)
 
     # ---------- 反馈 / 生命周期 ----------
 

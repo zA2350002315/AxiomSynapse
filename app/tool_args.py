@@ -326,8 +326,9 @@ def _format_validation_error(exc: Exception, param_model, action: str) -> str:
                 msg = err.get('msg', 'invalid')
                 input_val = err.get('input', '')
                 parts.append(f"字段[{loc}] {msg}（传入={input_val!r}）")
-        except Exception:
-            pass
+        except Exception as e:
+                import logging
+                logging.getLogger(__name__).warning("操作失败: %s", e)
 
     if not parts:
         parts.append(str(exc))

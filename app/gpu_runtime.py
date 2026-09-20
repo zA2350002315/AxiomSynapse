@@ -43,8 +43,9 @@ def detect_nvidia() -> dict | None:
                 except ValueError:
                     pass
             return {"name": parts[0], "vram_mb": vram_mb}
-    except Exception:
-        pass
+    except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning("操作失败: %s", e)
     # 2) Windows 管理接口兜底
     if sys.platform.startswith("win"):
         try:
@@ -59,8 +60,9 @@ def detect_nvidia() -> dict | None:
             name = out.stdout.strip()
             if name:
                 return {"name": name, "vram_mb": 0}
-        except Exception:
-            pass
+        except Exception as e:
+                import logging
+                logging.getLogger(__name__).warning("操作失败: %s", e)
     return None
 
 

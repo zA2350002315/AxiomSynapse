@@ -411,8 +411,8 @@ class GraphLedger:
                 try:
                     with sqlite3.connect(self._db) as c:
                         c.execute("VACUUM")
-                except Exception:
-                    pass
+                except Exception as e:
+                        logger.warning("操作失败: %s", e)
         except Exception as e:
             logger.warning("ledger prune failed: %s", e)
         return deleted

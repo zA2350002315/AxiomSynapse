@@ -163,8 +163,9 @@ class ConnectionPool:
                 await self.close_func(conn.conn)
             else:
                 self.close_func(conn.conn)
-        except Exception:
-            pass
+        except Exception as e:
+                import logging
+                logging.getLogger(__name__).warning("操作失败: %s", e)
         finally:
             self._total_connections -= 1
             self._stats["total_closed"] += 1

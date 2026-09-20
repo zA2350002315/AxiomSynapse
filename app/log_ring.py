@@ -137,8 +137,9 @@ def _broadcast(ts: float, text: str, level: str, seq: int, fields: dict) -> None
     try:
         from app.ws_manager import bus
         bus.publish("logs", {"ts": ts, "text": text, "level": level, "seq": seq, "f": fields})
-    except Exception:
-        pass
+    except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning("操作失败: %s", e)
 
 
 def _ring_append(line: str) -> None:
@@ -184,8 +185,9 @@ class _TeeStream:
     def flush(self):
         try:
             self._orig.flush()
-        except Exception:
-            pass
+        except Exception as e:
+                import logging
+                logging.getLogger(__name__).warning("操作失败: %s", e)
 
     def isatty(self) -> bool:
         return False
