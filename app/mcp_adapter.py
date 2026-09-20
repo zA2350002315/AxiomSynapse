@@ -131,7 +131,7 @@ class MCPToolAdapter:
         *,
         url: Optional[str] = None,
         name: str = "",
-        timeout: float = 30.0,
+        timeout: float = 60.0,
         env: Optional[Dict[str, str]] = None,
         cwd: Optional[str] = None,
         include_tools: Optional[List[str]] = None,
@@ -275,7 +275,7 @@ class MCPToolAdapter:
                 self._client_ctx = stdio_client(params, errlog=self._errlog)
                 read, write = await self._client_ctx.__aenter__()
             # 以下握手 / tools/list / call_tool 两种传输完全复用
-            self._session_ctx = ClientSession(read, write, read_timeout_seconds=max(self.timeout, 30.0))
+            self._session_ctx = ClientSession(read, write, read_timeout_seconds=max(self.timeout, 60.0))
             self._session = await self._session_ctx.__aenter__()
             init = await self._session.initialize()
             self._server_info = {

@@ -606,7 +606,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
             self._adapter_start_failed = {}
             for adapter in self._adapters:
                 # stdio server 偶发启动慢（子进程 spawn / Node 冷启动），重试一次
-                max_attempts = 1 if adapter._url else 2
+                max_attempts = 1  # 失败就跳过，不重试（Windows stdio 握手慢，重试只会堆积进程）
                 last_exc = None
                 for attempt in range(max_attempts):
                     try:
@@ -621,7 +621,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin)
                         last_exc = exc
                         if attempt < max_attempts - 1:
                             logger.info(f"[agent] server '{adapter.name}' 第{attempt+1}次启动失败，2s后重试: {type(exc).__name__}: {str(exc)[:80]}")
-                            await asyncio.sleep(2)
+                            await asyncio.sleep(5)
                 if last_exc:
                     print(f"[agent] server '{adapter.name}' 启动失败，跳过（运行期将自动重连）: {type(last_exc).__name__}: {str(last_exc)[:120]}")
                     # 不丢弃：登记为启动失败候选，下一轮 run 起按 30s 节流自动重连，
