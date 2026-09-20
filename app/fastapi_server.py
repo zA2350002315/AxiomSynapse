@@ -106,6 +106,13 @@ async def request_timing(request: Request, call_next):
         response = await call_next(request)
     except Exception as e:
         elapsed = (time.perf_counter() - start) * 1000
+        # SSE 流式响应客户端断开时 starlette 抛 EndOfStream，不是真错误
+        if e.__class__.__name__ == "EndOfStream" or "EndOfStream" in str(type(e).__name__):
+            logger.debug(f"[req] {request.method} {request.url.path} "
+                         f"{elapsed:.0f}ms client disconnected (SSE)")
+            # 返回空响应避免 "No response returned"
+            from starlette.responses import Response
+            return Response(status_code=204)
         logger.error(f"[req] {request.method} {request.url.path} "
                      f"{elapsed:.0f}ms ERROR: {e}")
         raise

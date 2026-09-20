@@ -131,7 +131,7 @@ class MCPToolAdapter:
         *,
         url: Optional[str] = None,
         name: str = "",
-        timeout: float = 20.0,
+        timeout: float = 30.0,
         env: Optional[Dict[str, str]] = None,
         cwd: Optional[str] = None,
         include_tools: Optional[List[str]] = None,
@@ -213,9 +213,23 @@ class MCPToolAdapter:
         await self.close()
 
     async def initialize(self) -> "MCPToolAdapter":
-        """建连（stdio 子进程或 Streamable HTTP）→ 官方 SDK 握手（initialize + tools/list）。"""
+        """建连（stdio 子进程或 Streamable HTTP）→ 官方 SDK 握手（initialize + tools/list）。
+        失败时自动重试一次（间隔 2s），解决 filesystem MCP 冷启动超时问题。
+        """
         if self._initialized:
             return self
+        last_exc: Exception | None = None
+        for attempt in (1, 2):
+            try:
+                return await self._initialize_once()
+            except Exception as exc:
+                last_exc = exc
+                if attempt < 2:
+                    logger.warning("[mcp:%s] 第%d次启动失败，2s后重试: %s", self.name, attempt, exc)
+                    await asyncio.sleep(2)
+        raise last_exc  # type: ignore[misc]
+
+    async def _initialize_once(self) -> "MCPToolAdapter":
         try:
             if self._url:
                 # Streamable HTTP 模式：常驻服务（任意 Streamable HTTP MCP），无子进程生命周期。
