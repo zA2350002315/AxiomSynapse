@@ -112,6 +112,66 @@ class AxiomCLI:
         """同步包装"""
         return asyncio.run(self._chat(message))
 
+    def _list_threads(self):
+        """列出所有会话"""
+        self._init_engine()
+        try:
+            from app.chat_history import list_threads
+            threads = list_threads()
+            if not threads:
+                print(f"{GRAY}暂无会话{RESET}")
+                return
+            print(f"{BOLD}最近会话:{RESET}")
+            for tid, info in list(threads.items())[:20]:
+                title = info.get("title", "(未命名)")[:40]
+                ts = info.get("ts", 0)
+                from datetime import datetime
+                time_str = datetime.fromtimestamp(ts).strftime("%m-%d %H:%M") if ts else ""
+                marker = f"{GREEN}●{RESET}" if tid == self.thread_id else "  "
+                print(f"  {marker} {BLUE}{tid[:16]}{RESET}  {title}  {GRAY}{time_str}{RESET}")
+        except Exception as e:
+            print(f"{RED}列出会话失败: {e}{RESET}")
+
+    def _stop_current(self):
+        """停止当前任务"""
+        print(f"{GRAY}[停止当前任务...]{RESET}")
+        # TODO: 实现任务取消
+
+    def _show_history(self):
+        """查看当前会话历史"""
+        self._init_engine()
+        try:
+            from app.chat_history import load_thread
+            data = load_thread(self.thread_id)
+            messages = data.get("messages", [])
+            if not messages:
+                print(f"{GRAY}当前会话无历史{RESET}")
+                return
+            print(f"{BOLD}会话历史（{len(messages)} 条）:{RESET}")
+            for m in messages[-10:]:
+                role = m.get("role", "?")
+                content = m.get("content", "")
+                if isinstance(content, list):
+                    content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
+                content = str(content)[:80]
+                if role == "user":
+                    print(f"  {GREEN}你:{RESET} {content}")
+                elif role == "assistant":
+                    print(f"  {BLUE}AI:{RESET} {content}")
+        except Exception as e:
+            print(f"{RED}查看历史失败: {e}{RESET}")
+
+    def _clear_thread(self):
+        """清空当前会话"""
+        self._init_engine()
+        try:
+            from app.chat_history import delete_thread
+            delete_thread(self.thread_id)
+            self.thread_id = f"cli-{uuid.uuid4().hex[:8]}"
+            print(f"{GRAY}已清空，新会话: {self.thread_id}{RESET}")
+        except Exception as e:
+            print(f"{RED}清空失败: {e}{RESET}")
+
     def interactive(self):
         """交互式 REPL"""
         print(f"{BOLD}{GREEN}⚡ AxiomSynapse CLI v{VERSION}{RESET}")
@@ -138,7 +198,11 @@ class AxiomCLI:
   /exit          退出
   /model <name>  切换模型
   /new           新建会话
-  /threads       列出会话
+  /threads       列出所有会话
+  /resume <id>   恢复指定会话
+  /stop          停止当前任务
+  /history       查看当前会话历史
+  /clear         清空当前会话
                 """)
                 continue
 
@@ -150,6 +214,28 @@ class AxiomCLI:
             if user == "/new":
                 self.thread_id = f"cli-{uuid.uuid4().hex[:8]}"
                 print(f"{GRAY}新会话: {self.thread_id}{RESET}")
+                continue
+
+            if user == "/threads":
+                self._list_threads()
+                continue
+
+            if user.startswith("/resume "):
+                tid = user[8:].strip()
+                self.thread_id = tid
+                print(f"{GRAY}已恢复会话: {self.thread_id}{RESET}")
+                continue
+
+            if user == "/stop":
+                self._stop_current()
+                continue
+
+            if user == "/history":
+                self._show_history()
+                continue
+
+            if user == "/clear":
+                self._clear_thread()
                 continue
 
             # 正常对话
