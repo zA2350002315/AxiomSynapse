@@ -476,6 +476,8 @@ def upsert_model(entry: Dict[str, Any]) -> Dict[str, Any]:
         "max_tokens": entry.get("max_tokens"),
         "temperature": entry.get("temperature"),
         "purpose": (entry.get("purpose") or "chat").strip() or "chat",
+        # reasoning: 显式声明推理模型（True/False/None）。None 回退 llm.py 子串启发式。
+        "reasoning": entry.get("reasoning"),
     }
     data = load_models()
     models = data["models"]
@@ -537,9 +539,12 @@ def seed_defaults(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
                           "env_key": env_key, "wire_api": wire_api}
 
     def add_model(mid: str, label: str, pid: str, model: str,
-                  purpose: str = "chat") -> None:
-        models.append({"id": mid, "label": label, "provider": pid,
-                       "model": model, "purpose": purpose})
+                  purpose: str = "chat", reasoning: Optional[bool] = None) -> None:
+        entry: Dict[str, Any] = {"id": mid, "label": label, "provider": pid,
+                                  "model": model, "purpose": purpose}
+        if reasoning is not None:
+            entry["reasoning"] = reasoning
+        models.append(entry)
 
     # 0) ComfyUI 本地生图（本地端点，免 key）
     add_provider("comfyui", "本地 ComfyUI", "http://127.0.0.1:8188")
@@ -549,7 +554,7 @@ def seed_defaults(env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     # 1) DeepSeek —— 默认 chat 模型，永远存在（2 个）
     add_provider("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "DEEPSEEK_API_KEY")
     add_model("deepseek-v4-flash", "DeepSeek V4 Flash", "deepseek", "deepseek-v4-flash")
-    add_model("deepseek-reasoner", "DeepSeek Reasoner", "deepseek", "deepseek-reasoner")
+    add_model("deepseek-reasoner", "DeepSeek Reasoner", "deepseek", "deepseek-reasoner", reasoning=True)
 
     # 2) OpenRouter —— 中继（image 生图 + free chat 通道，2 个）
     if env.get("OPENROUTER_API_KEY"):

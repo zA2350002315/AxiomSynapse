@@ -137,6 +137,7 @@ class MCPToolAdapter:
         include_tools: Optional[List[str]] = None,
         sensitive_tools: Optional[List[str]] = None,
         sensitive_all: bool = False,
+        tool_prefix: str = "",
     ) -> None:
         """``include_tools``：只注册白名单内的工具（None=全量）。
 
@@ -153,6 +154,7 @@ class MCPToolAdapter:
         self._include: Optional[List[str]] = list(include_tools) if include_tools else None
         self._sensitive_tools: set = {str(t) for t in sensitive_tools} if sensitive_tools else set()
         self.sensitive_all: bool = bool(sensitive_all)
+        self._tool_prefix: str = tool_prefix or ""
         # 最近一次注册后实际应标记为敏感的工具名（由 effective_sensitive_names 计算，
         # 引擎据此维护 self.sensitive；含 sensitive_all 展开结果）
         self.sensitive_applied: set = set()
@@ -384,8 +386,17 @@ class MCPToolAdapter:
         except MCPRPCError:
             raise
         except asyncio.TimeoutError as exc:
+            # wait_for 取消底层调用后，MCP SDK 的 pending request 状态可能损坏，
+            # 导致后续调用同一 session 永久挂起。立即销毁 session，让死组检测+重连建新的。
+            try:
+                if self._session is not None:
+                    await self._session.close()
+            except Exception:
+                pass
+            self._session = None
+            self._initialized = False
             raise MCPRPCError(
-                f"MCP tool '{name}' 调用超时（>{call_timeout:.0f}s，server 可能挂起）"
+                f"MCP tool '{name}' 调用超时（>{call_timeout:.0f}s，session 已销毁待重连）"
             ) from exc
         except Exception as exc:  # noqa: BLE001
             detail = f"{type(exc).__name__}: {exc}"
@@ -433,9 +444,11 @@ class MCPToolAdapter:
         names: List[str] = []
         skipped: List[str] = []
         registered = {s.name for s in registry.list_tools()}
+        pfx = self._tool_prefix
         for tname, spec in self._tools.items():
-            if tname in registered:
-                skipped.append(tname)
+            reg_name = f"{pfx}{tname}" if pfx else tname
+            if reg_name in registered:
+                skipped.append(reg_name)
                 continue
             input_schema = spec.get("inputSchema", {}) or {}
 
@@ -447,13 +460,13 @@ class MCPToolAdapter:
 
             registry.register(
                 _invoke,
-                name=tname,
+                name=reg_name,
                 description=spec.get("description", "") or f"MCP 工具 {tname}",
                 schema=input_schema,
                 source=self.name,
                 priority=0,  # 所有工具平等，模型根据场景自己判断
             )
-            names.append(tname)
+            names.append(reg_name)
         if skipped:
             logger.info(f"[mcp:{self.name}] 跳过与内建工具同名的 MCP 工具: {skipped}")
         # 敏感标记实际生效集（2026-09-11 Bug4）：sensitive_all 展开为本次注册的

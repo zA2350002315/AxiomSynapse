@@ -82,16 +82,36 @@ python -m app.fastapi_server
 - **registry**：程序注册、版本管理、腐烂检测、自动下线
 - **预算护栏**：程序运行有步数/时间预算，超预算自动熔断
 
-### 图执行引擎（四层架构）
+### 图执行引擎（分层架构）
 
-自研内核，零业务逻辑硬编码，纯异步：
+自研内核，纯异步。**不是三套并行运行时，而是三层调用链**：
 
-| 层 | 组件 | 职责 |
+```
+┌─────────────────────────────────────────────────────┐
+│  app/agent_engine/     ToolAgent 高层封装            │
+│  (session / tools / guard / memory / program mixin) │
+└──────────────────────┬──────────────────────────────┘
+                       │ 调用
+┌──────────────────────▼──────────────────────────────┐
+│  app/graph_runtime/    节点定义 + 图构建器            │
+│  (nodes.py / workflow_nodes.py / build_graph)        │
+└──────────────────────┬──────────────────────────────┘
+                       │ 实例化 / 运行
+┌──────────────────────▼──────────────────────────────┐
+│  synapse_agent/core.py  SynapseGraph 图执行内核      │
+│  (状态模型 / 节点注册 / 条件路由 / 异步主循环)         │
+└─────────────────────────────────────────────────────┘
+```
+
+| 层 | 目录 | 职责 |
 |----|------|------|
-| **内核引擎** | `SynapseState` / `SynapseGraph` | 状态模型、节点注册、条件路由、异步主循环、步数熔断 |
-| **工具与接口** | `ToolRegistry` / `LLMRouter` | `@tool` 注册 + JSON Schema 提取 + 异步 safe_call；多模型路由 |
-| **功能节点** | `CoTProcessor` / `JSONFixerNode` / `ContextCompressor` | 思考流隔离、格式自愈、上下文滑动窗口 |
-| **持久化** | `BaseCheckpointSaver` / SQLite / Redis | 状态快照，按 thread_id 恢复 |
+| **内核引擎** | `synapse_agent/core.py` | `SynapseState` 状态模型、`SynapseGraph` 节点注册/条件路由/异步主循环/步数熔断 |
+| **节点与图构建** | `app/graph_runtime/` | 节点函数（llm/tool/branch/answer...）、`build_graph()` 组装节点路由、worker 子图 |
+| **Agent 封装** | `app/agent_engine/` | `ToolAgent` 高层封装：会话管理、工具注入、守护门控、记忆、程序物化 |
+| **工具与路由** | `synapse_agent/tools.py` / `llm.py` | `@tool` 注册 + JSON Schema；多模型路由（models.json 单一真相源） |
+| **持久化** | `synapse_agent/checkpoint.py` | 状态快照，按 thread_id 恢复 |
+
+> **关键**：三层共享同一个 `SynapseGraph` 内核。`graph_runtime` 和 `agent_engine` 不是独立执行引擎，而是在 `SynapseGraph` 之上组装节点和封装 Agent 生命周期。改节点逻辑改 `graph_runtime/nodes.py`，改 Agent 行为改 `agent_engine/` mixin，改内核执行语义才动 `synapse_agent/core.py`。
 
 ```python
 from synapse_agent import SynapseGraph, SynapseState
@@ -113,7 +133,7 @@ state = await app.run(SynapseState(thread_id="task-1"))
 
 ### 工具系统（163 个工具，按需加载）
 
-- **内建工具**（21 个）：grep_code、read_file_lines、edit_file、powershell、code_exec、http_get、db_query 等
+- **内建工具**：grep_code、read_file_lines、edit_file、powershell、code_exec、http_get、db_query 等
 - **MCP 工具**（133+ 个）：filesystem、tavily、github、weather、context7、comfyui、sequential-thinking 等
 - **按需加载**：默认只注入核心组（local/filesystem/tavily/context7），其他通过 `enable_tool_group` 元工具激活
 - **慢工具可见但警告**：directory_tree / search_files 等递归工具仍注入但描述前加【慢工具警告】
@@ -215,7 +235,7 @@ helm install axiom-synapse deploy/k8s/axiom-synapse
 python -m pytest tests/ -q
 ```
 
-**771 个用例（764 单元测试 + 7 E2E），1 个按需 skip（Windows 专用），全程零真实 LLM/key。**
+**单元测试 + E2E，全程零真实 LLM/key（离线 mock 驱动）。**
 
 覆盖：核心引擎（线性流 / 分支纠错 / 并发隔离 / 条件跳转 / 规划 / max_steps 熔断）+ 工具与 MCP（内建 HTTP/SQLite/沙箱 / 官方 SDK 适配）+ 记忆 / 审批 / 定时任务 / 程序运行时（验收门・腐烂检测・摊销）+ 前端 e2e + 核心聊天流程 E2E。
 
@@ -231,38 +251,36 @@ CI：GitHub Actions（Ubuntu + Python 3.13），每次 push 自动运行单元�
 
 ```
 axiom-synapse/
-├── app/                    # 应用层：完整 Agent 服务
-│   ├── agent_engine/       #   真实工具 Agent 引擎
-│   ├── graph_runtime/      #   图运行时
+├── synapse_agent/          # 图执行内核（SynapseGraph），零业务逻辑
+│   ├── core.py             #   内核：状态模型 / 节点注册 / 条件路由 / 异步主循环
+│   ├── llm.py              #   LLM 适配器（OpenAI 兼容 / Anthropic / DeepSeek / GLM / Qwen）
+│   ├── tools.py            #   @tool 注册 + JSON Schema + safe_call
+│   ├── nodes.py            #   基础节点（CoT / JSONFixer / ContextCompressor / HITL）
+│   ├── checkpoint.py       #   状态快照持久化
+│   └── tracer.py           #   可观测性（GraphTracer / OTLP 导出）
+├── app/                    # 应用层（在 SynapseGraph 之上组装 Agent）
+│   ├── graph_runtime/      #   节点定义 + 图构建器（build_graph / nodes / workflow_nodes）
+│   ├── agent_engine/       #   ToolAgent 封装（session / tools / guard / memory / program mixin）
 │   ├── tools_builtin/      #   内建工具
 │   ├── tools_extra/        #   预构建工具集（web/db/email/calendar/git）
-│   ├── orchestration/      #   多智能体编排
+│   ├── orchestration/       #   多智能体编排
+│   ├── collaboration_v2/    #   实时协作（Leader/研究员/分析师/写手）
 │   ├── rag/                #   RAG 流水线
 │   ├── eval/               #   评估框架
 │   ├── durable_execution/  #   长任务持久化
 │   ├── plugins/            #   插件系统
-│   ├── security/           #   安全合规
+│   ├── security/           #   安全（认证 / API Key / 加密）
 │   ├── program/            #   程序物化
-│   ├── fastapi_server.py    #   FastAPI 唯一入口（路由注册 + 中间件 + WS + 静态 SPA）
-│   ├── bootstrap.py         #   全局状态初始化 + 工具函数 + _Services 类
-│   ├── legacy_server.py     #   旧版 http.server 实现（DEPRECATED，仅作参考）
-│   ├── log_ring.py          #   日志环（内存环形缓冲区 + 订阅推送）
-│   ├── fastapi_adapter.py   #   Handler 适配器（旧 handler 零改动接入 FastAPI）
-│   ├── ws_manager.py        #   WebSocket 事件总线（日志/HITL/agent/sessions 实时推送）
-│   ├── llm_registry.py      #   多模型路由注册（models.json 单一真相源）
+│   ├── fastapi_server.py   #   FastAPI 唯一入口
+│   ├── bootstrap.py        #   全局状态初始化
+│   ├── llm_registry.py     #   多模型路由注册（models.json）
+│   ├── models_config.py    #   models.json CRUD + 连接发现
+│   ├── ws_manager.py       #   WebSocket 事件总线
 │   └── ...
-├── synapse_agent/          # 核心框架（四层架构，可独立复用）
-│   ├── core.py             #   内核引擎
-│   ├── tools.py            #   工具注册
-│   ├── llm.py              #   LLM 抽象
-│   ├── nodes.py            #   功能节点
-│   ├── checkpoint.py       #   持久化
-│   └── tracer.py           #   可观测性
-├── frontend/               # 前端（React18 + TypeScript + Zustand）
-├── examples/               # 可运行示例
+├── frontend/               # 前端（React18 + TypeScript + Zustand + Tailwind）
 ├── docs/                   # 文档
-├── deploy/                 # 部署配置（Docker/K8s/Helm）
-└── tests/                  # 771 个用例（764 单元 + 7 E2E）
+├── deploy/                 # 部署配置（Docker / Nginx）
+└── tests/                  # 测试
 ```
 
 ## 评估框架

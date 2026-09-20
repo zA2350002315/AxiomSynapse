@@ -3,7 +3,6 @@
 支持的 stdio MCP Server（npx 按需下载，首次启动需联网；已安装则直连入口秒起）::
 
     filesystem  @modelcontextprotocol/server-filesystem    文件系统（白名单目录）
-    tavily      tavily-mcp                                 实时网络搜索（TAVILY_API_KEY）
     github      @modelcontextprotocol/server-github        仓库/Issue/PR（GITHUB_PERSONAL_ACCESS_TOKEN）
     weather     @tristau/openweathermap-mcp --apikey       天气查询（OPENWEATHERMAP_API_KEY）
     browser     @playwright/mcp --headless                 浏览器自动化（网页打开/填表/点按/截图）
@@ -17,7 +16,6 @@
 
     python mcp_servers.py                       # 全部可用 server：连接 + 注册 + 列出工具
     python mcp_servers.py filesystem            # 只接文件系统
-    python mcp_servers.py all --call tavily-search --args '{"query": "深圳今天天气"}'
 """
 from __future__ import annotations
 
@@ -159,14 +157,6 @@ def build_adapters(env: Dict[str, str], which: str = "all") -> List[MCPToolAdapt
                 timeout=60.0,  # unrestricted 模式传多盘符，server 启动扫描可能慢
             ))
 
-    if which in ("all", "tavily") and env.get("TAVILY_API_KEY"):
-        adapters.append(MCPToolAdapter(
-            _mcp_cmd("tavily-mcp", []),
-            name="tavily",
-            env={**os.environ, "TAVILY_API_KEY": env["TAVILY_API_KEY"]},
-            timeout=15.0,  # Tavily API 秒回；卡死时 15s 快速失败（全局下限已降到 15）
-        ))
-
     if which in ("all", "github") and env.get("GITHUB_PERSONAL_ACCESS_TOKEN"):
         adapters.append(MCPToolAdapter(
             _mcp_cmd("@modelcontextprotocol/server-github", []),
@@ -272,9 +262,10 @@ def build_adapters(env: Dict[str, str], which: str = "all") -> List[MCPToolAdapt
                 env={**os.environ, "COMFY_BIN": str(comfy_bin)},
                 timeout=300.0,  # 本地出图/等待任务较慢（含排队），放宽读超时
                 include_tools=comfy_include,
+                tool_prefix="comfyui_",
             ))
 
-    if which in ("all", "a2a"):
+    if False and which in ("all", "a2a"):  # A2A 未使用，先禁用避免启动超时刷屏
         # A2A 委派工具（生态内 agent 互操作）：主代理经此 MCP 调远程/同机其他 agent
         a2a_server = Path(__file__).resolve().parent / "mcp_a2a_server.py"
         adapters.append(MCPToolAdapter(
@@ -338,7 +329,7 @@ async def main() -> None:
     which = "all"
     call_tool: Optional[str] = None
     call_args: Dict[str, object] = {}
-    if args and args[0] in ("all", "filesystem", "tavily", "github", "weather"):
+    if args and args[0] in ("all", "filesystem", "github", "weather"):
         which = args.pop(0)
     if "--call" in args:
         idx = args.index("--call")

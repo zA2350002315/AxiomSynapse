@@ -108,20 +108,21 @@ export function useCollabV2(): UseCollabV2Return {
     return () => clearTimeout(t);
   }, [messages, currentSpeaker]);
 
-  // 挂载时：如果有活跃会话但 WS 断了，自动重连 + 拉历史消息
+  // 挂载/切换会话时：断开旧 WS，连接新 WS + 拉历史
   useEffect(() => {
-    if (sessionId && !wsClient) {
+    if (!sessionId) return;
+    // 会话变了或没有 WS，重建连接
+    if (!wsClient || wsClient.sessionId !== sessionId) {
+      teardownWs();
       wsClient = new CollabV2WsClient(sessionId);
       bindWsListeners();
       wsClient.connect();
       heartbeat = setInterval(() => wsClient?.ping(), 30000);
-      // 拉历史消息补全
       collabV2Api.getMessages(sessionId).then((data) => {
         if (data?.messages?.length) {
           useCollabStore.getState().setMessages(data.messages);
         }
       }).catch(() => {});
-      // 同步最新会话状态
       collabV2Api.getSession(sessionId).then((data) => {
         if (data) {
           const s = useCollabStore.getState();
@@ -132,6 +133,11 @@ export function useCollabV2(): UseCollabV2Return {
       }).catch(() => {});
     }
   }, [sessionId]);
+
+  // 卸载时断开 WS
+  useEffect(() => {
+    return () => teardownWs();
+  }, []);
 
   const startSession = useCallback(async (request: string, roles?: string[]) => {
     const s = useCollabStore.getState();

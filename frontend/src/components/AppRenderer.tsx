@@ -1,32 +1,29 @@
-﻿import { useState, useRef, useEffect, useMemo } from "react";
+﻿import { useState, useRef, useMemo, useCallback } from "react";
 import { RefreshCw, Code, ExternalLink } from "../lib/icons";
 
 interface AppRendererProps {
-  /** HTML 源码（<!DOCTYPE html> 或片段） */
   html: string;
-  /** 应用标题（从 <title> 提取或默认） */
   title?: string;
 }
 
 /**
- * 可交互应用渲染器：把 AI 生成的 HTML 用 sandbox iframe 跑起来。
- * 安全策略：allow-scripts 但不 allow-same-origin，iframe 无法访问父页面 DOM/cookie；
- * 不 allow-popups、不 allow-forms（表单提交会被拦截，但 JS 内部状态不受影响）。
+ * 可交互应用渲染器：把 AI 生成的 HTML 用 iframe 跑起来。
+ * 用 srcDoc + allow-same-origin，允许加载外部图片/资源（如 ComfyUI）。
+ * 自动高度：iframe onLoad 时读取 body scrollHeight 自适应。
  */
 export function AppRenderer({ html, title }: AppRendererProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [loading, setLoading] = useState(true);
   const [showCode, setShowCode] = useState(false);
+  const [height, setHeight] = useState(400);
   const [reloadKey, setReloadKey] = useState(0);
 
-  // 从 HTML 提取 <title>
   const appTitle = useMemo(() => {
     if (title) return title;
     const m = html.match(/<title[^>]*>([^<]+)<\/title>/i);
     return m ? m[1].trim() : "可交互应用";
   }, [html, title]);
 
-  // 构造完整 HTML（如果用户给的是片段，补上基本结构）
   const fullHtml = useMemo(() => {
     if (html.trim().toLowerCase().startsWith("<!doctype") || html.trim().toLowerCase().startsWith("<html")) {
       return html;
@@ -39,6 +36,7 @@ export function AppRenderer({ html, title }: AppRendererProps) {
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; padding: 16px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+  img { max-width: 100%; }
 </style>
 </head>
 <body>
@@ -47,17 +45,14 @@ ${html}
 </html>`;
   }, [html]);
 
-  // srcDoc 用 blob URL 避免 srcDoc 长度限制和某些浏览器的兼容性问题
-  const blobUrl = useMemo(() => {
-    const blob = new Blob([fullHtml], { type: "text/html" });
-    return URL.createObjectURL(blob);
-  }, [fullHtml, reloadKey]);
-
-  useEffect(() => {
-    return () => {
-      if (blobUrl) URL.revokeObjectURL(blobUrl);
-    };
-  }, [blobUrl]);
+  const handleLoad = useCallback(() => {
+    setLoading(false);
+    const doc = iframeRef.current?.contentDocument;
+    if (doc) {
+      const h = Math.max(doc.body.scrollHeight, doc.documentElement.scrollHeight, 200);
+      setHeight(Math.min(h + 20, 1200));
+    }
+  }, []);
 
   const handleReload = () => {
     setLoading(true);
@@ -80,25 +75,13 @@ ${html}
           <span className="app-renderer-name" title={appTitle}>{appTitle}</span>
         </div>
         <div className="app-renderer-actions">
-          <button
-            className="app-renderer-btn"
-            onClick={() => setShowCode(!showCode)}
-            title={showCode ? "隐藏源码" : "查看源码"}
-          >
+          <button className="app-renderer-btn" onClick={() => setShowCode(!showCode)} title={showCode ? "隐藏源码" : "查看源码"}>
             <Code size={14} />
           </button>
-          <button
-            className="app-renderer-btn"
-            onClick={handleReload}
-            title="刷新应用"
-          >
+          <button className="app-renderer-btn" onClick={handleReload} title="刷新应用">
             <RefreshCw size={14} />
           </button>
-          <button
-            className="app-renderer-btn"
-            onClick={handleOpenNewTab}
-            title="在新标签页打开"
-          >
+          <button className="app-renderer-btn" onClick={handleOpenNewTab} title="在新标签页打开">
             <ExternalLink size={14} />
           </button>
         </div>
@@ -110,7 +93,7 @@ ${html}
         </div>
       )}
 
-      <div className="app-renderer-frame-wrap">
+      <div className="app-renderer-frame-wrap" style={{ height }}>
         {loading && (
           <div className="app-renderer-loading">
             <div className="app-renderer-spinner" />
@@ -120,10 +103,11 @@ ${html}
         <iframe
           key={reloadKey}
           ref={iframeRef}
-          src={blobUrl}
+          srcDoc={fullHtml}
           className="app-renderer-frame"
-          sandbox="allow-scripts"
-          onLoad={() => setLoading(false)}
+          style={{ height }}
+          sandbox="allow-scripts allow-same-origin"
+          onLoad={handleLoad}
           title={appTitle}
         />
       </div>

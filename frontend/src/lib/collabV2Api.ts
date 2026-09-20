@@ -188,7 +188,7 @@ export class CollabV2WsClient {
   private listeners: Map<WSEventType, Set<(data: any) => void>> = new Map();
   private reconnectAttempts = 0;
   private maxReconnectAttempts = 5;
-  private sessionId: string;
+  sessionId: string;
 
   constructor(sessionId: string) {
     this.sessionId = sessionId;

@@ -124,7 +124,7 @@ def search_web(query: str, num_results: int = 5, search_engine: str = "duckduckg
     """
     try:
         if search_engine == "duckduckgo":
-            from duckduckgo_search import DDGS
+            from ddgs import DDGS
             with DDGS() as ddgs:
                 results = list(ddgs.text(query, max_results=num_results))
             return [
@@ -139,7 +139,48 @@ def search_web(query: str, num_results: int = 5, search_engine: str = "duckduckg
             return [{"error": f"暂不支持搜索引擎: {search_engine}"}]
 
     except ImportError:
-        return [{"error": "需要安装 duckduckgo-search 库。请运行 pip install duckduckgo-search"}]
+        return [{"error": "需要安装 ddgs 库。请运行 pip install ddgs"}]
+    except Exception as exc:
+        return [{"error": f"{type(exc).__name__}: {exc}"}]
+
+
+def tavily_search(query: str, max_results: int = 5, search_depth: str = "basic",
+                  time_range: str = None) -> list:
+    """直接调用 Tavily API 搜索（绕过 MCP 子进程，更稳定）。
+
+    Args:
+        query: 搜索关键词
+        max_results: 返回结果数（5-20）
+        search_depth: 搜索深度 basic/advanced
+        time_range: 时间范围 day/week/month/year
+    """
+    import os as _os
+    import httpx
+    api_key = _os.environ.get("TAVILY_API_KEY", "")
+    if not api_key:
+        return [{"error": "TAVILY_API_KEY 未配置"}]
+    payload = {
+        "api_key": api_key,
+        "query": query,
+        "max_results": min(max(max_results, 5), 20),
+        "search_depth": search_depth,
+    }
+    if time_range:
+        payload["time_range"] = time_range
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            r = client.post("https://api.tavily.com/search", json=payload)
+            r.raise_for_status()
+            data = r.json()
+        results = []
+        for item in data.get("results", []):
+            results.append({
+                "title": item.get("title", ""),
+                "url": item.get("url", ""),
+                "content": item.get("content", ""),
+                "score": item.get("score", 0),
+            })
+        return results
     except Exception as exc:
         return [{"error": f"{type(exc).__name__}: {exc}"}]
 
@@ -328,5 +369,23 @@ def register_web_tools(registry: Any) -> List[str]:
         },
     )
     tools.append("search_web")
+
+    # Tavily 直连（绕过 MCP 子进程，更稳定）
+    registry.register(
+        tavily_search,
+        name="tavily_search",
+        description="搜索互联网，返回相关网页的标题、链接和内容摘要。质量比 duckduckgo 更高，适合需要深度信息的场景。",
+        schema={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "搜索关键词"},
+                "max_results": {"type": "integer", "description": "返回结果数（5-20），默认 5", "default": 5},
+                "search_depth": {"type": "string", "description": "搜索深度 basic/advanced", "default": "basic"},
+                "time_range": {"type": "string", "description": "时间范围 day/week/month/year（可选）", "default": ""},
+            },
+            "required": ["query"],
+        },
+    )
+    tools.append("tavily_search")
 
     return tools

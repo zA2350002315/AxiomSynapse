@@ -360,7 +360,10 @@ class ToolRegistry:
         模型名带上工具名：多工具校验失败时，pydantic 报错能区分是哪个工具的参数
         （此前统一叫 ``ExternalToolParams``，字段相同的两个工具报错无法定位来源）。
         工具名可能含连字符等非法标识符字符，统一替换为下划线。
+        非必填字段用 Optional[X]，允许模型传 None（pydantic v2 的 (X, None) 不是 Optional，
+        显式传 None 会校验失败）。
         """
+        import typing as _typing
         safe_name = re.sub(r"\W", "_", tool_name) or "tool"
         properties = schema.get("properties", {})
         required = set(schema.get("required", []))
@@ -370,7 +373,8 @@ class ToolRegistry:
             if pname in required:
                 fields[pname] = (py_type, ...)
             else:
-                fields[pname] = (py_type, prop.get("default"))
+                opt_type = _typing.Optional[py_type] if py_type is not None else Any
+                fields[pname] = (opt_type, prop.get("default"))
         return create_model(f"{safe_name}_params", **fields)
 
     @staticmethod

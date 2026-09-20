@@ -180,10 +180,14 @@ async def get_session(session_id: str):
 
 @router.delete("/sessions/{session_id}")
 async def delete_session(session_id: str):
-    """删除会话"""
-    session = _get_session(session_id)
-    await session.stop()  # 总是清理（stop() 内部有状态判断，PAUSED/终态都安全）
-    del _sessions[session_id]
+    """删除会话：清理内存会话 + 磁盘历史文件"""
+    if session_id in _sessions:
+        session = _sessions[session_id]
+        await session.stop()
+        del _sessions[session_id]
+    hist_file = _COLLAB_HISTORY_DIR / f"{session_id}.json"
+    if hist_file.exists():
+        hist_file.unlink()
     return _make_response({"deleted": True})
 
 

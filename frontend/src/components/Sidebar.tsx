@@ -1,9 +1,9 @@
-﻿import { useMemo, useState, useEffect } from "react";
+import { useMemo, useState, useEffect } from "react";
 import { useConsole } from "../store/console";
 import { useUi, askConfirm } from "../store/ui";
 import { XiaoE, useXiaoEState } from "./XiaoE";
 import { Button } from "./ui";
-import { Plus, X, Pin, Settings, Archive, Network } from "../lib/icons";
+import { Plus, X, Pin, Settings, Archive, Network, Trash2 } from "../lib/icons";
 import type { Session } from "../types";
 import { SessionItem } from "./sidebar/SessionItem";
 import { collabV2Api } from "../lib/collabV2Api";
@@ -282,24 +282,57 @@ export default function Sidebar() {
       {/* 智能体协作历史 */}
       {collabHistory.length > 0 && (
         <div className="sb-group-wrap">
-          <div className="sb-group">🤝 智能体协作</div>
+          <div className="sb-group">
+            <span>🤝 智能体协作</span>
+            <button
+              className="sb-group-add"
+              title="新建协作"
+              onClick={(e) => { e.stopPropagation(); openCollabRoom(true); }}
+            >+</button>
+          </div>
           {collabHistory.map((item: any) => (
             <div
               key={item.session_id}
               className="session"
-              onClick={tap(() => openCollabRoom(true))}
-              style={{ cursor: "pointer", padding: "8px 10px", borderRadius: "6px" }}
+              onClick={tap(() => {
+                useCollabStore.getState().setSessionId(item.session_id);
+                useCollabStore.getState().setUserRequest(item.user_request || "");
+                openCollabRoom(true);
+              })}
             >
-              <div className="s-title">{item.user_request?.slice(0, 20) || "协作会话"}</div>
-              <div className="s-meta">
-                <span className="s-time">{new Date(item.created_at * 1000).toLocaleDateString()}</span>
-                <span className="s-cost">{item.status === "completed" ? "✅ 完成" : item.status === "running" ? "🟢 运行中" : "⏹️ 已停止"}</span>
+              <span className="s-dot" style={{ background: "var(--pink)" }} />
+              <div className="s-body">
+                <div className="s-row1">
+                  <span className="s-name" title={item.user_request || "协作会话"}>
+                    {item.user_request?.slice(0, 20) || "协作会话"}
+                  </span>
+                  <button
+                    className="s-del"
+                    title="删除协作"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      askConfirm(`确定删除协作会话「${item.user_request?.slice(0, 20)}」吗？`, () => {
+                        collabV2Api.deleteSession(item.session_id).then(() => {
+                          setCollabHistory((prev) => prev.filter((h) => h.session_id !== item.session_id));
+                        }).catch(() => {});
+                      });
+                    }}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+                <div className="s-meta">
+                  <span>{new Date(item.created_at * 1000).toLocaleDateString()}</span>
+                  <span>{item.message_count ?? 0} 条</span>
+                  <span className={"task-pill " + (item.status === "running" ? "running" : item.status === "completed" ? "done" : "stopped")}>
+                    {item.status === "running" ? "执行中" : item.status === "completed" ? "完成" : "已停止"}
+                  </span>
+                </div>
               </div>
             </div>
           ))}
         </div>
       )}
-
       <div className="sb-foot">
         <Button variant="ghost" icon={<Network />} onClick={tap(openCanvas)}>画布</Button>
         <Button variant="ghost" icon={<Archive />} onClick={tap(openArtifacts)}>产物库</Button>

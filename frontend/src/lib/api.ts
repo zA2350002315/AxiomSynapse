@@ -495,9 +495,9 @@ export async function uploadFile(file: File, threadId: string, signal?: AbortSig
   fd.append("file", file);
   fd.append("thread_id", threadId);
   const r = await fetch("/api/upload", { method: "POST", body: fd, signal });
-  const d = (await r.json()) as { ok?: boolean; files?: UploadedFile[]; error?: string };
+  const d = (await r.json()) as { ok?: boolean; data?: { ok?: boolean; files?: UploadedFile[] }; error?: string };
   if (!r.ok || !d.ok) throw new Error(d.error || "上传失败");
-  return d.files || [];
+  return d.data?.files || [];
 }
 
 /* ---------------- 对话 ---------------- */

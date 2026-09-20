@@ -85,7 +85,19 @@ def validate_and_coerce(
             return result, warn
         return result, None
     except Exception as e:
-        # 校验失败：返回明确的字段级错误
+        # 第一次校验失败：尝试逐个移除有问题的可选字段，让 pydantic 用默认值
+        for fname in list(fixed_args.keys()):
+            finfo = param_model.model_fields.get(fname)
+            if finfo is None or finfo.is_required():
+                continue
+            trial = {k: v for k, v in fixed_args.items() if k != fname}
+            try:
+                validated = param_model.model_validate(trial)
+                result = validated.model_dump(exclude_unset=False)
+                return result, f"工具「{action}」参数 {fname} 非法已移除（用默认值）"
+            except Exception:
+                continue
+        # 仍失败：返回明确的字段级错误
         error_msg = _format_validation_error(e, param_model, action)
         return args, error_msg
 

@@ -123,11 +123,11 @@ class ToolsMixin:
         def _collect(per: Dict[str, Dict[str, int]]) -> set:
             result = set()
             for tf in per.values():
-                result.update(g for g, n in tf.items() if n >= 2)
+                result.update(g for g, n in tf.items() if n >= 1)
             return result
 
         result = _collect(self._group_failures)
-        result.update(g for g, n in self._global_group_failures.items() if n >= 2)
+        result.update(g for g, n in self._global_group_failures.items() if n >= 1)
         return result
 
     @classmethod
