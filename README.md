@@ -1,4 +1,4 @@
-# AxiomSynapse
+﻿# AxiomSynapse
 
 **把重复任务编译成带验收门的确定性程序——不止提示注入，还能验收、能对账、能证伪。**
 
@@ -240,7 +240,7 @@ python -m pytest tests/ -q
 覆盖：核心引擎（线性流 / 分支纠错 / 并发隔离 / 条件跳转 / 规划 / max_steps 熔断）+ 工具与 MCP（内建 HTTP/SQLite/沙箱 / 官方 SDK 适配）+ 记忆 / 审批 / 定时任务 / 程序运行时（验收门・腐烂检测・摊销）+ 前端 e2e + 核心聊天流程 E2E。
 
 **测试类型：**
-- 单元测试：`pytest tests/ -q`（764 个，离线/mock 驱动）
+- 单元测试：`pytest tests/ -q`（818 个，离线/mock 驱动）
 - 接口集成测试：`python scripts/test_all_apis.py`（66 个接口，需启动服务）
 - 聊天流程 E2E：`pytest tests/e2e_chat_flow.py -v`（7 个，需启动服务 + API Key）
 - Golden Set 评测：`python scripts/run_golden.py --min-pass 0.8`（需 ARK_API_KEY）
