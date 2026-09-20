@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+﻿import { useEffect, useMemo, useState } from "react";
 import {
   createSkill,
   deleteSkill,
@@ -244,7 +244,7 @@ export default function SkillsPane() {
           {/* Git 导入 */}
           {importTab === "git" && (
             <div>
-              <div style={{ fontSize: 12, marginBottom: 8, opacity: 0.7 }}>从 Git 仓库导入技能包（含 SKILL.md 的仓库）</div>
+              <div style={{ fontSize: 12, marginBottom: 8, opacity: 0.85 }}>从 Git 仓库导入技能包（含 SKILL.md 的仓库）</div>
               <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
                 <input
                   className="inp"
@@ -255,7 +255,7 @@ export default function SkillsPane() {
                 />
                 <button className="c-ok" onClick={doImport} style={{ padding: "6px 16px", fontSize: 12 }}>导入</button>
               </div>
-              <div style={{ fontSize: 11, opacity: 0.5, marginBottom: 6 }}>热门仓库（点击填充）：</div>
+              <div style={{ fontSize: 11, opacity: 0.7, marginBottom: 6 }}>热门仓库（点击填充）：</div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                 {PRESET_REPOS.map((r) => (
                   <button
@@ -276,7 +276,7 @@ export default function SkillsPane() {
           {/* 文本粘贴导入 */}
           {importTab === "text" && (
             <div>
-              <div style={{ fontSize: 12, marginBottom: 8, opacity: 0.7 }}>直接粘贴 SKILL.md 内容，快速创建技能</div>
+              <div style={{ fontSize: 12, marginBottom: 8, opacity: 0.85 }}>直接粘贴 SKILL.md 内容，快速创建技能</div>
               <input
                 className="inp"
                 placeholder="技能名称（如：my-custom-skill）"
@@ -326,12 +326,12 @@ export default function SkillsPane() {
       {view === "mine" && (
         <div>
           {!data ? (
-            <div style={{ padding: 40, textAlign: "center", opacity: 0.5 }}>加载中...</div>
+            <div style={{ padding: 40, textAlign: "center", opacity: 0.7 }}>加载中...</div>
           ) : filteredMine.length === 0 ? (
             <div style={{ padding: 40, textAlign: "center" }}>
               <div style={{ fontSize: 40, marginBottom: 10 }}>📖</div>
               <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 4 }}>还没有技能</div>
-              <div style={{ fontSize: 12, opacity: 0.6, marginBottom: 12 }}>去技能市场一键安装，或自己创建一个</div>
+              <div style={{ fontSize: 12, opacity: 0.8, marginBottom: 12 }}>去技能市场一键安装，或自己创建一个</div>
               <button className="c-ok" onClick={() => setView("market")} style={{ padding: "6px 16px", fontSize: 12 }}>
                 逛逛技能市场
               </button>
@@ -364,7 +364,7 @@ export default function SkillsPane() {
       {view === "market" && (
         <div>
           {filteredMarket.length === 0 ? (
-            <div style={{ padding: 40, textAlign: "center", opacity: 0.5 }}>没有匹配的技能</div>
+            <div style={{ padding: 40, textAlign: "center", opacity: 0.7 }}>没有匹配的技能</div>
           ) : (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 12 }}>
               {filteredMarket.map((p) => {
@@ -380,7 +380,7 @@ export default function SkillsPane() {
                     highlight={!installed}
                     actions={
                       installed ? (
-                        <button className="w-edit" disabled style={{ fontSize: 11, padding: "3px 10px", opacity: 0.5, cursor: "default" }}>✓ 已安装</button>
+                        <button className="w-edit" disabled style={{ fontSize: 11, padding: "3px 10px", opacity: 0.7, cursor: "default" }}>✓ 已安装</button>
                       ) : (
                         <button
                           className="c-ok"
@@ -407,14 +407,14 @@ export default function SkillsPane() {
             <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 4, background: "var(--bg-secondary, #f3f4f6)" }}>
               {detail.trust === "thirdparty" ? "⚠️ 第三方" : "✅ 本地"}
             </span>
-            {detail.license && <span style={{ fontSize: 11, opacity: 0.6 }}>📄 {detail.license}</span>}
-            <span style={{ fontSize: 11, opacity: 0.6 }}>📏 {detail.lines} 行</span>
-            {detail.allowed_tools && <span style={{ fontSize: 11, opacity: 0.6 }}>⚙ {detail.allowed_tools}</span>}
-            {detail.usage && detail.usage.hits != null && detail.usage.hits > 0 && <span style={{ fontSize: 11, opacity: 0.6 }}>🎯 命中 {detail.usage.hits} 次</span>}
+            {detail.license && <span style={{ fontSize: 11, opacity: 0.8 }}>📄 {detail.license}</span>}
+            <span style={{ fontSize: 11, opacity: 0.8 }}>📏 {detail.lines} 行</span>
+            {detail.allowed_tools && <span style={{ fontSize: 11, opacity: 0.8 }}>⚙ {detail.allowed_tools}</span>}
+            {detail.usage && detail.usage.hits != null && detail.usage.hits > 0 && <span style={{ fontSize: 11, opacity: 0.8 }}>🎯 命中 {detail.usage.hits} 次</span>}
           </div>
           <div style={{ fontSize: 13, opacity: 0.8, marginBottom: 12, lineHeight: 1.6 }}>{detail.description}</div>
           <div style={{ border: "1px solid var(--border, #e5e7eb)", borderRadius: 8, overflow: "hidden" }}>
-            <div style={{ padding: "6px 12px", background: "var(--bg-secondary, #f9fafb)", borderBottom: "1px solid var(--border, #e5e7eb)", fontSize: 11, fontWeight: 600, opacity: 0.7 }}>
+            <div style={{ padding: "6px 12px", background: "var(--bg-secondary, #f9fafb)", borderBottom: "1px solid var(--border, #e5e7eb)", fontSize: 11, fontWeight: 600, opacity: 0.85 }}>
               SKILL.md
             </div>
             <pre style={{ padding: 14, margin: 0, fontSize: 12, lineHeight: 1.6, overflow: "auto", maxHeight: 400, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
@@ -445,7 +445,7 @@ export default function SkillsPane() {
           )}
           <div style={{ marginBottom: 12 }}>
             <label style={{ fontSize: 12, fontWeight: 600, display: "block", marginBottom: 4 }}>
-              SKILL.md 内容 <span style={{ fontWeight: 400, opacity: 0.5 }}>（frontmatter + 使用说明）</span>
+              SKILL.md 内容 <span style={{ fontWeight: 400, opacity: 0.7 }}>（frontmatter + 使用说明）</span>
             </label>
             <textarea
               className="inp"
@@ -502,15 +502,15 @@ function SkillCard({ icon, name, description, tags, meta, actions, highlight }: 
         <span style={{ fontSize: 22 }}>{icon}</span>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: 13, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</div>
-          <div style={{ fontSize: 10, opacity: 0.5 }}>{meta}</div>
+          <div style={{ fontSize: 10, opacity: 0.7 }}>{meta}</div>
         </div>
       </div>
-      <div style={{ fontSize: 12, opacity: 0.75, lineHeight: 1.5, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", minHeight: 36 }}>
+      <div style={{ fontSize: 12, opacity: 0.855, lineHeight: 1.5, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", minHeight: 36 }}>
         {description}
       </div>
       <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
         {tags.slice(0, 3).map((t, i) => (
-          <span key={i} style={{ fontSize: 10, padding: "1px 6px", borderRadius: 3, background: "var(--bg-secondary, #f3f4f6)", opacity: 0.7 }}>
+          <span key={i} style={{ fontSize: 10, padding: "1px 6px", borderRadius: 3, background: "var(--bg-secondary, #f3f4f6)", opacity: 0.85 }}>
             {t}
           </span>
         ))}
@@ -547,7 +547,7 @@ function Modal({ title, children, onClose, width = 560 }: {
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16 }}>
           <h3 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>{title}</h3>
-          <button onClick={onClose} style={{ background: "none", border: "none", fontSize: 18, cursor: "pointer", opacity: 0.5, padding: "0 4px" }}>×</button>
+          <button onClick={onClose} style={{ background: "none", border: "none", fontSize: 18, cursor: "pointer", opacity: 0.7, padding: "0 4px" }}>×</button>
         </div>
         {children}
       </div>
