@@ -2657,7 +2657,7 @@ button:active:not(:disabled), .ui-btn:active:not(:disabled), .c-ok:active:not(:d
 .s-caret.typing-text {
   width: 3px; height: 1.1em; background: var(--pink);
   border-radius: 2px; margin-left: 2px;
-  animation: caret-breathe 1.5s ease-in-out infinite;
+  animation: none;
 }
 @keyframes caret-breathe {
   0%, 100% { opacity: 1; box-shadow: 0 0 4px rgba(16,163,127,.3); }
