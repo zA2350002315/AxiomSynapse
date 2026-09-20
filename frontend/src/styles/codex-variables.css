@@ -1,4 +1,4 @@
-/* ================= Codex 变量 ================= */
+﻿/* ================= Codex 变量 ================= */
 
 :root {
   /* 主色：Codex 绿色 */
@@ -68,15 +68,15 @@
 
   --bg1: #0a0a0a !important;
   --bg2: #0f0f0f !important;
-  --surface: #141414 !important;
-  --surface-2: #1a1a1a !important;
+  --surface: #1e1e1e !important;
+  --surface-2: #252525 !important;
   --surface-hover: rgba(255, 255, 255, 0.05) !important;
 
-  --line: rgba(255, 255, 255, 0.1) !important;
+  --line: rgba(255, 255, 255, 0.15) !important;
 
-  --txt: #e0e0e0 !important;
-  --txt2: #a0a0a0 !important;
-  --txt3: #707070 !important;
+  --txt: #f0f0f0 !important;
+  --txt2: #c0c0c0 !important;
+  --txt3: #9a9a9a !important;
 
   --text: #e0e0e0 !important;
   --text-dim: #a0a0a0 !important;
