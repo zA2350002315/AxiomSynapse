@@ -120,6 +120,17 @@ from .workflow_nodes import (
 
 logger = logging.getLogger("synapse_agent.graph_runtime")
 
+# ---- 运行时层共享常量/状态（定义下移至此，消除对上层 agent_engine 的向上延迟导入）----
+# 强制人工审批：跨实例 A2A 委派属对外操作（可能涉及其它实例的执行/成本/数据），
+# 无论全局 HITL 模式（default/full/strict）如何一律先挂起等人确认，不被 full 模式绕过。
+# 原定义在 app.agent_engine.__init__（属向上依赖），下移至此紧邻 build_graph 使用处。
+FORCE_APPROVE = {"a2a_delegate"}
+
+# 工具锁度量（进程级共享 dict）：{tool_name: {"failure": N, "repeat": N, "semantic": N, "cleared": N}}。
+# guard_mixin 写（失败/重复/语义硬锁）、graph_runtime.nodes 写（换路解锁）、
+# api_observability 读（/api/tool-locks）。原定义在 guard_mixin，下移至此中性位置。
+_tool_lock_metrics: dict = {}
+
 
 def _answer_quality_gate(state, cleaned):
     """包装：使用本模块的 _QUALITY_NUDGE_LIMIT（支持 monkeypatch）。"""
@@ -251,7 +262,6 @@ def build_graph(agent, *, spec: Optional[Dict[str, Any]] = None,
       换图会摘掉并发默认 loop 的 run 包装（trace 静默丢失），克隆体共享事件缓冲与
       per-thread 累计态、各自持图。
     """
-    from app.agent_engine import FORCE_APPROVE  # 延迟导入，避免与 agent_engine 循环
     # 图内每节点 checkpoint 用内存 saver（每步快照，快）；SQLite 持久化只在 _finalize 落盘
     # （避免每步写盘 + 并发锁冲突；重启恢复靠 SQLite，见 _restore_session）
     app = SynapseGraph(state_schema=SynapseState,

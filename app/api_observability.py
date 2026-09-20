@@ -101,7 +101,7 @@ async def handle_context_stats(request: Request, ctx=Depends(get_auth_ctx)):
 
 async def handle_tool_locks(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/tool-locks —— 工具锁状态 + 历史度量。"""
-    from app.agent_engine.guard_mixin import _tool_lock_metrics
+    from app.graph_runtime import _tool_lock_metrics
     agent = ctx.agent
     current_locks = {}
     if agent and hasattr(agent, "_tool_stop_locks"):

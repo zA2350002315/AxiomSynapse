@@ -221,6 +221,50 @@ def my_tool(param1: str, param2: int = 0) -> str:
 
 * 成本估算
 
+### 2.7 统一运行时：三层单向栈（运行时分层收敛）
+
+所谓三套"运行时"实际是一条**单向依赖栈**，不是三个平级系统。依赖只允许从上一层指向下层（上层 import 下层），严禁下层反向 import 上层：
+
+```
+┌─────────────────────────────────────────────┐
+│ 上层  app.agent_engine/   (ToolAgent 引擎)    │
+│   ToolAgent + guard/session/tools/            │
+│   program/memory mixin；HITL 模式、会话、记忆  │
+└─────────────────────────────────────────────┘
+                    ▲  import 只允许向下
+┌─────────────────────────────────────────────┐
+│ 中层  app.graph_runtime/  (图装配与节点)      │
+│   build_graph 图装配；nodes 节点实现；        │
+│   context/program_bridge/worker_graph 等      │
+└─────────────────────────────────────────────┘
+                    ▲  import 只允许向下
+┌─────────────────────────────────────────────┐
+│ 底层  synapse_agent/  (图内核)                │
+│   core(SynapseGraph/SynapseState)、llm、tools、│
+│   keys、checkpoint、tracer、storage           │
+└─────────────────────────────────────────────┘
+```
+
+**各层职责：**
+
+* **底层 `synapse_agent/`（图内核）**：纯图执行原语——`SynapseGraph`/`SynapseState`、LLM 适配、工具注册、checkpoint、tracer、storage。经 grep 确认它不 import 任何 `app.*`，可独立测试与复用。
+* **中层 `app.graph_runtime/`（图装配与节点）**：把内核装配成产品图——`build_graph()` 装配 planner/llm/tool/verify/fan/final 节点与 router，`nodes.py` 是节点实现，`context.py`/`program_bridge.py`/`worker_graph.py` 提供上下文注入与程序图桥接。**只允许依赖底层内核与本层中性状态。**
+* **上层 `app.agent_engine/`（Agent 引擎）**：`ToolAgent` 主类，由 `guard_mixin`/`memory_mixin`/`program_mixin`/`tools_mixin`/`session_mixin` 组合而成，承载 HITL 审批模式、多轮会话、记忆蒸馏、程序物化。依赖底层内核与中层 `graph_runtime`。
+
+**硬约束（本次收敛）：`app/graph_runtime/` 不得 import `app.agent_engine`。**
+
+此前中层曾在函数内两处延迟 import 上层，形成反向依赖（向上依赖）：
+
+1. `FORCE_APPROVE`（强制人工审批工具集，原为 `{"a2a_delegate"}`）——原定义在 `app/agent_engine/__init__.py`，被 `build_graph` 延迟导入后注入 `route_llm`/`tool_node`。
+2. `_tool_lock_metrics`（进程级工具锁度量 dict）——原定义在 `app/agent_engine/guard_mixin.py`，被 `nodes.py` 延迟导入。
+
+收敛后二者**定义下移到 `app/graph_runtime/__init__.py`**（紧邻 `build_graph` 使用处的中性位置），中层直接使用本地常量/状态；上层通过 **re-export** 保持向后兼容：
+
+* `app/agent_engine/__init__.py` 中 `FORCE_APPROVE` 改为 `from app.graph_runtime import FORCE_APPROVE`，`from app.agent_engine import FORCE_APPROVE` 仍可用。
+* `app/agent_engine/guard_mixin.py` 中 `_tool_lock_metrics` 改为从 `app.graph_runtime` 导入（本层写入方向合法），`from app.agent_engine.guard_mixin import _tool_lock_metrics` 仍可用；`app/api_observability.py`、`nodes.py` 的读取同步改从 `app.graph_runtime` 导入。
+
+验证标准：`app/graph_runtime/` 目录内不再出现任何 `from app.agent_engine` / `import app.agent_engine` 的真实导入（注释/docstring 提及名字除外）。
+
 ## 3. 数据流
 
 ### 3.1 请求处理流程

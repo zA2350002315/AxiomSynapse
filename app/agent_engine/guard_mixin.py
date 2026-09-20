@@ -14,13 +14,11 @@ from typing import Optional
 from synapse_agent import SynapseState
 from app.graph_runtime import (
     _SEM_SIM_WINDOW, _SEM_SIM_FLOOR, _SEM_LOCK_N,
+    _tool_lock_metrics,  # 进程级共享度量（定义下移到 graph_runtime，此处 re-export 向后兼容）
 )
 from app.state_schema import sp
 
 logger = logging.getLogger("synapse_agent.agent_engine.guard")
-
-# 工具锁度量：{tool_name: {"failure": N, "repeat": N, "semantic": N, "cleared": N}}
-_tool_lock_metrics: dict = {}
 
 # 工具锁阈值配置：环境变量可调，默认比原始 3/3/5 更宽容（4/4/6）
 # 不按模型名枚举分级——模型太多枚举不完，统一用环境变量配置。
