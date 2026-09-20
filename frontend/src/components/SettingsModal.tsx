@@ -63,30 +63,25 @@ import {
   Terminal} from "../lib/icons";
 import type { ReactNode } from "react";
 
-/* ================= 一级 Tab（分三组：对话/能力/系统） ================= */
+/* ================= 一级 Tab（豆包风格：简洁分组） ================= */
 const TAB_GROUPS: { label: string; tabs: { id: SettingsTab; icon: ReactNode; label: string }[] }[] = [
   {
-    label: "对话",
+    label: "常用",
     tabs: [
       { id: "model", icon: <Brain size={14} />, label: "模型" },
       { id: "connectors", icon: <Plug size={14} />, label: "连接器" },
-      { id: "extensions", icon: <Sparkles size={14} />, label: "扩展" },
+      { id: "memory", icon: <Dna size={14} />, label: "记忆" },
+      { id: "system", icon: <Wrench size={14} />, label: "通用" },
     ],
   },
   {
-    label: "能力",
+    label: "高级",
     tabs: [
-      { id: "memory", icon: <Dna size={14} />, label: "记忆" },
+      { id: "extensions", icon: <Sparkles size={14} />, label: "技能插件" },
       { id: "knowledge", icon: <Database size={14} />, label: "知识库" },
       { id: "tasks", icon: <Clock size={14} />, label: "任务" },
       { id: "multi-agent", icon: <UserRound size={14} />, label: "多智能体" },
-      { id: "a2a", icon: <Link size={14} />, label: "A2A" },
-    ],
-  },
-  {
-    label: "系统",
-    tabs: [
-      { id: "system", icon: <Wrench size={14} />, label: "系统" },
+      { id: "a2a", icon: <Link size={14} />, label: "A2A 互联" },
       { id: "diagnosis", icon: <AlertCircle size={14} />, label: "诊断" },
     ],
   },
