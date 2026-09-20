@@ -381,7 +381,8 @@ class CollaborationSession:
 
                 # 检查总发言轮次
                 if self.speech_scheduler.get_total_speeches() >= self.config.max_speech_rounds:
-                    logger.info("[collab-v2] Reached max speech rounds, completing")
+                    logger.info("[collab-v2] Reached max speech rounds, final synthesis then completing")
+                    await self._final_synthesis()
                     await self._complete()
                     return
 
@@ -458,6 +459,40 @@ class CollaborationSession:
 
         self._cleanup_agents()
         logger.info(f"[collab-v2] Session completed: {self.session_id}")
+
+    async def _final_synthesis(self) -> None:
+        """让 Leader 做最终总结，避免轮次耗尽后没有交付物"""
+        leader = None
+        for a in self.agents.values():
+            if a.role.role_id == "leader":
+                leader = a
+                break
+        if not leader:
+            return
+        try:
+            await self.set_state_for_agent(leader.agent_id, "thinking", "总结中...")
+            content = await leader.generate_speech()
+            if content and content.strip():
+                await self.message_bus.publish(
+                    content=content,
+                    sender_type=SenderType.AGENT.value,
+                    sender_id=leader.agent_id,
+                    sender_name=leader.name,
+                    sender_avatar=leader.avatar,
+                    sender_color=leader.color,
+                    msg_type=MessageType.TEXT.value,
+                )
+        except Exception as e:
+            logger.error(f"[collab-v2] Final synthesis error: {e}")
+
+    async def set_state_for_agent(self, agent_id: str, state: str, action: str = "") -> None:
+        """设置 Agent 状态（供内部调用）"""
+        agent = self.agents.get(agent_id)
+        if agent and self.on_agent_state:
+            try:
+                await self.on_agent_state(agent_id, state, action)
+            except Exception:
+                pass
 
     # ========================================================================
     # Agent 状态回调

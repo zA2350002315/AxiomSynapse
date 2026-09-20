@@ -247,6 +247,12 @@ class AgentInstance:
             return 0  # 写手通常不主动发言
 
         elif self.role.role_id == "leader":
+            # Leader 不立即响应每条 Agent 消息：冷却时间内不重复发言
+            now = time.time()
+            last = self._last_speech_time.get(self.agent_id, 0)
+            cooldown = 5.0
+            if now - last < cooldown:
+                return 0  # 冷却期内不主动发言
             return SpeechPriority.DIRECTLY_RELATED
 
         return 0
@@ -287,6 +293,7 @@ class AgentInstance:
             await self.set_state(AgentState.TYPING, "发言中...")
             self.speech_count += 1
             self.last_speech_time = time.time()
+            self._last_speech_time[self.agent_id] = time.time()
 
             return final_text
 
