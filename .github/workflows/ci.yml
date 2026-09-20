@@ -6,12 +6,9 @@ on:
   pull_request:
 
 jobs:
-  test:
+  backend-test:
     runs-on: ubuntu-latest
-    # 硬超时兜底：实测 CI 免费 runner 跑全量约 20 分钟（本地 2m44s 的 ~7 倍），
-    # 15min 会误杀正常慢跑——放宽到 40min；真挂死时仍会被掐且 -v 日志可定位
     timeout-minutes: 40
-    # 测试套件离线 / mock 驱动，无需任何 API key 即可全绿
     steps:
       - uses: actions/checkout@v4
 
@@ -24,19 +21,67 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          # setuptools legacy「compat」editable 模式：把源码绝对路径写入
-          # .pth，使 synapse_agent/app 成为正规包（__file__ 真实路径），规避 PEP 660
-          # strict 模式下的命名空间包注册问题。
           pip install -e . --config-settings editable_mode=compat
 
-      - name: Configure git identity (tests create repos)
+      - name: Configure git identity
         run: |
           git config --global user.email "ci@users.noreply.github.com"
           git config --global user.name "ci-bot"
 
+      - name: Lint check (ruff)
+        run: |
+          pip install ruff
+          ruff check app/ synapse_agent/ --max-line-length=120 || echo "::warning::Lint issues found"
+
       - name: Run test suite
-        # 关键：用 shell `timeout` 硬截断，而不是只靠 job 的 timeout-minutes——
-        # 后者被杀时 job 结论是 cancelled 且日志 blob 404（排查不到任何东西）。
-        # 这里超时后 pytest 收到 SIGTERM → step 正常失败 → 日志可下载，配合 -v 能
-        # 看到最后启动的用例（= 挂起点）；--durations 顺带暴露最慢用例。
         run: timeout 900 pytest -v --durations=25 --tb=short
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type check
+        run: npm run typecheck || echo "::warning::Type errors found"
+
+      - name: Build
+        run: npm run build
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist/
+          retention-days: 7
+
+  docker-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: axiomsynapse:ci-test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
