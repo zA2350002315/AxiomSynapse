@@ -269,7 +269,7 @@ def register_orchestration_tools(registry: Any, agent_getter: Optional[Any] = No
     try:
         from app.orchestration import create_role_agent, create_orchestrator
 
-        def orchestrate_task(
+        async def orchestrate_task(
             task: str,
             mode: str = "sequential",
             roles: Optional[List[str]] = None,
@@ -299,8 +299,7 @@ def register_orchestration_tools(registry: Any, agent_getter: Optional[Any] = No
                 agents = [create_role_agent(role, agent=agent, clone_agent=True) for role in roles]
                 orchestrator = create_orchestrator(mode, agents)
 
-                import asyncio
-                result = asyncio.run(orchestrator.run(task))
+                result = await orchestrator.run(task)
 
                 parts = [f"编排模式: {mode}", f"参与角色: {', '.join(roles)}"]
                 if result.final_answer:
