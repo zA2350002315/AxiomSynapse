@@ -1,4 +1,4 @@
-"""AxiomSynapse · 内核引擎层：状态模型、节点注册、条件路由、异步主循环、步数熔断、Hooks、节点重试（零业务逻辑）。
+﻿"""AxiomSynapse · 内核引擎层：状态模型、节点注册、条件路由、异步主循环、步数熔断、Hooks、节点重试（零业务逻辑）。
 """
 from __future__ import annotations
 
