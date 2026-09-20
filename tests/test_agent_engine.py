@@ -1,4 +1,4 @@
-"""ToolAgent（真实工具 Agent 引擎）测试：function calling 闭环 / 敏感审批 / 错误自愈 / 多轮会话。
+﻿"""ToolAgent（真实工具 Agent 引擎）测试：function calling 闭环 / 敏感审批 / 错误自愈 / 多轮会话。
 
 用 ScriptedLLM 注入替代 DeepSeek（离线确定性），脚本项为结构化 ``tool_calls``
 （与真实 DeepSeek 返回格式一致）；工具用本地 mock 注册（不启动 npx MCP）。
@@ -165,7 +165,7 @@ def test_transport_failure_auto_offlines_group():
     out = run(engine.run("t-dead", "查一下 github"))
     assert out["reply"] == "github 工具不可用，任务结束。"
     # 传输层故障计数：per-thread 隔离（thread_id → {group: count}）
-    assert engine._group_failures.get("t-dead", {}).get("github") == 2
+    assert engine._group_failures.get("t-dead", {}).get("github") == 1  # max_attempts=1 (fail fast)
     # 下线：注入不含该组工具，目录标注连接故障
     names = {t["function"]["name"] for t in engine._build_tools()}
     assert "gh_tool" not in names
