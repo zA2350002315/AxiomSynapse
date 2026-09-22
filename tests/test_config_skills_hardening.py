@@ -54,7 +54,8 @@ def test_graph_runtime_config_is_lazy(monkeypatch, restore_config):
 def test_reload_config_rereads_dotenv(monkeypatch, tmp_path, restore_config):
     """reload_config 覆盖式重读 .env（bootstrap setdefault 注入的旧值也刷新）。"""
     (tmp_path / ".env").write_text("SA_GRAPH__NODE_TIMEOUT=123\n", encoding="utf-8")
-    monkeypatch.setattr(cfg, "project_root", lambda: tmp_path)
+    # project_root 实现位于 app.config.base（原 app/config.py 迁入），patch 其真实定义处
+    monkeypatch.setattr("app.config.base.project_root", lambda: tmp_path)
     monkeypatch.setenv("SA_GRAPH__NODE_TIMEOUT", "9")  # 模拟 setdefault 留下的旧值
     s = reload_config()
     assert s.graph.node_timeout == 123

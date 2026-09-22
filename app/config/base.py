@@ -1,7 +1,14 @@
-"""app/config.py — 统一配置管理。
+"""app/config/base.py — 基础配置（pydantic-settings 驱动的 Settings 单例）。
 
-将 graph_config.json + 代码默认 + 环境变量统一为单一配置源。
-所有模块从 config 读取，不再各自读环境变量或硬编码默认值。
+本模块由原 ``app/config.py`` 迁移而来，行为与默认值完全不变。
+统一配置包 ``app.config`` 的其余子模块：
+  - ``app.config.models``  —— models.json 模型/提供商配置
+  - ``app.config.runtime`` —— runtime_settings.json 运行时设置
+
+配置优先级（高 → 低）：
+  1. 环境变量（前缀 ``SA_``，嵌套用 ``SA_<SECTION>__<FIELD>``）
+  2. ``.env`` / ``.env.<ENV>`` 文件（按 ``ENV`` 环境变量选择）
+  3. 代码内默认值（各嵌套 BaseModel 的 Field 默认）
 
 使用方式：
     from app.config import get_config
@@ -99,6 +106,7 @@ class StorageConfig(BaseModel):
     artifacts_db: str = "./data/artifacts.db"
     automation_db: str = "./data/automation.db"
     checkpoint_db: str = "./data/checkpoint.db"
+    session_checkpoints_db: str = "./data/session_checkpoints.db"  # 会话崩溃恢复检查点
     feedback_db: str = "./data/feedback.jsonl"
     ledger_db: str = "./data/ledger.db"
     task_db: str = "./data/task.db"
@@ -278,7 +286,8 @@ def get_config() -> Settings:
 
 
 def project_root() -> Path:
-    return Path(__file__).resolve().parents[1]
+    # 本文件位于 <root>/app/config/base.py，上溯两级即项目根
+    return Path(__file__).resolve().parents[2]
 
 
 def _get_env_file() -> Path:
@@ -370,7 +379,8 @@ def load_graph_spec(config_path: Optional[str] = None) -> Dict[str, Any]:
 
     if config_path is None:
         # 默认为项目根目录下的 graph_config.json
-        config_path = Path(__file__).parent.parent / "graph_config.json"
+        # 本文件位于 <root>/app/config/base.py，上溯两级即项目根
+        config_path = Path(__file__).resolve().parents[2] / "graph_config.json"
 
     config_path = Path(config_path)
     if not config_path.exists():
