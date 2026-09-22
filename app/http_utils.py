@@ -220,19 +220,46 @@ def set_workdir(raw: str) -> Optional[str]:
 # ============================================================================
 
 def get_auth_ctx(request: Request):
-    """FastAPI 依赖：鉴权（本机免 token，外部需 Bearer）+ 注入 AppContext。"""
+    """FastAPI 依赖：鉴权（本机免 token，外部需 Bearer API Key 或 SA_A2A_TOKEN）+ 注入 AppContext。"""
     from app.bootstrap import get_context
 
     ctx = get_context()
     ip = request.client.host if request.client else ""
     is_local = ip in ("127.0.0.1", "::1", ctx.host) or (
         ctx.host in ("0.0.0.0", "") and ip in ctx.self_ips)
-    if not is_local:
-        tok = ctx.a2a_token
-        if tok and request.headers.get("Authorization", "") != f"Bearer {tok}":
+
+    auth_header = request.headers.get("Authorization", "")
+    bearer_token = ""
+    if auth_header.startswith("Bearer "):
+        bearer_token = auth_header[7:].strip()
+
+    # API Key 认证（sk- 开头）—— 本机和外部都支持
+    api_key_obj = None
+    if bearer_token.startswith("sk-"):
+        try:
+            from app.security.api_keys import get_api_key_manager
+            mgr = get_api_key_manager()
+            api_key_obj = mgr.validate_key(bearer_token)
+        except Exception:
+            api_key_obj = None
+        if api_key_obj is None:
             raise HTTPException(
                 status_code=401,
-                detail={"error": "缺少或错误的 Web Token",
-                        "hint": "非本机访问需 Authorization: Bearer <SA_A2A_TOKEN>"},
+                detail={"error": "无效或已过期的 API Key",
+                        "hint": "请检查 API Key 是否正确、未过期、未超出限额"},
+            )
+        # 认证成功，注入 API Key 上下文
+        ctx.api_key = api_key_obj
+        ctx.api_key_id = api_key_obj.key_id
+        return ctx
+
+    # 外部访问：需要 SA_A2A_TOKEN（兼容旧认证方式）
+    if not is_local:
+        tok = ctx.a2a_token
+        if tok and bearer_token != tok:
+            raise HTTPException(
+                status_code=401,
+                detail={"error": "缺少或错误的认证凭证",
+                        "hint": "外部访问需 Authorization: Bearer <API Key 或 SA_A2A_TOKEN>"},
             )
     return ctx

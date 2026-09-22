@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import secrets
+import json
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -116,6 +118,31 @@ class APIKeyManager:
     def __init__(self):
         self._keys: Dict[str, APIKey] = {}  # key_id -> APIKey
         self._key_hash_index: Dict[str, str] = {}  # key_hash -> key_id
+        self._storage_path = os.path.join(os.getcwd(), "data", "api_keys.json")
+        self._load()
+
+    def _load(self):
+        """从 JSON 文件加载 API Keys。"""
+        try:
+            if os.path.exists(self._storage_path):
+                with open(self._storage_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                for kd in data.get("keys", []):
+                    api_key = APIKey(**kd)
+                    self._keys[api_key.key_id] = api_key
+                    self._key_hash_index[api_key.key_hash] = api_key.key_id
+        except Exception as e:
+            print(f"[api_keys] 加载失败: {e}")
+
+    def _save(self):
+        """保存 API Keys 到 JSON 文件。"""
+        try:
+            os.makedirs(os.path.dirname(self._storage_path), exist_ok=True)
+            data = {"keys": [k.__dict__ for k in self._keys.values()]}
+            with open(self._storage_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            print(f"[api_keys] 保存失败: {e}")
 
     def generate_key(
         self,
@@ -152,6 +179,7 @@ class APIKeyManager:
 
         self._keys[key_id] = api_key
         self._key_hash_index[key_hash] = key_id
+        self._save()
 
         return key_id, plaintext
 
@@ -188,6 +216,7 @@ class APIKeyManager:
         api_key = self._keys.get(key_id)
         if api_key:
             api_key.revoked = True
+            self._save()
             return True
         return False
 
@@ -207,6 +236,7 @@ class APIKeyManager:
         api_key = self._keys.pop(key_id, None)
         if api_key:
             self._key_hash_index.pop(api_key.key_hash, None)
+            self._save()
             return True
         return False
 
