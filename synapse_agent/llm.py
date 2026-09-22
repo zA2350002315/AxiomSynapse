@@ -528,7 +528,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
             status = getattr(exc, "status_code", None)
             body = str(exc)
             import sys as _sys
-            logger.error("[llm:error] %s status=%s model=%r: %s", type(exc).__name__, status, self.model, body[:500])
+            logger.error("[llm:error] %s status=%s model=%r: %s", type(exc).__name__, status, self.model, body[:500], extra={"model": self.model})
             if status == 400:
                 try:
                     _msgs = payload.get("messages", [])
@@ -672,7 +672,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
             status = getattr(exc, "status_code", None)
             body = str(exc)
             import sys as _sys
-            logger.error("[llm:error:stream] %s status=%s model=%r: %s", type(exc).__name__, status, self.model, body[:500])
+            logger.error("[llm:error:stream] %s status=%s model=%r: %s", type(exc).__name__, status, self.model, body[:500], extra={"model": self.model})
             if status == 400:
                 try:
                     _msgs = payload.get("messages", [])
@@ -1261,11 +1261,20 @@ class LLMRouter:
                    retries: int = _MAX_LLM_RETRIES, **kwargs: Any) -> LLMResult:
         """统一调用：429/5xx/网络错误 → 指数退避重试（最多 retries 次）。"""
         adapter = self.adapter_for(model)
+        _m = model or self._default_model
+        _t0 = time.perf_counter()
 
         async def _call():
             return await adapter.chat(messages, **kwargs)
 
-        return await _chat_with_retry(_call, retries)
+        try:
+            result = await _chat_with_retry(_call, retries)
+        except Exception:
+            _record_llm(_m, "error", time.perf_counter() - _t0, None)
+            raise
+        _record_llm(_m, "success", time.perf_counter() - _t0,
+                     getattr(result, "usage", None))
+        return result
 
     async def stream_chat(
         self,
@@ -1314,3 +1323,11 @@ class LLMRouter:
 # ============================================================================
 
 
+def _record_llm(model: Optional[str], status: str, duration: float,
+                usage: Any) -> None:
+    """记录 LLM 调用 Prometheus 指标（未安装 prometheus_client 时静默）。"""
+    try:
+        from app.metrics import record_llm_call
+        record_llm_call(model or "unknown", status, duration, usage)
+    except Exception:  # noqa: BLE001
+        pass

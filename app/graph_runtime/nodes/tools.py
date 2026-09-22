@@ -156,6 +156,12 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
                     error=(f"工具「{call['action']}」执行超时"
                            f"（>{_tool_timeout:.0f}s，可用 SA_TOOL_TIMEOUT 调整）。"))
         _dur = time.time() - _t0
+        # Prometheus 工具调用指标埋点（无副作用）
+        try:
+            from app.metrics import record_tool_call
+            record_tool_call(call["action"], "success" if result.ok else "error", _dur)
+        except Exception:  # noqa: BLE001
+            pass
         if _cacheable and result.ok:
             # LRU 容量护栏（2026-09-02 审计修复）：先清已过期项，仍超限则淘汰最旧
             # ——不再"满 400 一把梭 clear"（命中率脉冲式归零）
@@ -182,7 +188,8 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
             # 就地剥离标记，避免标记残留在工具消息里糊给模型
             result.result = _A2A_DLG_RE.sub("", result.result).strip()
     logger.info(f"[tool:{state.thread_id[-8:]}] {call['action']} {'✓' if result.ok else '✗'} {_dur:.2f}s"
-          + (f" 错误={str(result.error)[:70]}" if not result.ok else ""))
+          + (f" 错误={str(result.error)[:70]}" if not result.ok else ""),
+          extra={"tool_name": result.name, "session_id": state.thread_id})
     # 收集工具结果里落盘的图片 URL（/generated/...）→ 消息 images 字段，前端直接渲染画廊
     if result.ok:
         _res_txt = str(result.result)

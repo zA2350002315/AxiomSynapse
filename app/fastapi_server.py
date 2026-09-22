@@ -1,4 +1,4 @@
-﻿"""AxiomSynapse FastAPI 服务入口（原生路由，无 legacy Handler / Adapter 兼容层）。
+"""AxiomSynapse FastAPI 服务入口（原生路由，无 legacy Handler / Adapter 兼容层）。
 
 运行::
     python -m app.fastapi_server   # http://127.0.0.1:8765
@@ -32,6 +32,7 @@ from app import (  # noqa: E402
     api_a2a, api_artifacts, api_chat, api_eval, api_files, api_market,
     api_mcp, api_memory, api_models, api_observability, api_security,
     api_sessions, api_skills,
+    api_session_recovery,
 )
 from app.collaboration_v2.api import router as collab_v2_router  # noqa: E402
 from app.api_auth import router as auth_router  # noqa: E402
@@ -101,20 +102,28 @@ logger.info(
 
 @app.middleware("http")
 async def request_timing(request: Request, call_next):
+    import uuid
+    req_id = uuid.uuid4().hex[:12]
+    request.state.request_id = req_id
     start = time.perf_counter()
+    # Prometheus HTTP 请求指标埋点（失败/未启用时静默）
+    from app.metrics import record_http_request
     try:
         response = await call_next(request)
+        record_http_request(request.url.path, request.method,
+                            response.status_code, time.perf_counter() - start)
     except Exception as e:
         elapsed = (time.perf_counter() - start) * 1000
         # SSE 流式响应客户端断开时 starlette 抛 EndOfStream，不是真错误
         if e.__class__.__name__ == "EndOfStream" or "EndOfStream" in str(type(e).__name__):
             logger.debug(f"[req] {request.method} {request.url.path} "
-                         f"{elapsed:.0f}ms client disconnected (SSE)")
+                         f"{elapsed:.0f}ms client disconnected (SSE)",
+                         extra={"request_id": req_id})
             # 返回空响应避免 "No response returned"
             from starlette.responses import Response
             return Response(status_code=204)
         logger.error(f"[req] {request.method} {request.url.path} "
-                     f"{elapsed:.0f}ms ERROR: {e}")
+                     f"{elapsed:.0f}ms ERROR: {e}", extra={"request_id": req_id})
         raise
     elapsed = (time.perf_counter() - start) * 1000
     response.headers["X-Response-Time"] = f"{elapsed:.1f}ms"
@@ -243,6 +252,21 @@ async def http_exception_handler(request: Request, exc: HTTPException):
         {"ok": False, "error": str(exc.detail),
          "status_code": exc.status_code},
         status_code=exc.status_code)
+
+
+# ============================================================================
+# Prometheus /metrics 端点（SA_ENABLE_METRICS=0 关闭，返回 404）
+# ============================================================================
+
+@app.get("/metrics")
+async def prometheus_metrics():
+    import os
+    if os.environ.get("SA_ENABLE_METRICS", "1") == "0":
+        raise HTTPException(status_code=404)
+    from app.metrics import get_metrics_collector, PROMETHEUS_AVAILABLE
+    collector = get_metrics_collector(enable_prometheus=PROMETHEUS_AVAILABLE)
+    body, ctype = collector.generate_metrics()
+    return Response(content=body, media_type=ctype)
 
 
 # ============================================================================
@@ -385,6 +409,7 @@ _GET_EXACT = {
     "/api/feedback": api_memory.handle_feedback_get,
     "/api/memory/links": api_memory.handle_memory_links_get,
     "/api/sessions": api_sessions.handle_sessions_list,
+    "/api/sessions/interrupted": api_session_recovery.handle_list_interrupted,
     "/api/a2a": api_a2a.handle_a2a_directory_get,
     "/api/a2a/inbox": api_a2a.handle_a2a_inbox_get,
     "/api/rag/documents": api_chat.handle_rag_documents,
@@ -578,6 +603,10 @@ app.add_api_route("/api/skills/{name}", api_skills.handle_skill_delete,
                   methods=["DELETE"])
 app.add_api_route("/api/sessions/{name}", api_sessions.handle_session_delete,
                   methods=["DELETE"])
+app.add_api_route("/api/sessions/{name}/recover",
+                  api_session_recovery.handle_recover_session, methods=["POST"])
+app.add_api_route("/api/sessions/{name}/discard",
+                  api_session_recovery.handle_discard_session, methods=["POST"])
 app.add_api_route("/api/artifacts/{aid}", api_artifacts.handle_delete,
                   methods=["DELETE"])
 app.add_api_route("/api/a2a/inbox/{iid}", api_a2a.handle_a2a_inbox_delete,

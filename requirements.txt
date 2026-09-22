@@ -7,3 +7,4 @@ pypdf>=6
 fpdf2>=2.8
 litellm>=1.40
 PyYAML>=6.0
+prometheus_client>=0.20

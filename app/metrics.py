@@ -105,6 +105,26 @@ if PROMETHEUS_AVAILABLE:
         ["queue_name"],
     )
 
+    # 会话累计创建数
+    SESSIONS_TOTAL = Counter(
+        "synapse_agent_sessions_total",
+        "Total created sessions",
+    )
+
+    # 消息累计（按 role 区分）
+    MESSAGES_TOTAL = Counter(
+        "synapse_agent_messages_total",
+        "Total number of messages",
+        ["role"],
+    )
+
+    # Agent 错误累计（按错误类型区分）
+    AGENT_ERRORS_TOTAL = Counter(
+        "synapse_agent_agent_errors_total",
+        "Total agent errors",
+        ["type"],
+    )
+
 
 # ============================================================================
 # 指标收集器
@@ -308,3 +328,81 @@ def get_metrics_collector(enable_prometheus: bool = True) -> MetricsCollector:
     if _metrics_collector is None:
         _metrics_collector = MetricsCollector(enable_prometheus=enable_prometheus)
     return _metrics_collector
+
+# ============================================================================
+# 无副作用埋点辅助函数（prometheus_client 未安装时静默 no-op）
+# ============================================================================
+
+def record_llm_call(model: str, status: str, duration: float,
+                    usage: Optional[Dict[str, Any]] = None) -> None:
+    """记录一次 LLM 调用（次数/延迟/token）。失败静默，不影响主流程。"""
+    if not PROMETHEUS_AVAILABLE:
+        return
+    try:
+        prompt = completion = 0
+        if isinstance(usage, dict):
+            prompt = int(usage.get("prompt_tokens") or 0)
+            completion = int(usage.get("completion_tokens") or 0)
+        m = model or "unknown"
+        LLM_CALL_COUNT.labels(model=m, status=status).inc()
+        LLM_LATENCY.labels(model=m).observe(duration)
+        if prompt > 0:
+            TOKEN_USAGE.labels(model=m, token_type="prompt").inc(prompt)
+        if completion > 0:
+            TOKEN_USAGE.labels(model=m, token_type="completion").inc(completion)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def record_tool_call(tool_name: str, status: str, duration: float) -> None:
+    """记录一次工具调用（次数/延迟）。失败静默。"""
+    if not PROMETHEUS_AVAILABLE:
+        return
+    try:
+        TOOL_CALL_COUNT.labels(tool_name=tool_name or "unknown", status=status).inc()
+        TOOL_LATENCY.labels(tool_name=tool_name or "unknown").observe(duration)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def record_http_request(endpoint: str, method: str, status: int,
+                        duration: float) -> None:
+    """记录一次 HTTP 请求（次数/延迟）。失败静默。"""
+    if not PROMETHEUS_AVAILABLE:
+        return
+    try:
+        REQUEST_COUNT.labels(endpoint=endpoint or "/", method=method,
+                             status=str(status)).inc()
+        REQUEST_LATENCY.labels(endpoint=endpoint or "/", method=method).observe(duration)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def record_message(role: str) -> None:
+    """记录一条消息（按 role）。失败静默。"""
+    if not PROMETHEUS_AVAILABLE:
+        return
+    try:
+        MESSAGES_TOTAL.labels(role=role or "unknown").inc()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def record_session_created() -> None:
+    """记录一次会话创建。失败静默。"""
+    if not PROMETHEUS_AVAILABLE:
+        return
+    try:
+        SESSIONS_TOTAL.inc()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def record_agent_error(errtype: str) -> None:
+    """记录一次 Agent 错误（按类型）。失败静默。"""
+    if not PROMETHEUS_AVAILABLE:
+        return
+    try:
+        AGENT_ERRORS_TOTAL.labels(type=errtype or "unknown").inc()
+    except Exception:  # noqa: BLE001
+        pass
