@@ -32,6 +32,55 @@ from app.graph_runtime import build_graph
 logger = logging.getLogger("synapse_agent.agent_engine")
 
 
+# 每轮 run 必须清零的 scratchpad 瞬态键（2026-09-22 重构：从 _run_impl 内手列 ~36 项
+# 抽到模块级 frozenset，新增瞬态键只需在此加一行，避免漏清导致跨轮污染）。
+# 注意：sp.pop 对彼此独立的键无顺序副作用，用 frozenset 遍历与原 tuple 遍历的最终
+# scratchpad 状态完全一致；集合成员与原手列清单逐项核对一致（一个不多一个不少）。
+# 动态前缀键（_sem_hits_<tool>）仍在 _run_prepare 内按前缀扫描，不列入此常量。
+_TRANSIENT_SCRATCHPAD_KEYS = frozenset({
+    # 本轮产物/日志类（跨轮必须清零，否则旧产物被当作本轮返回）
+    "generated_images", "tools_used", "tool_calls_log", "thinking_logs",
+    "skills_used", "_engine_warns",
+    "_truncated", "_empty_yield_streak",
+    # 注：无工具档位键需清理——lite/full 状态机已整体移除（2026-09-06 路径乙：
+    # schema 出口瘦身替代降档，恒注入全量，tools_md5 单一恒定，前缀天然稳定）。
+    "_a2a_delegations", "_tool_tokens", "_quality_nudges", "_refusal_addressed",
+    "_tool_seq",
+    "total_tokens", "input_tokens",
+    "cache_read_tokens", "cache_creation_tokens", "used_memories",
+    "_hallucination_checked",
+    "_unverified_answer", "plan_incomplete",
+    "_tool_cache_hits", "_explore_reads",
+    "_budget_hit",
+    # 程序身份是**每轮瞬态**，由本函数下方按运行态重新注入
+    # （program 参数 → program_id；baseline_pid → loop:pid）。若上一轮是
+    # 程序运行、本轮是普通 loop 且 state 仍在内存（未走 restore 的剥离路径），
+    # 残留的 _program_id 会让 ledger 把普通 loop 误归因到该程序名下。
+    "_program_id",
+    # 2026-09-06：last_usage/_last_model/last_tool_call 是**上轮/上次进程**
+    # 的 LLM 账本残留。跨 run 不清 → 重启后 checkpoint 恢复的旧 usage 被
+    # 首个不发 LLM 的节点（如多轮短路 planner）的 node_end 读到并 emit 到
+    # trace/ledger → 幻影用量（实测 planner 事件带重启前 91198/77248）。
+    # 新 run 的 LLM 调用（llm_node/planner 真调分支）会重新写这些键；
+    # verify 门只读 tool_node 本轮刚写的 last_tool_call，不受影响。
+    # resume（_resume_impl → app.resume）不经过本清理区，挂起续跑状态保留。
+    LAST_USAGE_KEY, LAST_MODEL_KEY, LAST_TOOL_CALL_KEY,
+    # 2026-09-06 审查新增：循环/重复检测的 thread 级残留键。_recent_tool_sigs
+    # （[dup] 3 连窗口）/_dup_sig（同签名只提示一次的去重标记）跨 run 不清 →
+    # 新任务首几条调用会拿上轮残留签名误判"连打"（误注入改道提示）；它们与
+    # _tool_seq/tool_calls_log 同为"本轮检测输入"，应每 run 从零累计。
+    "_recent_tool_sigs", "_dup_sig",
+    # 审批瞬态键（2026-09-11 Bug2）：均为"单次挂起/单批并行调用"语义，
+    # 新用户消息 = 新运行，绝不跨轮继承。reject 路径 route_approval 已清
+    # 一次；此处兜底覆盖 reject 后异常退出 / 步数超限中断 / 旧 checkpoint
+    # 残留等路径——否则 _deferred_calls 里的剩余调用会在后续轮次被
+    # tool_node 取出静默执行（等于绕过审批）。resume 走 _resume_impl，
+    # 不经过本清理区，挂起续跑不受影响。
+    TOOL_CALL_KEY, KEY_DEFERRED_CALLS,
+    "_chat_only", "_chat_only_hinted",
+    KEY_PENDING_APPROVAL_NODE, KEY_PROGRAM_CALL_PENDING,
+})
+
 
 class RunMixin:
     async def start(self, which: str = "all") -> List[str]:
@@ -163,6 +212,44 @@ class RunMixin:
         - ``baseline_pid``：摊销基线 run（默认 loop 但不得再路由进程序），打
           ``loop:<pid>`` 账本标签。
         """
+        # 纯重构（2026-09-22）：原 ~280 行上帝方法拆为 prepare → loop → cleanup 三段。
+        # 行为不变：prepare 内的早返回（引擎未初始化 / 挂起待审批）仍在 try/finally
+        # 之前返回，与原代码一致；loop 的异常处理原样保留；cleanup 即原 finally 块。
+        prepared = await self._run_prepare(
+            thread_id,
+            stream=stream, on_token=on_token, on_reasoning=on_reasoning,
+            model=model, app=app, program=program, baseline_pid=baseline_pid,
+        )
+        if isinstance(prepared, dict):
+            return prepared
+        _app, state, dropped = prepared
+        try:
+            return await self._run_loop(
+                thread_id, user_message,
+                model=model, mode=mode, app=app, program=program,
+                baseline_pid=baseline_pid,
+                _app=_app, state=state, dropped=dropped,
+            )
+        finally:
+            self._run_cleanup()
+
+    async def _run_prepare(
+        self,
+        thread_id: str,
+        *,
+        stream: bool,
+        on_token: Optional[Callable[[str], None]],
+        on_reasoning: Optional[Callable[[str], None]],
+        model: Optional[str],
+        app: Optional["SynapseGraph"],
+        program: Optional[Dict[str, Any]],
+        baseline_pid: Optional[str],
+    ):
+        """准备阶段：解析图/状态、恢复挂起、清理上轮瞬态、注入本轮身份。
+
+        返回 ``(_app, state, dropped)`` 供主循环使用；若需提前结束（引擎未初始化 /
+        挂起待审批）则直接返回错误 dict，由 ``_run_impl`` 原样上抛。
+        """
         _app = app if app is not None else self.app
         if _app is None:
             return {"error": "引擎未初始化（start() 未调用）"}
@@ -232,48 +319,7 @@ class RunMixin:
         # first-turn-only 纠正开关；
         # total_tokens/input_tokens/cache_* 是"本轮"指标，跨轮累积即口径错误；
         # used_memories 残留会让上轮记忆在本轮重复收 feedback。
-        for _turn_key in (
-            "generated_images", "tools_used", "tool_calls_log", "thinking_logs",
-            "skills_used", "_engine_warns",
-            "_truncated", "_empty_yield_streak",
-            # 注：无工具档位键需清理——lite/full 状态机已整体移除（2026-09-06 路径乙：
-            # schema 出口瘦身替代降档，恒注入全量，tools_md5 单一恒定，前缀天然稳定）。
-            "_a2a_delegations", "_tool_tokens", "_quality_nudges", "_refusal_addressed",
-            "_tool_seq",
-            "total_tokens", "input_tokens",
-            "cache_read_tokens", "cache_creation_tokens", "used_memories",
-            "_hallucination_checked",
-            "_unverified_answer", "plan_incomplete",
-            "_tool_cache_hits", "_explore_reads",
-            "_budget_hit",
-            # 程序身份是**每轮瞬态**，由本函数下方按运行态重新注入
-            # （program 参数 → program_id；baseline_pid → loop:pid）。若上一轮是
-            # 程序运行、本轮是普通 loop 且 state 仍在内存（未走 restore 的剥离路径），
-            # 残留的 _program_id 会让 ledger 把普通 loop 误归因到该程序名下。
-            "_program_id",
-            # 2026-09-06：last_usage/_last_model/last_tool_call 是**上轮/上次进程**
-            # 的 LLM 账本残留。跨 run 不清 → 重启后 checkpoint 恢复的旧 usage 被
-            # 首个不发 LLM 的节点（如多轮短路 planner）的 node_end 读到并 emit 到
-            # trace/ledger → 幻影用量（实测 planner 事件带重启前 91198/77248）。
-            # 新 run 的 LLM 调用（llm_node/planner 真调分支）会重新写这些键；
-            # verify 门只读 tool_node 本轮刚写的 last_tool_call，不受影响。
-            # resume（_resume_impl → app.resume）不经过本清理区，挂起续跑状态保留。
-            LAST_USAGE_KEY, LAST_MODEL_KEY, LAST_TOOL_CALL_KEY,
-            # 2026-09-06 审查新增：循环/重复检测的 thread 级残留键。_recent_tool_sigs
-            # （[dup] 3 连窗口）/_dup_sig（同签名只提示一次的去重标记）跨 run 不清 →
-            # 新任务首几条调用会拿上轮残留签名误判"连打"（误注入改道提示）；它们与
-            # _tool_seq/tool_calls_log 同为"本轮检测输入"，应每 run 从零累计。
-            "_recent_tool_sigs", "_dup_sig",
-            # 审批瞬态键（2026-09-11 Bug2）：均为"单次挂起/单批并行调用"语义，
-            # 新用户消息 = 新运行，绝不跨轮继承。reject 路径 route_approval 已清
-            # 一次；此处兜底覆盖 reject 后异常退出 / 步数超限中断 / 旧 checkpoint
-            # 残留等路径——否则 _deferred_calls 里的剩余调用会在后续轮次被
-            # tool_node 取出静默执行（等于绕过审批）。resume 走 _resume_impl，
-            # 不经过本清理区，挂起续跑不受影响。
-            TOOL_CALL_KEY, KEY_DEFERRED_CALLS,
-            "_chat_only", "_chat_only_hinted",
-            KEY_PENDING_APPROVAL_NODE, KEY_PROGRAM_CALL_PENDING,
-        ):
+        for _turn_key in _TRANSIENT_SCRATCHPAD_KEYS:
             sp.pop(state, _turn_key, None)
         # 动态前缀清理：_sem_hits_<tool> 是语义锁累计计数（键名含工具名无法在显式
         # 清单列全）。跨 run 不清 → 上轮任务计数残留会把新任务推到锁阈值（例：任务 A
@@ -290,6 +336,23 @@ class RunMixin:
             sp.set(state, "_program_id", program["program_id"])
         elif baseline_pid:
             sp.set(state, "_program_id", "loop:" + baseline_pid)
+        return _app, state, dropped
+
+    async def _run_loop(
+        self,
+        thread_id: str,
+        user_message: str,
+        *,
+        model: Optional[str],
+        mode: str,
+        app: Optional["SynapseGraph"],
+        program: Optional[Dict[str, Any]],
+        baseline_pid: Optional[str],
+        _app: "SynapseGraph",
+        state: "SynapseState",
+        dropped: Any,
+    ) -> Dict[str, Any]:
+        """主循环：压缩/路由/注入用户消息/跑图/收尾，含全部原异常处理分支。"""
         try:
             # 历史摘要压缩：裁剪掉早期对话时，用一次 LLM 调用把要点提炼成摘要，
             # 后续轮注入——省 token 同时不丢早期信息（目标/路径/结论/未完成项）
@@ -419,11 +482,13 @@ class RunMixin:
             sp.set(state, "_truncated", True)
             state.error = err_msg
             return self._finalize(thread_id, state)
-        finally:
-            self._stream_cb_ctx.set(None)
-            self._reasoning_cb_ctx.set(None)
-            self._run_model_ctx.set(None)
-            self._thread_id_ctx.set("")  # 2026-09-02 审计修复：thread_id 此前漏清
+
+    def _run_cleanup(self) -> None:
+        """清理阶段：复位本轮 ContextVar（原 _run_impl 的 finally 块，异常/正常均执行）。"""
+        self._stream_cb_ctx.set(None)
+        self._reasoning_cb_ctx.set(None)
+        self._run_model_ctx.set(None)
+        self._thread_id_ctx.set("")  # 2026-09-02 审计修复：thread_id 此前漏清
 
 
 

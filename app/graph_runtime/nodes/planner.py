@@ -75,8 +75,12 @@ async def planner_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Syn
                 _out.append(_m)
             return _out
 
+        _plan_tool_names = [
+            (t.get("function") or {}).get("name") or ""
+            for t in (ctx._build_tools(state.thread_id) or [])
+        ]
         _pmsgs.append({"role": "system", "content": build_system_prompt(
-            ctx._active_model(), _date.today())})
+            ctx._active_model(), _date.today(), tool_names=_plan_tool_names)})
         _skdir = ctx._skill_directory()
         if _skdir:
             _pmsgs.append({"role": "system", "content": _skdir})

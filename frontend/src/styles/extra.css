@@ -4478,3 +4478,161 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{
   white-space: pre-wrap;
   word-break: break-all;
 }
+
+/* ============ ErrorBar 详情展开 / 复制（P1） ============ */
+.err-bar-detail-btn,
+.err-bar-copy-btn{
+  border:none;
+  background:rgba(255,255,255,.2);
+  color:#fff;
+  font-size:12px;
+  font-weight:600;
+  padding:4px 10px;
+  border-radius:6px;
+  cursor:pointer;
+  transition:background .15s;
+  font-family:inherit;
+  white-space:nowrap;
+}
+.err-bar-detail-btn:hover,
+.err-bar-copy-btn:hover{
+  background:rgba(255,255,255,.35);
+}
+.err-bar-friendly{ flex-wrap:wrap; }
+.err-bar-detail{
+  flex-basis:100%;
+  margin:8px 0 0;
+  padding:10px 12px;
+  background:rgba(0,0,0,.28);
+  border-radius:8px;
+  color:#ffe9e9;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  font-size:11.5px;
+  line-height:1.5;
+  white-space:pre-wrap;
+  word-break:break-word;
+  max-height:220px;
+  overflow-y:auto;
+}
+
+/* ============ 快捷键帮助面板（Ctrl+/） ============ */
+.sc-overlay{
+  position:fixed;
+  inset:0;
+  background:rgba(0,0,0,.5);
+  backdrop-filter:blur(4px);
+  z-index:10000;
+  display:flex;
+  align-items:flex-start;
+  justify-content:center;
+  padding-top:14vh;
+  animation:cmdk-fade-in .15s ease;
+}
+.sc-modal{
+  width:520px;
+  max-width:92vw;
+  background:var(--surface);
+  border-radius:12px;
+  box-shadow:0 20px 60px rgba(0,0,0,.3),0 0 0 1px rgba(255,255,255,.1);
+  overflow:hidden;
+  animation:cmdk-slide-up .2s ease;
+}
+[data-theme="dark"] .sc-modal{
+  background:#1e1e24;
+  box-shadow:0 20px 60px rgba(0,0,0,.5),0 0 0 1px rgba(255,255,255,.08);
+}
+.sc-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  padding:14px 18px;
+  border-bottom:1px solid var(--line);
+  font-size:15px;
+  font-weight:600;
+}
+.sc-close{
+  border:none;
+  background:transparent;
+  color:var(--txt2);
+  font-size:16px;
+  cursor:pointer;
+  width:26px;
+  height:26px;
+  border-radius:6px;
+}
+.sc-close:hover{ background:var(--bg-sub,rgba(0,0,0,.06)); }
+.sc-list{ padding:8px 18px 16px; }
+.sc-row{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  padding:9px 0;
+  border-bottom:1px dashed var(--line);
+  font-size:13.5px;
+}
+.sc-row:last-child{ border-bottom:none; }
+.sc-keys{ display:flex; gap:4px; align-items:center; }
+.sc-keys kbd{
+  font-size:11px;
+  padding:2px 6px;
+  background:var(--bg-sub,#f3f4f6);
+  border:1px solid var(--line);
+  border-bottom-width:2px;
+  border-radius:5px;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  color:var(--txt);
+}
+
+/* ============ 桌面端侧栏显隐（Ctrl+B） ============ */
+@media (min-width:761px){
+  body.sb-hidden #app{ grid-template-columns:0 1fr auto; padding-left:0; }
+  body.sb-hidden #sidebar{ display:none; }
+}
+
+/* ============================================================
+   P2 响应式增强（任务15）：1024px 平板 / 480px 手机竖屏 / 触控>=44px
+   追加在文件末尾，确保覆盖既有同优先级规则。
+   ============================================================ */
+
+/* ---- 平板（<=1024px）：窄侧栏，主内容区自适应 ----
+   侧栏已支持折叠（菜单按钮 / Ctrl+B -> body.sb-hidden），此处仅收窄宽度。 */
+@media (max-width:1024px){
+  #app{ grid-template-columns:240px 1fr; }
+  #sidebar{ width:240px; }
+  .bubble{ max-width:88%; }
+}
+
+/* ---- 手机竖屏（<=480px）：在既有 760px 移动档基础上再压缩 ---- */
+@media (max-width:480px){
+  #msgArea{ padding:12px 12px; }
+  .bubble{ font-size:14.5px; padding:9px 11px; max-width:94%; }
+  .msg{ gap:6px; margin-bottom:10px; }
+  .msg .avatar{ width:28px; height:28px; font-size:12px; }
+  .chat-top{ padding:8px 10px; gap:6px; }
+  .chat-title-name{ font-size:13.5px; }
+  /* 输入区：收窄内边距，文件夹/模板按钮只留图标（模型按钮保留名称） */
+  #inputArea{ padding:6px 8px 10px; }
+  .input-wrap{ padding:6px 8px 6px 10px; gap:4px; }
+  .input-wrap > .ui-btn .ui-btn-label{ display:none; }
+  /* 侧栏抽屉更窄 */
+  #sidebar{ width:min(86vw,280px); }
+}
+
+/* ---- 触控目标统一 >=44px（<=760px 移动端） ---- */
+@media (max-width:760px){
+  .chat-top .ui-btn{ min-height:44px; min-width:44px; }
+  .jump-bottom{ width:44px; height:44px; min-width:44px; min-height:44px; }
+  .chat-search-btn{ width:44px; height:44px; min-width:44px; min-height:44px; }
+  .s-pin-btn,.s-ren-btn,.s-del{ width:44px; height:44px; min-width:44px; min-height:44px; }
+  .msg-acts .ui-btn{ min-height:44px; }
+  .conn-retry{ min-height:44px; padding:8px 14px; }
+  .att-cancel{ width:44px; height:44px; min-width:44px; min-height:44px; }
+}
+
+/* ---- 虚拟滚动：msg-wrapper 用 transform 定位，禁止过渡 transform 否则滚动插值卡顿；
+       保留搜索高亮的背景/阴影/边框过渡 ---- */
+#msgArea .msg-wrapper{
+  transition:background-color var(--t-slow) var(--ease),
+             box-shadow var(--t-slow) var(--ease),
+             border-color var(--t-slow) var(--ease);
+}

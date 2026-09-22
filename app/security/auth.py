@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import secrets
 import sqlite3
 import time
@@ -40,6 +41,22 @@ class User:
     disabled: bool = False
 
 
+def enforce_jwt_production_policy() -> None:
+    """生产环境安全闸：绑定非回环地址且使用默认 JWT 密钥时拒绝启动。
+
+    本机开发（127.0.0.1 / localhost / ::1）仍可使用默认密钥（仅 warning）。
+    """
+    cfg = get_config().security
+    if cfg.jwt_secret_key:
+        return
+    host = os.environ.get("SA_HOST", "127.0.0.1")
+    loopback = {"127.0.0.1", "localhost", "::1"}
+    if host not in loopback:
+        raise RuntimeError(
+            "生产环境必须设置 JWT_SECRET_KEY 环境变量，禁止使用默认密钥"
+        )
+
+
 class AuthManager:
     """认证管理器。"""
 
@@ -51,6 +68,7 @@ class AuthManager:
         """初始化用户表。"""
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(self.db_path)
+        conn.execute("PRAGMA journal_mode=WAL")
         cursor = conn.cursor()
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS users (
@@ -70,6 +88,7 @@ class AuthManager:
 
     def _get_conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path)
+        conn.execute("PRAGMA busy_timeout=5000")
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -184,14 +203,17 @@ class AuthManager:
 
     # ===== JWT Token =====
 
+    # 开发环境默认密钥（生产环境必须通过环境变量设置）
+    _DEFAULT_JWT_SECRET = "dev-only-secret-key-change-in-production-123456"
+
     def _get_secret_key(self) -> str:
-        """获取 JWT 密钥。"""
+        """获取 JWT 密钥。非回环绑定 + 默认密钥 → 拒绝启动。"""
         cfg = get_config().security
         if cfg.jwt_secret_key:
             return cfg.jwt_secret_key
-        # 开发环境默认密钥（生产环境必须通过环境变量设置）
+        enforce_jwt_production_policy()
         logger.warning("JWT 密钥未配置，使用默认开发密钥！生产环境务必设置 SA_SECURITY__JWT_SECRET_KEY")
-        return "dev-only-secret-key-change-in-production-123456"
+        return self._DEFAULT_JWT_SECRET
 
     def create_access_token(self, user: User) -> str:
         """生成 Access Token。"""

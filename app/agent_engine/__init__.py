@@ -217,6 +217,49 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
         memory: Optional[BaseMemoryStore] = None,  # 依赖倒置：只依赖核心库记忆抽象，具体实现可注入
         checkpoint_path: Optional[str] = None,
     ) -> None:
+        # 纯重构（2026-09-22）：原 ~370 行上帝构造函数拆为职责单一的私有初始化方法，
+        # 按与原来逐字一致的顺序调用；属性名/默认值/条件判断均不变。
+        self._init_config(
+            env=env, model=model, hitl_mode=hitl_mode,
+            sensitive_tools=sensitive_tools, active_groups=active_groups,
+            max_tool_result_chars=max_tool_result_chars,
+            max_context_tokens=max_context_tokens, max_steps=max_steps,
+            max_empty_yields=max_empty_yields, enable_planning=enable_planning,
+            scene_hint=scene_hint, enable_verification=enable_verification,
+            max_verifications=max_verifications,
+        )
+        self._init_memory(memory=memory, memory_path=memory_path)
+        self._init_embedding()
+        self._init_transcripts(memory_path=memory_path)
+        self._init_tools()
+        self._init_router(model=model, api_key=api_key, base_url=base_url,
+                          llm_adapter=llm_adapter)
+        self._init_contextvars()
+        self._init_adapter_state()
+        self._init_locks()
+        self._init_graph_state()
+        self._init_saver(checkpoint_path=checkpoint_path)
+        self._init_background_tasks()
+        self._init_observability(echo=echo)
+
+    # —— 配置 / 运行期计数器（原 __init__ 第 1 段）——
+    def _init_config(
+        self,
+        *,
+        env: Optional[Dict[str, str]],
+        model: Optional[str],
+        hitl_mode: str,
+        sensitive_tools: Optional[set],
+        active_groups: Optional[List[str]],
+        max_tool_result_chars: int,
+        max_context_tokens: int,
+        max_steps: int,
+        max_empty_yields: int,
+        enable_planning: bool,
+        scene_hint: Optional[str],
+        enable_verification: bool,
+        max_verifications: int,
+    ) -> None:
         self._env = env if env is not None else load_env()
         self.model = model
         self.max_empty_yields = max_empty_yields  # 连续无产出（超时/空返回）达此值即收尾
@@ -279,9 +322,14 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
         # 归零；改 OrderedDict 淘汰最旧 + 命中挪尾，容量内持续保温）
         self._tool_cache: "OrderedDict[str, Any]" = OrderedDict()  # {key: (expire_ts, ToolResult)}
         self._tool_cache_ttl = float(get_config().tools.tool_cache_ttl)
-        # 长期记忆（记忆即决策）：Agent 主动 remember() 写入，检索注入，反馈分驱动遗忘
+
+    # —— 长期记忆（记忆即决策）：Agent 主动 remember() 写入，检索注入，反馈分驱动遗忘 ——
+    def _init_memory(self, *, memory: Optional[BaseMemoryStore],
+                     memory_path: Optional[str]) -> None:
         self._memory = memory if memory is not None else MemoryStore(memory_path)
-        # 语义检索装配（M5 混合检索）：fastembed 进程内优先 / Ollama 兜底，不可用自动旁路
+
+    # —— 语义检索装配（M5 混合检索）：fastembed 进程内优先 / Ollama 兜底，不可用自动旁路 ——
+    def _init_embedding(self) -> None:
         try:
             from app.embed_client import make_embed_fn
             _fn = make_embed_fn()
@@ -307,7 +355,9 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
                                  name="embed-boot").start()
         except Exception:  # noqa: BLE001 - 装配失败退回纯 FTS5
             pass
-        # 超级进化记忆 · 第 1 层：原文存档（transcripts.db，FTS5 全文检索，独立 DB 可单独清理）
+
+    # —— 超级进化记忆 · 第 1 层：原文存档（transcripts.db，FTS5 全文检索）——
+    def _init_transcripts(self, *, memory_path: Optional[str]) -> None:
         # SA_TRANSCRIPTS_DB（体验副本/隔离实例用）优先——否则副本会共用主实例的原文存档
         _tr_env = os.environ.get("SA_TRANSCRIPTS_DB")
         if _tr_env:
@@ -318,6 +368,8 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
             _tr_path = None  # 交给 TranscriptStore 走 config.storage.transcripts_db
         self._transcripts = TranscriptStore(_tr_path)
 
+    # —— 工具注册：registry 建立 + 内建/记忆/技能/任务/ctx 工具注册（原 __init__ 第 3 段）——
+    def _init_tools(self) -> None:
         self.registry = ToolRegistry(name="agent")
         # SA_DISABLE_TOOLS=逗号分隔工具名：注册期直接过滤（体验副本/受限实例用，
         # 禁用工具不进 schema 模型不可见——比调用点拦截更彻底）
@@ -476,6 +528,9 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
         # 程序组合（隔离子线程、防递归，同门控）
         self.registry.register(with_context(program_call, self._tool_ctx))
 
+    # —— LLM 路由：LLMRouter 建立 + 适配器注册（原 __init__ 第 4 段）——
+    def _init_router(self, *, model: Optional[str], api_key: Optional[str],
+                     base_url: str, llm_adapter: Optional[BaseLLMAdapter]) -> None:
         self.router = LLMRouter(default_model=model)
         # 未显式指定模型时，注入的适配器挂到合成键上：
         # ① LLMRouter.adapter_for 明确拒绝 None 键（llm.py），注册到 None 永远取不到；
@@ -498,6 +553,9 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
         from app.llm_registry import build_router_from_env
 
         build_router_from_env(self.router, self._env, self.model)
+
+    # —— 每轮运行上下文 ContextVar（多会话并发隔离）——
+    def _init_contextvars(self) -> None:
         # 每轮模型覆盖（/api/chat 的 model 字段可切换供应商）。
         # 用 ContextVar（非实例变量）：多会话并发请求互不覆盖（ContextVar 随 asyncio task 传播）
         self._run_model_ctx: ContextVar = ContextVar("run_model", default=None)
@@ -506,6 +564,9 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
         # 与 _stream_cb_ctx 成对 set/clear，语义见 graph_runtime.llm_node。
         self._reasoning_cb_ctx: ContextVar = ContextVar("reasoning_cb", default=None)
         self._thread_id_ctx: ContextVar = ContextVar("thread_id", default="")
+
+    # —— MCP adapter 运行态字典（重连/失败治理）——
+    def _init_adapter_state(self) -> None:
         self._adapters: List[MCPToolAdapter] = []
         self._adapter_by_source: Dict[str, MCPToolAdapter] = {}  # source name -> adapter (for reconnect)
         self._adapter_last_failure: Dict[str, float] = {}  # source -> last failure timestamp (for reconnect delay)
@@ -514,6 +575,9 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
         self._adapter_start_failed: Dict[str, MCPToolAdapter] = {}
         # 正在重连的 source 集合：多会话并发 run 时防止同一 adapter 被重复 initialize
         self._adapter_reconnecting: set = set()
+
+    # —— 并发锁（start 防抖 / 线程串行化 / 程序编译互斥）——
+    def _init_locks(self) -> None:
         self._start_lock = asyncio.Lock()  # start() 并发防抖（多线程 HTTP server 下防重复注册）
         # 会话级并发锁：同一 thread_id 的 run/resume 串行化（多线程 HTTP server 下并发请求竞态防护）
         self._thread_locks: Dict[str, asyncio.Lock] = {}
@@ -528,6 +592,9 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
         # 锁序：thread_lock → program_lock。_exec_program 内部只调用 lock-free 的
         # _run_impl，不会反向获取 thread_lock，故不存在重入死锁。
         self._program_lock = asyncio.Lock()
+
+    # —— 图实例与程序挂起续跑登记 ——
+    def _init_graph_state(self) -> None:
         self.app: Optional[SynapseGraph] = None
         # 程序局部图挂起登记（2026-09-11 并发修复）：程序 run 用局部图
         # （build_graph(assign_global=False)），若中途 HITL 挂起，resume 必须在
@@ -535,6 +602,9 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
         # 仅挂起时登记、续跑后（非挂起）清除；进程级（重启丢失，与 checkpoint
         # 恢复后重走 _exec_program 的路径一致，不额外持久化）。
         self._thread_apps: Dict[str, Any] = {}
+
+    # —— 会话持久化 saver / sessions 表 / 回滚历史 ——
+    def _init_saver(self, *, checkpoint_path: Optional[str]) -> None:
         # 会话持久化：SQLite saver（长程任务/重启恢复）；默认项目根 synapse_checkpoints.db，
         # 可传 checkpoint_path 隔离（测试用 tmp 防跨测试串台）
         self.saver = SQLiteCheckpointSaver(str(checkpoint_path or _DEFAULT_CHECKPOINT_DB))
@@ -543,6 +613,9 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
         # 状态回滚历史（2026-09-04）：每节点结束由图 on_node_end 钩子深拷贝存档到此，
         # 供「用户反悔」类场景回退到上一节点。进程级（重启丢失），与 SQLite 持久 checkpoint 互补。
         self._rollback_history: Dict[str, List[dict]] = {}
+
+    # —— 后台任务治理（信号量限流 / 超时 / 失败计数）——
+    def _init_background_tasks(self) -> None:
         self._bg_tasks: set = set()  # 后台任务引用（轨迹经验提炼等，防 GC）
         # 后台任务治理（2026-09-02 审计修复）：无上限/无超时/无失败记录会导致
         # 大量结束请求瞬间堆积后台 task
@@ -551,10 +624,14 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
         self._bg_timeout = float(get_config().server.bg_timeout)  # 单个后台任务超时（秒）
         self._bg_skipped = 0     # 因并发满被跳过的后台任务计数（可观测）
         self._bg_failures = 0    # 后台任务失败计数（不再静默丢弃）
+
+    # —— 可观测性：tracer / ledger / CoT / 传输层故障计数 / 启动标志 ——
+    def _init_observability(self, *, echo: bool) -> None:
         self.tracer = GraphTracer(echo=echo)
         self.ledger = GraphLedger()  # 成本账本（编译范式摊销曲线分母）
         self._cot = CoTProcessor()
         self._group_failures: Dict[str, Dict[str, int]] = {}  # 传输层故障计数：per-thread 隔离（thread_id → {group: count}）
         self._global_group_failures: Dict[str, int] = {}  # 传输层故障计数：全局维度（group → count）——MCP server 是共享资源，任一线程累计即可下线交叠空转
         self._started = False
+
 

@@ -16,6 +16,8 @@ validate_and_coerce：在 JSON 解析之后、工具执行之前，按工具的 
 from __future__ import annotations
 
 import json
+import re
+import typing
 from typing import Any, Dict, Optional, Tuple
 
 
@@ -135,6 +137,12 @@ def _coerce_types(args: Dict[str, Any], param_model) -> Dict[str, Any]:
             if fixed is not None:
                 result[field_name] = fixed
             continue  # 枚举字段已处理，跳过下面的基础类型转换
+        # 复合类型（List[T] / Dict[K, V] / 嵌套容器）：递归做元素级类型转换，
+        # 提升 MCP 工具复杂参数（如 List[int]、Dict[str,int]）的校验通过率。
+        inner = _unwrap_union(annotation)
+        if typing.get_origin(inner) in (list, dict):
+            result[field_name] = _coerce_container(value, inner)
+            continue
         # 获取实际类型（处理 Optional[X] = Union[X, None]）
         actual_type = _get_actual_type(annotation)
         if actual_type is None:
@@ -180,6 +188,94 @@ def _coerce_types(args: Dict[str, Any], param_model) -> Dict[str, Any]:
         elif actual_type is str and isinstance(value, (int, float, bool)):
             result[field_name] = str(value)
     return result
+
+
+def _unwrap_union(annotation):
+    """剥掉 Optional[X] = Union[X, None]，返回第一个非 None 成员（可为 GenericAlias 容器）。"""
+    if typing.get_origin(annotation) is typing.Union:
+        for a in typing.get_args(annotation):
+            if a is not type(None):
+                return a
+    return annotation
+
+
+def _coerce_container(value: Any, inner) -> Any:
+    """递归处理 List[T] / Dict[K, V] 及嵌套容器的元素级类型转换。
+
+    只在 value 本身是 list/dict 时逐元素转换；类型不匹配时原样返回，
+    永不抛异常（交给后续 pydantic 校验给出清晰错误）。
+    """
+    origin = typing.get_origin(inner)
+    try:
+        if origin is list:
+            if not isinstance(value, list):
+                return value
+            args = typing.get_args(inner)
+            elem_t = args[0] if args else None
+            return [_coerce_value(v, elem_t) for v in value]
+        if origin is dict:
+            if not isinstance(value, dict):
+                return value
+            args = typing.get_args(inner)
+            val_t = args[1] if len(args) > 1 else None
+            return {k: _coerce_value(v, val_t) for k, v in value.items()}
+    except Exception:  # noqa: BLE001 - 任意元素转换失败都保留原值
+        return value
+    return value
+
+
+def _coerce_value(value: Any, target) -> Any:
+    """对单个元素值做 best-effort 类型转换（供 List/Dict 元素递归使用）。
+
+    - 嵌套容器（List[List[int]] / List[Dict[...]]）继续递归；
+    - 标量走 _coerce_scalar_value（含 bool→int、任意值试 int()）；
+    - 任何失败都保留原值，不抛异常。
+    """
+    if value is None or target is None:
+        return value
+    inner = _unwrap_union(target)
+    if typing.get_origin(inner) in (list, dict):
+        return _coerce_container(value, inner)
+    try:
+        return _coerce_scalar_value(value, inner)
+    except Exception:  # noqa: BLE001
+        return value
+
+
+def _coerce_scalar_value(value: Any, t) -> Any:
+    """把标量值转换成类型 t（int/float/bool/str）。失败时抛异常由调用方兜底。"""
+    if not isinstance(t, type):
+        return value  # 非具体类型（Literal/Union 残留等）交给 pydantic
+    if t is int:
+        if isinstance(value, bool):
+            return int(value)              # True→1, False→0
+        if isinstance(value, (int, float)):
+            return int(value)              # float 截断
+        if isinstance(value, str):
+            s = value.strip()
+            try:
+                return int(s)
+            except (ValueError, TypeError):
+                return int(float(s))       # "3.0" → 3
+        return int(value)                  # 任意值试 int()
+    if t is float:
+        if isinstance(value, bool):
+            return float(value)
+        if isinstance(value, (int, float)):
+            return float(value)
+        if isinstance(value, str):
+            return float(value.strip())
+        return float(value)
+    if t is bool and isinstance(value, str):
+        low = value.strip().lower()
+        if low in ('true', '1', 'yes', 'y'):
+            return True
+        if low in ('false', '0', 'no', 'n'):
+            return False
+        return value
+    if t is str and not isinstance(value, str):
+        return str(value)
+    return value
 
 
 # 常见参数别名映射（LLM 常传的变体 → 标准枚举值）
@@ -246,14 +342,19 @@ def _match_enum(value: Any, enum_vals: tuple, field_name: str) -> Optional[Any]:
             return _REMOVE_SENTINEL
         if mapped in enum_vals:
             return mapped
-    # 正向包含：输入包含枚举值（如 "past_week" 包含 "week"）
+    # 分词（整词）匹配：把输入按分隔符切词，任一整词等于枚举值即命中。
+    # 用整词而非纯子串，避免 "daytime" 被误匹配成 "day"；
+    # 同时支持 "past_week" → 整词 "week" 命中。
+    tokens = [t for t in re.split(r"[_\-\s./]+", low) if t]
     for ev in enum_vals:
-        if isinstance(ev, str) and ev.lower() in low:
-            return ev
-    # 反向包含：枚举值包含输入（如输入 "wk" 匹配 "week"）
-    for ev in enum_vals:
-        if isinstance(ev, str) and len(low) >= 2 and low in ev.lower():
-            return ev
+        if isinstance(ev, str):
+            ev_low = ev.lower()
+            if ev_low in tokens:
+                return ev
+            # 枚举值本身多词（如 "past week"）时，逐词比对
+            ev_tokens = [t for t in re.split(r"[_\-\s./]+", ev_low) if t]
+            if len(ev_tokens) >= 2 and all(t in tokens for t in ev_tokens):
+                return ev
     # 去分隔符后匹配（如 "past-week" → "pastweek" 匹配 "pastweek"）
     low_nosep = low.replace('_', '').replace('-', '').replace(' ', '')
     for ev in enum_vals:

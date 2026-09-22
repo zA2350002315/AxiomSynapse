@@ -8,6 +8,7 @@ import hashlib
 import os
 import secrets
 import json
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -126,6 +127,8 @@ class APIKeyManager:
         self._keys: Dict[str, APIKey] = {}  # key_id -> APIKey
         self._key_hash_index: Dict[str, str] = {}  # key_hash -> key_id
         self._storage_path = os.path.join(os.getcwd(), "data", "api_keys.json")
+        # P2 还债：写操作互斥锁（RLock 允许 rotate_key 内嵌套调用 generate_key 重入）
+        self._lock = threading.RLock()
         self._load()
 
     def _load(self):
@@ -186,9 +189,10 @@ class APIKeyManager:
             role=role if role in ("restricted", "admin") else "restricted",
         )
 
-        self._keys[key_id] = api_key
-        self._key_hash_index[key_hash] = key_id
-        self._save()
+        with self._lock:
+            self._keys[key_id] = api_key
+            self._key_hash_index[key_hash] = key_id
+            self._save()
 
         return key_id, plaintext
 
@@ -222,12 +226,13 @@ class APIKeyManager:
 
     def revoke_key(self, key_id: str) -> bool:
         """撤销 API Key。"""
-        api_key = self._keys.get(key_id)
-        if api_key:
-            api_key.revoked = True
-            self._save()
-            return True
-        return False
+        with self._lock:
+            api_key = self._keys.get(key_id)
+            if api_key:
+                api_key.revoked = True
+                self._save()
+                return True
+            return False
 
     def get_key(self, key_id: str) -> Optional[APIKey]:
         """获取 API Key 信息（不包含明文）。"""
@@ -242,12 +247,13 @@ class APIKeyManager:
 
     def delete_key(self, key_id: str) -> bool:
         """删除 API Key。"""
-        api_key = self._keys.pop(key_id, None)
-        if api_key:
-            self._key_hash_index.pop(api_key.key_hash, None)
-            self._save()
-            return True
-        return False
+        with self._lock:
+            api_key = self._keys.pop(key_id, None)
+            if api_key:
+                self._key_hash_index.pop(api_key.key_hash, None)
+                self._save()
+                return True
+            return False
 
     def update_key(self, key_id: str, **kwargs) -> Optional[APIKey]:
         """更新 API Key 元数据。
@@ -259,12 +265,13 @@ class APIKeyManager:
         if api_key is None:
             return None
 
-        allowed_fields = {"name", "rate_limit", "daily_limit", "metadata", "role"}
-        for field, value in kwargs.items():
-            if field in allowed_fields and value is not None:
-                setattr(api_key, field, value)
+        with self._lock:
+            allowed_fields = {"name", "rate_limit", "daily_limit", "metadata", "role"}
+            for field, value in kwargs.items():
+                if field in allowed_fields and value is not None:
+                    setattr(api_key, field, value)
 
-        return api_key
+            return api_key
 
     def rotate_key(self, key_id: str) -> Optional[tuple]:
         """轮换 API Key（撤销旧密钥，生成新密钥，保留元数据）。
@@ -272,24 +279,25 @@ class APIKeyManager:
         Returns:
             (new_key_id, new_plaintext_key) - 明文 key 只返回一次
         """
-        old_key = self._keys.get(key_id)
-        if old_key is None:
-            return None
+        with self._lock:
+            old_key = self._keys.get(key_id)
+            if old_key is None:
+                return None
 
-        # 生成新密钥，保留旧密钥的元数据
-        new_key_id, new_plaintext = self.generate_key(
-            name=f"{old_key.name} (rotated)",
-            user_id=old_key.user_id,
-            expires_in_days=None,  # 轮换后不设过期时间，或可配置
-            rate_limit=old_key.rate_limit,
-            daily_limit=old_key.daily_limit,
-            metadata={**old_key.metadata, "rotated_from": key_id},
-        )
+            # 生成新密钥，保留旧密钥的元数据
+            new_key_id, new_plaintext = self.generate_key(
+                name=f"{old_key.name} (rotated)",
+                user_id=old_key.user_id,
+                expires_in_days=None,  # 轮换后不设过期时间，或可配置
+                rate_limit=old_key.rate_limit,
+                daily_limit=old_key.daily_limit,
+                metadata={**old_key.metadata, "rotated_from": key_id},
+            )
 
-        # 撤销旧密钥
-        old_key.revoked = True
+            # 撤销旧密钥
+            old_key.revoked = True
 
-        return new_key_id, new_plaintext
+            return new_key_id, new_plaintext
 
 
 # 全局实例

@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useDeferredValue } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { useConsole, _flushSyncRetry } from "../store/console";
 import { useTrace } from "../store/trace";
 import { useUi, askConfirm } from "../store/ui";
-import { MessageList } from "./MessageList";
+import MessageBubble from "./MessageBubble";
+import { EmptyState } from "./chat/EmptyState";
 import InputArea from "./InputArea";
 import { useXiaoEState } from "./XiaoE";
 import { ArrowDown } from "../lib/icons";
@@ -71,19 +73,30 @@ export default function ChatArea() {
     return off;
   }, []);
 
-  const [renderCount, setRenderCount] = useState(100);
-  const VISIBLE_STEP = 50;
-
   const allMsgs = session?.messages ?? [];
-  const hiddenCount = Math.max(0, allMsgs.length - renderCount);
-  const msgs = hiddenCount > 0 ? allMsgs.slice(hiddenCount) : allMsgs;
-  // 其他会话生成中：显示可点击指示器跳回；当前会话生成中不显示（xe-state-label 已体现）
-  const busyTitle = busyThread && busyThread !== active ? (busySessionTitle ?? "会话") : null;
-  const jumpToBusy = () => { if (busyThread) switchSession(busyThread); };
+
   const msgAreaRef = useRef<HTMLDivElement>(null);
   const [showJump, setShowJump] = useState(false);
   const isAtBottomRef = useRef(true);  // 用户是否在底部，用于决定是否自动滚动
   const [unreadCount, setUnreadCount] = useState(0);  // 未读新消息数
+
+  /* ---------- 消息列表虚拟滚动 ----------
+     原先把消息"分页 slice"成最近 100 条一次性全渲染（含代码高亮/图片），长会话卡顿。
+     改为 @tanstack/react-virtual 只挂载视口内 ±overscan 条：
+     - measureElement 实测每条高度（代码块/图片/长文本动态高度）
+     - 所有消息已在内存中，无需前端分批渲染，天然保留滚动位置
+     - getItemKey 用消息 id，切会话不串测量缓存 */
+  const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
+    count: allMsgs.length,
+    getScrollElement: () => msgAreaRef.current,
+    estimateSize: () => 140,
+    overscan: 8,
+    getItemKey: (i) => allMsgs[i]?.id ?? i,
+    measureElement: (el) => el.getBoundingClientRect().height,
+  });
+  // 其他会话生成中：显示可点击指示器跳回；当前会话生成中不显示（xe-state-label 已体现）
+  const busyTitle = busyThread && busyThread !== active ? (busySessionTitle ?? "会话") : null;
+  const jumpToBusy = () => { if (busyThread) switchSession(busyThread); };
 
   /* ---------- 会话内搜索 ---------- */
   const [searchOpen, setSearchOpen] = useState(false);
@@ -117,8 +130,8 @@ export default function ChatArea() {
   }, [searchQuery, allMsgs]);
 
   const scrollToMsg = (idx: number) => {
-    const el = document.getElementById("msg-" + idx);
-    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+    // 虚拟列表中屏外消息未挂载，不能 getElementById；用 scrollToIndex 居中定位
+    virtualizer.scrollToIndex(idx, { align: "center", behavior: "smooth" });
   };
 
   const searchPrev = () => {
@@ -169,9 +182,8 @@ export default function ChatArea() {
 
 
 
-  // 切换会话时重置渲染数量、未读计数、滚动位置
+  // 切换会话时重置未读计数、滚动位置；virtualizer 的 count 随 allMsgs 自动切换
   useEffect(() => {
-    setRenderCount(100);
     setUnreadCount(0);
     isAtBottomRef.current = true;
   }, [active]);
@@ -184,19 +196,6 @@ export default function ChatArea() {
     isAtBottomRef.current = atBottom;
     setShowJump(distFromBottom > 300);
     if (atBottom && unreadCount > 0) setUnreadCount(0);
-    // 滚动到顶部时自动加载更多历史消息
-    if (el.scrollTop < 80 && hiddenCount > 0) {
-      const prevHeight = el.scrollHeight;
-      const prevScroll = el.scrollTop;
-      setRenderCount((c) => c + VISIBLE_STEP);
-      // 加载后保持滚动位置（避免跳动）
-      requestAnimationFrame(() => {
-        if (msgAreaRef.current) {
-          const newHeight = msgAreaRef.current.scrollHeight;
-          msgAreaRef.current.scrollTop = prevScroll + (newHeight - prevHeight);
-        }
-      });
-    }
   };
   const jumpBottom = () => {
     const el = msgAreaRef.current;
@@ -216,11 +215,11 @@ export default function ChatArea() {
     } else {
       setUnreadCount((c) => c + 1);
     }
-  }, [msgs.length, active]);
+  }, [allMsgs.length, active]);
 
-  // 流式输出自动跟随：patchLast 原地更新内容时 msgs.length 不变，
+  // 流式输出自动跟随：patchLast 原地更新内容时消息数不变，
   // 需监听最后一条消息的内容/思考长度，在底部时逐帧滚动（useLayoutEffect 避免闪烁）
-  const lastMsg = msgs[msgs.length - 1];
+  const lastMsg = allMsgs[allMsgs.length - 1];
   const lastContentLen = lastMsg?.content?.length ?? 0;
   const lastThinkingLen = Array.isArray(lastMsg?.thinking)
     ? lastMsg.thinking.reduce((s: number, t: unknown) => s + (typeof t === "string" ? t.length : JSON.stringify(t ?? "").length), 0)
@@ -245,20 +244,20 @@ export default function ChatArea() {
   };
 
   const onClear = () => {
-    if (!msgs.length) return;
+    if (!allMsgs.length) return;
     askConfirm("确定清空当前会话的全部消息吗？", () => clearThread());
   };
 
   const onExport = () => {
-    if (!msgs.length) return;
+    if (!allMsgs.length) return;
     const lines: string[] = [];
     lines.push(`# ${session?.title || "新会话"}`);
     lines.push("");
-    lines.push(`> 导出时间：${new Date().toLocaleString("zh-CN")} · 共 ${msgs.length} 条消息`);
+    lines.push(`> 导出时间：${new Date().toLocaleString("zh-CN")} · 共 ${allMsgs.length} 条消息`);
     lines.push("");
     lines.push("---");
     lines.push("");
-    for (const m of msgs) {
+    for (const m of allMsgs) {
       const role = m.role === "user" ? "🐾 用户" : "🌸 小E";
       lines.push(`## ${role}`);
       lines.push("");
@@ -320,7 +319,7 @@ export default function ChatArea() {
         onToggleTheme={toggleTheme}
         onClear={onClear}
         onExport={onExport}
-        canClear={msgs.length > 0}
+        canClear={allMsgs.length > 0}
         busyTitle={busyTitle}
         onJumpToBusy={jumpToBusy}
       />
@@ -361,15 +360,47 @@ export default function ChatArea() {
             {unreadCount > 0 && <span className="jump-badge">{unreadCount > 99 ? "99+" : unreadCount}</span>}
           </button>
         )}
-        <MessageList
-          msgs={msgs}
-          hiddenCount={hiddenCount}
-          totalCount={allMsgs.length}
-
-          onLoadEarlier={() => setRenderCount((c) => c + VISIBLE_STEP)}
-          matchIndices={matches}
-          currentMatchIdx={matches[searchIdx]}
-        />
+        {allMsgs.length === 0 ? (
+          <EmptyState />
+        ) : (
+          <div
+            style={{ height: virtualizer.getTotalSize(), position: "relative", width: "100%" }}
+          >
+            {virtualizer.getVirtualItems().map((vi) => {
+              const m = allMsgs[vi.index];
+              if (!m) return null;
+              const realIndex = vi.index;
+              const match = matches.includes(realIndex);
+              const current = matches[searchIdx] === realIndex;
+              return (
+                <div
+                  key={vi.key}
+                  data-index={realIndex}
+                  ref={virtualizer.measureElement}
+                  id={"msg-" + realIndex}
+                  className={
+                    "msg-wrapper" +
+                    (match ? " msg-match" : "") +
+                    (current ? " msg-match-current" : "")
+                  }
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    width: "100%",
+                    transform: `translateY(${vi.start}px)`,
+                  }}
+                >
+                  <MessageBubble
+                    msg={m}
+                    index={realIndex}
+                    isLast={realIndex === allMsgs.length - 1}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {allMsgs.length > 0 && <InputArea />}

@@ -188,6 +188,9 @@ def init(force: bool = False) -> None:
 
     HOST = os.environ.get("SA_HOST", "127.0.0.1")
     PORT = int(os.environ.get("SA_PORT", "8765"))
+    # P2 还债：非回环绑定 + 默认 JWT 密钥 → 启动前拒绝（在服务监听前检查）
+    from app.security.auth import enforce_jwt_production_policy
+    enforce_jwt_production_policy()
     _SELF_IPS = _get_self_ips()
     from app.app_paths import WEB_DIR  # 只读前端资源（冻结态位于 _MEIPASS）
     os.makedirs(WEB_DIR / "generated", exist_ok=True)

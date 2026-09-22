@@ -32,14 +32,18 @@ function formatExactTime(ts: number): string {
   return `${d.getFullYear()}-${(d.getMonth() + 1).toString().padStart(2, "0")}-${d.getDate().toString().padStart(2, "0")} ${d.toTimeString().slice(0, 8)}`;
 }
 
-/** 流式 Markdown：每 150ms 节流重渲染（≈7fps），兼顾实时格式与性能。
+/** 流式渲染：生成期间用纯文本（white-space: pre-wrap 保留换行），
+ *  避免 ReactMarkdown 每帧全量 reparse（>3000 字时低端机每帧 50-100ms）。
+ *  节流到 ~7fps 降低 DOM 抖动；消息结束（streaming=false）后由外层切到完整 Markdown。
  *  纯文本光标保留在末尾，给用户"正在打字"的感知。 */
 function StreamingMarkdown({ text }: { text: string }) {
   const mdText = useThrottledValue(text, 150, true);
   const hasText = mdText.trim().length > 0;
   return (
     <>
-      {hasText && <Markdown text={mdText} />}
+      {hasText && (
+        <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{mdText}</div>
+      )}
       {/* streaming 时：空文本显示三点跳动，有文本显示呼吸光标 */}
       {hasText ? (
         <span className="s-caret typing-text" />

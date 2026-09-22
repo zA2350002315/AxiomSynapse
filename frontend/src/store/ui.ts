@@ -47,6 +47,12 @@ interface UiState {
   closeCommandPalette: () => void;
   toggleCommandPalette: () => void;
 
+  /* 快捷键帮助面板（Ctrl+/） */
+  shortcutsHelpOpen: boolean;
+  openShortcutsHelp: () => void;
+  closeShortcutsHelp: () => void;
+  toggleShortcutsHelp: () => void;
+
   /* 工作目录选择器 */
   dirPickerOpen: boolean;
   openDirPicker: () => void;
@@ -84,7 +90,9 @@ interface UiState {
 
   /* 运行时错误条（免开 F12 排查） */
   errMsg: string | null;
-  showErr: (msg: string) => void;
+  /** 错误技术详情（堆栈/URL/行列号等），ErrorBar 展开后展示 */
+  errDetail: string | null;
+  showErr: (msg: string, detail?: string) => void;
   clearErr: () => void;
 
   /* 右栏视图：轨迹 / 运行日志 / 产物 / 程序 / 收件箱 */
@@ -161,6 +169,11 @@ export const useUi = create<UiState>((set, get) => ({
   closeCommandPalette: () => set({ commandPaletteOpen: false }),
   toggleCommandPalette: () => set((s) => ({ commandPaletteOpen: !s.commandPaletteOpen })),
 
+  shortcutsHelpOpen: false,
+  openShortcutsHelp: () => set({ shortcutsHelpOpen: true }),
+  closeShortcutsHelp: () => set({ shortcutsHelpOpen: false }),
+  toggleShortcutsHelp: () => set((s) => ({ shortcutsHelpOpen: !s.shortcutsHelpOpen })),
+
   dirPickerOpen: false,
   openDirPicker: () => set({ dirPickerOpen: true }),
   closeDirPicker: () => set({ dirPickerOpen: false }),
@@ -189,8 +202,9 @@ export const useUi = create<UiState>((set, get) => ({
   closeCollab: () => set({ collabOpen: false }),
 
   errMsg: null,
-  showErr: (msg) => set({ errMsg: msg }),
-  clearErr: () => set({ errMsg: null }),
+  errDetail: null,
+  showErr: (msg, detail) => set({ errMsg: msg, errDetail: detail ?? null }),
+  clearErr: () => set({ errMsg: null, errDetail: null }),
 
   rightView: (localStorage.getItem("axiom_rightView") as "trace" | "programs" | "inbox") || "trace",
   setRightView: (v) => { localStorage.setItem("axiom_rightView", v); set({ rightView: v }); },
@@ -198,8 +212,17 @@ export const useUi = create<UiState>((set, get) => ({
   setPanelWidth: (w) => { localStorage.setItem("axiom_panelWidth", String(w)); set({ panelWidth: w }); },
 
   sbOpen: false,
-  toggleSb: () => set((s) => ({ sbOpen: !s.sbOpen })),
-  closeSb: () => set({ sbOpen: false }),
+  // 桌面端：body.sb-hidden 隐藏侧栏（CSS grid 列宽归 0）；移动端：抽屉开关。
+  // 同一状态同时驱动两者（移动端媒体查询不生效，互不干扰）。
+  toggleSb: () => set((s) => {
+    const open = !s.sbOpen;
+    document.body.classList.toggle("sb-hidden", open);
+    return { sbOpen: open };
+  }),
+  closeSb: () => {
+    document.body.classList.remove("sb-hidden");
+    set({ sbOpen: false });
+  },
 
   prefillText: "",
   prefillSeq: 0,

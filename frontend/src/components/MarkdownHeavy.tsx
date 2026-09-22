@@ -1,28 +1,32 @@
-import { memo, useState, useCallback, useEffect, useRef } from "react";
-import mermaid from "mermaid";
+import { memo, useState, useCallback, useEffect, useRef, useMemo } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
-import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
-import "katex/dist/katex.min.css";
 import "highlight.js/styles/github-dark.css";
 import { useUi } from "../store/ui";
 import { AppRenderer } from "./AppRenderer";
 import { Copy, Check, Download } from "../lib/icons";
 
-/* mermaid 初始化：安全级别严格（不执行 HTML/脚本），主题在渲染时按 data-theme 动态切换 */
-mermaid.initialize({
-  startOnLoad: false,
-  securityLevel: "strict",
-  flowchart: { useMaxWidth: true, htmlLabels: false },
-  fontFamily: "inherit",
-});
+/* mermaid 懒加载：仅当消息真正包含 ```mermaid 代码块时才动态下载（数百 KB），
+   不进首屏/Markdown 基础 chunk。模块级缓存 Promise，多个图表块共享一次加载。 */
+let mermaidPromise: Promise<any> | null = null;
+function loadMermaid(): Promise<any> {
+  if (!mermaidPromise) {
+    mermaidPromise = import("mermaid").then((mod) => mod.default);
+  }
+  return mermaidPromise;
+}
 
 let mermaidSeq = 0;
 
 function isDarkTheme(): boolean {
   return document.documentElement.getAttribute("data-theme") === "dark";
+}
+
+/** 粗略检测正文是否包含数学公式（$...$ 或 $$...$$）。
+ *  用于决定是否按需懒加载 remark-math + rehype-katex + katex 样式（~100KB）。 */
+function hasMath(text: string): boolean {
+  return /\$\$[\s\S]*?\$\$/.test(text) || /(^|[^\\$])\$[^$\n]+?\$/.test(text);
 }
 
 /** Mermaid 图表渲染：把 ```mermaid 代码块渲染成 SVG，支持暗色主题 + 下载 */
@@ -33,23 +37,29 @@ function MermaidBlock({ code }: { code: string }) {
 
   const render = useCallback(() => {
     if (!ref.current) return;
-    // 按当前主题切换 mermaid 主题（暗色用 dark，亮色用 default）
-    mermaid.initialize({
-      startOnLoad: false,
-      theme: isDarkTheme() ? "dark" : "default",
-      securityLevel: "strict",
-      flowchart: { useMaxWidth: true, htmlLabels: false },
-      fontFamily: "inherit",
-    });
-    const id = "mermaid-" + (++mermaidSeq);
-    mermaid.render(id, code).then(({ svg }) => {
-      if (ref.current) {
-        ref.current.innerHTML = svg;
-        setSvg(svg);
-        setError(null);
-      }
-    }).catch((e) => {
-      setError(e?.message || "图表解析失败");
+    // 按需加载 mermaid（首次出现图表块时才下载），加载完成后再初始化 + 渲染
+    loadMermaid().then((mermaid) => {
+      if (!ref.current) return;
+      // 按当前主题切换 mermaid 主题（暗色用 dark，亮色用 default）
+      mermaid.initialize({
+        startOnLoad: false,
+        theme: isDarkTheme() ? "dark" : "default",
+        securityLevel: "strict",
+        flowchart: { useMaxWidth: true, htmlLabels: false },
+        fontFamily: "inherit",
+      });
+      const id = "mermaid-" + (++mermaidSeq);
+      mermaid.render(id, code).then(({ svg }: { svg: string }) => {
+        if (ref.current) {
+          ref.current.innerHTML = svg;
+          setSvg(svg);
+          setError(null);
+        }
+      }).catch((e: unknown) => {
+        setError((e as { message?: string })?.message || "图表解析失败");
+      });
+    }).catch((e: unknown) => {
+      setError((e as { message?: string })?.message || "mermaid 加载失败");
     });
   }, [code]);
 
@@ -215,13 +225,47 @@ const MarkdownComponents = {
 };
 
 /** 助手消息的 Markdown 渲染：GFM 表格/列表/代码块 + 语法高亮 + 图片点击放大 + 代码复制
- *  memo：text 不变时完全跳过解析（非流式消息、历史消息不重渲染） */
+ *  memo：text 不变时完全跳过解析（非流式消息、历史消息不重渲染）。
+ *  性能（P1）：remark-math + rehype-katex + katex 样式（~100KB）仅在正文包含 $...$/$$...$$
+ *  时才动态 import；不含数学公式的消息不加载 katex chunk。 */
 export default memo(function MarkdownHeavy({ text }: { text: string }) {
+  const needMath = hasMath(text);
+  const [mathPlugins, setMathPlugins] = useState<[any, any] | null>(null);
+
+  useEffect(() => {
+    if (!needMath) {
+      setMathPlugins(null);
+      return;
+    }
+    let cancelled = false;
+    // katex CSS 也走动态 import：Vite 会把它拆成独立 CSS chunk，仅在含数学公式时加载
+    Promise.all([
+      import("remark-math"),
+      import("rehype-katex"),
+      import("katex/dist/katex.min.css"),
+    ]).then(([rm, rk]) => {
+      if (cancelled) return;
+      setMathPlugins([(rm as any).default, (rk as any).default]);
+    }).catch(() => {
+      if (!cancelled) setMathPlugins(null);
+    });
+    return () => { cancelled = true; };
+  }, [needMath]);
+
+  const remarkPlugins = useMemo(
+    () => (mathPlugins ? [remarkGfm, mathPlugins[0]] : [remarkGfm]),
+    [mathPlugins],
+  );
+  const rehypePlugins = useMemo(
+    () => (mathPlugins ? [mathPlugins[1], rehypeHighlight] : [rehypeHighlight]),
+    [mathPlugins],
+  );
+
   if (!text) return null;
   return (
     <ReactMarkdown
-      remarkPlugins={[remarkGfm, remarkMath]}
-      rehypePlugins={[rehypeKatex, rehypeHighlight]}
+      remarkPlugins={remarkPlugins}
+      rehypePlugins={rehypePlugins}
       components={MarkdownComponents}
     >
       {text}

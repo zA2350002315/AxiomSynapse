@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import inspect
 import json
 import logging
@@ -438,7 +439,18 @@ class ToolRegistry:
                 # 同步工具丢到线程池执行，避免阻塞事件循环。
                 # 工具函数大多是 IO 密集型（文件读写、HTTP、SQLite 查、进程等待），
                 # 用默认线程池（默认 = min(32, os.cpu_count() + 4)）足够。
-                result = await asyncio.to_thread(spec.func, **call_args)
+                # P2 还债：外层 wait_for 超时兜底，防止自定义工具永久阻塞 worker 线程。
+                timeout_s = float(os.getenv("SA_TOOL_TIMEOUT", "120"))
+                try:
+                    result = await asyncio.wait_for(
+                        asyncio.to_thread(spec.func, **call_args),
+                        timeout=timeout_s,
+                    )
+                except asyncio.TimeoutError:
+                    return ToolResult(ok=False, name=name, error=tool_error(
+                        "tool_timeout",
+                        f"工具执行超时（{int(timeout_s)}s），已取消",
+                        retryable=False))
             return ToolResult(ok=True, name=name, result=result)
         except ValidationError as exc:
             return ToolResult(ok=False, name=name, error=tool_error(

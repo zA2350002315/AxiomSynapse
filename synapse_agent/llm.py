@@ -474,17 +474,34 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
     def _is_retryable(self, exc) -> bool:
         if any(k in type(exc).__name__ for k in self._RETRYABLE_NAMES):
             return True
-        return getattr(exc, "status_code", None) in (500, 502, 503, 504)
+        status = getattr(exc, "status_code", None)
+        # 429 限流：状态码 429 或异常类型名含 RateLimit
+        if status == 429 or "RateLimit" in type(exc).__name__:
+            return True
+        return status in (500, 502, 503, 504)
 
     def _complete_with_retry(self, litellm, params, attempts: int = 2):
+        delay = 1.0
         for i in range(attempts):
             try:
                 return litellm.completion(**params)
             except Exception as exc:  # noqa: BLE001 - 仅重试死连接/瞬时错误
                 if i + 1 >= attempts or not self._is_retryable(exc):
                     raise
-                import sys as _sys
-                logger.warning("[llm:retry] %s on attempt %d/%d, retrying", type(exc).__name__, i + 1, attempts)
+                # 429 时优先用响应头 Retry-After；否则指数退避 1->2->4->8s
+                wait = delay
+                headers = getattr(exc, "headers", None) or {}
+                ra_val = headers.get("Retry-After") or headers.get("retry-after")
+                if ra_val is not None:
+                    try:
+                        wait = min(float(ra_val), 60.0)
+                    except (TypeError, ValueError):
+                        pass
+                logger.warning(
+                    "[llm:retry] %s on attempt %d/%d, sleeping %.1fs",
+                    type(exc).__name__, i + 1, attempts, wait)
+                time.sleep(wait)
+                delay = min(delay * 2, 8.0)
 
     def _post(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """litellm 内核：请求变换/响应归一/重试与怪癖兼容全部交其兼容矩阵。"""

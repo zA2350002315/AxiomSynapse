@@ -17,6 +17,7 @@ import Onboarding from "./components/Onboarding";
 import ErrorBoundary from "./components/ErrorBoundary";
 import DirPicker from "./components/DirPicker";
 import { CommandPalette } from "./components/CommandPalette";
+import { ShortcutsHelp } from "./components/ShortcutsHelp";
 import { CollabRoom } from "./components/collab-v2";
 
 import "./components/collab-v2/collab-v2.css";
@@ -26,6 +27,7 @@ import { useUi, syncSettingsFromHash, toast } from "./store/ui";
 import { useCollabStore } from "./store/collab";
 import { ws } from "./lib/ws";
 import { notify, requestNotifyPermission } from "./lib/notify";
+import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 
 /* ================= 根组件：三栏布局 + 全局浮层 =================
    首屏逻辑（等价于旧 app.js 的 init）：
@@ -36,6 +38,9 @@ export default function App() {
   const sessions = useConsole((s) => s.sessions);
   const newSession = useConsole((s) => s.newSession);
   const loadForThread = useTrace((s) => s.loadForThread);
+
+  /* 全局快捷键：Ctrl+B 侧栏 / Ctrl+/ 帮助 / Esc 停止生成（P1） */
+  useKeyboardShortcuts();
 
   /* 全局快捷键：Ctrl+Shift+F 切换专注模式 */
   useEffect(() => {
@@ -235,6 +240,7 @@ export default function App() {
       <UpdatePrompt />
       <Onboarding />
       <CommandPalette />
+      <ShortcutsHelp />
 
 
       {/* v2 多智能体协作弹出卡片（常驻挂载，关闭时 CSS 隐藏，保留会话状态） */}

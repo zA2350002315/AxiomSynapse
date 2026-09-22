@@ -64,8 +64,14 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
     # （见下方「规则注入」块）。
     from datetime import date as _date
 
+    # 可见工具名用于决定是否注入生图工作流段（非生图会话省 ~600 字符/轮）；
+    # _build_tools 已按 (thread_id, active_groups) 缓存，此处取名单次成本可忽略。
+    _sys_tool_names = [
+        (t.get("function") or {}).get("name") or ""
+        for t in (ctx._build_tools(state.thread_id) or [])
+    ]
     msgs.append({"role": "system", "content": build_system_prompt(
-        ctx._active_model(), _date.today())})
+        ctx._active_model(), _date.today(), tool_names=_sys_tool_names)})
     # 程序节点：工具已编译固定，无需 skills/工具目录文本前缀（避免冗余膨胀，
     # 与下方 tools schema 同理）——跳过这段稳态目录注入。
     if not _is_program_node:
