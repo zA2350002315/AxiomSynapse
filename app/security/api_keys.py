@@ -1,4 +1,4 @@
-"""app/security/api_keys.py — API Key 管理。
+﻿"""app/security/api_keys.py — API Key 管理。
 
 提供 API key 的生成、验证、撤销和配额限制。
 """
@@ -38,6 +38,39 @@ class APIKey:
         if self.expires_at and time.time() > self.expires_at:
             return False
         return True
+
+    @property
+    def status(self) -> str:
+        """状态：active / expired / revoked。"""
+        if self.revoked:
+            return "revoked"
+        if self.expires_at and time.time() > self.expires_at:
+            return "expired"
+        return "active"
+
+    @property
+    def key_prefix(self) -> str:
+        """密钥前缀（前 8 字符 + …）。"""
+        return f"sk-{self.key_hash[:8]}"
+
+    def to_dict(self) -> Dict[str, Any]:
+        """序列化为前端期望的格式。"""
+        from datetime import datetime, timezone
+        return {
+            "id": self.key_id,
+            "key_id": self.key_id,
+            "name": self.name,
+            "user_id": self.user_id,
+            "status": self.status,
+            "key_prefix": self.key_prefix,
+            "created_at": datetime.fromtimestamp(self.created_at, tz=timezone.utc).isoformat(),
+            "expires_at": datetime.fromtimestamp(self.expires_at, tz=timezone.utc).isoformat() if self.expires_at else None,
+            "last_used_at": datetime.fromtimestamp(self.last_used_at, tz=timezone.utc).isoformat() if self.last_used_at else None,
+            "rate_limit": self.rate_limit,
+            "daily_limit": self.daily_limit,
+            "usage_today": self.usage_today,
+            "metadata": self.metadata,
+        }
 
     def check_rate_limit(self) -> bool:
         """检查速率限制（滑动窗口，每分钟）。"""
