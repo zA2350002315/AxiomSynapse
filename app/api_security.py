@@ -51,6 +51,7 @@ async def handle_security_api_key_create(request: Request, ctx=Depends(get_auth_
             rate_limit=rate_limit,
             daily_limit=daily_limit,
             metadata=body.get("metadata", {}),
+            role=body.get("role", "restricted"),
         )
         key_info = mgr.get_key(key_id)
         return ok({
@@ -114,6 +115,10 @@ async def handle_security_api_key_update(request: Request, key_id: str,
             update_fields["daily_limit"] = int(body["daily_limit"])
         if "metadata" in body:
             update_fields["metadata"] = body["metadata"]
+        if "role" in body:
+            _role = body["role"]
+            if _role in ("restricted", "admin"):
+                update_fields["role"] = _role
         if not update_fields:
             return fail(400, "没有提供要更新的字段", "INVALID_PARAM")
         updated = mgr.update_key(key_id, **update_fields)

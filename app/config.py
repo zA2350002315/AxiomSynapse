@@ -152,9 +152,9 @@ class MiscConfig(BaseModel):
 
 class SecurityConfig(BaseModel):
     """安全配置。"""
-    # CORS 允许的来源，逗号分隔，生产环境必须改成具体域名
+    # CORS 允许的来源，逗号分隔。默认仅放行本机前端，生产环境必须改成具体域名
     # 例: https://your-domain.com,https://admin.your-domain.com
-    cors_origins: str = "*"
+    cors_origins: str = "http://127.0.0.1:8765,http://localhost:8765"
     # 允许的 Host 头，逗号分隔，生产环境不能用 *
     allowed_hosts: str = "*"
     # 是否开启 API 文档（生产环境建议关闭）

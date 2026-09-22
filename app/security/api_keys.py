@@ -12,6 +12,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+# 2026-09-22 安全止血：restricted 角色禁用的危险工具列表（命令执行/代码执行/数据库写/系统文件写）
+DANGEROUS_TOOLS = {"powershell", "bash", "code_exec", "db_execute", "shell_exec"}
+
 
 @dataclass
 class APIKey:
@@ -29,6 +32,9 @@ class APIKey:
     usage_today: int = 0
     usage_day: str = ""
     metadata: Dict[str, Any] = field(default_factory=dict)
+    # 2026-09-22 安全止血：角色权限。restricted=禁用危险工具，admin=全部工具可用。
+    # 已有 Key 无此字段时默认 restricted（安全优先）。
+    role: str = "restricted"
     # 限流计数器（内存，单机用）
     _minute_usage: int = field(default=0, repr=False)
     _minute_window: int = field(default=0, repr=False)
@@ -72,6 +78,7 @@ class APIKey:
             "daily_limit": self.daily_limit,
             "usage_today": self.usage_today,
             "metadata": self.metadata,
+            "role": self.role,
         }
 
     def check_rate_limit(self) -> bool:
@@ -152,6 +159,7 @@ class APIKeyManager:
         rate_limit: int = 100,
         daily_limit: int = 10000,
         metadata: Optional[Dict[str, Any]] = None,
+        role: str = "restricted",
     ) -> tuple:
         """生成新的 API Key。
 
@@ -175,6 +183,7 @@ class APIKeyManager:
             rate_limit=rate_limit,
             daily_limit=daily_limit,
             metadata=metadata or {},
+            role=role if role in ("restricted", "admin") else "restricted",
         )
 
         self._keys[key_id] = api_key
@@ -250,7 +259,7 @@ class APIKeyManager:
         if api_key is None:
             return None
 
-        allowed_fields = {"name", "rate_limit", "daily_limit", "metadata"}
+        allowed_fields = {"name", "rate_limit", "daily_limit", "metadata", "role"}
         for field, value in kwargs.items():
             if field in allowed_fields and value is not None:
                 setattr(api_key, field, value)

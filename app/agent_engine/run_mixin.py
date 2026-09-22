@@ -189,6 +189,9 @@ class RunMixin:
                 return {"error": f"thread '{thread_id}' 处于挂起状态，请先审批（/api/resume）"}
         else:
             state.max_steps = self.max_steps  # 运行时同步最新步数上限（set_max_steps 即时生效）
+        # 2026-09-22 安全止血：注入当前请求的 API Key 角色到 state，供工具执行层做权限检查。
+        # None = 本机免认证访问（不受限制），"restricted"/"admin" = API Key 认证的角色。
+        sp.set(state, "_api_key_role", getattr(self, "_api_key_role", None))
         # 中断/取消后可能残留未配对 assistant(tool_calls)，下次喂给 LLM 会 400；
         # 无论窗口是否裁剪都先做一轮尾部清理。
         session_io.sanitize_messages(state)

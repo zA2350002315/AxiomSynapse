@@ -60,6 +60,22 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
         })
         return state
     args = dict(call.get("args", {}))
+    # 2026-09-22 安全止血：RBAC 权限检查——restricted 角色的 API Key 禁止调用危险工具。
+    # 本机免认证访问（_api_key_role 为 None）和 admin 角色不受限制。
+    _api_key_role = sp.get(state, "_api_key_role")
+    if _api_key_role == "restricted":
+        from app.security.api_keys import DANGEROUS_TOOLS
+        if call["action"] in DANGEROUS_TOOLS:
+            logger.warning("[rbac-denied:%s] restricted API Key 尝试调用危险工具「%s」，已拒绝",
+                           state.thread_id[-8:], call["action"])
+            state.messages.append({
+                "role": "tool",
+                "tool_call_id": call.get("id"),
+                "content": (f"[工具 {call['action']} 报错] 权限不足：当前 API Key 角色为 restricted，"
+                           f"禁止调用危险工具（{call['action']}）。如需执行，请使用 admin 角色的 API Key "
+                           f"或通过本机浏览器访问。"),
+            })
+            return state
     # 结构化输出强校验：按工具 pydantic schema 校验参数，常见类型错误自动修复，
     # 无法修复时返回明确错误（带期望 schema），引导模型下一轮修正。
     _param_model = ctx.registry.get_param_model(call["action"])

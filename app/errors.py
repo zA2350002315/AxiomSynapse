@@ -364,3 +364,46 @@ def state_error(
 ) -> StateError:
     """创建状态错误。"""
     return StateError(message=message, error_code=error_code, details=details)
+
+
+def friendly_error_message(exc) -> str:
+    """将技术异常翻译为用户友好的提示（2026-09-22 安全止血）。
+
+    原则：用户看到可操作的友好提示，日志保留完整技术异常。
+    入参可以是 Exception 对象或错误字符串（如 "BadRequestError: ..."）。
+    """
+    if isinstance(exc, Exception):
+        err_text = f"{type(exc).__name__}: {exc}"
+    else:
+        err_text = str(exc or "")
+    _low = err_text.lower()
+
+    # 上下文过长 / token 超限
+    if any(k in _low for k in ("context length", "context_length", "maximum context",
+                                "token limit", "too many tokens", "context window",
+                                "contextoverflow", "context overflow")):
+        return "上下文过长，建议开启摘要压缩或删除早期消息后重试"
+    # 限流 / 429
+    if any(k in _low for k in ("rate limit", "ratelimit", "429", "too many requests",
+                                "quota exceeded", "insufficient quota")):
+        return "模型限流中，请稍后重试"
+    # 认证失败 / 401
+    if any(k in _low for k in ("authentication", "unauthorized", "401", "invalid api key",
+                                "incorrect api key", "no api key")):
+        return "API Key 无效，请检查模型配置"
+    # 超时
+    if any(k in _low for k in ("timeout", "timed out", "apitimeouterror", "readtimeout")):
+        return "模型响应超时，请检查网络或稍后重试"
+    # 连接错误
+    if any(k in _low for k in ("connectionerror", "connection error", "connection refused",
+                                "name or service not known", "dns", "could not connect",
+                                "api connection error", "proxy error")):
+        return "无法连接模型服务，请检查网络和 base_url 配置"
+    # 权限/禁止
+    if any(k in _low for k in ("forbidden", "403", "permission denied", "access denied")):
+        return "模型服务拒绝访问，请检查账号权限或 API Key 额度"
+    # 模型不存在
+    if any(k in _low for k in ("model not found", "no such model", "model does not exist")):
+        return "模型不存在，请在模型配置中选择可用的模型"
+    # 兜底
+    return "模型调用失败，请查看日志详情"

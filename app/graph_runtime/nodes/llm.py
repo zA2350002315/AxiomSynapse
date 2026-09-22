@@ -519,7 +519,10 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
                    f"或换一个更具体的问题。")
         else:
             _err = sp.get(state, "_llm_error", "未知错误")
-            _fb = f"⚠ 模型调用失败：{_err[:150]}"
+            # 2026-09-22 安全止血：用户友好错误提示，不暴露原始技术异常字符串
+            from app.errors import friendly_error_message
+            logger.error("[llm-error:%s] %s", state.thread_id[-8:], _err)
+            _fb = f"⚠ {friendly_error_message(_err)}"
         state.done = True
         state.messages.append({"role": "assistant", "content": _fb})
         return state

@@ -71,7 +71,9 @@ async def handle_upload(request: Request, ctx=Depends(get_auth_ctx)):
                 return fail(400,
                             f"超过 {file_ingest.MAX_BYTES // 1024 // 1024}MB 上限",
                             "INVALID_PARAM")
-            ing = file_ingest.ingest_file(data, up.filename, thread_id)
+            # 路径遍历防护：只取文件名部分
+            safe_name = Path(up.filename).name if up.filename else "uploaded_file"
+            ing = file_ingest.ingest_file(data, safe_name, thread_id)
             out.append({"id": ing.id, "name": ing.name, "size": ing.size,
                         "kind": ing.kind, "mime": ing.mime, "path": ing.path,
                         "preview": ing.preview, "note": ing.note})

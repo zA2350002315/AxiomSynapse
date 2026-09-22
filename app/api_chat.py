@@ -14,12 +14,15 @@ from fastapi import Depends, Request
 from fastapi.responses import StreamingResponse
 
 from app.http_utils import (body_json, fail, get_auth_ctx, ok, sse_frame)
+from app.agent_engine import DEFAULT_MAX_STEPS as _DEFAULT_MAX_STEPS
 
 logger = logging.getLogger("synapse_agent.api_chat")
 
 _API_RUN_TIMEOUT = float(os.environ.get("SA_API_RUN_TIMEOUT", "300"))
 _HEARTBEAT_S = 10.0
 _DRAFTS_PATH = Path("data") / "eval" / "golden_drafts.json"
+
+
 
 
 # ============================================================================
@@ -68,6 +71,8 @@ async def _chat_json(ctx, thread_id, user_msg, model, request_id, mode="code"):
     if err:
         # 降级纯聊天
         return await _fallback_chat(ctx, user_msg, err)
+    # 2026-09-22 安全止血：注入 API Key 角色，供工具执行层权限检查
+    ctx.agent._api_key_role = getattr(ctx, "api_key", None) and ctx.api_key.role or None
     task = asyncio.create_task(
         ctx.agent.run(thread_id, user_msg, model=model, mode=mode))
     ctx.running[thread_id] = task  # 登记：/api/stop 可取消非流式任务
@@ -121,6 +126,8 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
         yield sse_frame({"type": "error", "error": err})
         return
     agent = ctx.agent
+    # 2026-09-22 安全止血：注入 API Key 角色，供工具执行层权限检查
+    agent._api_key_role = getattr(ctx, "api_key", None) and ctx.api_key.role or None
 
     # trace 快照（run 启动前）
     sent_keys = set()
@@ -232,7 +239,11 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
         logger.info("[sse-error:%s] %s\n%s", thread_id[-8:], exc,
                     traceback.format_exc())
         try:
-            yield _write({"type": "error", "error": str(exc)})
+            # 2026-09-22 安全止血：用户友好错误提示，不暴露原始技术异常字符串
+            from app.errors import friendly_error_message
+            logger.error("[sse-error:%s] %s\n%s", thread_id[-8:], exc,
+                         traceback.format_exc())
+            yield _write({"type": "error", "error": friendly_error_message(exc)})
         except Exception:
             pass  # 客户端已断开，无法写入
         if request_id:
@@ -321,7 +332,7 @@ async def handle_golden_draft(request: Request, ctx=Depends(get_auth_ctx)):
                     "tool": fields.get("tool"), "ok": fields.get("ok")},
         "log_text": text[:600],
         "query": query or text[:200],
-        "max_steps": int(body.get("max_steps") or 30),
+        "max_steps": int(body.get("max_steps") or _DEFAULT_MAX_STEPS),
         "expectation": str(body.get("expectation") or ""),
         "status": "draft",
     }
@@ -381,7 +392,7 @@ async def handle_golden_draft_action(request: Request, ctx=Depends(get_auth_ctx)
         promoted = {
             "id": new_id,
             "query": draft.get("query") or draft.get("log_text", "")[:200],
-            "max_steps": int(draft.get("max_steps") or 30),
+            "max_steps": int(draft.get("max_steps") or _DEFAULT_MAX_STEPS),
             "source": "run-log",
             "trigger": draft.get("trigger") or {},
             "expectation": draft.get("expectation") or "",
@@ -576,7 +587,7 @@ async def handle_program_post(request: Request, ctx=Depends(get_auth_ctx)):
             from app.program.debug_run import run_workflow_debug
             result = await asyncio.wait_for(
                 run_workflow_debug(agent, art_dict, query,
-                                   max_steps=int(body.get("max_steps", 60))),
+                                   max_steps=int(body.get("max_steps", _DEFAULT_MAX_STEPS))),
                 _API_RUN_TIMEOUT)
         except Exception as exc:  # noqa: BLE001
             return fail(502, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
@@ -765,7 +776,12 @@ async def handle_rag_upload(request: Request, ctx=Depends(get_auth_ctx)):
             return fail(400, "缺少 file 字段", "INVALID_PARAM")
         up = uploads[0]
         file_data = await up.read()
-        filename = up.filename or "uploaded_file"
+        # 2026-09-22 安全止血：上传大小上限 25MB，防 OOM
+        _RAG_MAX_BYTES = 25 * 1024 * 1024
+        if len(file_data) > _RAG_MAX_BYTES:
+            return fail(413, f"文件超过 25MB 上限（当前 {len(file_data) // 1024 // 1024}MB）", "FILE_TOO_LARGE")
+        # 路径遍历防护：只取文件名部分，防止 ../../evil.dll 跳出 docs 目录
+        filename = Path(up.filename or "uploaded_file").name
         if not file_data:
             return fail(400, "文件内容为空", "INVALID_PARAM")
         metadata = {}

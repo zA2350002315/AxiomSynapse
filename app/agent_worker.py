@@ -23,6 +23,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
+from app.agent_engine import DEFAULT_SUBAGENT_MAX_STEPS
 
 # 以脚本方式启动（python app/agent_worker.py）时，sys.path[0] 是 app/ 目录而非项目根，
 # 导致 `import synapse_agent` 失败（ModuleNotFoundError）。主进程用 `python -m app.fastapi_server`
@@ -98,7 +99,7 @@ class AgentWorker:
         base_url: str = "https://api.deepseek.com/v1",
         # 不硬编码默认模型：None = 未指定，回落到 models.json 的 default_model
         model: Optional[str] = None,
-        max_steps: int = 12,
+        max_steps: int = DEFAULT_SUBAGENT_MAX_STEPS,
     ) -> None:
         self.name = name
         # MCP 工具名须为 ASCII：工具名前缀用 tool_id（如 researcher/coder），name 仅作展示

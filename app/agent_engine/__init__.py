@@ -179,6 +179,9 @@ from app.graph_runtime import (
     _is_retrieval_tool as _is_retrieval_like_sem,
 )
 
+# 统一步数上限常量（2026-09-22 安全止血：消除四处硬编码不一致）
+DEFAULT_MAX_STEPS = 40          # 主代理默认步数上限
+DEFAULT_SUBAGENT_MAX_STEPS = 30  # 子代理步数上限（比主代理低，避免子代理空转拖垮主任务）
 
 
 class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
@@ -202,7 +205,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
         active_groups: Optional[List[str]] = None,
         max_tool_result_chars: int = 16000,
         max_context_tokens: int = 24000,
-        max_steps: int = 40,
+        max_steps: int = DEFAULT_MAX_STEPS,
         max_empty_yields: int = 3,  # 连续"无产出"工具调用上限（含超时/空返回）→ 强制收尾
         enable_planning: bool = True,
         scene_hint: Optional[str] = None,  # 场景提示（人脑系统1/2）："dialogue"=跳过规划 / "task"=强制规划 / None=LLM 自适应判断

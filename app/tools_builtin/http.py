@@ -9,6 +9,16 @@ from app.state_schema import sp
 from typing import Dict, Optional
 
 _HTTP_MAX_BYTES = 8000  # 响应体截断保护
+_ALLOWED_SCHEMES = ("http", "https")
+
+
+def _validate_url_scheme(url: str) -> None:
+    """校验 URL scheme，仅允许 http/https，防止 file:// 读本地文件 / gopher:// 等 SSRF。"""
+    from urllib.parse import urlparse
+    scheme = urlparse(url).scheme.lower()
+    if scheme not in _ALLOWED_SCHEMES:
+        from synapse_agent.core import NonRetryableError
+        raise NonRetryableError(f"不支持的 URL scheme（{scheme or '空'}），仅允许 http/https")
 
 
 def _http_request(
@@ -22,6 +32,8 @@ def _http_request(
     import urllib.error
     import urllib.parse
     import urllib.request
+
+    _validate_url_scheme(url)
 
     if params:
         sep = "&" if "?" in url else "?"
