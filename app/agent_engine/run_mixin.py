@@ -232,6 +232,12 @@ class RunMixin:
             )
         finally:
             self._run_cleanup()
+            # 任务5：异常/取消路径也要注销活跃会话标记（正常路径在 _finalize 已注销）
+            try:
+                from app import session_checkpoint as _sc
+                _sc.unregister_active_session(thread_id)
+            except Exception:  # noqa: BLE001
+                pass
 
     async def _run_prepare(
         self,
@@ -336,6 +342,13 @@ class RunMixin:
             sp.set(state, "_program_id", program["program_id"])
         elif baseline_pid:
             sp.set(state, "_program_id", "loop:" + baseline_pid)
+        # 任务5：会话检查点 —— 新消息开始时标记 running（供崩溃恢复检测）
+        try:
+            from app import session_checkpoint as _sc
+            _sc.mark_running(thread_id, state, summary=user_message[:120])
+            _sc.register_active_session(thread_id, state)
+        except Exception:  # noqa: BLE001
+            pass
         return _app, state, dropped
 
     async def _run_loop(
@@ -384,6 +397,15 @@ class RunMixin:
             # 防模型把旧请求当本轮待办一起处理（2026-09-06 C盘+加密货币实测）。
             session_io.seal_orphan_user(state)
             state.messages.append({"role": "user", "content": user_message})
+
+            # 长会话内存上限：条数超阈值时自动摘要/裁剪，防消息列表无限增长 OOM。
+            # 失败静默——绝不影响主对话流程。
+            try:
+                from app.agent_engine.message_manager import enforce_message_cap
+                await enforce_message_cap(self, state)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[engine] 消息上限检查失败（不影响主流程）: %s", exc)
+                logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
             # 用户指令/偏好确定性捕获（引擎级，不依赖模型自觉调 remember）：
             # 带行为范围的指令（以后/你应该/回答必须…）与显式偏好（我喜欢/我习惯）
             # 直接 source=user 入库，原话即 evidence；当轮请求（"你可以帮我查下"）不触发。
