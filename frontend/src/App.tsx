@@ -22,6 +22,7 @@ import { CollabRoom } from "./components/collab-v2";
 
 import "./components/collab-v2/collab-v2.css";
 import { useConsole } from "./store/console";
+import { fetchInterruptedSessions, recoverSession, discardSession } from "./lib/api";
 import { useTrace } from "./store/trace";
 import { useUi, syncSettingsFromHash, toast } from "./store/ui";
 import { useCollabStore } from "./store/collab";
@@ -57,6 +58,26 @@ export default function App() {
   useEffect(() => {
     // 首屏把聊天实际模型同步为配置里的 default_model（避免仍走硬编码 deepseek）
     void useConsole.getState().syncDefaultModel();
+    // 任务5：检查未完成会话（崩溃恢复）
+    void (async () => {
+      try {
+        const r = await fetchInterruptedSessions();
+        if (r.total > 0) {
+          const sid = r.sessions[0].thread_id;
+          const yes = window.confirm(
+            `检测到 ${r.total} 个未完成会话，是否恢复最近的会话 ${sid.slice(0, 8)}？`
+          );
+          if (yes) {
+            await recoverSession(sid);
+            toast(`已恢复会话 ${sid.slice(0, 8)}，请发送消息继续`);
+            useConsole.getState().switchSession(sid);
+          } else {
+            await discardSession(sid);
+            toast(`已放弃未完成会话 ${sid.slice(0, 8)}`);
+          }
+        }
+      } catch { /* 静默：后端不可达时不阻塞首屏 */ }
+    })();
     // 从 URL hash 恢复设置浮层（#settings/<tab>/<sub>）：刷新 / 深链 / 前进后退
     syncSettingsFromHash();
     if (!active && Object.keys(sessions).length === 0) {

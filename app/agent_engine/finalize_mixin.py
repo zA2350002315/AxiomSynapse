@@ -1,4 +1,4 @@
-"""agent_engine/finalize_mixin.py — 收尾产物登记与工具规格导出。"""
+﻿"""agent_engine/finalize_mixin.py — 收尾产物登记与工具规格导出。"""
 from __future__ import annotations
 
 import asyncio
@@ -85,6 +85,13 @@ class FinalizeMixin:
         self.sessions[thread_id] = state  # 保留多轮上下文（含挂起态）
         self._autosave_long_task(thread_id, state)  # 未完结任务 → 长程任务存档（可续跑）
         session_io.persist_session(self, thread_id, state)  # 落盘 SQLite（长程任务跨重启恢复）
+        # 任务5：会话检查点 —— 正常完成时标记 completed，注销活跃会话
+        try:
+            from app import session_checkpoint as _sc
+            _sc.mark_completed(thread_id, state)
+            _sc.unregister_active_session(thread_id)
+        except Exception:  # noqa: BLE001
+            pass
         intr = sp.get(state, INTERRUPT_KEY)
         # 睡眠巩固（记忆动态平衡）：每 20 次任务触发一次整理。
         # 三个维护动作（巩固 / LLM 归档 / 蒸馏技能淘汰）各自独立 try：

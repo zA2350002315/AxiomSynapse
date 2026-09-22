@@ -1,4 +1,4 @@
-"""app/storage.py — 存储抽象层（2026-09-11）。
+﻿"""app/storage.py — 存储抽象层（2026-09-11）。
 
 收敛此前散落在各模块的 SQLite 访问：
 - ``Store`` 协议：持久化存储组件的最小契约（db_path + connect），
@@ -37,6 +37,8 @@ _DBS: Dict[str, Tuple[str, str, str]] = {
     "memory":                ("memory_db", "SA_MEMORY_PATH", "./data/memory.db"),
     "feedback":              ("feedback_db", "SA_FEEDBACK_DB", "./data/feedback.jsonl"),
     "durable_tasks":         ("durable_tasks_db", "SA_DURABLE_TASKS_DB", "./data/durable_tasks.db"),
+    "session_checkpoints":    ("session_checkpoints_db", "SA_SESSION_CHECKPOINTS_DB",
+                              "./data/session_checkpoints.db"),
     "orchestration_history": ("orchestration_history_db", "SA_ORCHESTRATION_HISTORY_DB",
                               "./data/orchestration_history.db"),
 }

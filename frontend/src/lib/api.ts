@@ -707,6 +707,30 @@ export const deleteApiKey = (keyId: string) =>
 export const rotateApiKey = (keyId: string) =>
   postJson<ApiKeyRotateResponse>(`/api/security/api-keys/${encodeURIComponent(keyId)}/rotate`, {});
 
+/* ---------------- 会话异常恢复（任务5） ---------------- */
+
+export interface InterruptedSession {
+  thread_id: string;
+  status: string;
+  summary: string;
+  message_count: number;
+  last_tool_call_id: string | null;
+  has_pending_effects: boolean;
+  updated_at: number;
+}
+
+export const fetchInterruptedSessions = () =>
+  safeGet<{ sessions: InterruptedSession[]; total: number }>(
+    "/api/sessions/interrupted", { sessions: [], total: 0 });
+
+export const recoverSession = (threadId: string) =>
+  postJson<{ thread_id: string; status: string; needs_confirmation: boolean }>(
+    `/api/sessions/${encodeURIComponent(threadId)}/recover`, {});
+
+export const discardSession = (threadId: string) =>
+  postJson<{ thread_id: string; discarded: boolean }>(
+    `/api/sessions/${encodeURIComponent(threadId)}/discard`, {});
+
 /* ---------------- 会话回放 ---------------- */
 
 /** 获取会话回放列表（支持分页和搜索） */
