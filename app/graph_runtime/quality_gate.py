@@ -165,14 +165,14 @@ def reconcile_plan(state: SynapseState) -> None:
         if set(s.get("expect_tools") or []) & used_set:
             s["done"] = True
             pending.remove(s)
-            print(f"[plan:{state.thread_id[-8:]}] ⇩ 对账完成步骤「{s.get('goal','')[:24]}」", flush=True)
+            logger.info("[plan:%s] ⇩ 对账完成步骤「%s」", state.thread_id[-8:], s.get('goal','')[:24])
     # 剩余待办：工具调用次数已覆盖 → 进度式放行
     _extra = len(used) - (len(plan) - len(pending))
     while pending and _extra > 0:
         s = pending.pop(0)
         s["done"] = True
         _extra -= 1
-        print(f"[plan:{state.thread_id[-8:]}] ⇩ 对账放行步骤「{s.get('goal','')[:24]}」（进度式）", flush=True)
+        logger.info("[plan:%s] ⇩ 对账放行步骤「%s」（进度式）", state.thread_id[-8:], s.get('goal','')[:24])
 
 
 def untrusted_blocks(state: SynapseState) -> List[str]:

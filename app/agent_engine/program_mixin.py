@@ -108,7 +108,7 @@ class ProgramMixin:
                 logger.warning("[program] %s 落盘失败: %s", art.id, exc)
         # —— 同步登记处「已下线」状态到路由池（用户曾 deprecate 的重注册后仍不自动路由）
         self._apply_registry_deprecations()
-        print(f"[program] 已注册程序 {art.id}（v{art.version}，节点 {len(art.nodes)}）", flush=True)
+        logger.info("[program] 已注册程序 %s (v%s, 节点 %d)", art.id, art.version, len(art.nodes))
         return art.id
 
     def scan_programs_dir(self, directory: Optional[Union[str, Path]] = None) -> int:
@@ -122,7 +122,7 @@ class ProgramMixin:
         base = Path(directory or os.environ.get("SA_PROGRAMS_DIR")
                     or self._programs_dir())
         if not base.is_dir():
-            print(f"[program] 程序目录不存在，跳过扫描: {base}", flush=True)
+            logger.info("[program] 程序目录不存在，跳过扫描: %s", base)
             return 0
         n = 0
         for p in sorted(base.glob("*.json")):
@@ -130,10 +130,9 @@ class ProgramMixin:
                 self.register_program(p)
                 n += 1
             except Exception as exc:  # noqa: BLE001 - 单工件失败不阻断启动
-                print(f"[program] 启动注册失败（跳过）: {p.name} → {type(exc).__name__}: {exc}",
-                      flush=True)
+                logger.warning("[program] 启动注册失败（跳过）: %s → %s: %s", p.name, type(exc).__name__, exc)
         if n:
-            print(f"[program] 启动扫描注册 {n} 个程序（共 {len(self._programs)} 在册）", flush=True)
+            logger.info("[program] 启动扫描注册 %d 个程序（共 %d 在册）", n, len(self._programs))
         return n
 
     # ---------- 程序管理（持久化 / 删除 / 下线恢复 / 编辑触发词） ----------
@@ -189,7 +188,7 @@ class ProgramMixin:
             logger.warning("[program] %s 工件文件删除失败: %s", pid, exc)
         if not existed:
             return {"ok": False, "error": f"程序 {pid} 未在册"}
-        print(f"[program] 已删除程序 {pid}（文件: {removed_file or '无'}）", flush=True)
+        logger.info("[program] 已删除程序 %s（文件: %s）", pid, removed_file or '无')
         return {"ok": True, "id": pid, "removed_file": removed_file}
 
     def set_program_enabled(self, pid: str, enabled: bool) -> Dict[str, Any]:
@@ -339,7 +338,7 @@ class ProgramMixin:
         """
         art = self._load_program_artifact(pid)
         if art is None:
-            print(f"[program-route:{thread_id[-8:]}] 程序 {pid} 未注册，回退默认 loop", flush=True)
+            logger.info("[program-route:%s] 程序 %s 未注册，回退默认 loop", thread_id[-8:], pid)
             return await self._run_impl(thread_id, user_message, model=model)
         # 并发防护（2026-09-11 重构）：物化改为构建**局部图**并经参数显式传给
         # _run_impl，不再改写实例级 graph_spec / self.app / _in_program_run /
@@ -358,7 +357,7 @@ class ProgramMixin:
                     return {"error": f"程序 {pid} 腐烂（manual 归属，不自动重编译）：{rot}"}
                 if rot:
                     if art.provenance.source_task:
-                        print(f"[program-rot:{thread_id[-8:]}] 程序 {pid} 腐烂：{rot}；尝试重编译自愈", flush=True)
+                        logger.warning("[program-rot:%s] 程序 %s 腐烂：%s；尝试重编译自愈", thread_id[-8:], pid, rot)
                         try:
                             art = await self._recompile_program(
                                 pid, art.provenance.source_task, feedback=rot, model=model)
@@ -382,7 +381,7 @@ class ProgramMixin:
                     self.ledger.record_compile(art.id, _ms, len(art.nodes))
                 except Exception as _exc:  # noqa: BLE001 - 观测层故障绝不影响主流程
                     logger.debug("[ledger] record_compile skip: %s", _exc)
-                print(f"[program-route:{thread_id[-8:]}] 命中程序 {art.id}，物化 {len(art.nodes)} 节点运行（编译 {_ms}ms）", flush=True)
+                logger.info("[program-route:%s] 命中程序 %s，物化 %d 节点运行（编译 %sms）", thread_id[-8:], art.id, len(art.nodes), _ms)
                 last_res = await self._run_impl(thread_id, user_message,
                                                 model=model, app=local_app,
                                                 program=program_ctx)
@@ -396,7 +395,7 @@ class ProgramMixin:
                     return {"error": f"程序 {pid} 运行失败（manual 归属，不自动重编译）：{fail}"}
                 if attempt >= max_recompiles or not art.provenance.source_task:
                     return last_res   # 如实返回失败，不兜底
-                print(f"[program-recompile:{thread_id[-8:]}] 运行失败：{fail[:200]}；尝试重编译", flush=True)
+                logger.warning("[program-recompile:%s] 运行失败：%s；尝试重编译", thread_id[-8:], fail[:200])
                 try:
                     art = await self._recompile_program(
                         pid, art.provenance.source_task, feedback=fail, model=model)
@@ -454,7 +453,7 @@ class ProgramMixin:
         # 走 register_program 正门：覆盖 _programs[pid] + 重跑验收门（过则入路由池 /
         # 未过则剔除）+ DB 登记。不直接 self._programs[pid] = new_art（那会绕开验收）。
         self.register_program(new_art)
-        print(f"[program-recompile:{pid}] 已用 source_task 重编译为 v{new_art.version}（{len(new_art.nodes)} 节点），重新过验收门", flush=True)
+        logger.info("[program-recompile:%s] 已用 source_task 重编译为 v%s（%d 节点），重新过验收门", pid, new_art.version, len(new_art.nodes))
         return new_art
 
     async def run_baseline(self, pid: str, thread_id: str, user_message: str,
@@ -746,19 +745,18 @@ class ProgramMixin:
                 run_thread_id=shadow, run_user_message=message,
                 register=True, register_verified=True)
         except Exception as exc:  # noqa: BLE001 - 自动生产任何异常都降级，不阻断对话
-            print(f"[auto-compile:{thread_id[-8:]}] 自动生产异常，降级 loop："
+            logger.warning("[auto-compile:%s] 自动生产异常，降级 loop："
                   f"{type(exc).__name__}: {exc}", flush=True)
             return None
         if res.get("error") or not res.get("_run_verified"):
             reason = (res.get("last_run_error") or res.get("error")
                       or "未知原因")[:160]
-            print(f"[auto-compile:{thread_id[-8:]}] 编译未通过，降级 loop：{reason}", flush=True)
+            logger.warning("[auto-compile:%s] 编译未通过，降级 loop：%s", thread_id[-8:], reason)
             return None
         pid = res.get("_registered_as") or res.get("id")
         if not pid:
             return None
-        print(f"[auto-compile:{thread_id[-8:]}] 已自产程序 {pid}"
-              f"（{res.get('attempts', '?')} 次 LLM 调用，真跑验证通过）→ 正式执行", flush=True)
+        logger.info("[auto-compile:%s] 已自产程序 %s （%s 次 LLM 调用，真跑验证通过）→ 正式执行", thread_id[-8:], pid, res.get('attempts', '?'))
         return await self._exec_program(pid, thread_id, message, model=model)
 
     async def add_mcp_adapter(self, adapter: "MCPToolAdapter") -> List[str]:

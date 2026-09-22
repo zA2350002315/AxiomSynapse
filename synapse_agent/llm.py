@@ -1,4 +1,4 @@
-﻿"""AxiomSynapse · LLM 调用抽象：BaseLLMAdapter / DeepSeekAdapter（litellm 内核）/ LLMRouter 多模型路由。
+"""AxiomSynapse · LLM 调用抽象：BaseLLMAdapter / DeepSeekAdapter（litellm 内核）/ LLMRouter 多模型路由。
 """
 from __future__ import annotations
 
@@ -36,6 +36,8 @@ from typing import (
 from pydantic import BaseModel, Field, ValidationError, create_model
 
 from .core import LLMError, NonRetryableError
+
+logger = logging.getLogger(__name__)
 
 # 推理模型思考+工具模式的发送边界兜底：工具调用轮 assistant 缺失 reasoning_content
 # 时补此占位，避免 DeepSeek / Kimi / GLM 等返回 400（真实 reasoning 优先，此仅为罕见兜底）。
@@ -272,6 +274,9 @@ class BaseLLMAdapter(ABC):
             model = self.model
         base: List[Dict[str, Any]] = []
         prev_role = ""
+        # 2026-09-22 性能优化：_is_reasoning_model 提到循环外，每个节点只调用一次
+        # （函数内部已按 model name 缓存，避免 50 条历史 = 50 次重复调用+重复 WARNING）
+        _rm = self._is_reasoning_model(model)
         for msg in messages:
             role = msg.get("role", "user")
             content = msg.get("content", "")
@@ -284,7 +289,6 @@ class BaseLLMAdapter(ABC):
                 entry["tool_call_id"] = str(msg["tool_call_id"])
             if role == "assistant":
                 tcs = msg.get("tool_calls")
-                _rm = self._is_reasoning_model(model)
                 if tcs:
                     entry["tool_calls"] = tcs
                     if _rm:
@@ -358,12 +362,23 @@ class BaseLLMAdapter(ABC):
            （误判会给非推理模型塞占位字段、漏判则 DeepSeek 类直接 400），
            所以新增模型**务必**在 models.json 里显式标 ``reasoning``，
            不要依赖这里的猜测。
+
+        2026-09-22 性能优化：按 model name 缓存结果（类级 dict），避免每条消息
+        重复调用+重复打 WARNING。启发式猜测的 WARNING 每个模型只打一次。
         """
         if self._reasoning is not None:
             return bool(self._reasoning)
         m = (model or self.model or "").lower()
+        # 类级缓存：按 model name 缓存启发式猜测结果
+        _cache = getattr(BaseLLMAdapter, "_reasoning_model_cache", None)
+        if _cache is None:
+            _cache = {}
+            BaseLLMAdapter._reasoning_model_cache = _cache
+        if m in _cache:
+            return _cache[m]
         result = any(k in m for k in _REASONING_MODEL_HINTS)
-        # 兜底猜测时打警告，提醒应该显式声明
+        _cache[m] = result
+        # 兜底猜测时打警告（每个模型只打一次，由缓存保证），提醒应该显式声明
         import logging
         logging.getLogger(__name__).warning(
             "模型 %s 未在 models.json 显式声明 reasoning，用子串猜测=%s。"
@@ -469,8 +484,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
                 if i + 1 >= attempts or not self._is_retryable(exc):
                     raise
                 import sys as _sys
-                print(f"[llm:retry] {type(exc).__name__} on attempt "
-                      f"{i + 1}/{attempts}, retrying", file=_sys.stderr, flush=True)
+                logger.warning("[llm:retry] %s on attempt %d/%d, retrying", type(exc).__name__, i + 1, attempts)
 
     def _post(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """litellm 内核：请求变换/响应归一/重试与怪癖兼容全部交其兼容矩阵。"""
@@ -497,7 +511,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
             status = getattr(exc, "status_code", None)
             body = str(exc)
             import sys as _sys
-            print(f"[llm:error] {type(exc).__name__} status={status} model={self.model!r}: {body[:500]}", file=_sys.stderr, flush=True)
+            logger.error("[llm:error] %s status=%s model=%r: %s", type(exc).__name__, status, self.model, body[:500])
             if status == 400:
                 try:
                     _msgs = payload.get("messages", [])
@@ -515,7 +529,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
                         "tool_msg_empty": sum(1 for m in _msgs if m.get("role") == "tool" and not m.get("content")),
                     }
                     import sys as _sys2
-                    print(f"[llm:400diag] {_diag}", file=_sys2.stderr, flush=True)
+                    logger.warning("[llm:400diag] %s", _diag)
                     _dump_400(payload, body)
                 except Exception:
                     pass
@@ -641,7 +655,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
             status = getattr(exc, "status_code", None)
             body = str(exc)
             import sys as _sys
-            print(f"[llm:error:stream] {type(exc).__name__} status={status} model={self.model!r}: {body[:500]}", file=_sys.stderr, flush=True)
+            logger.error("[llm:error:stream] %s status=%s model=%r: %s", type(exc).__name__, status, self.model, body[:500])
             if status == 400:
                 try:
                     _msgs = payload.get("messages", [])
@@ -657,7 +671,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
                         "tool_msg_empty": sum(1 for m in _msgs if m.get("role") == "tool" and not m.get("content")),
                     }
                     import sys as _sys3
-                    print(f"[llm:400diag:stream] {_diag}", file=_sys3.stderr, flush=True)
+                    logger.warning("[llm:400diag:stream] %s", _diag)
                     _dump_400(payload, body)
                 except Exception:
                     pass

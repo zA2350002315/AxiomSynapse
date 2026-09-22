@@ -199,7 +199,6 @@ from app.image_backends import publish_local_image
 
 # ---- 工具边界产物发布契约（类级） ----
 # 工具结果/最终回复里出现的**本地图片文件**（绝对路径 / file:// 链接）对前端不可见：
-from app.image_backends import publish_local_image
 from app import session_io
 from app.injection import apply_injections
 from app.memory_store import TRUSTED_SOURCES
@@ -242,7 +241,7 @@ def _record_rollback_snapshot(agent, node_name: str, state: "SynapseState") -> N
         if len(hist) > _MAX:
             del hist[:len(hist) - _MAX]
     except Exception as exc:  # noqa: BLE001 - 快照异常绝不影响主流程
-        print(f"[rollback] 快照记录异常: {type(exc).__name__}: {exc}", flush=True)
+        logger.error("[rollback] 快照记录异常: %s: %s", type(exc).__name__, exc)
 
 
 # ---------------------------------------------------------------------------
@@ -308,22 +307,21 @@ def build_graph(agent, *, spec: Optional[Dict[str, Any]] = None,
         for s in pending:
             if tool_name in (s.get("expect_tools") or []):
                 s["done"] = True
-                print(f"[plan:{state.thread_id[-8:]}] ✓ {tool_name} → 完成步骤「{s.get('goal','')[:28]}」", flush=True)
+                logger.info("[plan:%s] ✓ %s → 完成步骤「%s」", state.thread_id[-8:], tool_name, s.get('goal','')[:28])
                 return
         # ——— 兜位闸门：无产出 / 疑似循环 时不打勾，避免把计划勾空仅靠"兜位" ———
         if not has_output:
-            print(f"[plan:{state.thread_id[-8:]}] ⊘ {tool_name} 无有效产出，跳过兜位打勾", flush=True)
+            logger.info("[plan:%s] ⊘ %s 无有效产出，跳过兜位打勾", state.thread_id[-8:], tool_name)
             return
         sigs = sp.get(state, "_recent_tool_sigs") or []
         same_streak = sum(1 for s in sigs[-4:]
                           if str(s).split("|", 1)[0] == tool_name)
         if same_streak >= 3:  # 最近 4 次里同一工具 ≥3 次 → 疑似无进展循环，暂停打勾
-            print(f"[plan:{state.thread_id[-8:]}] ⊘ {tool_name} 连续 {same_streak} 次兜位，"
-                  "疑似循环无进展，暂停打勾", flush=True)
+            logger.info("[plan:%s] ⊘ %s 连续 %d 次兜位，疑似循环无进展，暂停打勾", state.thread_id[-8:], tool_name, same_streak)
             return
         s = pending[0]
         s["done"] = True
-        print(f"[plan:{state.thread_id[-8:]}] ✓ {tool_name}（非预测工具，进度式）→ 完成步骤「{s.get('goal','')[:28]}」", flush=True)
+        logger.info("[plan:%s] ✓ %s（非预测工具，进度式）→ 完成步骤「%s」", state.thread_id[-8:], tool_name, s.get('goal','')[:28])
 
     def _mark_plan_by_text(state: SynapseState, text: str) -> None:
         """按任务/结果文本给计划步骤打勾（子图执行路径专用）。
@@ -347,8 +345,7 @@ def build_graph(agent, *, spec: Optional[Dict[str, Any]] = None,
                 best, best_rel = s, rel
         target = best or pending[0]
         target["done"] = True
-        print(f"[plan:{state.thread_id[-8:]}] ✓ 子图产出 → 完成步骤"
-              f"「{target.get('goal','')[:28]}」(rel={best_rel:.2f})", flush=True)
+        logger.info("[plan:%s] ✓ 子图产出 → 完成步骤「%s」(rel=%.2f)", state.thread_id[-8:], target.get('goal','')[:28], best_rel)
 
     async def planner_node(state: SynapseState) -> SynapseState:
         return await _planner_node_impl(state, ctx, {
@@ -698,6 +695,3 @@ def _verify_circuit_break(carrier, state: SynapseState) -> str:
         return "llm_node"
     # 超过验证熔断阈值：降级收尾（与程序 abort 路径共用 _abort）
     return _abort(attempts)
-
-
-    return {"tags": tags, "issues": issues, "exhausted": True}

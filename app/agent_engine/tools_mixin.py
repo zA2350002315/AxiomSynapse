@@ -153,6 +153,10 @@ class ToolsMixin:
         可见但警告——不硬过滤，而是在描述里加"很慢，谨慎使用"警告，模型能看到
         但会谨慎选择，避免大目录递归扫描卡死会话。
         未设 active_groups 时挂 enable_tool_group 元工具，模型按需自激活扩展组。
+
+        2026-09-22 性能优化：节点内缓存——同一 (thread_id, active_groups, dead_groups)
+        组合下直接返回缓存，避免每节点 4~5 次全量排序+递归 schema 重建。
+        active_groups 变化（enable_tool_group / 无损兜底自动激活）时 key 变化自动失效。
         """
         # 线程级覆盖优先（协作多智能体按角色收窄），未设则走全局 active_groups。
         # planner 子线程格式 "<parent>:sub:<id>"，需回溯父线程的过滤设置。
@@ -163,6 +167,15 @@ class ToolsMixin:
         include = _tgroups.get(_lookup, self.active_groups)
         if include is not None:
             include = set(include) - self._dead_groups(thread_id)  # 传输故障组自动下线
+        # 缓存键：thread_id + include（frozenset 或 None）
+        _cache_key = (thread_id, frozenset(include) if include is not None else None)
+        _cache = getattr(self, "_build_tools_cache", None)
+        if _cache is None:
+            _cache = {}
+            self._build_tools_cache = _cache
+        _cached = _cache.get(_cache_key)
+        if _cached is not None:
+            return _cached
         tools = self.registry.to_openapi_functions(include=include)
         # 2026-09-07：SLOW_TOOL_HINT 从硬过滤改为"可见但警告"模式
         # 不再剔除慢工具，而是在描述里加警告，模型能看到但会谨慎选择
@@ -182,6 +195,7 @@ class ToolsMixin:
                     "group": {"type": "string", "enum": groups, "description": "要激活的工具组名"},
                 }, "required": ["group"]},
             }})
+        _cache[_cache_key] = tools
         return tools
 
     # ---------- 会话运行 ----------

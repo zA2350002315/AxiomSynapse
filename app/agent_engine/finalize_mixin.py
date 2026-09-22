@@ -137,7 +137,7 @@ class FinalizeMixin:
             if n:
                 logger.info(f"[transcript:{thread_id[-8:]}] 新增 {n} 条原文存档")
         except Exception as exc:  # noqa: BLE001 - 存档失败不影响主流程
-            print(f"[transcript] 存档异常: {type(exc).__name__}: {str(exc)[:200]}")
+            logger.error("[transcript] 存档异常: %s: %s", type(exc).__name__, str(exc)[:200])
         if intr:
             return {
                 "pending": True,

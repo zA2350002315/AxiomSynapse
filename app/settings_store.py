@@ -135,4 +135,10 @@ def save_runtime_settings(
         )
     except Exception:  # noqa: BLE001 - 落盘失败不影响内存态，调用方已 set
         pass
+    # 2026-09-22 性能优化：失效 get_lock_thresholds() 缓存，确保下次工具调用读取新值
+    try:
+        from app.agent_engine.guard_mixin import invalidate_lock_thresholds_cache
+        invalidate_lock_thresholds_cache()
+    except Exception:  # noqa: BLE001 - 缓存失效失败不影响主流程
+        pass
     return current

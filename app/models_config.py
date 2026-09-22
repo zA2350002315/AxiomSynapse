@@ -44,6 +44,11 @@ WIRE_APIS = ["chat", "responses", "anthropic"]
 _PROVIDER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-]*$")
 _MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./\-]*$")  # 允许 .：真实模型名常带点（gpt-4.1/qwen2.5）
 
+# 2026-09-22 性能优化：load_models() mtime 缓存——文件未变则直接返回缓存，
+# 避免每节点 2 次同步磁盘读 + JSON 解析。save_models() 写入后 mtime 自然变化，
+# 下一次读取自动失效重建。
+_models_cache: Dict[str, Any] = {"mtime": None, "data": None}
+
 
 def _slug(text: str) -> str:
     """把连接名转成合法 provider id：小写、空格/标点转连字符、去首尾连字符。"""
@@ -61,14 +66,27 @@ def load_models() -> Dict[str, Any]:
     """读取 models.json（不存在/损坏则返回空结构）。
 
     加载时自动解密 provider 的 api_key 字段。
+
+    2026-09-22 性能优化：按文件 mtime 缓存——文件未变则直接返回缓存，
+    避免每节点多次同步磁盘读 + JSON 解析。
     """
+    global _models_cache
+    try:
+        cur_mtime = MODELS_FILE.stat().st_mtime if MODELS_FILE.exists() else None
+    except OSError:
+        cur_mtime = None
+    if cur_mtime is not None and cur_mtime == _models_cache["mtime"] and _models_cache["data"] is not None:
+        return _models_cache["data"]
     if not MODELS_FILE.exists():
+        _models_cache = {"mtime": cur_mtime, "data": _default_data()}
         return _default_data()
     try:
         d = json.loads(MODELS_FILE.read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
+        _models_cache = {"mtime": cur_mtime, "data": _default_data()}
         return _default_data()
     if not isinstance(d, dict):
+        _models_cache = {"mtime": cur_mtime, "data": _default_data()}
         return _default_data()
     d.setdefault("providers", {})
     d.setdefault("models", [])
@@ -79,6 +97,7 @@ def load_models() -> Dict[str, Any]:
         if provider.get("api_key"):
             provider["api_key"] = decrypt_value(provider["api_key"])
 
+    _models_cache = {"mtime": cur_mtime, "data": d}
     return d
 
 
@@ -133,6 +152,7 @@ def configured_default_base_url() -> str:
 
 
 def save_models(data: Dict[str, Any]) -> None:
+    global _models_cache
     data.setdefault("providers", {})
     data.setdefault("models", [])
     data.setdefault("default_model", None)
@@ -143,6 +163,7 @@ def save_models(data: Dict[str, Any]) -> None:
             provider["api_key"] = encrypt_value(provider["api_key"])
 
     MODELS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    _models_cache = {"mtime": None, "data": None}  # 失效缓存，下次读取重新加载
 
 
 # ---------- providers（Codex 风格：端点 + 环境变量名，不存 key） ----------

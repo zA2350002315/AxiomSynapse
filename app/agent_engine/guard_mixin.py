@@ -31,6 +31,16 @@ _LOCK_TIER_PRESETS = {
     "strict": {"failure_n": 3, "repeat_n": 3, "semantic_n": 5},   # 强模型/严格模式：出错即锁
 }
 
+# 2026-09-22 性能优化：get_lock_thresholds() 缓存——按 runtime_settings.json 的 mtime
+# 缓存结果，避免每个工具调用都读一次小文件。save_runtime_settings() 写入时主动失效。
+_lock_thresholds_cache: Dict[str, Any] = {"mtime": None, "result": None}
+
+
+def invalidate_lock_thresholds_cache() -> None:
+    """失效工具锁阈值缓存（settings 写入时调用）。"""
+    global _lock_thresholds_cache
+    _lock_thresholds_cache = {"mtime": None, "result": None}
+
 
 def get_lock_thresholds(model_name: str = "", model_config: dict = None) -> dict:
     """返回工具锁阈值。
@@ -38,7 +48,24 @@ def get_lock_thresholds(model_name: str = "", model_config: dict = None) -> dict
     优先级：环境变量（ops 覆盖）> runtime_settings.json（UI 可配）> 模型配置 > 默认 medium。
     环境变量也可单独覆盖：SA_TOOL_LOCK_FAILURE_N / SA_TOOL_LOCK_REPEAT_N / SA_TOOL_LOCK_SEMANTIC_N。
     不按模型名自动分级——模型枚举不完，由用户显式配置。
+
+    2026-09-22 性能优化：按 runtime_settings.json mtime 缓存，避免每工具调用都读盘。
+    注意：环境变量优先级最高且运行期不变，缓存键只需考虑 settings mtime。
     """
+    global _lock_thresholds_cache
+    # 环境变量单独覆盖（最高优先级）——如果设置了，结果不依赖 settings，可直接计算
+    env_override = any(_os.environ.get(v) for v in
+                       ("SA_TOOL_LOCK_TIER", "SA_TOOL_LOCK_FAILURE_N",
+                        "SA_TOOL_LOCK_REPEAT_N", "SA_TOOL_LOCK_SEMANTIC_N"))
+    if not env_override:
+        try:
+            from app.settings_store import _CONFIG_PATH as _settings_path
+            cur_mtime = _settings_path.stat().st_mtime if _settings_path.exists() else None
+        except Exception:
+            cur_mtime = None
+        if cur_mtime is not None and cur_mtime == _lock_thresholds_cache["mtime"] \
+                and _lock_thresholds_cache["result"] is not None:
+            return dict(_lock_thresholds_cache["result"])
     # 1. 环境变量（最高优先级，ops 覆盖）
     tier = _os.environ.get("SA_TOOL_LOCK_TIER", "")
     # 2. runtime_settings.json（前端 UI 可配置）
@@ -63,6 +90,9 @@ def get_lock_thresholds(model_name: str = "", model_config: dict = None) -> dict
         val = _os.environ.get(env_var)
         if val and val.isdigit():
             th[key] = int(val)
+    # 写入缓存（仅当无环境变量覆盖时——环境变量运行期不变，但缓存逻辑更简单）
+    if not env_override:
+        _lock_thresholds_cache = {"mtime": cur_mtime, "result": dict(th)}
     return th
 
 

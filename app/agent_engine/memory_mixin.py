@@ -1,4 +1,4 @@
-﻿"""memory_mixin.py — 记忆蒸馏、会话提炼、长任务存档相关方法。
+"""memory_mixin.py — 记忆蒸馏、会话提炼、长任务存档相关方法。
 
 从 agent_engine.py 拆分，包含 4 个方法 + 4 个类常量：
 - 长任务自动存档（_autosave_long_task）
@@ -68,10 +68,9 @@ class MemoryMixin:
                     break
             t = _tasks.save_from_plan(thread_id, goal, plan, summary)
             if t:
-                print(f"[longtask:{thread_id[-8:]}] 未完结任务已存档 {t['id']} "
-                      f"({t['done_steps']}/{len(t['plan'])} 步，status={t['status']})", flush=True)
+                logger.info("[longtask:%s] 未完结任务已存档 %s (%d/%d 步，status=%s)", thread_id[-8:], t['id'], t['done_steps'], len(t['plan']), t['status'])
         except Exception as exc:  # noqa: BLE001 - 存档失败不影响本轮回复
-            print(f"[longtask] 存档异常: {type(exc).__name__}: {str(exc)[:200]}", flush=True)
+            logger.error("[longtask] 存档异常: %s: %s", type(exc).__name__, str(exc)[:200])
 
     # 会话提炼（P0，2026-09-05）：当轮用户消息含持久断言信号才值得花一次 cheap LLM。
     # 闸是宽信号（宁多勿漏）——提炼 prompt 自带"宁缺毋滥 + quote 可溯源"纪律兜底，
@@ -193,8 +192,7 @@ class MemoryMixin:
                 logger.debug("conv distill store: %s", exc)
         if added or cand:
             self._distill_log(f"RESULT thread={thread_id[-8:]} added={added} cand={cand}")
-            print(f"[conv-distill:{thread_id[-8:]}] 提炼 {added} 条直入 + {cand} 条候选",
-                  flush=True)
+            logger.info("[conv-distill:%s] 提炼 %d 条直入 + %d 条候选", thread_id[-8:], added, cand)
         else:
             self._distill_log(f"RESULT thread={thread_id[-8:]} added=0 cand=0 (LLM returned nothing usable)")
 
@@ -247,7 +245,7 @@ class MemoryMixin:
         except Exception as exc:  # noqa: BLE001 - 半途失败不回滚（retreat 留痕可查）
             logger.debug("memory distill partial: %s", exc)
         if n_new:
-            print(f"[memory-distill] 主题归档：{n_old} 条闲置事实 → {n_new} 条主题条目",
+            logger.info("[memory-distill] 主题归档：%d 条闲置事实 → %d 条主题条目", n_old, n_new,
                   flush=True)
         # 归档完成后链式刷新摘要文档（MEMORY.md 层），保持注入内容不过期
         try:
@@ -292,5 +290,5 @@ class MemoryMixin:
         doc = (r.content or "").strip().strip("`")
         if doc:
             self._memory.set_doc(doc)
-            print(f"[memory-brief] 摘要已更新（{len(doc)} 字）", flush=True)
+            logger.info("[memory-brief] 摘要已更新（%d 字）", len(doc))
         return doc

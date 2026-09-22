@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+logger = logging.getLogger(__name__)
 import os
 import re
 import secrets
@@ -502,8 +503,7 @@ class GraphTracer:
             except OSError as exc:
                 if not self._trace_file_warned:
                     self._trace_file_warned = True
-                    print(f"[tracer] trace 文件写入失败，降级为仅内存缓冲：{exc}",
-                          file=sys.stderr, flush=True)
+                    logger.error("[tracer] trace 文件写入失败，降级为仅内存缓冲：%s", exc)
         if self.echo:
             self._render(record)
 

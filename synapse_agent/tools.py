@@ -196,6 +196,9 @@ class ToolRegistry:
         # 禁用名单：注册时直接跳过（体验副本/受限实例用，SA_DISABLE_TOOLS 注入）。
         # 放在注册卡点而非调用点——禁用工具完全不进 schema，模型根本看不见。
         self.disabled: set = set()
+        # 2026-09-22 性能优化：slimmed schema 缓存（按工具名），避免每次 to_openapi_functions
+        # 都递归重建全部工具的 JSON Schema。register/unregister 时自动失效。
+        self._schema_cache: Dict[str, Dict[str, Any]] = {}
 
     # ---------- 注册 ----------
 
@@ -249,6 +252,7 @@ class ToolRegistry:
             self._param_models[tool_name] = self._model_from_schema(tool_name, schema)
         else:
             self._param_models[tool_name] = self._build_param_model(spec)
+        self._schema_cache.pop(tool_name, None)  # 失效 schema 缓存
         return fn
 
     def tool(self, name: Optional[str] = None, description: Optional[str] = None):
@@ -287,12 +291,16 @@ class ToolRegistry:
         """注销指定工具（运行时动态移除 MCP server / 子 Agent 时使用）。"""
         self._tools.pop(name, None)
         self._param_models.pop(name, None)  # 配套清理：漏掉会留孤儿校验模型（内存泄漏）
+        self._schema_cache.pop(name, None)  # 失效 schema 缓存
 
     def to_openapi_functions(self, include: Optional[set] = None) -> List[Dict[str, Any]]:
         """导出为 OpenAI function-calling 风格的 tools 列表。
 
         ``include``：按需加载——只导出 ``source in include`` 的工具（本地注册的
         ``source=None`` 工具始终导出）；None 表示全量导出。
+
+        2026-09-22 性能优化：每个工具的 slimmed schema 按名缓存，避免每次调用
+        都递归重建全部工具的 JSON Schema。
         """
         tools = []
         # 按名称字母排序：稳定、可预测，不做固定优先级干预
@@ -304,9 +312,14 @@ class ToolRegistry:
             desc = s.description or ""
             if len(desc) > _MAX_TOOL_DESC:
                 desc = desc[:_MAX_TOOL_DESC - 1].rstrip() + "…"
+            # schema 缓存：命中则直接复用，未命中则构建并缓存
+            params = self._schema_cache.get(s.name)
+            if params is None:
+                params = _slim_json_schema(s.parameters)
+                self._schema_cache[s.name] = params
             tools.append({"type": "function", "function": {
                 "name": s.name, "description": desc,
-                "parameters": _slim_json_schema(s.parameters),
+                "parameters": params,
             }})
         return tools
 

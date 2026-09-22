@@ -156,13 +156,23 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         _p1 = len(msgs[1].get("content", "")) if len(msgs) > 1 else 0
         _p2 = len(msgs[2].get("content", "")) if len(msgs) > 2 else 0
         logger.info(f"[tail_sizes:{state.thread_id[-8:]}] {_ts} | total_dynamic={sum(tail_sizes.values())} | prefix sys={_p0} skillcat={_p1} toolcat={_p2}")
-    import hashlib as _hl, json as _json
+    import hashlib as _hl
     def _md5(s): return _hl.md5(str(s).encode("utf-8")).hexdigest()[:8]
     _prefix_blob = (msgs[0].get("content", "") if msgs else "") + (msgs[1].get("content", "") if len(msgs) > 1 else "") + (msgs[2].get("content", "") if len(msgs) > 2 else "")
-    _hist_blob = _json.dumps(state.messages, ensure_ascii=False)
-    _hist_head_blob = _json.dumps(state.messages[:24], ensure_ascii=False)  # 锚头（frozen anchor=12轮×2）
-    _tools_blob = _json.dumps(ctx._build_tools(state.thread_id), ensure_ascii=False)
-    logger.info(f"[preq:{state.thread_id[-8:]}] prefix_md5={_md5(_prefix_blob)} hist_head_md5={_md5(_hist_head_blob)} hist_md5={_md5(_hist_blob)} hist_len={len(_hist_blob)} tools_md5={_md5(_tools_blob)} tools_len={len(_tools_blob)}")
+    # 2026-09-22 性能优化：MD5 日志不再整段 json.dumps 完整 messages（长上下文时
+    # 序列化开销数百 ms），改用轻量摘要（role + content 长度 + tool_calls 数量）。
+    # tools 列表复用任务1的节点内缓存（ctx._build_tools 已内置缓存）。
+    _hist_summary = "|".join(
+        f"{m.get('role','?')}:{len(str(m.get('content','') or ''))}:{len(m.get('tool_calls') or [])}"
+        for m in state.messages
+    )
+    _hist_head_summary = "|".join(
+        f"{m.get('role','?')}:{len(str(m.get('content','') or ''))}:{len(m.get('tool_calls') or [])}"
+        for m in state.messages[:24]
+    )  # 锚头（frozen anchor=12轮×2）
+    _tools_for_md5 = ctx._build_tools(state.thread_id)
+    _tools_summary = "|".join(t["function"]["name"] for t in _tools_for_md5)
+    logger.info(f"[preq:{state.thread_id[-8:]}] prefix_md5={_md5(_prefix_blob)} hist_head_md5={_md5(_hist_head_summary)} hist_md5={_md5(_hist_summary)} hist_msgs={len(state.messages)} tools_md5={_md5(_tools_summary)} tools_count={len(_tools_for_md5)}")
     cb = ctx._stream_cb_ctx.get()
     cb_r = ctx._reasoning_cb_ctx.get()
     if sp.get(state, "_subgraph"):

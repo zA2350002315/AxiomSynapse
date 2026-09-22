@@ -68,7 +68,7 @@ class RunMixin:
                             logger.info(f"[agent] server '{adapter.name}' 第{attempt+1}次启动失败，2s后重试: {type(exc).__name__}: {str(exc)[:80]}")
                             await asyncio.sleep(5)
                 if last_exc:
-                    print(f"[agent] server '{adapter.name}' 启动失败，跳过（运行期将自动重连）: {type(last_exc).__name__}: {str(last_exc)[:120]}")
+                    logger.warning("[agent] server '%s' 启动失败，跳过（运行期将自动重连）: %s: %s", adapter.name, type(last_exc).__name__, str(last_exc)[:120])
                     # 不丢弃：登记为启动失败候选，下一轮 run 起按 30s 节流自动重连，
                     # 免去"单个 server 启动慢就必须重启后端"（2026-09-11 Bug1）
                     self._adapter_start_failed[adapter.name] = adapter
@@ -332,7 +332,7 @@ class RunMixin:
                     if _cap:
                         self._memory.add("preference", _cap, importance=4,
                                          source="user", evidence=_cap)
-                        print(f"[memory:{thread_id[-8:]}] 捕获用户指令/偏好（source=user）：{_cap[:60]}")
+                        logger.info("[memory:%s] 捕获用户指令/偏好（source=user）：%s", thread_id[-8:], _cap[:60])
                 except Exception as exc:  # noqa: BLE001 - 捕获失败不影响主流程
                     logger.warning("[engine] 产物捕获失败: %s", exc)
                     logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
