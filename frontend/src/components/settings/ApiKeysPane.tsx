@@ -238,11 +238,9 @@ export default function ApiKeysPane() {
     }
     createApiKey(params)
       .then((r) => {
-        if (r.ok) {
-          setNewKey(r);
-          setName(""); setExpiresInDays(""); setShowCreate(false);
-          load();
-        }
+        setNewKey(r);
+        setName(""); setExpiresInDays(""); setShowCreate(false);
+        load();
       })
       .catch((e) => toast(`创建失败：${(e as Error)?.message || e}`))
       .finally(() => setCreating(false));
@@ -264,10 +262,8 @@ export default function ApiKeysPane() {
       setActioning(id);
       try {
         const r = await rotateApiKey(id);
-        if (r.ok) {
-          setNewKey({ ok: true, key_id: r.new_key_id, plaintext: r.new_plaintext, key_info: r.new_key_info, warning: r.warning || "新密钥明文仅此次显示" });
-          load();
-        }
+        setNewKey({ key_id: r.new_key_id, plaintext: r.new_plaintext, key_info: r.new_key_info, warning: r.warning || "新密钥明文仅此次显示" });
+        load();
       }
       catch (e) { toast(`轮换失败：${(e as Error)?.message || e}`); }
       finally { setActioning(null); }

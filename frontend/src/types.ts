@@ -1012,7 +1012,6 @@ export interface ApiKeyCreateRequest {
 }
 
 export interface ApiKeyCreateResponse {
-  ok: boolean;
   key_id: string;
   /** 明文密钥，仅此次返回！ */
   plaintext: string;
@@ -1021,12 +1020,10 @@ export interface ApiKeyCreateResponse {
 }
 
 export interface ApiKeyDeleteResponse {
-  ok: boolean;
   deleted: string;
 }
 
 export interface ApiKeyRotateResponse {
-  ok: boolean;
   old_key_id: string;
   new_key_id: string;
   /** 新明文密钥，仅此次返回 */
