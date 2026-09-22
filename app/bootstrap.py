@@ -1,4 +1,4 @@
-﻿"""AxiomSynapse 全局状态初始化 —— 从 server.py 抽离（2026-09-08）。
+"""AxiomSynapse 全局状态初始化 —— 从 server.py 抽离（2026-09-08）。
 
 所有全局状态（AGENT / _LOOP / 配置等）统一在这里初始化，
 server.py 和 fastapi_server.py 从这里导入，避免重复初始化。
@@ -218,6 +218,14 @@ def init(force: bool = False) -> None:
     if not isinstance(sys.stderr, _TeeStream):
         sys.stderr = _TeeStream(sys.stderr)
 
+    # 统一日志格式（SA_LOG_FORMAT=json|text，默认 text）：在 stdout 包装后初始化，
+    # 保证 handler 落到 TeeStream（可落盘可回显）。
+    try:
+        from app.logging_config import setup_service_logging
+        setup_service_logging()
+    except Exception as _le:  # noqa: BLE001 - 日志配置失败不阻塞启动
+        logger.info(f"[bootstrap] 日志配置初始化失败: {_le}")
+
     # ------------------------------------------------------------------
     # 4. 事件循环初始化
     # ------------------------------------------------------------------
@@ -299,6 +307,36 @@ def init(force: bool = False) -> None:
         logger.info(f"[bootstrap] 数据库维护完成: {_maint}")
     except Exception as _e:
         logger.info(f"[bootstrap] 数据库维护跳过: {_e}")
+
+    # ------------------------------------------------------------------
+    # 9. 会话恢复检测（任务5）：把上次标记为 running 的会话标记为 interrupted
+    # ------------------------------------------------------------------
+    try:
+        from app import session_checkpoint as _sc
+        _sc.setup_shutdown_hooks()
+        # 整合到现有 GracefulShutdownManager：优雅关闭前落盘所有进行中会话
+        try:
+            from app.graceful_shutdown import get_shutdown_manager
+            get_shutdown_manager().register_shutdown_callback(
+                _sc._save_all_active_on_shutdown)
+        except Exception:
+            pass
+        _n = _sc.mark_interrupted_on_startup()
+        if _n > 0:
+            logger.info(f"[bootstrap] 检测到 {_n} 个未完成会话，已标记为 interrupted")
+        # 自动恢复：SA_AUTO_RECOVERY=true（默认）时列出最近 interrupted 会话
+        _auto = os.environ.get("SA_AUTO_RECOVERY", "true").lower() != "false"
+        if _auto and _n > 0:
+            _interrupted = _sc.list_interrupted_sessions()
+            if _interrupted:
+                _latest = _interrupted[0]
+                logger.info(
+                    "[bootstrap] 自动恢复已启用，最近未完成会话: "
+                    + _latest.get("thread_id", "")[-8:]
+                    + "（通过 POST /api/sessions/{id}/recover 手动恢复）"
+                )
+    except Exception as _e:  # noqa: BLE001
+        logger.info(f"[bootstrap] 会话恢复检测跳过: {_e}")
 
     logger.info(f"[bootstrap] 全局状态初始化完成（{HOST}:{PORT}）")
 

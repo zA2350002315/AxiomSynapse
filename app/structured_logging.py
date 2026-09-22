@@ -47,6 +47,13 @@ class JSONFormatter(logging.Formatter):
             log_entry["tool_name"] = record.tool_name
         if hasattr(record, "user_id"):
             log_entry["user_id"] = record.user_id
+        # 关键路径上下文注入（LLM 调用 model/session_id、API 请求 request_id）
+        if hasattr(record, "model"):
+            log_entry["model"] = record.model
+        if hasattr(record, "session_id"):
+            log_entry["session_id"] = record.session_id
+        if hasattr(record, "request_id"):
+            log_entry["request_id"] = record.request_id
         if hasattr(record, "extra_fields"):
             log_entry.update(record.extra_fields)
 
