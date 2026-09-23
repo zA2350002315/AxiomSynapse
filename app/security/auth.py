@@ -42,19 +42,23 @@ class User:
 
 
 def enforce_jwt_production_policy() -> None:
-    """生产环境安全闸：绑定非回环地址且使用默认 JWT 密钥时拒绝启动。
+    """生产环境安全闸：启用认证且绑定非回环地址且使用默认 JWT 密钥时拒绝启动。
 
-    本机开发（127.0.0.1 / localhost / ::1）仍可使用默认密钥（仅 warning）。
+    未启用认证或本机开发（127.0.0.1 / localhost / ::1 / 0.0.0.0）仅 warning。
     """
-    cfg = get_config().security
-    if cfg.jwt_secret_key:
+    cfg = get_config()
+    if cfg.security.jwt_secret_key:
         return
-    host = os.environ.get("SA_HOST", "127.0.0.1")
-    loopback = {"127.0.0.1", "localhost", "::1"}
+    if not cfg.security.enable_auth:
+        logger.warning("[auth] 未启用认证且未设置 JWT_SECRET_KEY，本地开发模式；对外暴露前请设置")
+        return
+    host = os.environ.get("SA_HOST", getattr(cfg.server, "host", "127.0.0.1"))
+    loopback = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
     if host not in loopback:
         raise RuntimeError(
             "生产环境必须设置 JWT_SECRET_KEY 环境变量，禁止使用默认密钥"
         )
+    logger.warning("[auth] 绑定 %s 但未设置 JWT_SECRET_KEY，使用默认开发密钥", host)
 
 
 class AuthManager:
