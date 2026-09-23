@@ -20,7 +20,7 @@ export function UserContent({ msg }: { msg: ChatMessage }) {
           <div className="user-attach" key={i}>
             {isImage ? <Image size={14} /> : <FileText size={14} />}
             <span>{f.name}</span>
-            {isImage && f.path && <img src={f.path} alt={f.name} className="user-img" />}
+            {isImage && f.path && <img src={f.path} alt={f.name} className="user-img" loading="lazy" />}
           </div>
         );
       })}

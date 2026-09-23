@@ -305,7 +305,7 @@
   background: var(--surface-2);
   padding: 2px 8px;
   border-radius: 10px;
-  font-size: 11px;
+  font-size:12px;
 }
 
 .collab-v2-roster-list {
@@ -356,7 +356,7 @@
 }
 
 .collab-v2-roster-speaking-badge {
-  font-size: 10px;
+  font-size:12px;
   padding: 1px 6px;
   background: rgba(34,197,94,.15);
   color: #16a34a;
@@ -365,7 +365,7 @@
 }
 
 .collab-v2-roster-state {
-  font-size: 11px;
+  font-size:12px;
   margin-top: 2px;
   display: flex;
   align-items: center;
@@ -386,7 +386,7 @@
 }
 
 .collab-v2-roster-speeches {
-  font-size: 10px;
+  font-size:12px;
   color: var(--txt2);
   flex-shrink: 0;
 }
@@ -518,7 +518,7 @@
 }
 
 .collab-v2-message-time {
-  font-size: 11px;
+  font-size:12px;
   color: var(--txt2);
 }
 
@@ -737,7 +737,7 @@
 
 .collab-v2-mention-picker-title {
   padding: 8px 12px;
-  font-size: 11px;
+  font-size:12px;
   color: var(--txt2);
   border-bottom: 1px solid var(--line);
 }
@@ -856,7 +856,7 @@
 
 .collab-v2-input-hint {
   margin-top: 6px;
-  font-size: 11px;
+  font-size:12px;
   color: var(--txt2);
   text-align: center;
 }

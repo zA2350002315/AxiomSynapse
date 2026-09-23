@@ -76,12 +76,12 @@ export async function runTurn(
 
   /* ---------- 非 SSE 回退：一次性 JSON ---------- */
   if (!resp.ok || !ct.includes("text/event-stream") || !resp.body) {
-    const raw = (await resp.json()) as any;
+    const raw = (await resp.json()) as Record<string, unknown> | null;
     // 统一成功信封 {"ok":true,"data":{...}}：/api/resume 等返回的字段嵌套在 data 下，
     // 必须解包；fail() 为扁平 {ok:false,error}，保持原样。否则 reply 恒读成空，
     // 最终误显示"模型未返回内容"（审批回执路径实测）。
     const data: ChatJsonResponse =
-      raw?.data && typeof raw.data === "object" ? raw.data : raw;
+      (raw?.data && typeof raw.data === "object" ? raw.data : raw) as ChatJsonResponse;
     if (data.error && !data.pending)
       throw new Error(data.hint ? `${data.error}（${data.hint}）` : data.error);
     if (data.pending) return { kind: "pending", tool_call: data.tool_call || {} };
@@ -146,6 +146,7 @@ export async function runTurn(
   };
 
   try {
+  readLoop:
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -155,40 +156,48 @@ export async function runTurn(
     while ((idx = buf.indexOf("\n\n")) >= 0) {
       const frame = buf.slice(0, idx);
       buf = buf.slice(idx + 2);
+      // SSE 规范：同帧内多行 data: 用换行符拼接后再 JSON.parse
+      const dataLines: string[] = [];
       for (const line of frame.split("\n")) {
+        if (line.startsWith(":")) continue; // SSE 注释/心跳行（:keepalive）
         if (!line.startsWith("data:")) continue;
-        let ev: SseEvent;
-        try {
-          ev = JSON.parse(line.slice(5).trim()) as SseEvent;
-        } catch {
-          continue; // 半帧或心跳，忽略
+        dataLines.push(line.slice(5).trim());
+      }
+      if (dataLines.length === 0) continue;
+      const payload = dataLines.join("\n");
+      // OpenAI 风格结束标记
+      if (payload === "[DONE]") break readLoop;
+      let ev: SseEvent;
+      try {
+        ev = JSON.parse(payload) as SseEvent;
+      } catch {
+        continue; // 半帧或心跳，忽略
+      }
+      if (ev.type === "token") {
+        full += ev.content;
+        handlers.onToken?.(ev.content, full);
+      } else if (ev.type === "token_reset") {
+        // 引擎声明新一轮 LLM 生成开始：清空累积（多轮 LLM 的增量不得叠加展示）
+        full = "";
+        handlers.onToken?.("", full);
+      } else if (ev.type === "reasoning") {
+        rCur += ev.content;
+        emitThinking();
+      } else if (ev.type === "reasoning_reset") {
+        // 新一轮 LLM 的思考段边界：封存旧段（惰性：空段不产生）
+        if (rCur) {
+          rSegs.push(rCur);
+          rCur = "";
         }
-        if (ev.type === "token") {
-          full += ev.content;
-          handlers.onToken?.(ev.content, full);
-        } else if (ev.type === "token_reset") {
-          // 引擎声明新一轮 LLM 生成开始：清空累积（多轮 LLM 的增量不得叠加展示）
-          full = "";
-          handlers.onToken?.("", full);
-        } else if (ev.type === "reasoning") {
-          rCur += ev.content;
-          emitThinking();
-        } else if (ev.type === "reasoning_reset") {
-          // 新一轮 LLM 的思考段边界：封存旧段（惰性：空段不产生）
-          if (rCur) {
-            rSegs.push(rCur);
-            rCur = "";
-          }
-          emitThinking();
-        } else if (ev.type === "pending") {
-          pendingEvt = ev.tool_call || {};
-        } else if (ev.type === "done") {
-          doneEvt = ev;
-        } else if (ev.type === "error") {
-          errText = ev.error;
-        } else if (ev.type === "trace") {
-          handlers.onTrace?.(ev.events || []);
-        }
+        emitThinking();
+      } else if (ev.type === "pending") {
+        pendingEvt = ev.tool_call || {};
+      } else if (ev.type === "done") {
+        doneEvt = ev;
+      } else if (ev.type === "error") {
+        errText = ev.error;
+      } else if (ev.type === "trace") {
+        handlers.onTrace?.(ev.events || []);
       }
     }
   }

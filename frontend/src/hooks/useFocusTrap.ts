@@ -4,7 +4,7 @@ import { type RefObject, useEffect } from "react";
    适用：设置弹窗 / 确认框 / 命令面板等模态。 */
 
 const FOCUSABLE =
-  'a[href],button:not([disabled]),textarea:not([disabled]),input:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])';
+  'a[href],button:not([disabled]),textarea:not([disabled]),input:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"]),[role="button"],[role="tab"],[contenteditable="true"]';
 
 export function useFocusTrap(
   containerRef: RefObject<HTMLElement>,
@@ -20,7 +20,8 @@ export function useFocusTrap(
 
     const getFocusable = (): HTMLElement[] =>
       Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-        (el) => el.offsetParent !== null || el === document.activeElement,
+        // offsetParent 对 position:fixed 元素恒为 null，改用 getClientRects 判断是否可见
+        (el) => el.getClientRects().length > 0 || el === document.activeElement,
       );
 
     if (options?.initialFocus !== false) {
@@ -55,10 +56,8 @@ export function useFocusTrap(
     container.addEventListener("keydown", onKeyDown);
     return () => {
       container.removeEventListener("keydown", onKeyDown);
-      // 仅当焦点还在容器内时才还原，避免抢走向别处的焦点
-      if (previouslyFocused && container.contains(document.activeElement)) {
-        previouslyFocused.focus();
-      }
+      // 关闭时无条件把焦点还给触发元素（弹窗内焦点可能已被移走）
+      previouslyFocused?.focus();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);

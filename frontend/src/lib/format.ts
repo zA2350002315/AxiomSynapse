@@ -29,3 +29,9 @@ export function prettyJson(v: unknown, space = 1): string {
     return String(v);
   }
 }
+
+/** 格式化时长：ms → 人类可读（与 usage.ts 旧实现同口径） */
+export function fmtDuration(ms: number): string {
+  if (ms < 1000) return ms + "ms";
+  return (ms / 1000).toFixed(1) + "s";
+}

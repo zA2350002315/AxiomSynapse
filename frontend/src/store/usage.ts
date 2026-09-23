@@ -173,12 +173,6 @@ export function fmtTokens(n: number): string {
   return String(n);
 }
 
-/** 格式化时长：ms→秒 */
-export function fmtDuration(ms: number): string {
-  if (ms < 1000) return ms + "ms";
-  return (ms / 1000).toFixed(1) + "s";
-}
-
 /** 粗略成本估算（美元）：按 $0.0015/1K 输入、$0.006/1K 输出的通用均价 */
 export function estimateCost(prompt: number, completion: number): number {
   return (prompt / 1000) * 0.0015 + (completion / 1000) * 0.006;

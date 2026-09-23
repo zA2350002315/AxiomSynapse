@@ -175,7 +175,7 @@ function DetailDrawer({ a, onClose }: { a: Artifact; onClose: () => void }) {
           <span className="art-drawer-thread">会话 {shortId(a.thread_id)}</span>
         </div>
         <div className="art-drawer-body">
-          {a.type === "image" && a.uri && <img className="art-drawer-img" src={a.uri} alt={a.name} />}
+          {a.type === "image" && a.uri && <img className="art-drawer-img" src={a.uri} alt={a.name} loading="lazy" />}
           {a.type === "code" && (
             <div className="art-drawer-code-wrap">
               <div className="art-drawer-code-actions">

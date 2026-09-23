@@ -1,19 +1,21 @@
 import { useEffect, useRef, useState } from "react";
-import mermaid from "mermaid";
 import { toast } from "../../store/ui";
 import { Skeleton, Empty } from "../ui";
+
+/* mermaid 懒加载：仅当用户切到"关系图谱"视图时才动态下载（数百 KB），
+   参照 MarkdownHeavy 的按需 import 模式，不进设置首屏 chunk。 */
+let mermaidPromise: Promise<any> | null = null;
+function loadMermaid(): Promise<any> {
+  if (!mermaidPromise) {
+    mermaidPromise = import("mermaid").then((mod) => mod.default);
+  }
+  return mermaidPromise;
+}
 
 /* ================= 记忆关系图谱 =================
    - 场景时间线：按时间展示记忆场景
    - 关系图谱：mermaid flowchart 展示记忆节点关联
    - 记忆详情：点击节点查看内容和关联 */
-
-mermaid.initialize({
-  startOnLoad: false,
-  theme: "default",
-  securityLevel: "loose",
-  flowchart: { htmlLabels: true, curve: "basis" },
-});
 
 interface MemoryScene {
   id: number;
@@ -135,25 +137,38 @@ export default function MemoryGraph() {
       }
     }
 
-    mermaid.render(id, graph).then(({ svg }) => {
-      if (mermaidRef.current) {
-        mermaidRef.current.innerHTML = svg;
-        // 点击节点
-        mermaidRef.current.querySelectorAll(".node").forEach((el) => {
-          (el as HTMLElement).style.cursor = "pointer";
-          el.addEventListener("click", () => {
-            const text = el.querySelector("text")?.textContent || "";
-            const mem = [...nodes.entries()].find(([, n]) => n.content.startsWith(text.slice(0, 10)));
-            if (mem) {
-              const full = memories.find((m) => m.id === mem[0]);
-              if (full) setDetail(full);
-            }
+    // 按需加载 mermaid（首次切到图谱视图才下载），初始化后再渲染
+    loadMermaid().then((mermaid) => {
+      mermaid.initialize({
+        startOnLoad: false,
+        theme: "default",
+        securityLevel: "loose",
+        flowchart: { htmlLabels: true, curve: "basis" },
+      });
+      mermaid.render(id, graph).then(({ svg }: { svg: string }) => {
+        if (mermaidRef.current) {
+          mermaidRef.current.innerHTML = svg;
+          // 点击节点
+          mermaidRef.current.querySelectorAll(".node").forEach((el) => {
+            (el as HTMLElement).style.cursor = "pointer";
+            el.addEventListener("click", () => {
+              const text = el.querySelector("text")?.textContent || "";
+              const mem = [...nodes.entries()].find(([, n]) => n.content.startsWith(text.slice(0, 10)));
+              if (mem) {
+                const full = memories.find((m) => m.id === mem[0]);
+                if (full) setDetail(full);
+              }
+            });
           });
-        });
-      }
-    }).catch((e) => {
+        }
+      }).catch((e: { message?: string }) => {
+        if (mermaidRef.current) {
+          mermaidRef.current.innerHTML = `<div style="text-align:center;padding:20px;color:#ef4444">图谱渲染失败: ${e.message}</div>`;
+        }
+      });
+    }).catch((e: { message?: string }) => {
       if (mermaidRef.current) {
-        mermaidRef.current.innerHTML = `<div style="text-align:center;padding:20px;color:#ef4444">图谱渲染失败: ${e.message}</div>`;
+        mermaidRef.current.innerHTML = `<div style="text-align:center;padding:20px;color:#ef4444">mermaid 加载失败: ${e.message}</div>`;
       }
     });
   }, [linkData, selectedMemId, memories, view]);

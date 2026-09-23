@@ -7,7 +7,7 @@ import MessageBubble from "./MessageBubble";
 import { EmptyState } from "./chat/EmptyState";
 import InputArea from "./InputArea";
 import { useXiaoEState } from "./XiaoE";
-import { ArrowDown } from "../lib/icons";
+import { ArrowDown, ICON_SIZE } from "../lib/icons";
 import { ChatTop } from "./chat/ChatTop";
 import { getContextStats, type ContextStats } from "../lib/api";
 import { useConnectionStatus, onReconnected } from "../hooks/useConnectionStatus";
@@ -18,12 +18,15 @@ import { toast } from "../store/ui";
    顶栏（小E 状态 + 会话标题 + 当前模型 + 清空）、消息流（自动滚到底）、底部输入区。 */
 export default function ChatArea() {
   const active = useConsole((s) => s.active);
-  const busyThread = useConsole((s) => s.busyThread);
+  // 「其他正在生成」的会话 id：用于切走后顶栏指示器跳回（当前会话生成中不显示）
+  const otherBusyId = useConsole((s) => {
+    for (const id of s.busyThreads) if (id !== s.active) return id;
+    return null;
+  });
   // 只订阅当前会话对象：其他会话更新时其引用稳定（updateSession 用 spread 保留），
   // 避免整个 sessions 变更导致 ChatArea 为无关会话也重渲染
   const session = useConsole((s) => (s.active ? s.sessions[s.active] : null));
-  // busyThread 对应会话标题（仅在切走后需要，用 getState 避免订阅整个 sessions）
-  const busySessionTitle = useConsole((s) => (s.busyThread ? s.sessions[s.busyThread]?.title ?? null : null));
+  const busySessionTitle = useConsole((s) => (otherBusyId ? s.sessions[otherBusyId]?.title ?? null : null));
   const switchSession = useConsole((s) => s.switchSession);
   const clearThread = useConsole((s) => s.clearThread);
   const toggleSb = useUi((s) => s.toggleSb);
@@ -36,7 +39,7 @@ export default function ChatArea() {
   useEffect(() => {
     const off = onReconnected(() => {
       const st = useConsole.getState();
-      const wasBusy = !!st.busyThread;
+      const wasBusy = st.busyThreads.size > 0;
       // 网络恢复：先冲刷断连期间积压的同步重试，再拉服务端列表
       _flushSyncRetry();
       // 重新加载会话列表和当前会话
@@ -46,7 +49,7 @@ export default function ChatArea() {
       }
       // 后端重启后进行中的任务已丢失，清除 busy 状态
       if (wasBusy) {
-        useConsole.setState({ busy: false, busyThread: null, abortController: null });
+        useConsole.setState({ busyThreads: new Set<string>(), abortControllers: {} });
         // 给当前会话最后一条 assistant 消息标记"已中断"
         if (st.active && st.sessions[st.active]) {
           const msgs = st.sessions[st.active].messages;
@@ -95,8 +98,8 @@ export default function ChatArea() {
     measureElement: (el) => el.getBoundingClientRect().height,
   });
   // 其他会话生成中：显示可点击指示器跳回；当前会话生成中不显示（xe-state-label 已体现）
-  const busyTitle = busyThread && busyThread !== active ? (busySessionTitle ?? "会话") : null;
-  const jumpToBusy = () => { if (busyThread) switchSession(busyThread); };
+  const busyTitle = otherBusyId ? (busySessionTitle ?? "会话") : null;
+  const jumpToBusy = () => { if (otherBusyId) switchSession(otherBusyId); };
 
   /* ---------- 会话内搜索 ---------- */
   const [searchOpen, setSearchOpen] = useState(false);
@@ -348,16 +351,16 @@ export default function ChatArea() {
           <span className="chat-search-count">
             {matches.length > 0 ? searchIdx + 1 + "/" + matches.length : "0/0"}
           </span>
-          <button className="chat-search-btn" onClick={searchPrev} disabled={!matches.length} title="上一个">▲</button>
-          <button className="chat-search-btn" onClick={searchNext} disabled={!matches.length} title="下一个">▼</button>
-          <button className="chat-search-btn" onClick={() => { setSearchOpen(false); setSearchQuery(""); }} title="关闭">✕</button>
+          <button className="chat-search-btn" onClick={searchPrev} disabled={!matches.length} title="上一个" aria-label="上一个匹配">▲</button>
+          <button className="chat-search-btn" onClick={searchNext} disabled={!matches.length} title="下一个" aria-label="下一个匹配">▼</button>
+          <button className="chat-search-btn" onClick={() => { setSearchOpen(false); setSearchQuery(""); }} title="关闭" aria-label="关闭搜索">✕</button>
         </div>
       )}
 
-      <div id="msgArea" ref={msgAreaRef} onScroll={onScroll}>
+      <div id="msgArea" ref={msgAreaRef} onScroll={onScroll} aria-live="polite" aria-label="消息列表">
         {(showJump || unreadCount > 0) && (
           <button className="jump-bottom" onClick={jumpBottom} title={unreadCount > 0 ? `${unreadCount} 条新消息` : "回到底部"}>
-            <ArrowDown size={14} />
+            <ArrowDown size={ICON_SIZE} />
             {unreadCount > 0 && <span className="jump-badge">{unreadCount > 99 ? "99+" : unreadCount}</span>}
           </button>
         )}

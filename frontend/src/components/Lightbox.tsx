@@ -1,10 +1,13 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useUi } from "../store/ui";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 
 /** 生成图点击放大 */
 export default function Lightbox() {
   const src = useUi((s) => s.lightboxSrc);
   const close = useUi((s) => s.closeLightbox);
+  const boxRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(boxRef, !!src);
 
   useEffect(() => {
     if (!src) return;
@@ -18,9 +21,11 @@ export default function Lightbox() {
   return (
     <div
       id="imgLightbox"
-      role="button"
+      ref={boxRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label="图片预览"
       tabIndex={0}
-      aria-label="关闭图片预览"
       className={src ? "show" : ""}
       onClick={close}
       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") close(); }}

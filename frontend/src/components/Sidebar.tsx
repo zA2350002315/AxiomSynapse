@@ -2,8 +2,8 @@ import { useCallback, useMemo, useState, useEffect } from "react";
 import { useConsole } from "../store/console";
 import { useUi, askConfirm } from "../store/ui";
 import { XiaoE, useXiaoEState } from "./XiaoE";
-import { Button } from "./ui";
-import { Plus, X, Pin, Settings, Archive, Network, Trash2 } from "../lib/icons";
+import { Button, Empty } from "./ui";
+import { Plus, X, Pin, Settings, Archive, Network, Trash2, ICON_SIZE_SM } from "../lib/icons";
 import type { Session } from "../types";
 import { SessionItemMemo as SessionItem } from "./sidebar/SessionItem";
 import { collabV2Api } from "../lib/collabV2Api";
@@ -204,15 +204,13 @@ export default function Sidebar() {
 
       <div className="session-list">
         {!hasSessions && (
-          <div className="tp-empty sb-empty">
-            {query.trim() ? `没找到「${query.trim()}」相关的会话` : "还没有会话，点上方「新会话」开始吧～"}
-          </div>
+          <Empty text={query.trim() ? `没找到「${query.trim()}」相关的会话` : "还没有会话，点上方「新会话」开始吧～"} />
         )}
 
         {groups.groups.map(([bucket, items]) => (
           <div key={bucket} className="sb-group-wrap">
             <div className="sb-group">
-              {bucket === "pinned" ? <><Pin size={12} /> 置顶</> : BUCKET_LABEL[bucket as Exclude<Bucket, "pinned">]}
+              {bucket === "pinned" ? <><Pin size={ICON_SIZE_SM} /> 置顶</> : BUCKET_LABEL[bucket as Exclude<Bucket, "pinned">]}
             </div>
             {items.map(([id, s]) => (
               <SessionItem
@@ -245,6 +243,7 @@ export default function Sidebar() {
             <button
               type="button"
               className="sb-group sb-empty-toggle"
+              aria-expanded={showEmpties}
               onClick={() => setShowEmpties((v) => !v)}
               title={showEmpties ? "收起空会话" : "展开空会话"}
             >
@@ -278,12 +277,12 @@ export default function Sidebar() {
       </div>
 
       {!showAll && (groups.hiddenCount ?? 0) > 0 && (
-        <button className="sb-view-all" onClick={() => setShowAll(true)}>
+        <button className="sb-view-all" aria-expanded={false} onClick={() => setShowAll(true)}>
           查看全部 {groups.hiddenCount} 个会话 ▾
         </button>
       )}
       {showAll && (
-        <button className="sb-view-all" onClick={() => setShowAll(false)}>
+        <button className="sb-view-all" aria-expanded={true} onClick={() => setShowAll(false)}>
           收起 ▴
         </button>
       )}
@@ -306,6 +305,7 @@ export default function Sidebar() {
             <button
               className="sb-group-add"
               title="新建协作"
+              aria-label="新建协作"
               onClick={(e) => { e.stopPropagation(); openCollabRoom(true); }}
             >+</button>
           </div>
@@ -337,7 +337,7 @@ export default function Sidebar() {
                       });
                     }}
                   >
-                    <Trash2 size={12} />
+                    <Trash2 size={ICON_SIZE_SM} />
                   </button>
                 </div>
                 <div className="s-meta">

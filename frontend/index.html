@@ -13,10 +13,12 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Synapse">
 <link rel="apple-touch-icon" href="/favicon.svg">
-<!-- 二次元圆润字体（中国镜像；swap 失败自动降级系统字体不卡加载） -->
+<!-- 二次元圆润字体（中国镜像；swap 失败自动降级系统字体不卡加载）。
+     media=print + onload 切回 all：非渲染阻塞异步加载，避免首屏等字体 -->
 <link rel="preconnect" href="https://fonts.loli.net" crossorigin>
 <link rel="preconnect" href="https://gstatic.loli.net" crossorigin>
-<link href="https://fonts.loli.net/css2?family=ZCOOL+KuaiLe&display=swap" rel="stylesheet">
+<link href="https://fonts.loli.net/css2?family=ZCOOL+KuaiLe&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<noscript><link href="https://fonts.loli.net/css2?family=ZCOOL+KuaiLe&display=swap" rel="stylesheet"></noscript>
 <!-- 主题防 FOUC：首屏即按 localStorage / 系统偏好设 data-theme -->
 <script>
   (function () {

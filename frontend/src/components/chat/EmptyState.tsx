@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useConsole } from "../../store/console";
-import { useUi } from "../../store/ui";
+import { toast, useUi } from "../../store/ui";
 import { XiaoE } from "../XiaoE";
 import { ModelSelector } from "../input/ModelSelector";
 import { fetchModelsConfig, saveDefaultModel } from "../../lib/api";
@@ -51,7 +51,11 @@ export function EmptyState() {
   })();
 
   const pickModel = async (m: { id: string; label: string }) => {
-    await saveDefaultModel(m.id);
+    try {
+      await saveDefaultModel(m.id);
+    } catch {
+      toast("已切换本会话模型，但保存默认配置失败");
+    }
     setMOpen(false);
   };
 

@@ -33,7 +33,6 @@ import type {
   RagDeleteResponse,
   RagReindexResponse,
   ProgramSummary,
-  ApiResponse,
   OrchestrationAgentsResponse,
   OrchestrationModesResponse,
   OrchestrationRunResponse,
@@ -102,86 +101,144 @@ export function isRetryable(err: unknown): boolean {
   );
 }
 
-/** 统一 JSON GET：自动解包 {ok, request_id, data} 包裹，失败时抛错（含 error_code）。
- *  兼容旧格式：无 ok 字段时直接返回整个响应体。 */
+/** 统一 JSON GET/POST/DELETE：自动解包 {ok, request_id, data} 包裹，失败时抛错。
+ *  兼容旧格式：无 ok 字段时直接返回整个响应体。
+ *  可选外部 AbortSignal 与内部 30s 超时组合（任一触发即中止）。 */
 const DEFAULT_TIMEOUT = 30000;
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("请求超时，请稍后重试")), ms);
-    promise.then(
-      (val) => { clearTimeout(timer); resolve(val); },
-      (err) => { clearTimeout(timer); reject(err); }
-    );
-  });
+/** 多环境部署：VITE_API_BASE 非空时作为所有请求前缀（如 http://host:8765） */
+const API_BASE =
+  (import.meta.env.VITE_API_BASE as string | undefined)?.replace(/\/+$/, "") || "";
+
+function withBase(url: string): string {
+  return API_BASE && url.startsWith("/") ? API_BASE + url : url;
 }
 
-async function getJson<T>(url: string): Promise<T> {
+/** 组合外部 signal 与内部超时：任一 abort 都触发 fetch 中止 */
+function composeSignal(ms: number, external?: AbortSignal): { signal: AbortSignal; cleanup: () => void } {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(new Error("请求超时，请稍后重试")), ms);
+  const onExternalAbort = () => ctrl.abort(external?.reason);
+  if (external) {
+    if (external.aborted) onExternalAbort();
+    else external.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  return {
+    signal: ctrl.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (external) external.removeEventListener("abort", onExternalAbort);
+    },
+  };
+}
+
+/** 统一解包 {ok, request_id, data}：运行时轻量守卫，替代裸 `as T` 断言。
+ *  - 响应非对象 → 抛错
+ *  - 无 ok 字段（旧格式）→ 原样返回
+ *  - ok=false → 抛友好错误
+ *  - ok=true 但 data 缺失 → 抛错 */
+export function unwrap<T>(json: unknown): T {
+  if (json === null || typeof json !== "object") {
+    throw new Error("服务器响应格式错误（非对象）");
+  }
+  const d = json as { ok?: unknown; error?: unknown; message?: unknown; data?: unknown };
+  if (typeof d.ok !== "boolean") {
+    // 旧格式兼容：无 ok 字段直接返回整个响应体
+    return json as unknown as T;
+  }
+  if (!d.ok) {
+    const msg =
+      typeof d.error === "string" ? d.error
+      : typeof d.message === "string" ? d.message
+      : "Unknown error";
+    throw new Error(friendlyError(msg));
+  }
+  if (d.data === undefined || d.data === null) {
+    throw new Error("服务器响应格式错误：缺少 data 字段");
+  }
+  return d.data as T;
+}
+
+/** 列表响应守卫：unwrap 后强制 Array.isArray，避免后端返回对象时下游 .map 崩溃 */
+export function unwrapList<T>(json: unknown): T[] {
+  const v = unwrap<unknown>(json);
+  if (!Array.isArray(v)) {
+    throw new Error("服务器响应格式错误：预期数组");
+  }
+  return v as T[];
+}
+
+export async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const { signal: s, cleanup } = composeSignal(DEFAULT_TIMEOUT, signal);
   let r: Response;
   try {
-    r = await withTimeout(fetch(url), DEFAULT_TIMEOUT);
+    r = await fetch(withBase(url), { signal: s });
   } catch (e) {
+    cleanup();
     throw new Error(friendlyError(e));
   }
-  let d: ApiResponse<T>;
+  cleanup();
+  let json: unknown;
   try {
-    d = (await r.json()) as ApiResponse<T>;
+    json = await r.json();
   } catch {
     throw new Error(`服务器返回了无法解析的响应（HTTP ${r.status}）`);
   }
-  // 旧格式兼容：无 ok 字段直接返回
-  if (typeof d.ok !== "boolean") return d as unknown as T;
-  if (!d.ok) throw new Error(friendlyError(d.error || d.message || "Unknown error"));
-  return d.data as T;
+  return unwrap<T>(json);
 }
 
 /** 统一 JSON POST：自动解包 {ok, request_id, data}，失败时抛错。兼容旧格式。 */
-async function postJson<T>(url: string, body: unknown): Promise<T> {
+export async function postJson<T>(url: string, body: unknown, signal?: AbortSignal): Promise<T> {
+  const { signal: s, cleanup } = composeSignal(DEFAULT_TIMEOUT, signal);
   let r: Response;
   try {
-    r = await withTimeout(fetch(url, {
+    r = await fetch(withBase(url), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-    }), DEFAULT_TIMEOUT);
+      signal: s,
+    });
   } catch (e) {
+    cleanup();
     throw new Error(friendlyError(e));
   }
-  let d: ApiResponse<T>;
+  cleanup();
+  let json: unknown;
   try {
-    d = (await r.json()) as ApiResponse<T>;
+    json = await r.json();
   } catch {
     throw new Error(`服务器返回了无法解析的响应（HTTP ${r.status}）`);
   }
-  if (typeof d.ok !== "boolean") return d as unknown as T;
-  if (!d.ok) throw new Error(friendlyError(d.error || d.message || "Unknown error"));
-  return d.data as T;
+  return unwrap<T>(json);
 }
 
 /** 统一 JSON DELETE：自动解包 {ok, request_id, data}，失败时抛错。兼容旧格式。 */
-async function delJson<T>(url: string): Promise<T> {
+export async function delJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const { signal: s, cleanup } = composeSignal(DEFAULT_TIMEOUT, signal);
   let r: Response;
   try {
-    r = await withTimeout(fetch(url, { method: "DELETE" }), DEFAULT_TIMEOUT);
+    r = await fetch(withBase(url), { method: "DELETE", signal: s });
   } catch (e) {
+    cleanup();
     throw new Error(friendlyError(e));
   }
-  let d: ApiResponse<T>;
+  cleanup();
+  let json: unknown;
   try {
-    d = (await r.json()) as ApiResponse<T>;
+    json = await r.json();
   } catch {
     throw new Error(`服务器返回了无法解析的响应（HTTP ${r.status}）`);
   }
-  if (typeof d.ok !== "boolean") return d as unknown as T;
-  if (!d.ok) throw new Error(friendlyError(d.error || d.message || "Unknown error"));
-  return d.data as T;
+  return unwrap<T>(json);
 }
 
 /** GET 的容错版：网络/解析失败时返回兜底值（面板首屏不因后端抖动白屏） */
 async function safeGet<T>(url: string, fallback: T): Promise<T> {
   try {
     return await getJson<T>(url);
-  } catch {
+  } catch (e) {
+    // 静默返回兜底值，但留痕便于排查"空面板"问题（区分无数据 vs 加载失败）
+    console.warn(`[safeGet] GET ${url} 失败，返回兜底值:`, e);
     return fallback;
   }
 }
@@ -238,7 +295,7 @@ export const pushGroups = (groups: string[] | null) =>
 
 /* ---------------- 模型 ---------------- */
 
-export const fetchModels = () => safeGet<{ models: string[] }>("/api/models", { models: [] });
+export const fetchModels = () => memoGet<{ models: string[] }>("/api/models", { models: [] }, 30000);
 
 export const fetchModelsConfig = () =>
   memoGet<ModelsConfig>("/api/models-config", { providers: {}, models: [] });
@@ -286,10 +343,10 @@ export const testConnection = (p: {
 
 /* ---------------- 运行时设置（步数 / HITL / 工作目录） ---------------- */
 
-export const fetchSettings = () => safeGet<RuntimeSettings>("/api/settings", {});
+export const fetchSettings = () => memoGet<RuntimeSettings>("/api/settings", {}, 30000);
 
 export const saveSettings = (patch: Partial<RuntimeSettings>) =>
-  postJson<RuntimeSettings>("/api/settings", patch);
+  postJson<RuntimeSettings>("/api/settings", patch).then((r) => { invalidateCache("/api/settings"); return r; });
 
 /* ---------------- 上下文统计 ---------------- */
 
@@ -450,23 +507,14 @@ export const mkdirPath = (path: string) =>
 
 /* ---------------- 执行轨迹 ---------------- */
 
-export async function fetchTrace(): Promise<{ events: TraceEvent[] }> {
-  try {
-    const r = await fetch("/api/trace");
-    if (!r.ok) return { events: [] };
-    const d = (await r.json()) as ApiResponse<{ events: TraceEvent[] }>;
-    if (typeof d.ok !== "boolean") return d as unknown as { events: TraceEvent[] };
-    if (!d.ok) return { events: [] };
-    return d.data || { events: [] };
-  } catch {
-    return { events: [] };
-  }
+export function fetchTrace(): Promise<{ events: TraceEvent[] }> {
+  return safeGet<{ events: TraceEvent[] }>("/api/trace", { events: [] });
 }
 
 
 /* ---------------- 产物登记册 ---------------- */
 
-export async function fetchArtifacts(params?: {
+export function fetchArtifacts(params?: {
   type?: string | null;
   thread_id?: string | null;
   q?: string | null;
@@ -476,25 +524,15 @@ export async function fetchArtifacts(params?: {
   if (params?.thread_id) sp.set("thread_id", params.thread_id);
   if (params?.q) sp.set("q", params.q);
   const qs = sp.toString();
-  try {
-    const r = await fetch("/api/artifacts" + (qs ? "?" + qs : ""));
-    if (!r.ok) return { items: [], categories: [], threads: [] };
-    const d = (await r.json()) as ApiResponse<ArtifactsResponse>;
-    if (typeof d.ok !== "boolean") return d as unknown as ArtifactsResponse;
-    if (!d.ok) return { items: [], categories: [], threads: [] };
-    return d.data || { items: [], categories: [], threads: [] };
-  } catch {
-    return { items: [], categories: [], threads: [] };
-  }
+  return safeGet<ArtifactsResponse>("/api/artifacts" + (qs ? "?" + qs : ""), {
+    items: [], categories: [], threads: [],
+  });
 }
 
 export async function deleteArtifact(id: string): Promise<boolean> {
   try {
-    const r = await fetch("/api/artifacts/" + id, { method: "DELETE" });
-    if (!r.ok) return false;
-    const d = (await r.json()) as ApiResponse<{ ok?: boolean }>;
-    if (typeof d.ok !== "boolean") return !!(d as unknown as { ok?: boolean }).ok;
-    return d.ok;
+    const d = await delJson<{ ok?: boolean }>("/api/artifacts/" + id);
+    return !!d.ok;
   } catch {
     return false;
   }
@@ -829,7 +867,8 @@ export interface FileSnapshot {
 }
 
 export const fetchSnapshots = (thread_id = "") =>
-  getJson<FileSnapshot[]>(`/api/snapshots${thread_id ? `?thread_id=${encodeURIComponent(thread_id)}` : ""}`);
+  getJson<FileSnapshot[]>(`/api/snapshots${thread_id ? `?thread_id=${encodeURIComponent(thread_id)}` : ""}`)
+    .then((v) => (Array.isArray(v) ? v : []));
 
 export const restoreSnapshot = (snapshot_id: string) =>
   postJson<{ ok: boolean; id: string; target: string; kind: string }>("/api/snapshots/restore", { snapshot_id });

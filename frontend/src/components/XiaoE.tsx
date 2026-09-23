@@ -21,7 +21,8 @@ export const XIAOE_STATE_LABEL: Record<XiaoEState, string> = {
 
 /** 从引擎状态推导小E当前状态（Sidebar 小头像与 ChatArea 大头像共用，勿写两份） */
 export function useXiaoEState(): XiaoEState {
-  const busy = useConsole((s) => s.busy);
+  // 小E 状态跟随当前会话：其他会话后台生成不影响当前视图的状态灯
+  const busy = useConsole((s) => (s.active ? s.busyThreads.has(s.active) : false));
   const lastEvent = useTrace((s) => s.events[s.events.length - 1]);
   if (busy) {
     const node = lastEvent?.node || "";

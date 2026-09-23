@@ -25,10 +25,18 @@ export default function Toast() {
   const isError = typeof raw === "object" && raw?.type === "error";
 
   return (
-    <div id="toast" className={"toast-" + (isError ? "error" : "info") + (show ? " show" : "")}>
+    <div
+      id="toast"
+      className={"toast-" + (isError ? "error" : "info") + (show ? " show" : "")}
+      aria-live={isError ? "assertive" : "polite"}
+    >
       <span className="toast-msg">{msg}</span>
       {detail && (
-        <button className="toast-detail-toggle" onClick={() => setExpanded(!expanded)}>
+        <button
+          className="toast-detail-toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
           {expanded ? "收起" : "详情"}
         </button>
       )}

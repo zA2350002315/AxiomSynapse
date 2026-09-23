@@ -398,6 +398,7 @@ export default function SettingsModal() {
                   <button
                     key={t.id}
                     className={"stg-tab" + (tab === t.id ? " active" : "")}
+                    aria-current={tab === t.id ? "page" : undefined}
                     onClick={() => switchTab(t.id)}
                   >
                     {t.icon}
@@ -420,6 +421,7 @@ export default function SettingsModal() {
                   <button
                     key={item.id}
                     className={"settings-sidenav-item" + (sub === item.id ? " active" : "")}
+                    aria-current={sub === item.id ? "page" : undefined}
                     onClick={() => setSettingsSub(item.id)}
                   >
                     <span className="ssn-icon">{item.icon}</span>

@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { useUsage, fmtTokens, fmtDuration, estimateCost } from "../../store/usage";
+import { useUsage, fmtTokens, estimateCost } from "../../store/usage";
+import { fmtDuration } from "../../lib/format";
 import { Chip, Segmented, Button } from "../ui";
 import { askConfirm } from "../../store/ui";
 

@@ -1,7 +1,7 @@
 ﻿/* ================= 设置面板设计原语（产品化基础组件） =================
    目标：消除各面板各自写 div 的"原始表单感"，统一卡片/芯片/开关/空态/加载骨架
    的视觉语义——后续所有面板逐步改用这里，改一处即全局一致。 */
-import type { ReactNode } from "react";
+import type { ReactNode, KeyboardEvent as ReactKeyboardEvent } from "react";
 
 /** 分组卡片：带标题 + 可选描述 + 右侧操作区 */
 export function Card({
@@ -183,6 +183,7 @@ export function Segmented<T extends string>({
         <button
           key={o.id}
           className={`ui-seg-item${value === o.id ? " active" : ""}`}
+          aria-pressed={value === o.id}
           onClick={() => onChange(o.id)}
         >
           {o.icon && <span>{o.icon} </span>}
@@ -216,6 +217,7 @@ export function Button({
   type = "button",
   icon,
   className,
+  ariaExpanded,
 }: {
   children?: ReactNode;
   onClick?: () => void;
@@ -227,6 +229,7 @@ export function Button({
   type?: "button" | "submit";
   icon?: ReactNode;
   className?: string;
+  ariaExpanded?: boolean;
 }) {
   return (
     <button
@@ -236,6 +239,7 @@ export function Button({
       disabled={disabled || loading}
       title={title}
       aria-label={title}
+      aria-expanded={ariaExpanded}
     >
       {loading ? <span className="ui-spinner" aria-hidden="true" /> : icon}
       {children ? <span className="ui-btn-label">{children}</span> : null}
@@ -256,13 +260,31 @@ export function Tabs<T extends string>({
   onChange: (v: T) => void;
   variant?: "pill" | "line";
 }) {
+  // 方向键/Home/End 在 tab 间循环移动焦点并切换（roving tabindex）
+  const onTabKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const tabs = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    if (!tabs.length) return;
+    const idx = tabs.indexOf(document.activeElement as HTMLButtonElement);
+    if (idx < 0) return;
+    let next = -1;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (idx + 1) % tabs.length;
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (idx - 1 + tabs.length) % tabs.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = tabs.length - 1;
+    else return;
+    e.preventDefault();
+    tabs[next].focus();
+    onChange(options[next].id);
+  };
   return (
-    <div className={`ui-tabs ui-tabs-${variant}`} role="tablist">
+    <div className={`ui-tabs ui-tabs-${variant}`} role="tablist" onKeyDown={onTabKeyDown}>
       {options.map((o) => (
         <button
           key={o.id}
           role="tab"
           aria-selected={value === o.id}
+          aria-controls={`tab-panel-${o.id}`}
+          tabIndex={value === o.id ? 0 : -1}
           className={`ui-tab${value === o.id ? " on" : ""}`}
           onClick={() => onChange(o.id)}
         >
@@ -337,7 +359,7 @@ export function UsageBar({
   label?: string;
 }) {
   const pct = max > 0 ? Math.min(100, (value / max) * 100) : 0;
-  const color = pct > 90 ? "#ef4444" : pct > 70 ? "#eab308" : "#22c55e";
+  const color = pct > 90 ? "var(--danger)" : pct > 70 ? "var(--warning)" : "var(--success)";
   return (
     <div>
       {label && (

@@ -8,6 +8,8 @@
  * - WebSocket 实时消息推送
  */
 
+import { getJson, postJson, delJson } from "./api";
+
 // ============================================================================
 // 类型定义
 // ============================================================================
@@ -93,102 +95,74 @@ export interface WSEvent {
   timestamp: number;
 }
 
-// ============================================================================
-// API 响应类型
-// ============================================================================
-
-interface ApiResponse<T> {
-  ok: boolean;
-  request_id: string;
-  data?: T;
-  error?: string;
-  error_code?: string;
-}
-
-// ============================================================================
-// REST API 封装
-// ============================================================================
-
 const BASE = "/api/collab/v2";
-
-async function request<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
-  const json = (await res.json()) as ApiResponse<T>;
-  if (!json.ok) {
-    throw new Error(json.error || json.error_code || "Request failed");
-  }
-  return json.data as T;
-}
 
 export const collabV2Api = {
   // 会话管理
-  createSession: (userRequest: string, roles?: string[], config?: Record<string, any>) =>
-    request<{ session_id: string; status: string; agents: AgentStatus[] }>(`${BASE}/sessions`, {
-      method: "POST",
-      body: JSON.stringify({ user_request: userRequest, roles, config }),
+  createSession: (userRequest: string, roles?: string[], config?: Record<string, unknown>) =>
+    postJson<{ session_id: string; status: string; agents: AgentStatus[] }>(`${BASE}/sessions`, {
+      user_request: userRequest, roles, config,
     }),
 
   listSessions: () =>
-    request<SessionStatusData[]>(`${BASE}/sessions`),
+    getJson<SessionStatusData[]>(`${BASE}/sessions`),
 
   getSession: (sessionId: string) =>
-    request<SessionStatusData>(`${BASE}/sessions/${sessionId}`),
+    getJson<SessionStatusData>(`${BASE}/sessions/${sessionId}`),
 
   deleteSession: (sessionId: string) =>
-    request<{ deleted: boolean }>(`${BASE}/sessions/${sessionId}`, { method: "DELETE" }),
+    delJson<{ deleted: boolean }>(`${BASE}/sessions/${sessionId}`),
 
   stopSession: (sessionId: string) =>
-    request<SessionStatusData>(`${BASE}/sessions/${sessionId}/stop`, { method: "POST" }),
+    postJson<SessionStatusData>(`${BASE}/sessions/${sessionId}/stop`, {}),
 
   pauseSession: (sessionId: string) =>
-    request<SessionStatusData>(`${BASE}/sessions/${sessionId}/pause`, { method: "POST" }),
+    postJson<SessionStatusData>(`${BASE}/sessions/${sessionId}/pause`, {}),
 
   resumeSession: (sessionId: string) =>
-    request<SessionStatusData>(`${BASE}/sessions/${sessionId}/resume`, { method: "POST" }),
+    postJson<SessionStatusData>(`${BASE}/sessions/${sessionId}/resume`, {}),
 
   interruptSession: (sessionId: string) =>
-    request<{ interrupted: boolean }>(`${BASE}/sessions/${sessionId}/interrupt`, { method: "POST" }),
+    postJson<{ interrupted: boolean }>(`${BASE}/sessions/${sessionId}/interrupt`, {}),
 
   // 消息
   sendMessage: (sessionId: string, content: string, mentions?: string[]) =>
-    request<CollabMessage>(`${BASE}/sessions/${sessionId}/messages`, {
-      method: "POST",
-      body: JSON.stringify({ content, mentions }),
-    }),
+    postJson<CollabMessage>(`${BASE}/sessions/${sessionId}/messages`, { content, mentions }),
 
   getMessages: (sessionId: string, limit = 50, offset = 0) =>
-    request<{ messages: CollabMessage[]; total: number }>(
+    getJson<{ messages: CollabMessage[]; total: number }>(
       `${BASE}/sessions/${sessionId}/messages?limit=${limit}&offset=${offset}`
     ),
 
   // Agent
   getAgents: (sessionId: string) =>
-    request<AgentStatus[]>(`${BASE}/sessions/${sessionId}/agents`),
+    getJson<AgentStatus[]>(`${BASE}/sessions/${sessionId}/agents`),
 
   getAgent: (sessionId: string, agentId: string) =>
-    request<any>(`${BASE}/sessions/${sessionId}/agents/${agentId}`),
+    getJson<unknown>(`${BASE}/sessions/${sessionId}/agents/${agentId}`),
 
   // 历史
   listHistory: () =>
-    request<HistoryItem[]>(`${BASE}/history`),
+    getJson<HistoryItem[]>(`${BASE}/history`),
 
   getHistory: (sessionId: string) =>
-    request<any>(`${BASE}/history/${sessionId}`),
+    getJson<unknown>(`${BASE}/history/${sessionId}`),
 };
 
 // ============================================================================
 // WebSocket 客户端
 // ============================================================================
 
+type CollabV2Data = Record<string, unknown>;
+
 export class CollabV2WsClient {
   private ws: WebSocket | null = null;
-  private listeners: Map<WSEventType, Set<(data: any) => void>> = new Map();
+  private listeners: Map<WSEventType, Set<(data: CollabV2Data) => void>> = new Map();
   private reconnectAttempts = 0;
   private maxReconnectAttempts = 5;
   private manuallyClosed = false;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private pongWatchdog: ReturnType<typeof setTimeout> | null = null;
   sessionId: string;
 
   constructor(sessionId: string) {
@@ -203,24 +177,63 @@ export class CollabV2WsClient {
 
     this.ws.onopen = () => {
       this.reconnectAttempts = 0;
+      this.startHeartbeat();
     };
 
     this.ws.onmessage = (event) => {
       try {
-        const msg: WSEvent = JSON.parse(event.data);
-        this.emit(msg.type, msg.data);
+        const msg = JSON.parse(event.data) as { type: WSEventType; data?: CollabV2Data };
+        if (msg.type === "pong") {
+          this.clearPongWatchdog();
+          return;
+        }
+        this.emit(msg.type, msg.data ?? {});
       } catch (e) {
         console.error("[collab-v2] Failed to parse WS message:", e);
       }
     };
 
     this.ws.onclose = () => {
+      this.stopHeartbeat();
+      this.clearPongWatchdog();
       if (!this.manuallyClosed) this.tryReconnect();
     };
 
     this.ws.onerror = (error) => {
       console.error("[collab-v2] WebSocket error:", error);
     };
+  }
+
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    this.heartbeatTimer = setInterval(() => {
+      this.ping();
+      this.armPongWatchdog();
+    }, 30000);
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  /** 10s 未收到 pong → 主动 close 触发重连（服务端半挂检测） */
+  private armPongWatchdog(): void {
+    this.clearPongWatchdog();
+    this.pongWatchdog = setTimeout(() => {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        try { this.ws.close(); } catch { /* ignore */ }
+      }
+    }, 10000);
+  }
+
+  private clearPongWatchdog(): void {
+    if (this.pongWatchdog) {
+      clearTimeout(this.pongWatchdog);
+      this.pongWatchdog = null;
+    }
   }
 
   private tryReconnect(): void {
@@ -233,19 +246,21 @@ export class CollabV2WsClient {
     setTimeout(() => this.connect(), delay);
   }
 
-  on(eventType: WSEventType, callback: (data: any) => void): () => void {
+  on<T = CollabV2Data>(eventType: WSEventType, callback: (data: T) => void): () => void {
     if (!this.listeners.has(eventType)) {
       this.listeners.set(eventType, new Set());
     }
-    this.listeners.get(eventType)!.add(callback);
-    return () => this.listeners.get(eventType)?.delete(callback);
+    // 上游按事件类型收窄 payload，运行时由服务端保证结构
+    const cb = callback as unknown as (data: CollabV2Data) => void;
+    this.listeners.get(eventType)!.add(cb);
+    return () => this.listeners.get(eventType)?.delete(cb);
   }
 
-  private emit(eventType: WSEventType, data: any): void {
+  private emit(eventType: WSEventType, data: CollabV2Data): void {
     this.listeners.get(eventType)?.forEach((cb) => cb(data));
   }
 
-  send(type: string, data: any = {}): void {
+  send(type: string, data: Record<string, unknown> = {}): void {
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type, ...data }));
     }
@@ -277,6 +292,8 @@ export class CollabV2WsClient {
 
   disconnect(): void {
     this.manuallyClosed = true;
+    this.stopHeartbeat();
+    this.clearPongWatchdog();
     this.ws?.close();
     this.ws = null;
     this.listeners.clear();

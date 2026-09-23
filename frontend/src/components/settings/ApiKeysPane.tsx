@@ -226,16 +226,23 @@ export default function ApiKeysPane() {
 
   const doCreate = () => {
     if (!name.trim()) { toast("请输入密钥名称"); return; }
+    const rl = parseInt(rateLimit, 10);
+    if (!Number.isFinite(rl) || rl < 1) { toast("速率限制需为不小于 1 的整数"); return; }
+    const dl = parseInt(dailyLimit, 10);
+    if (!Number.isFinite(dl) || dl < 1) { toast("日限额需为不小于 1 的整数"); return; }
+    let expires: number | undefined;
+    if (expiresInDays.trim()) {
+      const n = parseInt(expiresInDays, 10);
+      if (!Number.isFinite(n) || n < 1) { toast("过期天数需为不小于 1 的整数"); return; }
+      expires = n;
+    }
     setCreating(true);
     const params: ApiKeyCreateRequest = {
       name: name.trim(),
-      rate_limit: parseInt(rateLimit) || 100,
-      daily_limit: parseInt(dailyLimit) || 10000,
+      rate_limit: rl,
+      daily_limit: dl,
     };
-    if (expiresInDays) {
-      const n = parseInt(expiresInDays);
-      if (n > 0) params.expires_in_days = n;
-    }
+    if (expires) params.expires_in_days = expires;
     createApiKey(params)
       .then((r) => {
         setNewKey(r);

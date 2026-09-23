@@ -51,9 +51,10 @@ export interface PendingToolCall {
 
 export interface ChatMessage {
   role: "user" | "assistant";
-  content?: MsgContent;
+  /** 消息正文（前端必然有；空串 = 流式占位） */
+  content: MsgContent;
   /** 前端生成的稳定 id（用于 React key，避免 index 复用导致 DOM 错位；不进 wire 消息） */
-  id?: string;
+  id: string;
 
   /** 消息创建时间戳（前端生成，用于显示相对时间；不进 wire 消息） */
   ts?: number;
@@ -117,37 +118,13 @@ export type SseEvent =
   /** 思考段重置：新一轮 LLM 生成的 reasoning 独立成段 */
   | { type: "reasoning_reset" }
   | { type: "pending"; tool_call?: PendingToolCall }
-  | {
-      type: "done";
-      reply?: string;
-      step_count?: number;
-      degraded?: boolean;
-      memories_used?: number;
-      images?: string[];
-      stopped?: boolean;
-      thinking_logs?: string[];
-      skills_used?: string[];
-      engine_warns?: string[];
-      plan?: PlanStep[];
-      a2a_delegations?: A2aDelegation[];
-      total_tokens?: number;
-      input_tokens?: number;
-      cache_read_tokens?: number;
-      cache_hit_rate?: number;
-      duration_s?: number;
-    }
+  | ({ type: "done"; reply?: string; stopped?: boolean } & TurnStats)
   | { type: "error"; error: string }
   /** 轨迹事件增量下发（随对话流推送，轨迹面板真·实时；400ms 轮询降级为兜底） */
   | { type: "trace"; events: TraceEvent[] };
 
-/** 非流式回退响应（旧端 / 降级） */
-export interface ChatJsonResponse {
-  reply?: string;
-  error?: string;
-  /** 后端 400 附带的修复指引（如「未指定模型…」→ 去模型配置页设置） */
-  hint?: string;
-  pending?: boolean;
-  tool_call?: PendingToolCall;
+/** 一轮完成后的公共统计字段（SseEvent done 与非流式 ChatJsonResponse 共用） */
+export interface TurnStats {
   step_count?: number;
   degraded?: boolean;
   memories_used?: number;
@@ -162,6 +139,16 @@ export interface ChatJsonResponse {
   cache_read_tokens?: number;
   cache_hit_rate?: number;
   duration_s?: number;
+}
+
+/** 非流式回退响应（旧端 / 降级） */
+export interface ChatJsonResponse extends TurnStats {
+  reply?: string;
+  error?: string;
+  /** 后端 400 附带的修复指引（如「未指定模型…」→ 去模型配置页设置） */
+  hint?: string;
+  pending?: boolean;
+  tool_call?: PendingToolCall;
 }
 
 /* ---------- 执行轨迹 ---------- */
@@ -545,7 +532,7 @@ export interface A2aResponse {
 /** 远程 Agent 会话中的单条消息（来自对方 state.messages，已 JSON 安全化） */
 export interface A2aTranscriptMsg {
   role: string;
-  content?: string | unknown;
+  content?: string;
   /** assistant 消息可能携带的工具调用意图 */
   tool_calls?: { name?: string; args?: unknown }[];
   /** tool 消息的工具名 */

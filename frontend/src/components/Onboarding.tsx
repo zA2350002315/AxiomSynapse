@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 import { XiaoE } from "./XiaoE";
 
 /* 首次使用引导：仅第一次访问时展示，介绍核心能力；可关闭、可"不再提示"。
@@ -19,6 +20,17 @@ export function hasOnboarded(): boolean {
 
 export default function Onboarding() {
   const [open, setOpen] = useState(() => !hasOnboarded());
+  const cardRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(cardRef, open);
+
+  // Esc 关闭引导
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+
   if (!open) return null;
 
   const close = (never: boolean) => {
@@ -30,7 +42,7 @@ export default function Onboarding() {
 
   return (
     <div className="onboard-mask">
-      <div className="onboard-card" role="dialog" aria-modal="true" aria-label="欢迎使用">
+      <div className="onboard-card" ref={cardRef} role="dialog" aria-modal="true" aria-label="欢迎使用">
         <button className="onboard-x" onClick={() => close(false)} title="关闭">✕</button>
         <div className="onboard-head">
           <XiaoE state="idle" size={56} />

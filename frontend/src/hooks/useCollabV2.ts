@@ -60,31 +60,33 @@ function bindWsListeners() {
   wsClient.on("connected", () => {
   });
 
-  wsClient.on("message", (msg: CollabMessage) => {
-    store().appendMessage(msg);
+  wsClient.on("message", (data) => {
+    store().appendMessage(data as unknown as CollabMessage);
   });
 
-  wsClient.on("message_history", (data: { messages: CollabMessage[] }) => {
-    store().setMessages(data.messages || []);
+  wsClient.on("message_history", (data) => {
+    store().setMessages(((data as { messages: CollabMessage[] }).messages) || []);
   });
 
-  wsClient.on("agent_state", (data: { agent_id: string; state: string; action: string | null }) => {
-    store().updateAgent(data.agent_id, {
-      state: data.state as AgentStatus["state"],
-      current_action: data.action,
+  wsClient.on("agent_state", (data) => {
+    const d = data as { agent_id: string; state: string; action: string | null };
+    store().updateAgent(d.agent_id, {
+      state: d.state as AgentStatus["state"],
+      current_action: d.action,
     });
   });
 
-  wsClient.on("session_state", (data: SessionStatusData) => {
+  wsClient.on("session_state", (data) => {
+    const d = data as unknown as SessionStatusData;
     const s = store();
-    s.setStatus(data.status);
-    if (data.agents?.length) s.setAgents(data.agents);
-    s.setCurrentSpeaker(data.current_speaker);
-    if (data.user_request) s.setUserRequest(data.user_request);
+    s.setStatus(d.status);
+    if (d.agents?.length) s.setAgents(d.agents);
+    s.setCurrentSpeaker(d.current_speaker);
+    if (d.user_request) s.setUserRequest(d.user_request);
   });
 
-  wsClient.on("error", (data: { error: string }) => {
-    store().setError(data.error);
+  wsClient.on("error", (data) => {
+    store().setError((data as { error: string }).error);
   });
 }
 
@@ -110,7 +112,7 @@ export function useCollabV2(): UseCollabV2Return {
 
   // 挂载/切换会话时：断开旧 WS，连接新 WS + 拉历史
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId) { teardownWs(); return; }
     // 会话变了或没有 WS，重建连接
     if (!wsClient || wsClient.sessionId !== sessionId) {
       teardownWs();

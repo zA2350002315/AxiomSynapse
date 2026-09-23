@@ -16,6 +16,7 @@ import UpdatePrompt from "./components/UpdatePrompt";
 import Onboarding from "./components/Onboarding";
 import ErrorBoundary from "./components/ErrorBoundary";
 import DirPicker from "./components/DirPicker";
+import { Loading } from "./components/ui";
 import { CommandPalette } from "./components/CommandPalette";
 import { ShortcutsHelp } from "./components/ShortcutsHelp";
 import { CollabRoom } from "./components/collab-v2";
@@ -117,7 +118,7 @@ export default function App() {
     ws.connect();
 
     // HITL 审批推送：其他标签页 / 后台触发的审批，弹通知 + toast
-    const offHitl = ws.on("hitl", (data) => {
+    const offHitl = ws.on("hitl", (data: any) => {
       const threadId = data?.thread_id || "";
       const active = useConsole.getState().active;
       const toolName = data?.tool_call?.tool || data?.task || "工具调用";
@@ -128,7 +129,7 @@ export default function App() {
     });
 
     // Agent 引擎状态推送
-    const offAgent = ws.on("agent", (data) => {
+    const offAgent = ws.on("agent", (data: any) => {
       const status = data?.status;
       if (status === "ready") {
         toast(`✓ Agent 引擎就绪（${data?.tools || 0} 个工具）`);
@@ -180,19 +181,26 @@ export default function App() {
         useConsole.getState().newSession();
         return;
       }
-      // Ctrl/Cmd + L → 新建会话（快速重开）
+      // Ctrl/Cmd + L → 聚焦消息输入框（与 Ctrl+N 区分语义，避免重复绑定新建会话）
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "l") {
         e.preventDefault();
-        useConsole.getState().newSession();
-        toast("已开始新会话");
+        const ta = document.getElementById("msgInput") as HTMLTextAreaElement | null;
+        if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
         return;
       }
-      // Esc → 优先关弹窗（设置/命令面板），不拦截输入框内的 Esc（由组件处理）
+      // Esc → 按浮层优先级从顶层向下关闭最上层一个；输入框内的 Esc 由组件自行处理
       if (e.key === "Escape") {
         const tag = (e.target as HTMLElement)?.tagName;
         if (tag === "TEXTAREA" || tag === "INPUT") return;
-        if (ui.settingsOpen) { ui.closeSettings(); e.preventDefault(); }
-        else if (ui.commandPaletteOpen) { ui.toggleCommandPalette(); e.preventDefault(); }
+        if (ui.lightboxSrc) { ui.closeLightbox(); e.preventDefault(); return; }
+        if (ui.shortcutsHelpOpen) { ui.closeShortcutsHelp(); e.preventDefault(); return; }
+        if (ui.dirPickerOpen) { ui.closeDirPicker(); e.preventDefault(); return; }
+        if (ui.commandPaletteOpen) { ui.closeCommandPalette(); e.preventDefault(); return; }
+        if (ui.settingsOpen) { ui.closeSettings(); e.preventDefault(); return; }
+        if (ui.artifactsOpen) { ui.closeArtifacts(); e.preventDefault(); return; }
+        if (ui.canvasOpen) { ui.closeCanvas(); e.preventDefault(); return; }
+        if (ui.studioOpen) { ui.closeStudio(); e.preventDefault(); return; }
+        if (ui.collabOpen) { ui.closeCollab(); e.preventDefault(); return; }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -232,18 +240,26 @@ export default function App() {
         <ErrorBoundary name="ChatArea"><ChatArea /></ErrorBoundary>
         <ErrorBoundary name="TracePanel"><Suspense fallback={null}><TracePanel /></Suspense></ErrorBoundary>
       </div>
-      <Suspense fallback={null}>
-        <SettingsModal />
-      </Suspense>
-      <Suspense fallback={null}>
-        <ArtifactsView />
-      </Suspense>
-      <Suspense fallback={null}>
-        <CanvasView />
-      </Suspense>
-      <Suspense fallback={null}>
-        <ProgramStudio />
-      </Suspense>
+      <ErrorBoundary name="SettingsModal">
+        <Suspense fallback={<div style={{ padding: 40, display: "flex", justifyContent: "center" }}><Loading text="加载中…" /></div>}>
+          <SettingsModal />
+        </Suspense>
+      </ErrorBoundary>
+      <ErrorBoundary name="ArtifactsView">
+        <Suspense fallback={<div style={{ padding: 40, display: "flex", justifyContent: "center" }}><Loading text="加载中…" /></div>}>
+          <ArtifactsView />
+        </Suspense>
+      </ErrorBoundary>
+      <ErrorBoundary name="CanvasView">
+        <Suspense fallback={<div style={{ padding: 40, display: "flex", justifyContent: "center" }}><Loading text="加载中…" /></div>}>
+          <CanvasView />
+        </Suspense>
+      </ErrorBoundary>
+      <ErrorBoundary name="ProgramStudio">
+        <Suspense fallback={<div style={{ padding: 40, display: "flex", justifyContent: "center" }}><Loading text="加载中…" /></div>}>
+          <ProgramStudio />
+        </Suspense>
+      </ErrorBoundary>
       <DirPicker />
       <Toast />
       <ConfirmDialog />

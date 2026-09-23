@@ -101,22 +101,6 @@
   --shadow: 0 4px 16px rgba(0,0,0,.3) !important;
 }
 
-/* 暗色主题全局对比度增强：提高所有文字亮度 */
-:root[data-theme="dark"] body,
-:root[data-theme="dark"] div,
-:root[data-theme="dark"] span,
-:root[data-theme="dark"] p,
-:root[data-theme="dark"] label {
-  color: var(--txt) !important;
-}
-:root[data-theme="dark"] .txt2,
-:root[data-theme="dark"] [class*="desc"],
-:root[data-theme="dark"] [class*="hint"],
-:root[data-theme="dark"] [class*="sub"] {
-  color: var(--txt2) !important;
-}
-
-
 
 /* ================= 会话卡片 ================= */
 :root[data-theme="dark"] .session {

@@ -263,7 +263,13 @@ function FollowupQuestions({ threadId, context }: { threadId: string; context: s
       ) : questions.length > 0 ? (
         <div className="followup-list">
           {questions.map((q, i) => (
-            <button key={i} className="followup-item" onClick={() => { void send(q); setShow(false); setQuestions([]); }}>
+            <button key={i} className="followup-item" onClick={() => {
+              // 发送前清空输入框残留草稿（与 doSend 行为一致），避免建议问题发送后草稿仍留在框中
+              const ta = document.getElementById("msgInput") as HTMLTextAreaElement | null;
+              if (ta) { ta.value = ""; ta.dispatchEvent(new Event("input", { bubbles: true })); }
+              void send(q);
+              setShow(false); setQuestions([]);
+            }}>
               {q}
             </button>
           ))}

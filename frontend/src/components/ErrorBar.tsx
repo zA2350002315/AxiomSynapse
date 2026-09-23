@@ -84,12 +84,13 @@ export default function ErrorBar() {
   };
 
   return (
-    <div id="errBar" className="err-bar-friendly">
+    <div id="errBar" className="err-bar-friendly" role="alert">
       <span className="err-bar-msg" title={errMsg}>⚠ {errMsg}</span>
       <div className="err-bar-actions">
         {errDetail && (
           <button
             className="err-bar-detail-btn"
+            aria-expanded={expanded}
             onClick={() => setExpanded((v) => !v)}
             title="展开/收起错误详情"
           >
@@ -104,7 +105,7 @@ export default function ErrorBar() {
             重试
           </button>
         )}
-        <button className="err-bar-close" onClick={clearErr} title="关闭">✕</button>
+        <button className="err-bar-close" onClick={clearErr} title="关闭" aria-label="关闭错误提示">✕</button>
       </div>
       {expanded && errDetail && (
         <pre className="err-bar-detail">{errDetail}</pre>

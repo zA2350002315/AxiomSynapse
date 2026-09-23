@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { WorkerDef } from "../types";
 import { saveWorker } from "../lib/api";
 import { toast } from "../store/ui";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 
 /* ================= 子 Agent 表单（居中弹窗） ================= */
 export default function WorkerModal({
@@ -19,6 +20,16 @@ export default function WorkerModal({
   const [model, setModel] = useState("");
   const [enabled, setEnabled] = useState(true);
   const [tools, setTools] = useState<string[]>([]);
+  const boxRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(boxRef, !!worker);
+
+  // Esc 关闭子 Agent 弹窗
+  useEffect(() => {
+    if (!worker) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [worker, onClose]);
 
   useEffect(() => {
     if (worker) {
@@ -64,7 +75,7 @@ export default function WorkerModal({
 
   return (
     <div className="modal-mask center show">
-      <div className="modal-lg" style={{ height: "auto", maxHeight: "82vh" }}>
+      <div className="modal-lg" ref={boxRef} role="dialog" aria-modal="true" aria-label={worker ? "编辑子 Agent" : "新建子 Agent"} style={{ height: "auto", maxHeight: "82vh" }}>
         <div className="modal-head">
           <h2>
             <span className="ic">🤖</span> {worker ? "编辑子 Agent" : "新建子 Agent"}

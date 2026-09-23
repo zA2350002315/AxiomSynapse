@@ -4,9 +4,13 @@
    客户端消息：subscribe / unsubscribe / broadcast / stop / hitl_decision / ping
    自动重连 + 心跳 + 事件订阅 + 重连后自动重新订阅。 */
 
-export type WsEventHandler = (data: any) => void;
+export type WsEventData = Record<string, unknown>;
+export type WsEventHandler = (data: WsEventData) => void;
 
 type ListenerEntry = { id: number; handler: WsEventHandler };
+
+/** 自动重连上限：超过后停止自动重连，避免后端永久不可用时无限重试 */
+const MAX_AUTO_RECONNECT = 10;
 
 class WsClient {
   private ws: WebSocket | null = null;
@@ -15,8 +19,13 @@ class WsClient {
   private nextId = 1;
   private reconnectDelay = 1000;
   private maxReconnectDelay = 30000;
+  private reconnectAttempts = 0;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  /** ping 后 10s 未收到 pong → 主动 close 触发重连（服务端半挂检测） */
+  private pongWatchdog: ReturnType<typeof setTimeout> | null = null;
+  /** 服务端推送去重窗口：event_id 最近 100 条，重连重发历史推送不重复处理 */
+  private dedupWindow = new Map<string, number>();
   private manuallyClosed = false;
   public connected = false;
   public connId: string | null = null;
@@ -41,6 +50,7 @@ class WsClient {
     this.ws.onopen = () => {
       this.connected = true;
       this.reconnectDelay = 1000;
+      this.reconnectAttempts = 0;
       this.startHeartbeat();
       this.emit("connected", {});
       // 重连后重新订阅所有已注册的 topic（除内置事件外）
@@ -51,10 +61,24 @@ class WsClient {
       try {
         const msg = JSON.parse(ev.data);
         const type = msg.type || "unknown";
+        if (type === "pong") {
+          this.clearPongWatchdog();
+          return;
+        }
         if (type === "connected") {
           this.connId = msg.conn_id || null;
         }
-        this.emit(type, msg.data || msg);
+        // 消息 ID 去重：服务端重连后可能重发历史推送，event_id 重复则跳过
+        const eventId: unknown = msg.event_id ?? msg.data?.event_id;
+        if (typeof eventId === "string" && eventId) {
+          if (this.dedupWindow.has(eventId)) return;
+          this.dedupWindow.set(eventId, Date.now());
+          if (this.dedupWindow.size > 100) {
+            const oldest = this.dedupWindow.keys().next().value;
+            if (oldest !== undefined) this.dedupWindow.delete(oldest);
+          }
+        }
+        this.emit(type, (msg.data || msg) as Record<string, unknown>);
       } catch {
         /* ignore malformed frames */
       }
@@ -64,6 +88,7 @@ class WsClient {
       this.connected = false;
       this.connId = null;
       this.stopHeartbeat();
+      this.clearPongWatchdog();
       this.emit("disconnected", {});
       if (!this.manuallyClosed) {
         this.scheduleReconnect();
@@ -82,6 +107,7 @@ class WsClient {
       this.reconnectTimer = null;
     }
     this.stopHeartbeat();
+    this.clearPongWatchdog();
     if (this.ws) {
       this.ws.close();
       this.ws = null;
@@ -145,7 +171,7 @@ class WsClient {
     this.send({ type: "hitl_decision", thread_id: threadId, decision, note: note || "" });
   }
 
-  private emit(eventType: string, data: any) {
+  private emit(eventType: string, data: Record<string, unknown>) {
     this.listeners.get(eventType)?.forEach((entry) => {
       try {
         entry.handler(data);
@@ -159,6 +185,7 @@ class WsClient {
     this.stopHeartbeat();
     this.heartbeatTimer = setInterval(() => {
       this.send({ type: "ping" });
+      this.armPongWatchdog();
     }, 30000);
   }
 
@@ -169,8 +196,31 @@ class WsClient {
     }
   }
 
+  /** 发出 ping 后 10s 未收到 pong：判定连接半挂，主动 close 触发重连 */
+  private armPongWatchdog() {
+    this.clearPongWatchdog();
+    this.pongWatchdog = setTimeout(() => {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        try { this.ws.close(); } catch { /* ignore */ }
+      }
+    }, 10000);
+  }
+
+  private clearPongWatchdog() {
+    if (this.pongWatchdog) {
+      clearTimeout(this.pongWatchdog);
+      this.pongWatchdog = null;
+    }
+  }
+
   private scheduleReconnect() {
     if (this.manuallyClosed || this.reconnectTimer) return;
+    // 超过上限后停止自动重连（用户可刷新页面手动恢复）
+    if (this.reconnectAttempts >= MAX_AUTO_RECONNECT) {
+      console.warn(`[ws] 自动重连已达上限 ${MAX_AUTO_RECONNECT} 次，停止自动重连`);
+      return;
+    }
+    this.reconnectAttempts++;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.connect();

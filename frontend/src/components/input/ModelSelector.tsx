@@ -1,4 +1,4 @@
-import { Button } from "../ui";
+import { Button, Loading } from "../ui";
 import { Brain } from "../../lib/icons";
 
 /* 模型选择器：按钮 + 下拉菜单（显示所有连接的 chat 模型） */
@@ -19,14 +19,14 @@ export function ModelSelector({
 }) {
   return (
     <div className="model-wrap">
-      <Button variant="ghost" size="sm" icon={<Brain />} onClick={onToggle} title={`切换模型（当前：${model || "默认"}）`}>
+      <Button variant="ghost" size="sm" icon={<Brain />} onClick={onToggle} title={`切换模型（当前：${model || "默认"}）`} ariaExpanded={open}>
         {currentLabel}
       </Button>
       {open && (
         <div className="model-menu">
           {chatModels.length === 0 ? (
             <div className="model-menu-empty">
-              加载中…（或在「设置 → 模型连接」添加）
+              <Loading text="加载中…（或在「设置 → 模型连接」添加）" />
             </div>
           ) : (
             chatModels.map((m) => {

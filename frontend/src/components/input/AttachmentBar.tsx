@@ -1,4 +1,4 @@
-import { Loader2, X } from "../../lib/icons";
+import { X } from "../../lib/icons";
 import { ATTACH_ICON } from "../../lib/toolIcon";
 import type { PendingUpload, UploadedFile } from "../../types";
 
@@ -19,7 +19,7 @@ export function AttachmentBar({
     <div id="attachBar" className="attach-bar">
       {pendingUploads.map((p) => (
         <span className="att-chip uploading" key={p.key}>
-          <Loader2 size={12} className="spin" />
+          <span className="ui-spinner" />
           {p.name}
           <button type="button" className="att-cancel" onClick={() => onCancelUpload(p.key)} title="取消上传" aria-label="取消上传">
             <X size={10} />

@@ -1,6 +1,6 @@
 ﻿import { useEffect, useRef, useState } from "react";
 import { useConsole } from "../store/console";
-import { askConfirm, useUi } from "../store/ui";
+import { askConfirm, toast, useUi } from "../store/ui";
 import { fetchModelsConfig, saveDefaultModel } from "../lib/api";
 import { Button } from "./ui";
 import { FolderOpen, Paperclip, Send, Square, Sparkles, Plus, Trash2 } from "../lib/icons";
@@ -14,7 +14,7 @@ import { useConnectionStatus } from "../hooks/useConnectionStatus";
    文本框（Enter 发送 / Shift+Enter 换行）+ 附件 + 工作目录按钮 + 发送/停止 + 拖拽上传。
    模型快捷切换：点当前模型名 → 弹出所有连接的 chat 模型 → 点击即切（同步持久默认）。 */
 export default function InputArea() {
-  const busy = useConsole((s) => s.busy);
+  const busy = useConsole((s) => (s.active ? s.busyThreads.has(s.active) : false));
   const attachments = useConsole((s) => s.attachments);
   const pendingUploads = useConsole((s) => s.pendingUploads);
   const send = useConsole((s) => s.send);
@@ -116,7 +116,8 @@ export default function InputArea() {
     try {
       await saveDefaultModel(m.id); // 持久默认（与设置页行为一致）
     } catch {
-      /* 持久化失败不阻断本会话切换 */
+      // 本会话切换已生效，但下次刷新会回退——必须提示用户
+      toast("已切换本会话模型，但保存默认配置失败");
     }
     useConsole.getState().setModel(m.id, m.label);
     setMOpen(false);
@@ -124,7 +125,7 @@ export default function InputArea() {
 
   // 统一取 store 的 modelLabel（启动时由配置解析、切换时由 selection 透传），
   // 不再依赖本地 mCfg 是否已加载——避免未点开🧠前显示原始 id、点开后显示标签的不一致。
-  const currentLabel = modelLabel || model || "默认模型";
+  const currentLabel = modelLabel || "默认模型";
 
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -169,6 +170,7 @@ export default function InputArea() {
   const histRef = useRef<string[]>([]);
   const histIdxRef = useRef(-1);
   const draftTimerRef = useRef<number | null>(null);
+  const prevActiveRef = useRef<string | null>(null);
 
   /* ---------- 草稿自动保存：按会话 ID 存 localStorage，切换会话恢复 ---------- */
   const draftKey = () => "axiom_draft_" + (active || "new");
@@ -202,8 +204,23 @@ export default function InputArea() {
     catch { histRef.current = []; }
   }, []);
 
-  /* 切换会话时恢复草稿 */
+  /* 切换会话时：先把当前 textarea 内容立即 flush 到旧会话草稿（500ms 防抖未触发的部分），
+     再恢复新会话草稿，避免快速切走丢失最后输入 */
   useEffect(() => {
+    const prev = prevActiveRef.current;
+    if (prev && prev !== active) {
+      if (draftTimerRef.current) { clearTimeout(draftTimerRef.current); draftTimerRef.current = null; }
+      const ta = taRef.current;
+      const oldKey = "axiom_draft_" + (prev || "new");
+      if (ta) {
+        try {
+          const v = ta.value;
+          if (v.trim()) localStorage.setItem(oldKey, v);
+          else localStorage.removeItem(oldKey);
+        } catch { /* ignore */ }
+      }
+    }
+    prevActiveRef.current = active;
     restoreDraft();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
@@ -231,7 +248,10 @@ export default function InputArea() {
     const ta = taRef.current;
     if (!ta) return;
     const text = ta.value;
-    if ((!text.trim() && attachments.length === 0) || busy) return;
+    if ((!text.trim() && attachments.length === 0) || busy) {
+      if (busy) toast("当前会话正在生成中");
+      return;
+    }
     if (!isConnected) { return; }
     if (text.trim().startsWith("/")) {
       runSlash(text);
@@ -455,7 +475,7 @@ export default function InputArea() {
         <Button variant="ghost" size="sm" icon={<FolderOpen />} onClick={openDirPicker} title="选择工作目录">
           工作目录
         </Button>
-        <Button variant="ghost" size="sm" icon={<Sparkles />} onClick={() => setTplOpen(!tplOpen)} title="Prompt 模板">
+        <Button variant="ghost" size="sm" icon={<Sparkles />} onClick={() => setTplOpen(!tplOpen)} title="Prompt 模板" ariaExpanded={tplOpen}>
           模板
         </Button>
         <SlashMenu

@@ -201,11 +201,9 @@ function WaterfallView({ steps, onSelect }: { steps: ExecStep[]; onSelect: (id: 
 /* ================= 主组件 ================= */
 export default function FlowPanel() {
   const { events, loading } = useTrace();
-  // 权威运行态：以引擎 busy（成功/停止/中断/异常都会复位）为准，而非仅靠事件配对
-  const busy = useConsole((s) => s.busy);
-  const busyThread = useConsole((s) => s.busyThread);
-  const activeThread = useConsole((s) => s.active);
-  const engineRunning = busy && busyThread === activeThread;
+  // 权威运行态：以当前会话是否在 busyThreads 为准（成功/停止/中断/异常都会复位），
+  // 而非仅靠事件配对
+  const engineRunning = useConsole((s) => (s.active ? s.busyThreads.has(s.active) : false));
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [view, setView] = useState<"timeline" | "waterfall">("timeline");
   const [typeFilter, setTypeFilter] = useState<string | null>(null);

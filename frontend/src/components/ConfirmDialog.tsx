@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { useUi } from "../store/ui";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 
@@ -9,6 +9,14 @@ export default function ConfirmDialog() {
   const no = useUi((s) => s.confirmNo);
   const boxRef = useRef<HTMLDivElement>(null);
   useFocusTrap(boxRef, !!msg);
+
+  // Esc 关闭（等同取消）
+  useEffect(() => {
+    if (!msg) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") no(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [msg, no]);
 
   return (
     <div id="confirmMask" className={"confirm-mask" + (msg ? " show" : "")}>

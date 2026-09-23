@@ -1,6 +1,6 @@
 ﻿import { memo, useState, type KeyboardEvent } from "react";
 import { sessionCost } from "../../lib/costStore";
-import { Pin, PinOff, Pencil, Trash2, Radio, Tag } from "../../lib/icons";
+import { Pin, PinOff, Pencil, Trash2, Radio, Tag, ICON_SIZE_SM } from "../../lib/icons";
 import { SESSION_TAGS, getTag } from "../../lib/tags";
 import type { ChatMessage, Session } from "../../types";
 
@@ -124,7 +124,7 @@ function SessionItem({
             <>
               <span className="s-name" title={title} onDoubleClick={() => onStartRename(id, title)}>
                 {id.startsWith("a2a-") && (
-                  <span className="s-badge" title="A2A 入站会话（别的智能体发来）"><Radio size={12} /></span>
+                  <span className="s-badge" title="A2A 入站会话（别的智能体发来）"><Radio size={ICON_SIZE_SM} /></span>
                 )}
                 {title}
               </span>
@@ -137,7 +137,7 @@ function SessionItem({
                       style={tag ? { color: tag.color } : undefined}
                       onClick={(e) => { e.stopPropagation(); setTagPickerOpen(!tagPickerOpen); }}
                     >
-                      <Tag size={12} />
+                      <Tag size={ICON_SIZE_SM} />
                     </button>
                     {tagPickerOpen && (
                       <div className="s-tag-picker" onClick={(e) => e.stopPropagation()}>
@@ -167,21 +167,21 @@ function SessionItem({
                     title={session.pinned ? "取消置顶" : "置顶"}
                     onClick={(e) => { e.stopPropagation(); onTogglePin(id); }}
                   >
-                    {session.pinned ? <Pin size={12} /> : <PinOff size={12} />}
+                    {session.pinned ? <Pin size={ICON_SIZE_SM} /> : <PinOff size={ICON_SIZE_SM} />}
                   </button>
                   <button
                     className="s-ren-btn"
                     title="重命名"
                     onClick={(e) => { e.stopPropagation(); onStartRename(id, title); }}
                   >
-                    <Pencil size={12} />
+                    <Pencil size={ICON_SIZE_SM} />
                   </button>
                   <button
                     className="s-del"
                     title="删除会话"
                     onClick={(e) => { e.stopPropagation(); onDelete(id, title); }}
                   >
-                    <Trash2 size={12} />
+                    <Trash2 size={ICON_SIZE_SM} />
                   </button>
                 </>
               )}

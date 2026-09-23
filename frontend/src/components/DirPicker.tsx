@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { browseDir, fetchSettings, saveSettings, mkdirPath } from "../lib/api";
 import { useUi } from "../store/ui";
 import { toast } from "../store/ui";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 import { Skeleton } from "./ui";
 
 /* ================= 工作目录选择器（卡片式弹出） =================
@@ -31,6 +32,15 @@ export default function DirPicker() {
   const [loading, setLoading] = useState(false);
   const [savedWorkdir, setSavedWorkdir] = useState("");
   const cardRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(cardRef, open);
+
+  // Esc 关闭目录选择器
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, close]);
 
   const load = async (p: string) => {
     setLoading(true);
@@ -99,7 +109,7 @@ export default function DirPicker() {
 
   return (
     <div className="dir-card-mask" onClick={onMaskClick}>
-      <div className="dir-card" ref={cardRef} onClick={(e) => e.stopPropagation()}>
+      <div className="dir-card" ref={cardRef} role="dialog" aria-modal="true" aria-label="工作目录选择器" onClick={(e) => e.stopPropagation()}>
         {/* 头部 */}
         <div className="dir-card-head">
           <div className="dir-card-title">

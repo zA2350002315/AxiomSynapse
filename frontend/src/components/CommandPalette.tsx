@@ -154,7 +154,7 @@ export function CommandPalette() {
           />
           <kbd className="cmdk-kbd">Esc</kbd>
         </div>
-        <div className="cmdk-list">
+        <div className="cmdk-list" aria-live="polite" aria-label="搜索结果">
           {grouped.length === 0 && (
             <div className="cmdk-empty">没有匹配的命令</div>
           )}

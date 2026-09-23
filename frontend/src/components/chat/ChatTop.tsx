@@ -114,6 +114,7 @@ export function ChatTop({
                 <button
                   className={"ctx-bar-compress" + (pulseKey > 0 ? " pulse" : "")}
                   key={pulseKey}
+                  aria-expanded={showCompress}
                   onClick={(e) => { e.stopPropagation(); setShowCompress((v) => !v); }}
                   title={`已压缩 ${ctxStats.compress_count} 次，点击查看详情`}
                 >

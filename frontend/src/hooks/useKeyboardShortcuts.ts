@@ -35,9 +35,10 @@ export function useKeyboardShortcuts() {
       if (e.key === "Escape") {
         if (inField) return;
         if (ui.settingsOpen || ui.commandPaletteOpen || ui.shortcutsHelpOpen) return;
-        if (useConsole.getState().busy) {
+        const cst = useConsole.getState();
+        if (cst.active && cst.busyThreads.has(cst.active)) {
           e.preventDefault();
-          void useConsole.getState().stop();
+          void cst.stop();
         }
       }
     };

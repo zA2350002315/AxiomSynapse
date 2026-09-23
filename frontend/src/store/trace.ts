@@ -33,6 +33,8 @@ interface TraceState {
   stopPoll: (threadId?: string) => Promise<void>;
   /** SSE 增量推送入口：按指纹去重后追加（不整体覆盖） */
   ingestTrace: (batch: TraceEvent[]) => void;
+  /** 会话删除时回收其去重指纹桶，避免 seenByThread 只增不减 */
+  clearThread: (threadId: string) => void;
 }
 
 /**
@@ -135,6 +137,7 @@ export const useTrace = create<TraceState>((set, get) => {
     loading: false,
 
     ingestTrace,
+    clearThread: (threadId) => { seenByThread.delete(threadId); },
     toggleCollapsed: () => set((s) => ({ collapsed: !s.collapsed })),
 
     markSendStart: () => set({ sendStart: Date.now(), toolBuffer: [] }),
