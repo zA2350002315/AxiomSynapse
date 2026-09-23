@@ -154,11 +154,11 @@ def tavily_search(query: str, max_results: int = 5, search_depth: str = "basic",
         search_depth: 搜索深度 basic/advanced
         time_range: 时间范围 day/week/month/year
     """
-    import os as _os
     import httpx
-    api_key = _os.environ.get("TAVILY_API_KEY", "")
+    from app.config.models import get_service_key
+    api_key = get_service_key("tavily")
     if not api_key:
-        return [{"error": "TAVILY_API_KEY 未配置"}]
+        return [{"error": "Tavily API key 未配置（设置 → 系统 → 第三方服务）"}]
     payload = {
         "api_key": api_key,
         "query": query,

@@ -1,6 +1,6 @@
 ﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Skeleton, Button, Chip, Empty, ErrorState, Segmented } from "../ui";
-import { fetchSettings, saveSettings, fetchSnapshots, restoreSnapshot, type FileSnapshot } from "../../lib/api";
+import { fetchSettings, saveSettings, fetchSnapshots, restoreSnapshot, fetchServiceKeys, saveServiceKey, type FileSnapshot, type ServiceKeyDef } from "../../lib/api";
 import { useUsage, fmtTokens, estimateCost } from "../../store/usage";
 import { fmtDuration } from "../../lib/format";
 import type { HitlMode, RuntimeSettings } from "../../types";
@@ -54,6 +54,33 @@ export default function GeneralPane() {
   }, [usageRange, usage.records]);
   const usageCost = useMemo(() => estimateCost(usageStats.promptTokens, usageStats.completionTokens), [usageStats]);
   const usageHasData = usageStats.turns > 0 || usage.records.length > 0;
+
+  // ===== 第三方服务 key =====
+  const [svcKeys, setSvcKeys] = useState<ServiceKeyDef[]>([]);
+  const [svcKeyVals, setSvcKeyVals] = useState<Record<string, string>>({});
+  const [svcSaving, setSvcSaving] = useState<string | null>(null);
+  const loadSvcKeys = useCallback(() => {
+    fetchServiceKeys().then((list) => {
+      setSvcKeys(list || []);
+      const vals: Record<string, string> = {};
+      (list || []).forEach((s) => { vals[s.id] = ""; });
+      setSvcKeyVals(vals);
+    }).catch(() => {});
+  }, []);
+  useEffect(loadSvcKeys, [loadSvcKeys]);
+  const saveSvcKey = async (id: string) => {
+    const val = svcKeyVals[id] || "";
+    setSvcSaving(id);
+    try {
+      await saveServiceKey(id, val);
+      toast(val ? "已保存" : "已清除");
+      loadSvcKeys();
+    } catch (e) {
+      toast("保存失败：" + String(e));
+    } finally {
+      setSvcSaving(null);
+    }
+  };
 
   const load = () => fetchSettings().then((d) => {
     setData(d);
@@ -249,6 +276,43 @@ export default function GeneralPane() {
           </div>
         )}
       </div>
+
+      {/* ===== 第三方服务 ===== */}
+      <div className="grp-card plain">
+        <div className="g-head">
+          <span className="g-ic">🔑</span>
+          <div className="g-info">
+            <div className="g-name">第三方服务</div>
+            <div className="g-desc">联网搜索等外部服务的 API Key（加密存储，优先于环境变量）</div>
+          </div>
+        </div>
+        {svcKeys.length === 0 ? (
+          <div style={{ padding: 16, textAlign: "center", fontSize: 12, opacity: 0.6 }}>加载中…</div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {svcKeys.map((s) => (
+              <div key={s.id} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 2 }}>{s.label}</div>
+                  <div style={{ fontSize: 11, opacity: 0.6 }}>{s.desc}{s.env_key ? ` · 环境变量回退: ${s.env_key}` : ""}</div>
+                </div>
+                <input
+                  className="inp"
+                  type="password"
+                  placeholder={s.configured ? "已配置（留空清除）" : "输入 API Key"}
+                  value={svcKeyVals[s.id] || ""}
+                  onChange={(e) => setSvcKeyVals((v) => ({ ...v, [s.id]: e.target.value }))}
+                  style={{ width: 220, fontSize: 12 }}
+                  onKeyDown={(e) => { if (e.key === "Enter") saveSvcKey(s.id); }}
+                />
+                <Button variant="primary" size="sm" disabled={svcSaving === s.id} onClick={() => saveSvcKey(s.id)}>
+                  {svcSaving === s.id ? "保存中…" : s.configured ? "更新" : "保存"}
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
       <div className="set-hint">{HITL_OPTIONS.find((o) => o.value === hitl)?.desc}</div>
       </div>
 
@@ -413,6 +477,43 @@ export default function GeneralPane() {
               <div style={{ fontSize: 18, fontWeight: 700 }}>${usageCost.toFixed(4)}</div>
               <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>估算成本</div>
             </div>
+          </div>
+        )}
+      </div>
+
+      {/* ===== 第三方服务 ===== */}
+      <div className="grp-card plain">
+        <div className="g-head">
+          <span className="g-ic">🔑</span>
+          <div className="g-info">
+            <div className="g-name">第三方服务</div>
+            <div className="g-desc">联网搜索等外部服务的 API Key（加密存储，优先于环境变量）</div>
+          </div>
+        </div>
+        {svcKeys.length === 0 ? (
+          <div style={{ padding: 16, textAlign: "center", fontSize: 12, opacity: 0.6 }}>加载中…</div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {svcKeys.map((s) => (
+              <div key={s.id} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 2 }}>{s.label}</div>
+                  <div style={{ fontSize: 11, opacity: 0.6 }}>{s.desc}{s.env_key ? ` · 环境变量回退: ${s.env_key}` : ""}</div>
+                </div>
+                <input
+                  className="inp"
+                  type="password"
+                  placeholder={s.configured ? "已配置（留空清除）" : "输入 API Key"}
+                  value={svcKeyVals[s.id] || ""}
+                  onChange={(e) => setSvcKeyVals((v) => ({ ...v, [s.id]: e.target.value }))}
+                  style={{ width: 220, fontSize: 12 }}
+                  onKeyDown={(e) => { if (e.key === "Enter") saveSvcKey(s.id); }}
+                />
+                <Button variant="primary" size="sm" disabled={svcSaving === s.id} onClick={() => saveSvcKey(s.id)}>
+                  {svcSaving === s.id ? "保存中…" : s.configured ? "更新" : "保存"}
+                </Button>
+              </div>
+            ))}
           </div>
         )}
       </div>

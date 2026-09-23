@@ -409,3 +409,54 @@ async def handle_worker_delete(request: Request, ctx=Depends(get_auth_ctx)):
     ctx.svc.save_workers(items)
     await ctx.workers.stop(ctx.agent, wid)
     return ok({"running": ctx.workers.running()})
+
+
+
+# ============================================================================
+# 第三方服务 key（Tavily 等）
+# ============================================================================
+
+async def handle_service_keys_get(request: Request, ctx=Depends(get_auth_ctx)):
+    """GET /api/service-keys —— 列出第三方服务 key 配置状态。"""
+    err = ctx.ensure_agent()
+    if err:
+        return fail(503, "agent 未就绪", "SERVICE_UNAVAILABLE", details={"detail": err})
+    try:
+        from app.config.models import SERVICE_KEY_DEFS, list_service_keys
+        configured = list_service_keys()
+        services = []
+        for d in SERVICE_KEY_DEFS:
+            services.append({
+                "id": d["id"],
+                "label": d["label"],
+                "desc": d.get("desc", ""),
+                "env_key": d.get("env_key", ""),
+                "configured": bool(configured.get(d["id"])),
+            })
+        return ok({"services": services})
+    except Exception as exc:
+        return fail(500, str(exc), "INTERNAL_ERROR")
+
+
+async def handle_service_keys_post(request: Request, ctx=Depends(get_auth_ctx)):
+    """POST /api/service-keys —— 设置第三方服务 key。body: {name, key}"""
+    err = ctx.ensure_agent()
+    if err:
+        return fail(503, "agent 未就绪", "SERVICE_UNAVAILABLE", details={"detail": err})
+    from app.config import get_config
+    if not get_config().security.allow_model_config_edit:
+        return fail(403, "生产环境不允许修改配置", "FORBIDDEN")
+    body = await body_json(request)
+    name = (body.get("name") or "").strip()
+    key = body.get("key", "")
+    if not name:
+        return fail(400, "name 不能为空", "BAD_REQUEST")
+    try:
+        from app.config.models import set_service_key, SERVICE_KEY_DEFS
+        valid_ids = {d["id"] for d in SERVICE_KEY_DEFS}
+        if name not in valid_ids:
+            return fail(400, f"未知服务: {name}", "BAD_REQUEST", details={"valid": sorted(valid_ids)})
+        set_service_key(name, key)
+        return ok({"name": name, "configured": bool(key)})
+    except Exception as exc:
+        return fail(500, str(exc), "INTERNAL_ERROR")

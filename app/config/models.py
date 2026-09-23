@@ -64,7 +64,7 @@ def _slug(text: str) -> str:
 
 
 def _default_data() -> Dict[str, Any]:
-    return {"providers": {}, "models": [], "default_model": None}
+    return {"providers": {}, "models": [], "default_model": None, "service_keys": {}}
 
 
 def load_models() -> Dict[str, Any]:
@@ -96,11 +96,17 @@ def load_models() -> Dict[str, Any]:
     d.setdefault("providers", {})
     d.setdefault("models", [])
     d.setdefault("default_model", None)
+    d.setdefault("service_keys", {})
 
     # 解密所有 provider 的 api_key
     for pid, provider in d.get("providers", {}).items():
         if provider.get("api_key"):
             provider["api_key"] = decrypt_value(provider["api_key"])
+
+    # 解密 service_keys
+    for sk_name, sk_val in d.get("service_keys", {}).items():
+        if sk_val:
+            d["service_keys"][sk_name] = decrypt_value(sk_val)
 
     _models_cache = {"mtime": cur_mtime, "data": d}
     return d
@@ -167,6 +173,12 @@ def save_models(data: Dict[str, Any]) -> None:
         if provider.get("api_key"):
             provider["api_key"] = encrypt_value(provider["api_key"])
 
+    # 加密 service_keys
+    data.setdefault("service_keys", {})
+    for sk_name, sk_val in data.get("service_keys", {}).items():
+        if sk_val:
+            data["service_keys"][sk_name] = encrypt_value(sk_val)
+
     MODELS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     _models_cache = {"mtime": None, "data": None}  # 失效缓存，下次读取重新加载
     # 广播配置变更事件（供上层失效各自的派生缓存）
@@ -224,6 +236,46 @@ def resolve_key(provider_id: str, env: Dict[str, str]) -> str:
     if p.get("env_key"):
         return env.get(p["env_key"], "") or ""
     return ""
+
+
+# ---------- 第三方服务 key（Tavily / Context7 等，非 LLM provider） ----------
+
+# 已知的第三方服务定义（前端配置 UI 用）
+SERVICE_KEY_DEFS = [
+    {"id": "tavily", "label": "Tavily 搜索", "env_key": "TAVILY_API_KEY", "desc": "联网搜索 API（tavily.com）"},
+]
+
+
+def get_service_key(name: str) -> str:
+    """取第三方服务 key：优先 models.json 配置，回退环境变量。"""
+    import os as _os
+    data = load_models()
+    val = (data.get("service_keys") or {}).get(name, "")
+    if val:
+        return val
+    # 回退环境变量
+    for d in SERVICE_KEY_DEFS:
+        if d["id"] == name and d.get("env_key"):
+            return _os.environ.get(d["env_key"], "")
+    return ""
+
+
+def set_service_key(name: str, key: str) -> Dict[str, Any]:
+    """设置第三方服务 key（空串=清除）。"""
+    data = load_models()
+    data.setdefault("service_keys", {})
+    if key:
+        data["service_keys"][name] = key
+    else:
+        data["service_keys"].pop(name, None)
+    save_models(data)
+    return data.get("service_keys", {})
+
+
+def list_service_keys() -> Dict[str, str]:
+    """列出所有已配置的第三方服务 key（脱敏：只返回是否已配置）。"""
+    data = load_models()
+    return {k: ("***" if v else "") for k, v in (data.get("service_keys") or {}).items()}
 
 
 # ---------- 「连接」范式（对齐 Open WebUI / Cursor）：Base URL + Key + 自动发现 ----------

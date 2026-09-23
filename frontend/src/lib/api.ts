@@ -872,3 +872,19 @@ export const fetchSnapshots = (thread_id = "") =>
 
 export const restoreSnapshot = (snapshot_id: string) =>
   postJson<{ ok: boolean; id: string; target: string; kind: string }>("/api/snapshots/restore", { snapshot_id });
+
+
+/* ================= 第三方服务 key ================= */
+export interface ServiceKeyDef {
+  id: string;
+  label: string;
+  desc: string;
+  env_key: string;
+  configured: boolean;
+}
+
+export const fetchServiceKeys = () =>
+  getJson<{ services: ServiceKeyDef[] }>("/api/service-keys").then((r) => r.services || []);
+
+export const saveServiceKey = (name: string, key: string) =>
+  postJson<{ name: string; configured: boolean }>("/api/service-keys", { name, key });
