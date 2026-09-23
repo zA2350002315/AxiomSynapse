@@ -112,6 +112,12 @@ function _addTombstone(id: string) {
   _writeSyncMeta(m);
 }
 
+function _removeTombstone(id: string) {
+  const m = _readSyncMeta();
+  m.tombstones = m.tombstones.filter((x) => x !== id);
+  _writeSyncMeta(m);
+}
+
 function _scheduleSyncRetry(id: string) {
   const existing = _syncRetry.get(id);
   const attempt = existing ? existing.attempt + 1 : 1;
@@ -512,6 +518,8 @@ export const useConsole = create<ConsoleState>()(
         },
 
         delSession: (id) => {
+          const backup = get().sessions[id];
+          const wasActive = get().active === id;
           set((st) => {
             const sessions = { ...st.sessions };
             delete sessions[id];
@@ -526,7 +534,17 @@ export const useConsole = create<ConsoleState>()(
           _addTombstone(id);
           fetch(`/api/sessions/${id}`, { method: "DELETE" })
             .then(() => ws.broadcast("sessions", { action: "delete", id }))
-            .catch(() => {});
+            .catch(() => {
+              // 失败回滚：恢复会话到本地状态
+              if (backup) {
+                set((st) => ({
+                  sessions: { ...st.sessions, [id]: backup },
+                  active: wasActive ? id : st.active,
+                }));
+              }
+              _removeTombstone(id);
+              toast("删除会话失败，请重试");
+            });
         },
 
         renameSession: (id, title) => {
@@ -557,10 +575,12 @@ export const useConsole = create<ConsoleState>()(
             }
             return { sessions, active };
           });
+          let failed = 0;
           for (const id of drop) {
             _addTombstone(id);
-            fetch(`/api/sessions/${id}`, { method: "DELETE" }).catch(() => {});
+            fetch(`/api/sessions/${id}`, { method: "DELETE" }).catch(() => { failed++; });
           }
+          setTimeout(() => { if (failed > 0) toast(`部分会话删除失败（${failed} 个），刷新后重试`); }, 500);
           // 广播不逐个等确认：批量场景接收方 hydrate 即可收敛，个别 DELETE
           // 失败由 tombstone 在下次 hydrate 补删
           ws.broadcast("sessions", { action: "batchDelete", ids: [...drop] });
@@ -614,6 +634,10 @@ export const useConsole = create<ConsoleState>()(
         editAndResend: (index, newText) => {
           const t = get().active;
           if (!t) return;
+          if (get().busy) {
+            toast("正在生成中，请先停止后再编辑重发");
+            return;
+          }
           const text = newText.trim();
           if (!text) return;
           // 删除从 index 开始的所有消息（原用户消息 + 后续 AI 回复）

@@ -104,10 +104,22 @@ export function isRetryable(err: unknown): boolean {
 
 /** 统一 JSON GET：自动解包 {ok, request_id, data} 包裹，失败时抛错（含 error_code）。
  *  兼容旧格式：无 ok 字段时直接返回整个响应体。 */
+const DEFAULT_TIMEOUT = 30000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("请求超时，请稍后重试")), ms);
+    promise.then(
+      (val) => { clearTimeout(timer); resolve(val); },
+      (err) => { clearTimeout(timer); reject(err); }
+    );
+  });
+}
+
 async function getJson<T>(url: string): Promise<T> {
   let r: Response;
   try {
-    r = await fetch(url);
+    r = await withTimeout(fetch(url), DEFAULT_TIMEOUT);
   } catch (e) {
     throw new Error(friendlyError(e));
   }
@@ -127,11 +139,11 @@ async function getJson<T>(url: string): Promise<T> {
 async function postJson<T>(url: string, body: unknown): Promise<T> {
   let r: Response;
   try {
-    r = await fetch(url, {
+    r = await withTimeout(fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-    });
+    }), DEFAULT_TIMEOUT);
   } catch (e) {
     throw new Error(friendlyError(e));
   }
@@ -150,7 +162,7 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
 async function delJson<T>(url: string): Promise<T> {
   let r: Response;
   try {
-    r = await fetch(url, { method: "DELETE" });
+    r = await withTimeout(fetch(url, { method: "DELETE" }), DEFAULT_TIMEOUT);
   } catch (e) {
     throw new Error(friendlyError(e));
   }

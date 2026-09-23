@@ -188,6 +188,7 @@ export class CollabV2WsClient {
   private listeners: Map<WSEventType, Set<(data: any) => void>> = new Map();
   private reconnectAttempts = 0;
   private maxReconnectAttempts = 5;
+  private manuallyClosed = false;
   sessionId: string;
 
   constructor(sessionId: string) {
@@ -195,6 +196,7 @@ export class CollabV2WsClient {
   }
 
   connect(): void {
+    this.manuallyClosed = false;
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const wsUrl = `${protocol}//${window.location.host}${BASE}/ws?session_id=${this.sessionId}`;
     this.ws = new WebSocket(wsUrl);
@@ -213,7 +215,7 @@ export class CollabV2WsClient {
     };
 
     this.ws.onclose = () => {
-      this.tryReconnect();
+      if (!this.manuallyClosed) this.tryReconnect();
     };
 
     this.ws.onerror = (error) => {
@@ -274,6 +276,7 @@ export class CollabV2WsClient {
   }
 
   disconnect(): void {
+    this.manuallyClosed = true;
     this.ws?.close();
     this.ws = null;
     this.listeners.clear();

@@ -409,7 +409,8 @@ export default function SettingsModal() {
           ))}
         </div>
 
-        {/* 内容区域：有二级导航 → 左侧垂直导航 + 右侧内容；无二级导航 → 直接内容 */}
+        {/* 内容区域：关闭时不渲染，避免后台持续轮询 */}
+        {open && (
         <div className="modal-body">
           {hasSub ? (
             <div className="settings-sublayout">
@@ -438,6 +439,7 @@ export default function SettingsModal() {
             renderContent(tab, sub)
           )}
         </div>
+        )}
 
         <div className="modal-foot">
           <span className="foot-hint">{footHint}</span>
