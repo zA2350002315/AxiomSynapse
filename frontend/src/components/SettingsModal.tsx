@@ -1,5 +1,5 @@
 ﻿import { lazy, Suspense, useMemo, useRef, useState } from "react";
-import { useUi } from "../store/ui";
+import { toast, useUi } from "../store/ui";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { Button, Skeleton } from "./ui";
 import type { SettingsTab } from "../store/ui";
@@ -8,7 +8,6 @@ import type { SettingsTab } from "../store/ui";
 const WorkersPane = lazy(() => import("./settings/WorkersPane"));
 const ModelPane = lazy(() => import("./settings/ModelPane"));
 const AbilityPane = lazy(() => import("./settings/AbilityPane"));
-const AutomationPane = lazy(() => import("./settings/AutomationPane"));
 const MemoriesPane = lazy(() => import("./settings/MemoriesPane"));
 const TasksPane = lazy(() => import("./settings/TasksPane"));
 const A2aPane = lazy(() => import("./settings/A2aPane"));
@@ -37,7 +36,6 @@ import {
   Dna,
   Clock,
   Settings,
-  BookOpen,
   ListTodo,
   Link,
   Bot,
@@ -63,15 +61,15 @@ const TAB_GROUPS: { label: string; tabs: { id: SettingsTab; icon: ReactNode; lab
     label: "常用",
     tabs: [
       { id: "model", icon: <Brain size={14} />, label: "模型" },
-      { id: "connectors", icon: <Plug size={14} />, label: "连接器" },
+      { id: "connectors", icon: <Plug size={14} />, label: "MCP 连接器" },
       { id: "memory", icon: <Dna size={14} />, label: "记忆" },
-      { id: "system", icon: <Wrench size={14} />, label: "通用" },
+      { id: "system", icon: <Wrench size={14} />, label: "系统" },
     ],
   },
   {
     label: "高级",
     tabs: [
-      { id: "extensions", icon: <Sparkles size={14} />, label: "技能插件" },
+      { id: "extensions", icon: <Sparkles size={14} />, label: "扩展" },
       { id: "knowledge", icon: <Database size={14} />, label: "知识库" },
       { id: "tasks", icon: <Clock size={14} />, label: "任务" },
       { id: "multi-agent", icon: <UserRound size={14} />, label: "多智能体" },
@@ -100,14 +98,6 @@ const SUB: Partial<Record<SettingsTab, { id: string; label: string; icon: ReactN
     { id: "advanced", label: "高级操作", icon: <Settings size={14} />, desc: "关联图重建、画像合成" },
   ],
 
-  extensions: [
-    { id: "skills", label: "技能", icon: <BookOpen size={14} />, desc: "Prompt 模板与工作流" },
-    { id: "plugins", label: "插件", icon: <Layers size={14} />, desc: "功能扩展插件" },
-  ],
-  tasks: [
-    { id: "tasks", label: "长程任务", icon: <ListTodo size={14} />, desc: "多步骤任务执行" },
-    { id: "automations", label: "定时任务", icon: <Clock size={14} />, desc: "自动化排程" },
-  ],
   "multi-agent": [
     { id: "orchestration", label: "多智能体编排", icon: <Layers size={14} />, desc: "顺序/并行/辩论/投票/层级编排 + 实时协作房间" },
   ],
@@ -115,15 +105,13 @@ const SUB: Partial<Record<SettingsTab, { id: string; label: string; icon: ReactN
     { id: "a2a", label: "A2A 互联", icon: <Link size={14} />, desc: "连接其他 AI，帮你干活" },
   ],
   system: [
-    { id: "general", label: "通用", icon: <Settings size={14} />, desc: "全局参数配置" },
+    { id: "general", label: "系统设置", icon: <Settings size={14} />, desc: "全局参数配置 + 快照 + 用量" },
     { id: "workers", label: "子 Agent", icon: <Bot size={14} />, desc: "专用子 Agent 管理" },
     { id: "api-keys", label: "API 密钥", icon: <Key size={14} />, desc: "API 密钥管理" },
     { id: "artifacts", label: "产出物", icon: <Archive size={14} />, desc: "图片/文档/代码/应用管理" },
   ],
   diagnosis: [
     { id: "logs", label: "日志", icon: <Terminal size={14} />, desc: "运行概览 / 实时日志 / 审计日志" },
-    { id: "eval", label: "评估", icon: <Activity size={14} />, desc: "模型评估框架" },
-    { id: "replays", label: "会话回放", icon: <Clock size={14} />, desc: "历史会话回放" },
   ],
 };
 
@@ -149,16 +137,12 @@ const SEARCH_INDEX: SearchEntry[] = [
     keywords: ["连接", "connection", "api key", "密钥", "provider", "厂商", "base url", "接口地址"],
   },
   {
-    tab: "connectors", sub: "", label: "连接器管理", icon: <Plug size={14} />,
-    keywords: ["连接器", "mcp", "已接入", "工具", "tool", "服务器", "挂载", "市场", "安装", "自定义", "stdio"],
+    tab: "connectors", sub: "", label: "MCP 连接器管理", icon: <Plug size={14} />,
+    keywords: ["连接器", "mcp", "MCP", "已接入", "工具", "tool", "服务器", "挂载", "市场", "安装", "自定义", "stdio"],
   },
   {
-    tab: "extensions", sub: "skills", label: "技能", icon: <BookOpen size={14} />,
-    keywords: ["技能", "skill", "prompt", "模板", "工作流", "扩展"],
-  },
-  {
-    tab: "extensions", sub: "plugins", label: "插件", icon: <Layers size={14} />,
-    keywords: ["插件", "plugin", "扩展", "启用", "禁用", "卸载"],
+    tab: "extensions", sub: "", label: "扩展（技能/插件）", icon: <Sparkles size={14} />,
+    keywords: ["技能", "skill", "prompt", "模板", "工作流", "插件", "plugin", "扩展", "启用", "禁用", "卸载"],
   },
   {
     tab: "memory", sub: "memories", label: "长期记忆", icon: <Dna size={14} />,
@@ -185,12 +169,8 @@ const SEARCH_INDEX: SearchEntry[] = [
     keywords: ["搜索", "search", "检索", "语义搜索", "知识库", "rag"],
   },
   {
-    tab: "tasks", sub: "tasks", label: "长程任务", icon: <ListTodo size={14} />,
-    keywords: ["任务", "task", "长程任务", "计划", "plan", "进度", "步骤", "done", "running"],
-  },
-  {
-    tab: "tasks", sub: "automations", label: "定时任务（自动化）", icon: <Clock size={14} />,
-    keywords: ["自动化", "automation", "定时任务", "排程", "schedule", "触发器", "cron", "每天", "每小时", "立即执行"],
+    tab: "tasks", sub: "", label: "任务（长程/定时）", icon: <ListTodo size={14} />,
+    keywords: ["任务", "task", "长程任务", "计划", "plan", "进度", "步骤", "自动化", "automation", "定时任务", "排程", "schedule", "cron"],
   },
   {
     tab: "a2a", sub: "a2a", label: "A2A 互联", icon: <Link size={14} />,
@@ -201,7 +181,7 @@ const SEARCH_INDEX: SearchEntry[] = [
     keywords: ["编排", "orchestration", "多智能体", "角色", "researcher", "writer", "reviewer", "模式", "协作", "实时协作", "协作房间"],
   },
   {
-    tab: "system", sub: "general", label: "通用设置", icon: <Settings size={14} />,
+    tab: "system", sub: "general", label: "系统设置", icon: <Settings size={14} />,
     keywords: ["通用", "general", "最大步数", "max steps", "上下文", "context", "预算", "budget", "工作目录", "workdir", "审批", "hitl", "模式", "保存"],
   },
   {
@@ -216,18 +196,11 @@ const SEARCH_INDEX: SearchEntry[] = [
     tab: "diagnosis", sub: "logs", label: "日志", icon: <Terminal size={14} />,
     keywords: ["日志", "log", "运行日志", "实时日志", "审计日志", "安全审计", "引擎日志", "ws", "websocket", "llm调用", "工具执行", "错误", "error", "警告", "warn", "调试", "debug", "操作记录"],
   },
-  {
-    tab: "diagnosis", sub: "eval", label: "评估框架", icon: <Activity size={14} />,
-    keywords: ["评估", "eval", "评测", "数据集", "dataset", "评分", "scorer", "报告", "report", "指标"],
-  },
-  {
-    tab: "diagnosis", sub: "replays", label: "会话回放", icon: <Clock size={14} />,
-    keywords: ["回放", "replay", "历史会话", "会话记录", "时间线", "消息"],
-  },
+
 ];
 
 /* ================= 内容渲染映射 ================= */
-function renderContent(tab: SettingsTab, sub: string) {
+function renderContent(tab: SettingsTab, sub: string, extTab: "skills" | "plugins", setExtTab: (t: "skills" | "plugins") => void) {
   const content = (() => {
   if (tab === "connectors") return <AbilityPane />;
 
@@ -249,13 +222,27 @@ function renderContent(tab: SettingsTab, sub: string) {
   }
 
   if (tab === "extensions") {
-    if (sub === "skills") return <SkillsPane />;
-    if (sub === "plugins") return <PluginsPane />;
+    return (
+      <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+        <div style={{ display: "flex", gap: 4, padding: "8px 12px", borderBottom: "1px solid var(--border, #e5e7eb)" }}>
+          <button onClick={() => setExtTab("skills")} style={{
+            padding: "6px 14px", borderRadius: 6, border: "none", cursor: "pointer", fontSize: 13, fontWeight: extTab === "skills" ? 700 : 500,
+            background: extTab === "skills" ? "var(--accent-bg, rgba(16,163,127,0.1))" : "transparent",
+            color: extTab === "skills" ? "var(--accent, #10a37f)" : "var(--txt-dim)",
+          }}>📖 技能</button>
+          <button onClick={() => setExtTab("plugins")} style={{
+            padding: "6px 14px", borderRadius: 6, border: "none", cursor: "pointer", fontSize: 13, fontWeight: extTab === "plugins" ? 700 : 500,
+            background: extTab === "plugins" ? "var(--accent-bg, rgba(16,163,127,0.1))" : "transparent",
+            color: extTab === "plugins" ? "var(--accent, #10a37f)" : "var(--txt-dim)",
+          }}>🧩 插件</button>
+        </div>
+        <div style={{ flex: 1, overflow: "auto" }}>
+          {extTab === "skills" ? <SkillsPane /> : <PluginsPane />}
+        </div>
+      </div>
+    );
   }
-  if (tab === "tasks") {
-    if (sub === "tasks") return <TasksPane />;
-    if (sub === "automations") return <AutomationPane />;
-  }
+  if (tab === "tasks") return <TasksPane />;
   if (tab === "multi-agent") {
     if (sub === "orchestration") return <OrchestrationPane />;
   }
@@ -294,6 +281,9 @@ export default function SettingsModal() {
 
   const [searchQ, setSearchQ] = useState("");
   const [searchFocus, setSearchFocus] = useState(false);
+  const [devMode, setDevMode] = useState(false);
+  const [devClickCount, setDevClickCount] = useState(0);
+  const [extTab, setExtTab] = useState<"skills" | "plugins">("skills");
 
   /* 搜索过滤：匹配 label 或 keywords */
   const searchResults = useMemo(() => {
@@ -305,6 +295,24 @@ export default function SettingsModal() {
     );
   }, [searchQ]);
 
+  /* 开发者模式：连续点击版本号5次解锁 */
+  const onVersionClick = () => {
+    const next = devClickCount + 1;
+    setDevClickCount(next);
+    if (next >= 5) {
+      setDevMode(true);
+      toast("开发者模式已解锁");
+      setDevClickCount(0);
+    }
+  };
+
+  /* 诊断组二级导航：开发者模式下显示评估/回放 */
+  const diagnosisSub = devMode ? [
+    { id: "logs", label: "日志", icon: <Terminal size={14} />, desc: "运行概览 / 实时日志 / 审计日志" },
+    { id: "eval", label: "评估", icon: <Activity size={14} />, desc: "模型评估框架（开发者）" },
+    { id: "replays", label: "会话回放", icon: <Clock size={14} />, desc: "历史会话回放（开发者）" },
+  ] : SUB.diagnosis;
+
   const jumpTo = (entry: SearchEntry) => {
     switchTab(entry.tab);
     if (entry.sub) setSettingsSub(entry.sub);
@@ -313,7 +321,7 @@ export default function SettingsModal() {
   };
 
   const hasSub = HAS_SUB.has(tab as string);
-  const subItems = SUB[tab as SettingsTab] || [];
+  const subItems = (tab === "diagnosis" ? diagnosisSub : (SUB[tab as SettingsTab] || [])) || [];
 
   return (
     <div className={"settings-mask" + (open ? " show" : "")} onClick={closeSettings}>
@@ -408,17 +416,17 @@ export default function SettingsModal() {
               </nav>
               {/* 右侧内容 */}
               <div className="settings-subcontent">
-                {renderContent(tab, sub)}
+                {renderContent(tab, sub, extTab, setExtTab)}
               </div>
             </div>
           ) : (
-            renderContent(tab, sub)
+            renderContent(tab, sub, extTab, setExtTab)
           )}
         </div>
         )}
 
         <div className="modal-foot">
-          <span className="foot-hint">{footHint}</span>
+          <span className="foot-hint" onClick={onVersionClick} style={{ cursor: "pointer", userSelect: "none" }} title={devMode ? "开发者模式已解锁" : "连续点击5次解锁开发者模式"}>{footHint}{devMode && <span style={{ marginLeft: 8, color: "var(--accent, #10a37f)", fontWeight: 600 }}>DEV</span>}</span>
           <Button variant="primary" onClick={closeSettings}>完成</Button>
         </div>
       </div>

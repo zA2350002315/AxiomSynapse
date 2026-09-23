@@ -3,6 +3,7 @@ import { Skeleton, EmptyGuide, ErrorState } from "../ui";
 import { deleteTask, fetchTasks } from "../../lib/api";
 import type { LongTask } from "../../types";
 import { toast, askConfirm } from "../../store/ui";
+import AutomationPane from "./AutomationPane";
 
 /* ================= 长程任务 ================= */
 const STATUS_LABEL: Record<string, string> = {
@@ -17,6 +18,7 @@ export default function TasksPane() {
   const [data, setData] = useState<{ tasks: LongTask[] } | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<"tasks" | "automations">("tasks");
 
   const load = () => {
     setError(null);
@@ -39,6 +41,21 @@ export default function TasksPane() {
 
   return (
     <div className="set-pane">
+      {/* 内部 tab 切换 */}
+      <div style={{ display: "flex", gap: 4, marginBottom: 12, borderBottom: "1px solid var(--border, #e5e7eb)", paddingBottom: 8 }}>
+        <button onClick={() => setTab("tasks")} style={{
+          padding: "6px 14px", borderRadius: 6, border: "none", cursor: "pointer", fontSize: 13, fontWeight: tab === "tasks" ? 700 : 500,
+          background: tab === "tasks" ? "var(--accent-bg, rgba(16,163,127,0.1))" : "transparent",
+          color: tab === "tasks" ? "var(--accent, #10a37f)" : "var(--txt-dim)",
+        }}>📋 长程任务</button>
+        <button onClick={() => setTab("automations")} style={{
+          padding: "6px 14px", borderRadius: 6, border: "none", cursor: "pointer", fontSize: 13, fontWeight: tab === "automations" ? 700 : 500,
+          background: tab === "automations" ? "var(--accent-bg, rgba(16,163,127,0.1))" : "transparent",
+          color: tab === "automations" ? "var(--accent, #10a37f)" : "var(--txt-dim)",
+        }}>⏰ 定时任务</button>
+      </div>
+      {tab === "automations" ? <AutomationPane /> : (
+      <>
       {data.tasks.length === 0 && (
         <EmptyGuide
           icon="📋"
@@ -80,6 +97,8 @@ export default function TasksPane() {
           </div>
         );
       })}
+      </>
+      )}
     </div>
   );
 }
