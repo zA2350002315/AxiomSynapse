@@ -25,20 +25,31 @@ class ToolsMixin:
     # ---------- 图组装 ----------
 
     def _catalog_prompt(self, thread_id: Optional[str] = None) -> str:
-        """轻量工具目录：让模型知道存在哪些工具组。
+        """轻量工具目录：只列出**当前已激活**组下的工具名（按线程级覆盖生效）。
 
-        注意：目录文本字节必须完全稳定（不随 active/dead 状态变化），
-        否则会切断 prompt-cache 前缀导致命中率塌方（见缓存优化 S1）。
-        组是否激活/故障由 _build_tools 的 active/dead 过滤在工具 schema 层控制，
-        不在此文本里表达。模型按需用 enable_tool_group 激活未启用组。
+        历史上此处全量列出 100+ 未激活工具名，弱模型选择困难且可能误调未注入工具。
+        改为只列 active_groups 内的工具；未激活组的发现路径保留在：
+          ① system prompt 第二节列出按需组类别；
+          ② enable_tool_group 元工具的 group enum 仍枚举全部组名。
+        故能力无损。active_groups=None（用户选全量注入）时退回全量列出。
         """
+        # 线程级覆盖优先（与 _build_tools 同构：协作多智能体/子线程收窄工具面）。
+        _tgroups = getattr(self, "_thread_tool_groups", {})
+        _lookup = thread_id
+        if thread_id and ":sub:" in thread_id:
+            _lookup = thread_id.rsplit(":sub:", 1)[0]
+        include = _tgroups.get(_lookup, self.active_groups)
         groups: Dict[str, List[str]] = {}
         for s in self.registry.list_tools():
-            if s.source:
-                groups.setdefault(s.source, []).append(s.name)
+            if not s.source:
+                continue
+            # include=None = 全量注入语义；否则只收已激活组的工具
+            if include is not None and s.source not in include:
+                continue
+            groups.setdefault(s.source, []).append(s.name)
         if not groups:
             return ""
-        lines = ["可用工具组（部分组默认未激活；如需使用某组的工具，请先调用 enable_tool_group 激活该组）："]
+        lines = ["可用工具组（如需使用未列出组的工具，请先调用 enable_tool_group 激活该组）："]
         for g in sorted(groups):
             tools = sorted(groups[g])
             lines.append(f"- {g}: {', '.join(tools)}")

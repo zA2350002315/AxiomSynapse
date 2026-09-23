@@ -578,5 +578,5 @@ def persist_session(agent, thread_id: str, state: SynapseState) -> None:
         task = loop.create_task(agent.saver.save(thread_id, state))
         agent._bg_tasks.add(task)
         task.add_done_callback(agent._bg_tasks.discard)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception:  # noqa: BLE001 - 落盘任务创建失败不应静默
+        logger.warning("persist_session 落盘任务创建失败: thread_id=%s", thread_id, exc_info=True)

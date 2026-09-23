@@ -251,7 +251,9 @@ async def http_exception_handler(request: Request, exc: HTTPException):
     return JSONResponse(
         {"ok": False, "error": str(exc.detail),
          "status_code": exc.status_code},
-        status_code=exc.status_code)
+        status_code=exc.status_code,
+        headers=getattr(exc, "headers", None),
+    )
 
 
 # ============================================================================
@@ -275,6 +277,31 @@ async def prometheus_metrics():
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
+    # 2026-09-23 安全止血：/ws 握手认证。中间件只拦 /api/，此前 /ws 零认证。
+    # 回环（127.0.0.1/localhost/::1）免认证保持开发体验；非回环客户端必须带凭证。
+    _ws_ctx = get_context()
+    _ip = websocket.client.host if websocket.client else ""
+    _is_local = _ip in ("127.0.0.1", "::1", _ws_ctx.host) or (
+        _ws_ctx.host in ("0.0.0.0", "") and _ip in _ws_ctx.self_ips)
+    if not _is_local:
+        # 浏览器 WS 无法自定义 header → 支持 query param；非浏览器客户端可用 Authorization 头。
+        _token = websocket.query_params.get("api_key") or websocket.query_params.get("token") or ""
+        _auth_hdr = websocket.headers.get("authorization", "")
+        if _auth_hdr.startswith("Bearer "):
+            _token = _auth_hdr[7:].strip() or _token
+        _authed = False
+        if _token.startswith("sk-"):
+            try:
+                from app.security.api_keys import get_api_key_manager
+                _authed = get_api_key_manager().validate_key(_token) is not None
+            except Exception:  # noqa: BLE001
+                _authed = False
+        elif _ws_ctx.a2a_token and _token == _ws_ctx.a2a_token:
+            _authed = True
+        if not _authed:
+            await websocket.close(code=1008)  # policy violation：未认证
+            logger.warning("[ws] 非回环连接未通过认证，已拒绝 ip=%s", _ip)
+            return
     conn_id = await ws_manager.connect(websocket)
     try:
         while True:

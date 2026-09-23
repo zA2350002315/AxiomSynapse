@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -237,6 +238,33 @@ class GraphTracer:
         # 改内容指纹判重：同一次 LLM 调用的数值不变则只发一次。
         self._emitted_content: Dict[tuple, str] = {}
         self._trace_file_warned = False  # trace 写盘失败仅告警一次
+        # 持久化 trace 文件句柄：首写时惰性打开（append），事件直接 write+flush，
+        # 避免每事件 open/close。多线程写入加锁（threading.Lock）。
+        self._trace_fh = None
+        self._trace_lock = threading.Lock()
+
+    def _open_trace_fh(self):
+        """惰性打开 trace 文件句柄（append 模式）；失败返回 None（降级仅内存缓冲）。"""
+        if self._trace_fh is not None or self._trace_file is None:
+            return self._trace_fh
+        try:
+            self._trace_fh = open(self._trace_file, "a", encoding="utf-8")
+        except OSError as exc:
+            if not self._trace_file_warned:
+                self._trace_file_warned = True
+                logger.error("[tracer] trace 文件打开失败，降级为仅内存缓冲：%s", exc)
+            self._trace_fh = None
+        return self._trace_fh
+
+    def close(self) -> None:
+        """关闭 trace 文件句柄（应用退出时调用）。幂等。"""
+        if self._trace_fh is not None:
+            try:
+                self._trace_fh.flush()
+                self._trace_fh.close()
+            except Exception:  # noqa: BLE001 - 关闭失败不影响退出
+                pass
+            self._trace_fh = None
 
     # ---------- 挂载 ----------
 
@@ -497,9 +525,14 @@ class GraphTracer:
             # 观测层绝不能拖垮主流程：本方法由节点 end 钩子调用，磁盘满 / 权限不足 /
             # 路径失效若向上抛，会直接穿出 app.run 打断 Agent 主循环。写盘失败降级为
             # 仅内存缓冲 + 一次性告警——trace 文件缺失不影响执行。
+            # 持久句柄 + 线程锁：避免每事件 open/close；多线程并发写安全。
             try:
-                with open(self._trace_file, "a", encoding="utf-8") as fh:
-                    fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+                line = json.dumps(record, ensure_ascii=False) + "\n"
+                with self._trace_lock:
+                    fh = self._open_trace_fh()
+                    if fh is not None:
+                        fh.write(line)
+                        fh.flush()
             except OSError as exc:
                 if not self._trace_file_warned:
                     self._trace_file_warned = True

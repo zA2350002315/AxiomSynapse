@@ -16,12 +16,27 @@ import os
 import sys
 from typing import Optional
 
-# 与 app/structured_logging.py 默认 text 格式保持一致
-_TEXT_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+# 与 app/structured_logging.py 默认 text 格式保持一致；
+# 注入 trace_id 字段（由 TraceIdFilter 从 contextvars 填充，未设置时为 "-"）
+_TEXT_FORMAT = "%(asctime)s [%(levelname)s] [%(trace_id)s] %(name)s: %(message)s"
 _DEFAULT_SERVICE = "axiom-synapse"
 
 # 防止重复配置导致 root logger 挂多个 handler
 _configured: bool = False
+
+
+class TraceIdFilter(logging.Filter):
+    """把 contextvars 中的 trace_id 注入每条 LogRecord。
+
+    日志格式中引用 ``%(trace_id)s`` 时由本过滤器填充；未设置 trace_id 的
+    上下文（如启动阶段、后台线程）回退为 ``-``。JSONFormatter 直接读
+    ``app.tracing.get_current_trace_id()``，不依赖本过滤器。
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:  # noqa: A003 - logging API 约定
+        from app.tracing import get_current_trace_id
+        record.trace_id = get_current_trace_id() or "-"
+        return True
 
 
 def setup_service_logging(
@@ -56,6 +71,7 @@ def setup_service_logging(
         root.removeHandler(h)
 
     handler = logging.StreamHandler(sys.stdout)
+    handler.addFilter(TraceIdFilter())
     if fmt == "json":
         from app.structured_logging import JSONFormatter
         handler.setFormatter(JSONFormatter(service_name=service_name))

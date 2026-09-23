@@ -230,8 +230,15 @@ def _record_rollback_snapshot(agent, node_name: str, state: "SynapseState") -> N
             if m.get("role") == "tool" and m.get("content"):
                 preview = f"[tool:{m.get('name', '?')}] " + str(m["content"])[:80]
                 break
+        # 复用 step_saver 刚由 save() 建好的深拷贝（core.py 已将 save 提到 end_hooks 之前），
+        # 避免每节点二次整态深拷贝。peek 返回存储对象引用（saver 从不原地 mutate 其存储项，
+        # 下节点整体替换 dict 项后本引用仍指向历史快照，无状态污染）。
+        saver = getattr(agent, "_step_saver", None)
+        snap = saver.peek(state.thread_id) if saver is not None and hasattr(saver, "peek") else None
+        if snap is None:
+            snap = state.model_copy(deep=True)
         hist.append({
-            "state": state.model_copy(deep=True),
+            "state": snap,
             "node": node_name,
             "step_count": state.step_count,
             "ts": time.strftime("%Y-%m-%d %H:%M:%S"),

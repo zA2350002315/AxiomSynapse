@@ -153,6 +153,20 @@ class GuardMixin:
         """
         # 参数校验错误不算工具失败：LLM 传参错误 ≠ 工具故障，不触发硬锁
         _lock_ok = ok or error_code == "invalid_params"
+        # invalid_params 独立连续计数（不并入工具失败硬锁，避免误锁联网/搜索等核心能力）。
+        # 模型连续 5 次传错参数 → 置一次性软锁标志，下一轮由 llm_node 注入"按 schema 修正参数"
+        # 提醒（见 llm.py _invalid_params_soft_lock 分支），避免弱模型每轮空烧一次 LLM 试错。
+        if error_code == "invalid_params":
+            streak = sp.setdefault(state, "_invalid_params_streak", 0) + 1
+            sp.set(state, "_invalid_params_streak", streak)
+            if streak >= 5 and not sp.get(state, "_invalid_params_soft_lock"):
+                sp.set(state, "_invalid_params_soft_lock", tool_name)
+                logger.warning("[param-lock] 工具「%s」连续参数错误 %d 次，触发参数软锁 thread=%s",
+                               tool_name, streak, state.thread_id[-8:])
+        else:
+            # 任一非参数错误的调用（成功或真实工具故障）都打断"连续传错"序列
+            if sp.get(state, "_invalid_params_streak"):
+                sp.set(state, "_invalid_params_streak", 0)
         # 取锁阈值：模型配置 lock_tier > 环境变量 > 默认 medium（不按模型名枚举）
         _model_cfg = getattr(self, "model_config", None) or {}
         _th = get_lock_thresholds(model_config=_model_cfg)

@@ -440,7 +440,7 @@ class ToolRegistry:
                 # 工具函数大多是 IO 密集型（文件读写、HTTP、SQLite 查、进程等待），
                 # 用默认线程池（默认 = min(32, os.cpu_count() + 4)）足够。
                 # P2 还债：外层 wait_for 超时兜底，防止自定义工具永久阻塞 worker 线程。
-                timeout_s = float(os.getenv("SA_TOOL_TIMEOUT", "120"))
+                timeout_s = float(os.getenv("SA_TOOL_TIMEOUT", "30"))  # 默认30s，长IO工具用 SA_TOOL_TIMEOUT 覆盖
                 try:
                     result = await asyncio.wait_for(
                         asyncio.to_thread(spec.func, **call_args),

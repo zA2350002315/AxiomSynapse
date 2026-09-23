@@ -132,6 +132,17 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
             "立刻行动：1) 如果已有可用信息，直接调用工具执行；"
             "2) 如果工具被锁定，换用其他可用工具；"
             "3) 如果信息足够，直接给出最终回答。不要再次重复刚才的思考。")})
+    # 参数软锁：模型连续 5 次传错参数（invalid_params）→ 一次性注入按 schema 修正提醒。
+    # 与工具失败硬锁独立：这是模型传参错误，软引导修正而非锁死工具。注入后重置计数，
+    # 给模型一次按正确 schema 重传的机会；标志位只消费一次。
+    if sp.get(state, "_invalid_params_soft_lock"):
+        _bad_tool = sp.pop(state, "_invalid_params_soft_lock", None)
+        sp.set(state, "_invalid_params_streak", 0)
+        logger.info(f"[param-lock:{state.thread_id[-8:]}] 注入参数修正提醒（工具={_bad_tool}）")
+        msgs.append({"role": "system", "content": (
+            f"⚠ 你已连续多次给工具「{_bad_tool}」传入无法通过校验的参数。不要再原样重试——"
+            "请：① 严格按工具 schema 的字段名/类型/必填项重新组织参数（缺哪个补哪个，类型不对就换类型）；"
+            "② 不确定的字段先查会话内工具目录的参数说明；③ 若参数确实无法满足，换用其他工具或向用户澄清。")})
     # ② 剩余步数提示：末段预算显式告知，让模型自己收敛（弱模型尤其吃这一套）。
     # 只注入一次，避免每步重复占用上下文。
     try:

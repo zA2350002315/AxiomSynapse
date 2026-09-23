@@ -133,3 +133,60 @@ def get_workers_config() -> Dict[str, Any]:
 def get_models_config() -> Dict[str, Any]:
     """获取模型配置"""
     return load_config().get("models", {})
+
+# ============================================================================
+# 统一三轨配置入口（环境变量 > runtime_settings.json > config.yaml > 默认值）
+# ============================================================================
+
+def _env_candidates(key: str) -> list[str]:
+    """把 dotted key 展开为候选环境变量名。
+
+    例："runtime.max_steps" -> ["SA_RUNTIME_MAX_STEPS", "SA_MAX_STEPS"]
+    （既支持分段式也支持扁平式，兼容既有 SA_MAX_STEPS 等命名）。
+    """
+    parts = [p for p in key.replace("-", "_").split(".") if p]
+    joined = "_".join(parts).upper()
+    cands = ["SA_" + joined]
+    if len(parts) > 1:
+        cands.append("SA_" + parts[-1].upper())
+    return cands
+
+
+def _dotted_get(d: Dict[str, Any], key: str) -> Any:
+    """按 dotted path 取值，任一层缺失返回 None。"""
+    cur: Any = d
+    for part in key.split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            return None
+    return cur
+
+
+def get_setting(key: str, default: Any = None) -> Any:
+    """统一配置读取入口。
+
+    优先级（高 → 低）：
+      1. 环境变量（SA_RUNTIME_MAX_STEPS / SA_MAX_STEPS 等，自动推断）
+      2. runtime_settings.json（旧运行时设置）
+      3. config.yaml（统一配置文件）
+      4. 代码内置默认值（load_config 的 _DEFAULTS）
+
+    Args:
+        key: dotted path，如 "runtime.max_steps" / "hitl.mode" / "models.default"
+        default: 全部来源均无值时的回退
+
+    Returns:
+        配置值；未命中返回 default
+    """
+    # 1) 环境变量最高优先级
+    for ev in _env_candidates(key):
+        if os.environ.get(ev) is not None:
+            return os.environ[ev]
+    # 2)+3) 合并后的配置（load_config 已按 runtime_settings.json < config.yaml 合并，
+    # 且内置默认在最底层）
+    merged = load_config()
+    val = _dotted_get(merged, key)
+    if val is not None:
+        return val
+    return default

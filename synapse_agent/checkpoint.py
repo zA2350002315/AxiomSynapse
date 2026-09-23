@@ -52,6 +52,15 @@ class MemoryCheckpointSaver(BaseCheckpointSaver):
         snap = self._store.get(thread_id)
         return snap.model_copy(deep=True) if snap is not None else None
 
+    def peek(self, thread_id: str) -> Optional[SynapseState]:
+        """返回已存储快照的**引用**（不深拷贝）。
+
+        仅用于同进程内「复用刚由 save() 建好的深拷贝」以避免二次深拷贝：
+        存储的快照对象从不被原地修改（save 只做整体 dict 替换），调用方不得
+        原地 mutate 返回值——需要独立副本时走 load()。
+        """
+        return self._store.get(thread_id)
+
     async def delete(self, thread_id: str) -> None:
         self._store.pop(thread_id, None)
 

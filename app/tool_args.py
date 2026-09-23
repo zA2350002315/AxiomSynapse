@@ -217,8 +217,12 @@ def _coerce_container(value: Any, inner) -> Any:
             if not isinstance(value, dict):
                 return value
             args = typing.get_args(inner)
+            key_t = args[0] if len(args) > 0 else None
             val_t = args[1] if len(args) > 1 else None
-            return {k: _coerce_value(v, val_t) for k, v in value.items()}
+            # key 也按泛型参数转换（Dict[str,int] 的 key 转 str）；JSON object key
+            # 本就是 str，但 MCP 直传 dict / 嵌套参数可能给非 str key，统一归一。
+            return {_coerce_value(k, key_t): _coerce_value(v, val_t)
+                    for k, v in value.items()}
     except Exception:  # noqa: BLE001 - 任意元素转换失败都保留原值
         return value
     return value
@@ -355,23 +359,39 @@ def _match_enum(value: Any, enum_vals: tuple, field_name: str) -> Optional[Any]:
             ev_tokens = [t for t in re.split(r"[_\-\s./]+", ev_low) if t]
             if len(ev_tokens) >= 2 and all(t in tokens for t in ev_tokens):
                 return ev
-    # 去分隔符后匹配（如 "past-week" → "pastweek" 匹配 "pastweek"）
+    # 去分隔符后匹配（如 "past-week" → "pastweek" 匹配 "pastweek"）。
+    # 精确去分隔符匹配保留；模糊子串匹配收紧：枚举值长度>=3 且不是任何其他枚举值
+    # 的子串（避免 "daytime" 因 "day" 是其子串而误命中 "day"）。
     low_nosep = low.replace('_', '').replace('-', '').replace(' ', '')
+    _ev_nosep_list = [ev.lower().replace('_', '').replace('-', '').replace(' ', '')
+                      for ev in enum_vals if isinstance(ev, str)]
     for ev in enum_vals:
         if isinstance(ev, str):
             ev_nosep = ev.lower().replace('_', '').replace('-', '').replace(' ', '')
-            if ev_nosep == low_nosep or ev_nosep in low_nosep or low_nosep in ev_nosep:
+            if ev_nosep == low_nosep:
                 return ev
-    # 缩写匹配：取每个枚举值的首字母，与输入比对（如 "dw" → "day" / "week" 取最长匹配）
+            # 正向子串：枚举值是输入的子串
+            if len(ev_nosep) >= 3 and ev_nosep in low_nosep:
+                _others = [o for o in _ev_nosep_list if o != ev_nosep]
+                if not any(ev_nosep in o for o in _others):
+                    return ev
+            # 反向子串：输入是枚举值的子串（同样收紧）
+            if len(low_nosep) >= 3 and low_nosep in ev_nosep:
+                _others = [o for o in _ev_nosep_list if o != ev_nosep]
+                if not any(ev_nosep in o for o in _others):
+                    return ev
+    # 缩写匹配：取每个枚举值的首字母，与输入比对（如 "dw" → "day" / "week" 取最长匹配）。
+    # 收紧：输入长度需 >=3（"wk" 这种 2 字母缩写过短，不应命中 "week"）。
     best_match = None
     best_len = 0
-    for ev in enum_vals:
-        if isinstance(ev, str):
-            abbr = ''.join(w[0] for w in ev.lower().replace('_', ' ').replace('-', ' ').split() if w)
-            if abbr and (abbr == low or low.startswith(abbr) or abbr.startswith(low)):
-                if len(ev) > best_len:
-                    best_match = ev
-                    best_len = len(ev)
+    if len(low) >= 3:
+        for ev in enum_vals:
+            if isinstance(ev, str):
+                abbr = ''.join(w[0] for w in ev.lower().replace('_', ' ').replace('-', ' ').split() if w)
+                if abbr and (abbr == low or low.startswith(abbr) or abbr.startswith(low)):
+                    if len(ev) > best_len:
+                        best_match = ev
+                        best_len = len(ev)
     if best_match:
         return best_match
     return None

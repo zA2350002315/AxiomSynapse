@@ -250,6 +250,7 @@ def init(force: bool = False) -> None:
     from app.hitl_config import load_hitl
     from app.models_config import configured_default_model
     from app.agent_engine import ToolAgent
+    from app.config_loader import get_setting
 
     _RT_SETTINGS = load_runtime_settings()
 
@@ -264,10 +265,10 @@ def init(force: bool = False) -> None:
         echo=_trace_echo,
         api_key=DEEPSEEK_API_KEY,
         active_groups=_RT_SETTINGS.get("active_tool_groups"),
-        hitl_mode=os.environ.get("SA_HITL_MODE") or load_hitl(),
-        max_steps=int(os.environ.get("SA_MAX_STEPS", _RT_SETTINGS["max_steps"])),
+        hitl_mode=get_setting("hitl.mode", load_hitl()),
+        max_steps=int(get_setting("runtime.max_steps", _RT_SETTINGS["max_steps"])),
         max_empty_yields=int(os.environ.get("SA_MAX_EMPTY_YIELDS", "3")),
-        max_context_tokens=int(os.environ.get("SA_MAX_CONTEXT_TOKENS", _RT_SETTINGS["max_context_tokens"])),
+        max_context_tokens=int(get_setting("runtime.max_context_tokens", _RT_SETTINGS["max_context_tokens"])),
         memory_path=os.environ.get("SA_MEMORY_PATH"),
         checkpoint_path=os.environ.get("SA_CHECKPOINT_DB"),
     )

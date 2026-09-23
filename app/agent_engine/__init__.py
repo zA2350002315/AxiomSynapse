@@ -179,9 +179,13 @@ from app.graph_runtime import (
     _is_retrieval_tool as _is_retrieval_like_sem,
 )
 
-# 统一步数上限常量（2026-09-22 安全止血：消除四处硬编码不一致）
-DEFAULT_MAX_STEPS = 40          # 主代理默认步数上限
-DEFAULT_SUBAGENT_MAX_STEPS = 30  # 子代理步数上限（比主代理低，避免子代理空转拖垮主任务）
+# 统一步数上限（2026-09-22 安全止血：消除四处硬编码 12/30/40/60 不一致）。
+# 单一真源在 app.config.runtime.get_max_steps()：读 runtime_settings.json，缺失回退 40。
+# 子代理原硬编码 12~30 步过早熔断是 bug——主/子代理统一默认值，子代理仍可经
+# AgentWorker(max_steps=...) 显式覆盖。
+from app.config.runtime import get_max_steps as _get_max_steps
+DEFAULT_MAX_STEPS = _get_max_steps()
+DEFAULT_SUBAGENT_MAX_STEPS = DEFAULT_MAX_STEPS
 
 
 class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,

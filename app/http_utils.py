@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import parse_qs
@@ -248,6 +249,18 @@ def get_auth_ctx(request: Request):
                 detail={"error": "无效或已过期的 API Key",
                         "hint": "请检查 API Key 是否正确、未过期、未超出限额"},
             )
+        # 限流接线（2026-09-23）：每分钟滑动窗口。先 check 再 increment。
+        # 超限 → 429 + Retry-After（秒级，距下个分钟窗口重置）。
+        # 仅对携带有效 API Key 的请求生效；本机无 key 访问不进入此分支（向后兼容）。
+        if not api_key_obj.check_rate_limit():
+            retry_after = 60 - (int(time.time()) % 60)
+            raise HTTPException(
+                status_code=429,
+                detail={"error": "请求过于频繁，已触发 API Key 限流",
+                        "retry_after_seconds": retry_after},
+                headers={"Retry-After": str(retry_after)},
+            )
+        api_key_obj.increment_usage()
         # 认证成功，注入 API Key 上下文
         ctx.api_key = api_key_obj
         ctx.api_key_id = api_key_obj.key_id

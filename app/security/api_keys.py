@@ -14,7 +14,12 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 # 2026-09-22 安全止血：restricted 角色禁用的危险工具列表（命令执行/代码执行/数据库写/系统文件写）
-DANGEROUS_TOOLS = {"powershell", "bash", "code_exec", "db_execute", "shell_exec"}
+# 2026-09-23 补全：写文件类（write_file/edit_file/...）同样要求 admin 角色——
+# 本机无 key（_api_key_role=None）与 admin 角色不受影响，仅 restricted Key 被收敛。
+DANGEROUS_TOOLS = {
+    "powershell", "bash", "code_exec", "db_execute", "shell_exec",
+    "write_file", "edit_file", "create_directory", "delete_file", "move_file",
+}
 
 
 @dataclass
@@ -209,20 +214,21 @@ class APIKeyManager:
             return None
 
         key_hash = hashlib.sha256(plaintext_key.encode()).hexdigest()
-        key_id = self._key_hash_index.get(key_hash)
+        # 读路径同样加锁：与 generate/revoke/delete 的写互斥，避免读到半更新
+        with self._lock:
+            key_id = self._key_hash_index.get(key_hash)
+            if key_id is None:
+                return None
 
-        if key_id is None:
-            return None
+            api_key = self._keys.get(key_id)
+            if api_key is None or not api_key.is_valid():
+                return None
 
-        api_key = self._keys.get(key_id)
-        if api_key is None or not api_key.is_valid():
-            return None
+            # 检查限制（check_daily_limit 会改 usage_today，同锁内完成）
+            if not api_key.check_daily_limit():
+                return None
 
-        # 检查限制
-        if not api_key.check_daily_limit():
-            return None
-
-        return api_key
+            return api_key
 
     def revoke_key(self, key_id: str) -> bool:
         """撤销 API Key。"""
@@ -236,11 +242,13 @@ class APIKeyManager:
 
     def get_key(self, key_id: str) -> Optional[APIKey]:
         """获取 API Key 信息（不包含明文）。"""
-        return self._keys.get(key_id)
+        with self._lock:
+            return self._keys.get(key_id)
 
     def list_keys(self, user_id: Optional[str] = None) -> List[APIKey]:
         """列出 API Keys。"""
-        keys = list(self._keys.values())
+        with self._lock:
+            keys = list(self._keys.values())
         if user_id:
             keys = [k for k in keys if k.user_id == user_id]
         return keys

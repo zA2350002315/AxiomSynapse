@@ -67,8 +67,10 @@ class AuthManager:
     def _init_db(self):
         """初始化用户表。"""
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.db_path)
+        # timeout=5：连接级忙等待；WAL 降读写互斥；busy_timeout 双保险防 database is locked
+        conn = sqlite3.connect(self.db_path, timeout=5)
         conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
         cursor = conn.cursor()
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS users (
@@ -87,7 +89,9 @@ class AuthManager:
         logger.info("认证数据库初始化完成: %s", self.db_path)
 
     def _get_conn(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=5)
+        # WAL 持久存在于 db 文件头，此处再设为幂等兜底，确保所有连接路径一致
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA busy_timeout=5000")
         conn.row_factory = sqlite3.Row
         return conn

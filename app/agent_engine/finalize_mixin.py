@@ -102,7 +102,7 @@ class FinalizeMixin:
             try:
                 self._memory.consolidate()
             except Exception as exc:  # noqa: BLE001
-                logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
+                logger.warning("finalize 兜底吞异常: %s: %s", type(exc).__name__, exc, exc_info=True)
             try:
                 loop = asyncio.get_running_loop()
             except RuntimeError:
@@ -123,7 +123,7 @@ class FinalizeMixin:
                         if n:
                             logger.info(f"[skills] 蒸馏技能淘汰 {n} 个（上限/闲置策略）")
                     except Exception as exc:  # noqa: BLE001
-                        logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
+                        logger.warning("finalize 兜底吞异常: %s: %s", type(exc).__name__, exc, exc_info=True)
 
                 _tp = loop.create_task(_prune_skills())
                 self._bg_tasks.add(_tp)
@@ -162,7 +162,7 @@ class FinalizeMixin:
                 "中断" if state.error or sp.get(state, "_truncated") else "无产出")
             self._memory.add_scene(thread_id, f"请求：{_last_req[:120]}｜工具：{_tools_seq}｜结果：{_outcome}")
         except Exception as exc:  # noqa: BLE001 - 情景落盘失败不影响交付
-            logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
+            logger.warning("finalize 兜底吞异常: %s: %s", type(exc).__name__, exc, exc_info=True)
         # 会话提炼（P0 记忆漏斗）：后台 cheap LLM 抽 0~2 条事实/偏好——用户断言直入
         # user 事实、推断走候选，节流+信号闸控成本，失败零损害（绝不阻塞返回）。
         # 去重：本轮 AI 已主动调用 remember 工具写入记忆 → 跳过后台蒸馏，避免重复/conflict。
@@ -182,7 +182,7 @@ class FinalizeMixin:
         try:
             _reg_code_artifacts(thread_id, state.final_output or "")
         except Exception as exc:  # noqa: BLE001 - 采集失败不影响主流程
-            logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
+            logger.warning("finalize 兜底吞异常: %s: %s", type(exc).__name__, exc, exc_info=True)
         # —— 节点失败兜底（机制层，2026-09-06）——
         # llm_node 等 non-retryable 失败（服务商内容审核 400 / 网络中断 / 限流）在
         # core._execute_node 被吞进 state.error 后，final_output 常为空（final_node 未

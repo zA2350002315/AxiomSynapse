@@ -494,7 +494,9 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
                 ra_val = headers.get("Retry-After") or headers.get("retry-after")
                 if ra_val is not None:
                     try:
-                        wait = min(float(ra_val), 60.0)
+                        # 尊重服务端 Retry-After，但不低于当前指数退避 floor；
+                        # 封顶 60s 防服务端给出荒谬值
+                        wait = min(max(float(ra_val), delay), 60.0)
                     except (TypeError, ValueError):
                         pass
                 logger.warning(
@@ -1212,8 +1214,9 @@ async def _chat_with_retry(coro_factory, retries: int) -> Any:
             last_exc = exc
             ra = _parse_retry_after(str(exc))
             if ra is not None:
-                # 服务端明确指令 → 单列上限（见 _MAX_RETRY_AFTER_DELAY 注释）
-                wait = min(ra, _MAX_RETRY_AFTER_DELAY)
+                # 服务端明确指令 → 单列上限（见 _MAX_RETRY_AFTER_DELAY 注释）；
+                # 但不低于当前指数退避 floor，避免 Retry-After 给出过小值时过早重试
+                wait = min(max(ra, delay), _MAX_RETRY_AFTER_DELAY)
             else:
                 wait = min(delay, _MAX_RETRY_DELAY)
             await asyncio.sleep(wait)

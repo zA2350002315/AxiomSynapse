@@ -293,6 +293,10 @@ class RunMixin:
         self._reasoning_cb_ctx.set(on_reasoning if stream else None)
         self._run_model_ctx.set(model or self.model)
         self._thread_id_ctx.set(thread_id)
+        # trace_id 系统性注入：以完整 thread_id 作为 trace_id（非 thread_id[-8:] 截断），
+        # 经 contextvars 在 asyncio 任务内自动传播到子代理/工具/LLM 调用的日志。
+        from app.tracing import set_trace_id as _set_trace_id
+        _set_trace_id(thread_id)
         from app.file_snapshot import set_thread_id as _set_snap_thread
         _set_snap_thread(thread_id)
         # 会话级依赖注入：session_info 等 ctx 工具经 ContextVar 读本线程状态
@@ -511,6 +515,8 @@ class RunMixin:
         self._reasoning_cb_ctx.set(None)
         self._run_model_ctx.set(None)
         self._thread_id_ctx.set("")  # 2026-09-02 审计修复：thread_id 此前漏清
+        from app.tracing import set_trace_id as _clear_trace_id
+        _clear_trace_id(None)
 
 
 
@@ -612,6 +618,10 @@ class RunMixin:
                               "请重新发起")}
         self._run_model_ctx.set(model or self.model)
         self._thread_id_ctx.set(thread_id)
+        # trace_id 系统性注入：以完整 thread_id 作为 trace_id（非 thread_id[-8:] 截断），
+        # 经 contextvars 在 asyncio 任务内自动传播到子代理/工具/LLM 调用的日志。
+        from app.tracing import set_trace_id as _set_trace_id
+        _set_trace_id(thread_id)
         from app.file_snapshot import set_thread_id as _set_snap_thread
         _set_snap_thread(thread_id)
         try:
@@ -626,6 +636,8 @@ class RunMixin:
             self._stream_cb_ctx.set(None)
             self._reasoning_cb_ctx.set(None)
             self._thread_id_ctx.set("")
+            from app.tracing import set_trace_id as _clear_trace_id
+            _clear_trace_id(None)
 
 
 

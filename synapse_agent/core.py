@@ -380,15 +380,18 @@ class SynapseGraph:
                     await self._checkpoint_saver.save(state.thread_id, state)
                 return state
             state.step_count += 1
+            # Checkpoint 先于 end_hooks 落盘：save() 完成本节点唯一一次深拷贝，
+            # end 钩子（rollback 快照等）经 saver.peek() 复用该副本，避免每节点
+            # 深拷贝 ×2。end 钩子均为只读观测者（tracer/ledger/rollback），不修改
+            # state，故先后顺序不影响观测语义；InterruptSignal 路径保持原序。
+            if self._checkpoint_saver is not None:
+                await self._checkpoint_saver.save(state.thread_id, state)
             for hook in self._end_hooks:
                 try:
                     await self._maybe_await(hook(current, state))
                 except Exception as exc:  # noqa: BLE001 - 观测钩子异常隔离：不得带崩业务 run
                     logger.exception("on_node_end hook '%s' failed (isolated): %s",
                                      getattr(hook, "__name__", hook), exc)
-            # 内置 Checkpoint：构造时传入 checkpoint_saver 则每节点结束自动落盘
-            if self._checkpoint_saver is not None:
-                await self._checkpoint_saver.save(state.thread_id, state)
             try:
                 nxt = await self._route(current, state)
             except Exception as exc:  # noqa: BLE001 - 路由异常不得带崩整个 run
