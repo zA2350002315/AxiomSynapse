@@ -20,6 +20,7 @@ import { Loading } from "./components/ui";
 import { CommandPalette } from "./components/CommandPalette";
 import { ShortcutsHelp } from "./components/ShortcutsHelp";
 import { CollabRoom } from "./components/collab-v2";
+import BottomLogPanel from "./components/BottomLogPanel";
 
 import "./components/collab-v2/collab-v2.css";
 import { useConsole } from "./store/console";
@@ -188,6 +189,12 @@ export default function App() {
         if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
         return;
       }
+      // Ctrl+` → 切换底部日志面板
+      if (e.key === "`" && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        ui.toggleBottomLog();
+        return;
+      }
       // Esc → 按浮层优先级从顶层向下关闭最上层一个；输入框内的 Esc 由组件自行处理
       if (e.key === "Escape") {
         const tag = (e.target as HTMLElement)?.tagName;
@@ -237,7 +244,10 @@ export default function App() {
       <div id="app">
         <Sidebar />
         {sbOpen && <div className="sb-mask show" onClick={closeSb} />}
-        <ErrorBoundary name="ChatArea"><ChatArea /></ErrorBoundary>
+        <div className="main-col">
+          <ErrorBoundary name="ChatArea"><ChatArea /></ErrorBoundary>
+          <ErrorBoundary name="BottomLogPanel"><BottomLogPanel /></ErrorBoundary>
+        </div>
         <ErrorBoundary name="TracePanel"><Suspense fallback={null}><TracePanel /></Suspense></ErrorBoundary>
       </div>
       <ErrorBoundary name="SettingsModal">

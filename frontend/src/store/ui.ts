@@ -101,6 +101,12 @@ interface UiState {
   panelWidth: number;
   setPanelWidth: (w: number) => void;
 
+  /* 底部日志面板 */
+  bottomLogOpen: boolean;
+  toggleBottomLog: () => void;
+  bottomLogHeight: number;
+  setBottomLogHeight: (h: number) => void;
+
   /* 移动端会话抽屉（≤760px 时侧栏变抽屉，桌面端 CSS 忽略该状态） */
   sbOpen: boolean;
   toggleSb: () => void;
@@ -210,6 +216,11 @@ export const useUi = create<UiState>((set, get) => ({
   setRightView: (v) => { localStorage.setItem("axiom_rightView", v); set({ rightView: v }); },
   panelWidth: parseInt(localStorage.getItem("axiom_panelWidth") || "340", 10),
   setPanelWidth: (w) => { localStorage.setItem("axiom_panelWidth", String(w)); set({ panelWidth: w }); },
+
+  bottomLogOpen: false,
+  toggleBottomLog: () => set((s) => ({ bottomLogOpen: !s.bottomLogOpen })),
+  bottomLogHeight: parseInt(localStorage.getItem("axiom_bottomLogHeight") || "220", 10),
+  setBottomLogHeight: (h) => { localStorage.setItem("axiom_bottomLogHeight", String(h)); set({ bottomLogHeight: h }); },
 
   sbOpen: false,
   // 桌面端：body.sb-hidden 隐藏侧栏（CSS grid 列宽归 0）；移动端：抽屉开关。

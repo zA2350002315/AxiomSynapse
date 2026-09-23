@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import { Button } from "../ui";
 import { XiaoE, XIAOE_STATE_LABEL } from "../XiaoE";
-import { Menu, Trash2, Sun, Moon, Zap, Database, Download, HardDrive, ChevronDown, AlertTriangle } from "../../lib/icons";
+import { Menu, Trash2, Sun, Moon, Zap, Database, Download, HardDrive, ChevronDown, AlertTriangle, Terminal } from "../../lib/icons";
 import type { XiaoEState } from "../XiaoE";
 import type { ContextStats } from "../../lib/api";
 
@@ -19,6 +19,7 @@ export function ChatTop({
   busyTitle,
   onJumpToBusy,
   onExport,
+  onToggleLog,
 }: {
   title: string;
   xeState: XiaoEState;
@@ -32,6 +33,7 @@ export function ChatTop({
   busyTitle?: string | null;
   onJumpToBusy?: () => void;
   onExport?: () => void;
+  onToggleLog?: () => void;
 }) {
   const stateLabel =
     xeState === "idle" || xeState === "error"
@@ -181,6 +183,7 @@ export function ChatTop({
             {cost.pct != null ? ` ${cost.pct}%` : ""}
           </span>
         )}
+        <Button variant="ghost" size="sm" icon={<Terminal />} onClick={onToggleLog} title="运行日志（Ctrl+`）" />
         <Button variant="ghost" size="sm" icon={theme === 'dark' ? <Moon /> : <Sun />} onClick={onToggleTheme} title={theme === 'dark' ? '切换到亮色' : '切换到暗色'} />
         <Button variant="ghost" size="sm" icon={<Download />} onClick={onExport} disabled={!canClear} title="导出为 Markdown">导出</Button>
         <Button variant="ghost" size="sm" icon={<Trash2 />} onClick={onClear} disabled={!canClear} title="清空">清空</Button>

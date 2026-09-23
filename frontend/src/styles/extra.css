@@ -4634,3 +4634,120 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{
              box-shadow var(--t-slow) var(--ease),
              border-color var(--t-slow) var(--ease);
 }
+
+/* ============ 轻 IDE：中间列垂直布局 ============ */
+.main-col{
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  min-width:0;
+  min-height:0;
+}
+.main-col > #chat{
+  flex:1;
+  min-height:0;
+}
+
+/* ============ 底部日志面板 ============ */
+.bottom-log-panel{
+  background:var(--surface);
+  border:1px solid var(--line);
+  border-radius:18px;
+  box-shadow:var(--shadow);
+  display:flex;
+  flex-direction:column;
+  overflow:hidden;
+  position:relative;
+  flex-shrink:0;
+}
+.bottom-log-resizer{
+  position:absolute;
+  top:0;left:0;right:0;
+  height:6px;
+  cursor:row-resize;
+  z-index:10;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  transition:background .15s;
+}
+.bottom-log-resizer:hover,
+.bottom-log-resizer:active{
+  background:linear-gradient(180deg,rgba(16,163,127,.18),transparent);
+}
+.bottom-log-resizer-handle{
+  width:40px;
+  height:3px;
+  border-radius:2px;
+  background:var(--line);
+  transition:background .15s;
+}
+.bottom-log-resizer:hover .bottom-log-resizer-handle{
+  background:var(--accent);
+}
+.bottom-log-header{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  padding:8px 14px;
+  border-bottom:1px solid var(--line);
+  padding-top:10px;
+}
+.bottom-log-title{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  font-size:13px;
+  font-weight:600;
+  color:var(--txt);
+}
+.bottom-log-actions{
+  display:flex;
+  gap:2px;
+}
+.bottom-log-btn{
+  width:26px;height:26px;
+  display:inline-flex;align-items:center;justify-content:center;
+  border:none;background:transparent;border-radius:6px;
+  cursor:pointer;color:var(--txt2);
+  transition:all .15s;
+}
+.bottom-log-btn:hover{
+  background:var(--surface-hover);
+  color:var(--txt);
+}
+.bottom-log-body{
+  flex:1;
+  overflow:hidden;
+  min-height:0;
+}
+.bottom-log-body .set-pane{
+  border:none;
+  box-shadow:none;
+  border-radius:0;
+  height:100%;
+}
+
+/* ============ 右侧面板拖拽条增强可见性 ============ */
+.panel-resizer{
+  width:6px !important;
+}
+.panel-resizer::after{
+  content:"";
+  position:absolute;
+  left:50%;
+  top:50%;
+  transform:translate(-50%,-50%);
+  width:3px;
+  height:36px;
+  border-radius:2px;
+  background:var(--line);
+  opacity:.6;
+  transition:all .15s;
+}
+.panel-resizer:hover::after,
+.panel-resizer:active::after{
+  background:var(--accent);
+  opacity:1;
+  height:48px;
+}

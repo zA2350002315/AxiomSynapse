@@ -325,6 +325,7 @@ export default function ChatArea() {
         canClear={allMsgs.length > 0}
         busyTitle={busyTitle}
         onJumpToBusy={jumpToBusy}
+        onToggleLog={() => useUi.getState().toggleBottomLog()}
       />
 
       {!isConnected && (
