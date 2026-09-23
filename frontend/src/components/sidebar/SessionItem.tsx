@@ -1,4 +1,4 @@
-﻿import { useState } from "react";
+﻿import { useState, type KeyboardEvent } from "react";
 import { sessionCost } from "../../lib/costStore";
 import { Pin, PinOff, Pencil, Trash2, Radio, Tag } from "../../lib/icons";
 import { SESSION_TAGS, getTag } from "../../lib/tags";
@@ -79,12 +79,23 @@ export function SessionItem({
   const status = statusOf(session);
   const cost = sessionCost(id);
 
+  const handleKeyDown = (e: KeyboardEvent) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      selectMode ? onSelect() : onSwitch();
+    }
+  };
+
   return (
     <div
+      role="button"
+      tabIndex={0}
+      aria-label={selectMode ? `选择会话: ${title}` : `切换到会话: ${title}`}
       className={
         "session" + (active ? " active" : "") + (selectMode && selected ? " sel" : "")
       }
       onClick={() => (selectMode ? onSelect() : onSwitch())}
+      onKeyDown={handleKeyDown}
     >
       {selectMode ? (
         <span className={"s-check" + (selected ? " on" : "")}>{selected ? "✓" : ""}</span>

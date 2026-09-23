@@ -135,19 +135,22 @@ export default function DirPicker() {
         {breadcrumbs.length > 0 && (
           <div className="dir-card-crumbs">
             {!isRoot && parent && (
-              <span className="dir-crumb up" onClick={() => load(parent)} title="上级目录">↩</span>
+              <button type="button" className="dir-crumb up" onClick={() => load(parent)} title="上级目录" aria-label="上级目录">↩</button>
             )}
             {breadcrumbs.map((seg, i) => {
               const subPath = breadcrumbs.slice(0, i + 1).join("/");
               const isLast = i === breadcrumbs.length - 1;
               return (
                 <span key={i} className="dir-crumb-sep">
-                  <span
+                  <button
+                    type="button"
                     className={"dir-crumb" + (isLast ? " last" : "")}
                     onClick={() => !isLast && load(subPath)}
+                    disabled={isLast}
+                    aria-label={isLast ? seg : `跳转到 ${seg}`}
                   >
                     {seg}
-                  </span>
+                  </button>
                   {!isLast && <span className="dir-crumb-slash">/</span>}
                 </span>
               );

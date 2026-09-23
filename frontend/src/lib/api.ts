@@ -644,37 +644,19 @@ export const fetchManagerPlugins = () =>
   safeGet<ManagerPluginsResponse>("/api/plugins/manager", { plugins: [], count: 0 });
 
 /**
- * 启用插件（注意：后端返回 {ok, name} 直接在顶层，不走 _success 包裹）
- * 所以直接用 fetch，不走 postJson
+ * 启用插件（后端返回 {ok, name} 直接在顶层，不走 _success 包裹）
+ * postJson 已兼容无 ok 字段的旧格式，统一走错误处理
  */
-export const enableManagerPlugin = async (name: string): Promise<ManagerPluginActionResponse> => {
-  const r = await fetch("/api/plugins/manager/enable", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
-  });
-  return r.json() as Promise<ManagerPluginActionResponse>;
-};
+export const enableManagerPlugin = (name: string) =>
+  postJson<ManagerPluginActionResponse>("/api/plugins/manager/enable", { name });
 
 /** 禁用插件 */
-export const disableManagerPlugin = async (name: string): Promise<ManagerPluginActionResponse> => {
-  const r = await fetch("/api/plugins/manager/disable", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
-  });
-  return r.json() as Promise<ManagerPluginActionResponse>;
-};
+export const disableManagerPlugin = (name: string) =>
+  postJson<ManagerPluginActionResponse>("/api/plugins/manager/disable", { name });
 
 /** 卸载插件 */
-export const uninstallManagerPlugin = async (name: string): Promise<ManagerPluginActionResponse> => {
-  const r = await fetch("/api/plugins/manager/uninstall", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
-  });
-  return r.json() as Promise<ManagerPluginActionResponse>;
-};
+export const uninstallManagerPlugin = (name: string) =>
+  postJson<ManagerPluginActionResponse>("/api/plugins/manager/uninstall", { name });
 /* ---------------- 评估框架 ---------------- */
 
 /** 获取评估数据集列表 */

@@ -151,7 +151,15 @@
 :root[data-theme="dark"] .session.active .s-del,
 :root[data-theme="dark"] .session.active .s-pin-btn,
 :root[data-theme="dark"] .session.active .s-ren-btn,
-:root[data-theme="dark"] .session.active .s-tag-btn {
+:root[data-theme="dark"] .session.active .s-tag-btn,
+:root[data-theme="dark"] .session:focus-within .s-del,
+:root[data-theme="dark"] .session:focus-within .s-pin-btn,
+:root[data-theme="dark"] .session:focus-within .s-ren-btn,
+:root[data-theme="dark"] .session:focus-within .s-tag-btn,
+:root[data-theme="dark"] .s-del:focus-visible,
+:root[data-theme="dark"] .s-pin-btn:focus-visible,
+:root[data-theme="dark"] .s-ren-btn:focus-visible,
+:root[data-theme="dark"] .s-tag-btn:focus-visible {
   opacity: 1 !important;
 }
 

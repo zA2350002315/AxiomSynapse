@@ -21,18 +21,18 @@ export function AttachmentBar({
         <span className="att-chip uploading" key={p.key}>
           <Loader2 size={12} className="spin" />
           {p.name}
-          <span className="att-cancel" onClick={() => onCancelUpload(p.key)} title="取消上传">
+          <button type="button" className="att-cancel" onClick={() => onCancelUpload(p.key)} title="取消上传" aria-label="取消上传">
             <X size={10} />
-          </span>
+          </button>
         </span>
       ))}
       {attachments.map((f, i) => (
         <span className="att-chip" key={i}>
           <span dangerouslySetInnerHTML={{ __html: ATTACH_ICON[f.kind] || "📎" }} />
           {f.name}
-          <span className="att-cancel" onClick={() => onRemoveAttachment(i)} title="移除">
+          <button type="button" className="att-cancel" onClick={() => onRemoveAttachment(i)} title="移除" aria-label="移除附件">
             <X size={10} />
-          </span>
+          </button>
         </span>
       ))}
     </div>
