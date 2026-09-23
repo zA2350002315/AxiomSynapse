@@ -19,6 +19,7 @@ from typing import Dict, List, Optional
 
 import bcrypt
 import jwt
+from fastapi import Request
 
 from app.config import get_config
 
@@ -44,7 +45,7 @@ class User:
 def enforce_jwt_production_policy() -> None:
     """生产环境安全闸：启用认证且绑定非回环地址且使用默认 JWT 密钥时拒绝启动。
 
-    未启用认证或本机开发（127.0.0.1 / localhost / ::1 / 0.0.0.0）仅 warning。
+    未启用认证，或本机开发（127.0.0.1 / localhost / ::1）仅 warning。
     """
     cfg = get_config()
     if cfg.security.jwt_secret_key:
@@ -53,7 +54,7 @@ def enforce_jwt_production_policy() -> None:
         logger.warning("[auth] 未启用认证且未设置 JWT_SECRET_KEY，本地开发模式；对外暴露前请设置")
         return
     host = os.environ.get("SA_HOST", getattr(cfg.server, "host", "127.0.0.1"))
-    loopback = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
+    loopback = {"127.0.0.1", "localhost", "::1"}
     if host not in loopback:
         raise RuntimeError(
             "生产环境必须设置 JWT_SECRET_KEY 环境变量，禁止使用默认密钥"
@@ -275,11 +276,12 @@ def get_auth_manager() -> AuthManager:
 
 # ===== FastAPI 依赖注入 =====
 
-async def get_current_user(token: str) -> User:
+async def get_current_user(request: Request) -> User:
     """FastAPI 依赖：获取当前登录用户。"""
     from fastapi import HTTPException, status
 
     auth = get_auth_manager()
+    token = request.headers.get("Authorization", "")
 
     # 从 Authorization 头提取 Bearer token
     if not token.startswith("Bearer "):

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -89,7 +90,7 @@ def cmd_start() -> int:
                 ["netstat", "-ano"], capture_output=True, text=True
             )
             for line in result.stdout.splitlines():
-                if f":{PORT}" in line and "LISTENING" in line:
+                if re.search(rf":{PORT}\s", line) and "LISTENING" in line:
                     parts = line.split()
                     old_pid = int(parts[-1])
                     try:
@@ -169,7 +170,7 @@ def _kill_by_port():
     result = subprocess.run(["netstat", "-ano"], capture_output=True, text=True)
     killed = False
     for line in result.stdout.splitlines():
-        if f":{PORT}" in line and "LISTENING" in line:
+        if re.search(rf":{PORT}\s", line) and "LISTENING" in line:
             parts = line.split()
             pid = int(parts[-1])
             subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)

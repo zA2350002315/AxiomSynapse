@@ -464,7 +464,7 @@ def _format_validation_error(exc: Exception, param_model, action: str) -> str:
                 required.append(f"{fname}: {type_name}")
             else:
                 default = finfo.default
-                optional.append(f"{fname}?: {type_name}（默认={default!r}")
+                optional.append(f"{fname}?: {type_name}（默认={default!r}）")
 
     schema_hint = ""
     if required:
