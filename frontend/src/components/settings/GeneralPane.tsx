@@ -1,6 +1,8 @@
-﻿import { useEffect, useRef, useState } from "react";
-import { Skeleton } from "../ui";
-import { fetchSettings, saveSettings } from "../../lib/api";
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Skeleton, Button, Chip, Empty, ErrorState, Segmented } from "../ui";
+import { fetchSettings, saveSettings, fetchSnapshots, restoreSnapshot, type FileSnapshot } from "../../lib/api";
+import { useUsage, fmtTokens, estimateCost } from "../../store/usage";
+import { fmtDuration } from "../../lib/format";
 import type { HitlMode, RuntimeSettings } from "../../types";
 import { toast, useUi, askConfirm } from "../../store/ui";
 import { Download, Upload } from "../../lib/icons";
@@ -24,6 +26,34 @@ export default function GeneralPane() {
   const dirOpen = useUi((s) => s.dirPickerOpen);
   const openDir = useUi((s) => s.openDirPicker);
   const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+
+  // ===== 文件快照 =====
+  const [snaps, setSnaps] = useState<FileSnapshot[]>([]);
+  const [snapsLoading, setSnapsLoading] = useState(true);
+  const [snapsError, setSnapsError] = useState<string | null>(null);
+  const [busySnapId, setBusySnapId] = useState<string | null>(null);
+  const loadSnaps = useCallback(() => {
+    setSnapsLoading(true); setSnapsError(null);
+    fetchSnapshots().then((d) => setSnaps(d || [])).catch((e) => setSnapsError((e as Error)?.message || "加载失败")).finally(() => setSnapsLoading(false));
+  }, []);
+  useEffect(loadSnaps, [loadSnaps]);
+  const restoreSnap = (s: FileSnapshot) => {
+    setBusySnapId(s.id);
+    restoreSnapshot(s.id).then((r) => { toast(`已还原：${r.target}`); loadSnaps(); }).catch((e) => toast(`还原失败：${(e as Error)?.message || e}`)).finally(() => setBusySnapId(null));
+  };
+  const fmtSnapTime = (iso: string) => { const d = new Date(iso); return isNaN(d.getTime()) ? iso : d.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }); };
+  const SNAP_KIND: Record<string, string> = { file: "文件", dir: "目录", missing: "新建" };
+
+  // ===== 用量统计 =====
+  const [usageRange, setUsageRange] = useState<"today" | "week" | "month">("today");
+  const usage = useUsage();
+  const usageStats = useMemo(() => {
+    if (usageRange === "today") return usage.getToday();
+    if (usageRange === "week") return usage.getWeek();
+    return usage.getMonth();
+  }, [usageRange, usage.records]);
+  const usageCost = useMemo(() => estimateCost(usageStats.promptTokens, usageStats.completionTokens), [usageStats]);
+  const usageHasData = usageStats.turns > 0 || usage.records.length > 0;
 
   const load = () => fetchSettings().then((d) => {
     setData(d);
@@ -158,7 +188,68 @@ export default function GeneralPane() {
             {HITL_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
           </select>
         </div>
-        <div className="set-hint">{HITL_OPTIONS.find((o) => o.value === hitl)?.desc}</div>
+  
+      {/* ===== 文件快照 ===== */}
+      <div className="grp-card plain">
+        <div className="g-head">
+          <span className="g-ic">💾</span>
+          <div className="g-info">
+            <div className="g-name">文件快照（{snaps.length}）</div>
+            <div className="g-desc">写操作执行前自动备份磁盘文件，可一键还原到改动前</div>
+          </div>
+          <Button variant="ghost" size="sm" onClick={loadSnaps}>↻ 刷新</Button>
+        </div>
+        {snapsLoading ? <div style={{ padding: 12 }}><Skeleton variant="list" rows={3} /></div> :
+         snapsError ? <ErrorState message={snapsError} onRetry={loadSnaps} /> :
+         snaps.length === 0 ? <Empty icon="📄" text="还没有文件快照，智能体修改文件后会自动记录到这里" /> :
+         <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 240, overflowY: "auto" }}>
+           {snaps.map((s) => (
+             <div key={s.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "6px 10px", border: "1px solid var(--border, #e5e7eb)", borderRadius: 8 }}>
+               <Chip tone="muted">{SNAP_KIND[s.kind] || s.kind}</Chip>
+               <div style={{ flex: 1, minWidth: 0 }}>
+                 <div style={{ fontSize: 12, fontFamily: "monospace", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.target}</div>
+                 <div style={{ fontSize: 10, opacity: 0.55, marginTop: 2 }}>{fmtSnapTime(s.ts)} · {s.operation}</div>
+               </div>
+               <Button variant="primary" size="sm" disabled={busySnapId === s.id} onClick={() => restoreSnap(s)}>{busySnapId === s.id ? "还原中…" : "还原"}</Button>
+             </div>
+           ))}
+         </div>}
+      </div>
+
+      {/* ===== 用量统计 ===== */}
+      <div className="grp-card plain">
+        <div className="g-head">
+          <span className="g-ic">📊</span>
+          <div className="g-info">
+            <div className="g-name">用量统计</div>
+            <div className="g-desc">Token 用量、响应时间、成本估算（数据存储在本地浏览器）</div>
+          </div>
+          <Segmented value={usageRange} onChange={(v) => setUsageRange(v as "today" | "week" | "month")} options={[{ id: "today", label: "今日" }, { id: "week", label: "本周" }, { id: "month", label: "本月" }]} />
+        </div>
+        {!usageHasData ? (
+          <div style={{ padding: 16, textAlign: "center", fontSize: 12, opacity: 0.6 }}>还没有用量数据，完成一轮对话后自动记录</div>
+        ) : (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 8 }}>
+            <div style={{ padding: 10, borderRadius: 8, background: "var(--bg-secondary, #f9fafb)", textAlign: "center" }}>
+              <div style={{ fontSize: 18, fontWeight: 700 }}>{fmtTokens(usageStats.totalTokens)}</div>
+              <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>总 Token</div>
+            </div>
+            <div style={{ padding: 10, borderRadius: 8, background: "var(--bg-secondary, #f9fafb)", textAlign: "center" }}>
+              <div style={{ fontSize: 18, fontWeight: 700 }}>{usageStats.turns}</div>
+              <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>对话轮次</div>
+            </div>
+            <div style={{ padding: 10, borderRadius: 8, background: "var(--bg-secondary, #f9fafb)", textAlign: "center" }}>
+              <div style={{ fontSize: 18, fontWeight: 700 }}>{fmtDuration(usageStats.avgDurationMs)}</div>
+              <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>平均响应</div>
+            </div>
+            <div style={{ padding: 10, borderRadius: 8, background: "var(--bg-secondary, #f9fafb)", textAlign: "center" }}>
+              <div style={{ fontSize: 18, fontWeight: 700 }}>${usageCost.toFixed(4)}</div>
+              <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>估算成本</div>
+            </div>
+          </div>
+        )}
+      </div>
+      <div className="set-hint">{HITL_OPTIONS.find((o) => o.value === hitl)?.desc}</div>
       </div>
 
       <div className="grp-card plain">
@@ -264,6 +355,67 @@ export default function GeneralPane() {
         </div>
       </div>
 
+
+      {/* ===== 文件快照 ===== */}
+      <div className="grp-card plain">
+        <div className="g-head">
+          <span className="g-ic">💾</span>
+          <div className="g-info">
+            <div className="g-name">文件快照（{snaps.length}）</div>
+            <div className="g-desc">写操作执行前自动备份磁盘文件，可一键还原到改动前</div>
+          </div>
+          <Button variant="ghost" size="sm" onClick={loadSnaps}>↻ 刷新</Button>
+        </div>
+        {snapsLoading ? <div style={{ padding: 12 }}><Skeleton variant="list" rows={3} /></div> :
+         snapsError ? <ErrorState message={snapsError} onRetry={loadSnaps} /> :
+         snaps.length === 0 ? <Empty icon="📄" text="还没有文件快照，智能体修改文件后会自动记录到这里" /> :
+         <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 240, overflowY: "auto" }}>
+           {snaps.map((s) => (
+             <div key={s.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "6px 10px", border: "1px solid var(--border, #e5e7eb)", borderRadius: 8 }}>
+               <Chip tone="muted">{SNAP_KIND[s.kind] || s.kind}</Chip>
+               <div style={{ flex: 1, minWidth: 0 }}>
+                 <div style={{ fontSize: 12, fontFamily: "monospace", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.target}</div>
+                 <div style={{ fontSize: 10, opacity: 0.55, marginTop: 2 }}>{fmtSnapTime(s.ts)} · {s.operation}</div>
+               </div>
+               <Button variant="primary" size="sm" disabled={busySnapId === s.id} onClick={() => restoreSnap(s)}>{busySnapId === s.id ? "还原中…" : "还原"}</Button>
+             </div>
+           ))}
+         </div>}
+      </div>
+
+      {/* ===== 用量统计 ===== */}
+      <div className="grp-card plain">
+        <div className="g-head">
+          <span className="g-ic">📊</span>
+          <div className="g-info">
+            <div className="g-name">用量统计</div>
+            <div className="g-desc">Token 用量、响应时间、成本估算（数据存储在本地浏览器）</div>
+          </div>
+          <Segmented value={usageRange} onChange={(v) => setUsageRange(v as "today" | "week" | "month")} options={[{ id: "today", label: "今日" }, { id: "week", label: "本周" }, { id: "month", label: "本月" }]} />
+        </div>
+        {!usageHasData ? (
+          <div style={{ padding: 16, textAlign: "center", fontSize: 12, opacity: 0.6 }}>还没有用量数据，完成一轮对话后自动记录</div>
+        ) : (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 8 }}>
+            <div style={{ padding: 10, borderRadius: 8, background: "var(--bg-secondary, #f9fafb)", textAlign: "center" }}>
+              <div style={{ fontSize: 18, fontWeight: 700 }}>{fmtTokens(usageStats.totalTokens)}</div>
+              <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>总 Token</div>
+            </div>
+            <div style={{ padding: 10, borderRadius: 8, background: "var(--bg-secondary, #f9fafb)", textAlign: "center" }}>
+              <div style={{ fontSize: 18, fontWeight: 700 }}>{usageStats.turns}</div>
+              <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>对话轮次</div>
+            </div>
+            <div style={{ padding: 10, borderRadius: 8, background: "var(--bg-secondary, #f9fafb)", textAlign: "center" }}>
+              <div style={{ fontSize: 18, fontWeight: 700 }}>{fmtDuration(usageStats.avgDurationMs)}</div>
+              <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>平均响应</div>
+            </div>
+            <div style={{ padding: 10, borderRadius: 8, background: "var(--bg-secondary, #f9fafb)", textAlign: "center" }}>
+              <div style={{ fontSize: 18, fontWeight: 700 }}>${usageCost.toFixed(4)}</div>
+              <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>估算成本</div>
+            </div>
+          </div>
+        )}
+      </div>
       <div className="set-hint">
         当前：{hitl === "default" ? "默认权限" : hitl === "full" ? "完全控制" : "始终审批"}
         {" · "}工作目录：{workdir || "（默认）"}

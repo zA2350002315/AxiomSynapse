@@ -13,19 +13,15 @@ const MemoriesPane = lazy(() => import("./settings/MemoriesPane"));
 const TasksPane = lazy(() => import("./settings/TasksPane"));
 const A2aPane = lazy(() => import("./settings/A2aPane"));
 const GeneralPane = lazy(() => import("./settings/GeneralPane"));
-const LogsPane = lazy(() => import("./settings/LogsPane"));
-const RuntimeLogsPane = lazy(() => import("./settings/RuntimeLogsPane"));
 const RagPane = lazy(() => import("./settings/RagPane"));
 const OrchestrationPane = lazy(() => import("./settings/OrchestrationPane"));
-const RealtimeCollabPane = lazy(() => import("./settings/RealtimeCollabPane"));
 const EvalPane = lazy(() => import("./settings/EvalPane"));
+const LogsPane = lazy(() => import("./settings/RuntimeLogsPane"));
 const ApiKeysPane = lazy(() => import("./settings/ApiKeysPane"));
 const ReplaysPane = lazy(() => import("./settings/ReplaysPane"));
-const SnapshotsPane = lazy(() => import("./settings/SnapshotsPane"));
 const ArtifactsPanel = lazy(() => import("./ArtifactsPanel"));
 const SkillsPane = lazy(() => import("./settings/SkillsPane"));
 const PluginsPane = lazy(() => import("./settings/PluginsPane"));
-const UsagePane = lazy(() => import("./settings/UsagePane").then(m => ({ default: m.UsagePane })));
 
 /** 懒加载占位：与面板背景一致，避免切换时白屏闪烁 */
 function PaneFallback() {
@@ -45,7 +41,6 @@ import {
   ListTodo,
   Link,
   Bot,
-  ScrollText,
   X,
   Search,
   Activity,
@@ -58,7 +53,6 @@ import {
   Sparkles,
   FileText,
   Network,
-  Handshake,
   Archive,
   Terminal} from "../lib/icons";
 import type { ReactNode } from "react";
@@ -115,8 +109,7 @@ const SUB: Partial<Record<SettingsTab, { id: string; label: string; icon: ReactN
     { id: "automations", label: "定时任务", icon: <Clock size={14} />, desc: "自动化排程" },
   ],
   "multi-agent": [
-    { id: "realtime", label: "实时协作", icon: <Handshake size={14} />, desc: "多智能体并行分工，实时协作房间" },
-    { id: "orchestration", label: "预定义编排", icon: <Layers size={14} />, desc: "顺序/并行/辩论/投票/层级编排" },
+    { id: "orchestration", label: "多智能体编排", icon: <Layers size={14} />, desc: "顺序/并行/辩论/投票/层级编排 + 实时协作房间" },
   ],
   a2a: [
     { id: "a2a", label: "A2A 互联", icon: <Link size={14} />, desc: "连接其他 AI，帮你干活" },
@@ -126,14 +119,11 @@ const SUB: Partial<Record<SettingsTab, { id: string; label: string; icon: ReactN
     { id: "workers", label: "子 Agent", icon: <Bot size={14} />, desc: "专用子 Agent 管理" },
     { id: "api-keys", label: "API 密钥", icon: <Key size={14} />, desc: "API 密钥管理" },
     { id: "artifacts", label: "产出物", icon: <Archive size={14} />, desc: "图片/文档/代码/应用管理" },
-    { id: "snapshots", label: "文件快照", icon: <FileText size={14} />, desc: "改动前自动备份，一键回滚" },
   ],
   diagnosis: [
-    { id: "runtime", label: "运行日志", icon: <Terminal size={14} />, desc: "引擎实时日志（WS 推送）" },
-    { id: "logs", label: "审计日志", icon: <ScrollText size={14} />, desc: "安全审计日志" },
+    { id: "logs", label: "日志", icon: <Terminal size={14} />, desc: "运行概览 / 实时日志 / 审计日志" },
     { id: "eval", label: "评估", icon: <Activity size={14} />, desc: "模型评估框架" },
     { id: "replays", label: "会话回放", icon: <Clock size={14} />, desc: "历史会话回放" },
-    { id: "usage", label: "用量", icon: <Activity size={14} />, desc: "用量监控统计" },
   ],
 };
 
@@ -208,7 +198,7 @@ const SEARCH_INDEX: SearchEntry[] = [
   },
   {
     tab: "multi-agent", sub: "orchestration", label: "多智能体编排", icon: <Layers size={14} />,
-    keywords: ["编排", "orchestration", "多智能体", "角色", "researcher", "writer", "reviewer", "模式", "协作"],
+    keywords: ["编排", "orchestration", "多智能体", "角色", "researcher", "writer", "reviewer", "模式", "协作", "实时协作", "协作房间"],
   },
   {
     tab: "system", sub: "general", label: "通用设置", icon: <Settings size={14} />,
@@ -223,12 +213,8 @@ const SEARCH_INDEX: SearchEntry[] = [
     keywords: ["api密钥", "api key", "密钥", "key", "创建", "轮换", "删除", "速率限制", "用量"],
   },
   {
-    tab: "diagnosis", sub: "runtime", label: "运行日志", icon: <Terminal size={14} />,
-    keywords: ["运行日志", "实时日志", "引擎日志", "log", "实时", "ws", "websocket", "llm调用", "工具执行", "耗时", "token", "错误", "error", "警告", "warn", "调试", "debug", "过滤", "搜索"],
-  },
-  {
-    tab: "diagnosis", sub: "logs", label: "审计日志", icon: <ScrollText size={14} />,
-    keywords: ["审计日志", "安全审计", "audit", "操作记录", "日志", "log"],
+    tab: "diagnosis", sub: "logs", label: "日志", icon: <Terminal size={14} />,
+    keywords: ["日志", "log", "运行日志", "实时日志", "审计日志", "安全审计", "引擎日志", "ws", "websocket", "llm调用", "工具执行", "错误", "error", "警告", "warn", "调试", "debug", "操作记录"],
   },
   {
     tab: "diagnosis", sub: "eval", label: "评估框架", icon: <Activity size={14} />,
@@ -237,14 +223,6 @@ const SEARCH_INDEX: SearchEntry[] = [
   {
     tab: "diagnosis", sub: "replays", label: "会话回放", icon: <Clock size={14} />,
     keywords: ["回放", "replay", "历史会话", "会话记录", "时间线", "消息"],
-  },
-  {
-    tab: "diagnosis", sub: "usage", label: "用量监控", icon: <Activity size={14} />,
-    keywords: ["用量", "usage", "统计", "token", "成本", "花费", "趋势"],
-  },
-  {
-    tab: "system", sub: "snapshots", label: "文件快照", icon: <FileText size={14} />,
-    keywords: ["快照", "snapshot", "回滚", "还原", "备份", "撤销改动", "rollback"],
   },
 ];
 
@@ -279,7 +257,6 @@ function renderContent(tab: SettingsTab, sub: string) {
     if (sub === "automations") return <AutomationPane />;
   }
   if (tab === "multi-agent") {
-    if (sub === "realtime") return <RealtimeCollabPane />;
     if (sub === "orchestration") return <OrchestrationPane />;
   }
   if (tab === "a2a") {
@@ -290,14 +267,11 @@ function renderContent(tab: SettingsTab, sub: string) {
     if (sub === "workers") return <WorkersPane />;
     if (sub === "api-keys") return <ApiKeysPane />;
     if (sub === "artifacts") return <div style={{ height: "100%", minHeight: 500 }}><ArtifactsPanel /></div>;
-    if (sub === "snapshots") return <SnapshotsPane />;
   }
   if (tab === "diagnosis") {
-    if (sub === "runtime") return <RuntimeLogsPane />;
     if (sub === "logs") return <LogsPane />;
     if (sub === "eval") return <EvalPane />;
     if (sub === "replays") return <ReplaysPane />;
-    if (sub === "usage") return <UsagePane />;
   }
   return null;
   })();
