@@ -53,6 +53,11 @@
   --input-bg: #f9f9f9;
   --surface-strong: #f3f4f6;
   --shadow: 0 4px 16px rgba(0,0,0,.1);
+
+  /* 代码块 */
+  --pre-bg: #f6f8fa;
+  --pre-text: #24292f;
+  --pre-border: #d0d7de;
 }
 
 /* ================= 暗色主题 ================= */
@@ -99,6 +104,11 @@
   --input-bg: #1a1a1a !important;
   --surface-strong: #1a1a1a !important;
   --shadow: 0 4px 16px rgba(0,0,0,.3) !important;
+
+  /* 代码块 */
+  --pre-bg: #161b22 !important;
+  --pre-text: #e6edf3 !important;
+  --pre-border: #30363d !important;
 }
 
 
