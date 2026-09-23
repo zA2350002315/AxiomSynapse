@@ -141,6 +141,7 @@ def start_config_watcher():
                 snap["models"] = _mtime(mp)
                 try:
                     from app.llm_registry import hot_reload_router
+                    from app.config.models import configured_default_model
                     ids = hot_reload_router(AGENT.router, configured_default_model())
                     logger.info(f"[config] models.json 已热加载，注册 {len(ids)} 个模型")
                 except Exception as exc:  # noqa: BLE001
