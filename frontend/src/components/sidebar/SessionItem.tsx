@@ -1,4 +1,4 @@
-﻿import { useState, type KeyboardEvent } from "react";
+﻿import { memo, useState, type KeyboardEvent } from "react";
 import { sessionCost } from "../../lib/costStore";
 import { Pin, PinOff, Pencil, Trash2, Radio, Tag } from "../../lib/icons";
 import { SESSION_TAGS, getTag } from "../../lib/tags";
@@ -34,7 +34,7 @@ function fmtCost(c: number): string {
 }
 
 /* 单个任务（会话）项：标题 + 时间/模型副行，右侧状态胶囊；保留重命名/置顶/删除/标签 */
-export function SessionItem({
+function SessionItem({
   id,
   session,
   active,
@@ -202,3 +202,5 @@ export function SessionItem({
     </div>
   );
 }
+
+export const SessionItemMemo = memo(SessionItem);

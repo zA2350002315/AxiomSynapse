@@ -1,11 +1,11 @@
-import { useMemo, useState, useEffect } from "react";
+import { useCallback, useMemo, useState, useEffect } from "react";
 import { useConsole } from "../store/console";
 import { useUi, askConfirm } from "../store/ui";
 import { XiaoE, useXiaoEState } from "./XiaoE";
 import { Button } from "./ui";
 import { Plus, X, Pin, Settings, Archive, Network, Trash2 } from "../lib/icons";
 import type { Session } from "../types";
-import { SessionItem } from "./sidebar/SessionItem";
+import { SessionItemMemo as SessionItem } from "./sidebar/SessionItem";
 import { collabV2Api } from "../lib/collabV2Api";
 import { useCollabStore } from "../store/collab";
 import { SearchBar } from "./sidebar/SearchBar";
@@ -138,13 +138,15 @@ export default function Sidebar() {
     setRenaming(id);
     setEditText(title);
   };
-  const commitRename = () => {
+  const commitRename = useCallback(() => {
     if (renaming) {
       const t = editText.trim();
       if (t) renameSession(renaming, t);
     }
     setRenaming(null);
-  };
+  }, [renaming, editText, renameSession]);
+
+  const cancelRename = useCallback(() => setRenaming(null), []);
   const toggleSelect = (id: string) => {
     setSelected((prev) => {
       const n = new Set(prev);
@@ -153,9 +155,9 @@ export default function Sidebar() {
       return n;
     });
   };
-  const onDelete = (id: string, title: string) => {
+  const onDelete = useCallback((id: string, title: string) => {
     askConfirm(`确定删除会话「${title}」吗？`, () => delSession(id));
-  };
+  }, [delSession]);
   const doBatchDel = () => {
     const ids = [...selected];
     if (!ids.length) return;
@@ -229,7 +231,7 @@ export default function Sidebar() {
                 onStartRename={startRename}
                 onCommitRename={commitRename}
                 onEditTextChange={setEditText}
-                onCancelRename={() => setRenaming(null)}
+                onCancelRename={cancelRename}
                 onTogglePin={togglePin}
                 onDelete={onDelete}
                 onSetTag={setSessionTag}
@@ -265,7 +267,7 @@ export default function Sidebar() {
                 onStartRename={startRename}
                 onCommitRename={commitRename}
                 onEditTextChange={setEditText}
-                onCancelRename={() => setRenaming(null)}
+                onCancelRename={cancelRename}
                 onTogglePin={togglePin}
                 onDelete={onDelete}
                 onSetTag={setSessionTag}

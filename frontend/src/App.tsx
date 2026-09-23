@@ -22,7 +22,7 @@ import { CollabRoom } from "./components/collab-v2";
 
 import "./components/collab-v2/collab-v2.css";
 import { useConsole } from "./store/console";
-import { fetchInterruptedSessions, recoverSession, discardSession } from "./lib/api";
+import { fetchInterruptedSessions, fetchTools, pushGroups, recoverSession, discardSession } from "./lib/api";
 import { useTrace } from "./store/trace";
 import { useUi, syncSettingsFromHash, toast } from "./store/ui";
 import { useCollabStore } from "./store/collab";
@@ -98,22 +98,16 @@ export default function App() {
     };
     w.confirmYes = () => useUi.getState().confirmYes();
     w.toggleGroup = async (g: string) => {
-      const r = await fetch("/api/tools");
-      const raw = await r.json();
-      const d = (raw.ok ? raw.data : raw) as { tools?: { source?: string }[]; active_groups: string[] | "all" };
+      const d = await fetchTools();
       const toolsArr = d.tools || [];
-      const groups = Array.from(new Set(toolsArr.map((t) => t.source as string))).sort();
+      const groups = Array.from(new Set(toolsArr.map((t) => (t as { source?: string }).source as string))).sort();
       const cur = d.active_groups;
       const next = cur === "all"
         ? groups.filter((x: string) => x !== g)
         : cur.includes(g)
           ? cur.filter((x: string) => x !== g)
           : [...cur, g];
-      await fetch("/api/groups", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ groups: next }),
-      });
+      await pushGroups(next);
     };
 
     // 仅首屏执行一次

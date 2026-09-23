@@ -460,16 +460,21 @@ export const useConsole = create<ConsoleState>()(
             // 用户主动点击停止
             replaceLast(threadId, { role: "assistant", content: "⏹ 已停止生成", stopped: true });
           } else {
-            const msg = err instanceof Error ? err.message : String(err);
-            // 断线 UX（P1）：保留已生成的部分，明确告知连接中断，而不是整条替换成错误
+            const raw = err instanceof Error ? err.message : String(err);
+            const friendly = raw.includes("Failed to fetch") || raw.includes("NetworkError")
+              ? "网络连接中断"
+              : raw.includes("timeout") || raw.includes("超时")
+              ? "响应超时，服务可能繁忙"
+              : raw;
+            // 断线 UX：保留已生成的部分，明确告知连接中断
             const partial = typeof flushText === "string" ? flushText : "";
             replaceLast(threadId, {
               role: "assistant",
               streaming: false,
               content: (partial ? partial + "\n\n" : "") +
-                "⚠️ 连接中断（" + msg + "）。已生成的部分已保留，可检查服务后在原会话重发。",
+                "⚠️ " + friendly + "。已生成的部分已保留，可检查服务后重新发送。",
             });
-            notify("error", msg);
+            notify("error", friendly);
           }
         }
 
@@ -701,7 +706,13 @@ export const useConsole = create<ConsoleState>()(
               set((st) => ({ pendingUploads: st.pendingUploads.filter((p) => p.key !== key) }));
               // 用户主动取消：静默，不弹"上传失败"
               if (!(e instanceof DOMException && e.name === "AbortError")) {
-                toast(`上传失败（${file.name}）：${e instanceof Error ? e.message : e}`);
+                const raw = e instanceof Error ? e.message : String(e);
+                const friendly = raw.includes("Failed to fetch") || raw.includes("NetworkError")
+                  ? "网络连接失败，请检查服务是否运行"
+                  : raw.includes("413") || raw.includes("too large")
+                  ? "文件过大，请压缩后重试"
+                  : raw;
+                toast(`上传失败（${file.name}）：${friendly}`);
               }
             }
           }

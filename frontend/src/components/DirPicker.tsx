@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { browseDir, saveSettings, mkdirPath } from "../lib/api";
+import { browseDir, fetchSettings, saveSettings, mkdirPath } from "../lib/api";
 import { useUi } from "../store/ui";
 import { toast } from "../store/ui";
 import { Skeleton } from "./ui";
@@ -58,8 +58,8 @@ export default function DirPicker() {
     if (open) {
       load("");
       // 读取当前已保存的 workdir 用于高亮
-      fetch("/api/settings").then(r => r.json()).then(d => {
-        const wd = d?.data?.workdir || d?.workdir || "";
+      fetchSettings().then(d => {
+        const wd = d?.workdir || "";
         setSavedWorkdir(wd);
       }).catch(() => {});
     }

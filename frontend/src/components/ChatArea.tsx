@@ -294,7 +294,7 @@ export default function ChatArea() {
   const deferredEvents = useDeferredValue(traceEvents);
   const cost = useMemo(() => {
     let tok = 0, rounds = 0, hit = 0, pt = 0;
-    for (const e of traceEvents) {
+    for (const e of deferredEvents) {
       if (e.event !== "node_end" || !e.usage) continue;
       const u = e.usage;
       const t = u.total_tokens || (u.prompt_tokens || 0) + (u.completion_tokens || 0);

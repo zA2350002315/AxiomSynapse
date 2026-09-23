@@ -7,10 +7,10 @@ import path from "node:path";
 const BACKEND = "http://127.0.0.1:8765";
 
 /** 开发期透传给后端的路径前缀：REST / SSE / 生成图 / A2A 卡片 */
-const PROXY_PATHS = ["/api", "/generated", "/.well-known", "/a2a"];
+const PROXY_PATHS = ["/api", "/generated", "/.well-known", "/a2a", "/ws"];
 
 const proxy = Object.fromEntries(
-  PROXY_PATHS.map((p) => [p, { target: BACKEND, changeOrigin: false, ws: false }]),
+  PROXY_PATHS.map((p) => [p, { target: BACKEND, changeOrigin: false, ws: p === "/ws" }]),
 );
 
 /**
