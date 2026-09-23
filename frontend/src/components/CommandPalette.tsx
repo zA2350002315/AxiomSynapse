@@ -146,6 +146,7 @@ export function CommandPalette() {
           <input
             ref={inputRef}
             className="cmdk-input"
+            aria-label="搜索命令或会话"
             placeholder="搜索命令或会话…"
             value={query}
             onChange={(e) => { setQuery(e.target.value); setSelected(0); }}

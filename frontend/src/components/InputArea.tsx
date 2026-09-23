@@ -496,8 +496,8 @@ export default function InputArea() {
               </button>
             ) : (
               <div className="tpl-add-form">
-                <input className="tpl-input" placeholder="模板名称" value={newTplName} onChange={(e) => setNewTplName(e.target.value)} />
-                <textarea className="tpl-textarea" placeholder="模板内容（支持多行）" value={newTplContent} onChange={(e) => setNewTplContent(e.target.value)} rows={3} />
+                <input className="tpl-input" aria-label="模板名称" placeholder="模板名称" value={newTplName} onChange={(e) => setNewTplName(e.target.value)} />
+                <textarea className="tpl-textarea" aria-label="模板内容" placeholder="模板内容（支持多行）" value={newTplContent} onChange={(e) => setNewTplContent(e.target.value)} rows={3} />
                 <div className="tpl-add-actions">
                   <button className="btn" onClick={() => setShowAddTpl(false)}>取消</button>
                   <button className="btn primary" onClick={addCustomTpl}>保存</button>

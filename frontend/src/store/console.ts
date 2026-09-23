@@ -776,12 +776,11 @@ export const useConsole = create<ConsoleState>()(
           if (ctrl) {
             ctrl.abort();
           }
+          // abort 已生效，stopGeneration 仅为通知后端；其失败不影响"已停止"的事实
           try {
             await stopGeneration(get().active);
-            toast("正在停止…");
-          } catch (e) {
-            toast("停止失败：" + (e instanceof Error ? e.message : e));
-          }
+          } catch { /* 后端可能因流已断开而报错，忽略 */ }
+          toast("已发送停止信号");
         },
 
         setFeedback: (index, fb) => {

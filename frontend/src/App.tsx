@@ -22,9 +22,9 @@ import { CollabRoom } from "./components/collab-v2";
 
 import "./components/collab-v2/collab-v2.css";
 import { useConsole } from "./store/console";
-import { fetchInterruptedSessions, fetchTools, pushGroups, recoverSession, discardSession } from "./lib/api";
+import { fetchInterruptedSessions, fetchTools, pushGroups, recoverSession } from "./lib/api";
 import { useTrace } from "./store/trace";
-import { useUi, syncSettingsFromHash, toast } from "./store/ui";
+import { useUi, askConfirm, syncSettingsFromHash, toast } from "./store/ui";
 import { useCollabStore } from "./store/collab";
 import { ws } from "./lib/ws";
 import { notify, requestNotifyPermission } from "./lib/notify";
@@ -64,17 +64,14 @@ export default function App() {
         const r = await fetchInterruptedSessions();
         if (r.total > 0) {
           const sid = r.sessions[0].thread_id;
-          const yes = window.confirm(
-            `检测到 ${r.total} 个未完成会话，是否恢复最近的会话 ${sid.slice(0, 8)}？`
+          askConfirm(
+            `检测到 ${r.total} 个未完成会话，是否恢复最近的会话 ${sid.slice(0, 8)}？`,
+            async () => {
+              await recoverSession(sid);
+              toast(`已恢复会话 ${sid.slice(0, 8)}，请发送消息继续`);
+              useConsole.getState().switchSession(sid);
+            },
           );
-          if (yes) {
-            await recoverSession(sid);
-            toast(`已恢复会话 ${sid.slice(0, 8)}，请发送消息继续`);
-            useConsole.getState().switchSession(sid);
-          } else {
-            await discardSession(sid);
-            toast(`已放弃未完成会话 ${sid.slice(0, 8)}`);
-          }
         }
       } catch { /* 静默：后端不可达时不阻塞首屏 */ }
     })();

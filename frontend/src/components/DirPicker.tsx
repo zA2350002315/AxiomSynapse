@@ -121,6 +121,7 @@ export default function DirPicker() {
         <div className="dir-card-pathrow">
           <input
             className="dir-card-input"
+            aria-label="输入目录路径"
             value={pathInput}
             onChange={(e) => setPathInput(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter") navigateToInput(); }}

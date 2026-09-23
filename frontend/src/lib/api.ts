@@ -615,13 +615,21 @@ export const addRagDocument = (content: string, metadata?: Record<string, unknow
 export const uploadRagDocument = async (file: File): Promise<RagUploadResponse> => {
   const formData = new FormData();
   formData.append("file", file);
-  const r = await fetch("/api/rag/upload", {
-    method: "POST",
-    body: formData,
-  });
-  const d = await r.json();
-  if (typeof d.ok === "boolean" && d.data) return d.data as RagUploadResponse;
-  return d as RagUploadResponse;
+  try {
+    const r = await fetch("/api/rag/upload", {
+      method: "POST",
+      body: formData,
+      signal: AbortSignal.timeout(60000),
+    });
+    if (!r.ok) throw new Error(`上传失败（${r.status}）`);
+    const d = await r.json();
+    if (typeof d.ok === "boolean" && !d.ok) throw new Error(d.error || "上传失败");
+    if (typeof d.ok === "boolean" && d.data) return d.data as RagUploadResponse;
+    return d as RagUploadResponse;
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "TimeoutError") throw new Error("上传超时，请检查网络后重试");
+    throw e;
+  }
 };
 
 /** 删除文档及其向量分块 */

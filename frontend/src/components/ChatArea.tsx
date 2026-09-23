@@ -337,6 +337,7 @@ export default function ChatArea() {
           <input
             ref={searchInputRef}
             className="chat-search-input"
+            aria-label="搜索当前会话"
             placeholder="搜索当前会话…"
             value={searchQuery}
             onChange={(e) => { setSearchQuery(e.target.value); setSearchIdx(0); }}
