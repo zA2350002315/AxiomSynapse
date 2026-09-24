@@ -298,18 +298,21 @@ export default function Sidebar() {
       )}
 
       {/* 智能体协作历史 */}
-      {collabHistory.length > 0 && (
-        <div className="sb-group-wrap">
-          <div className="sb-group">
-            <span>🤝 智能体协作</span>
-            <button
-              className="sb-group-add"
-              title="新建协作"
-              aria-label="新建协作"
-              onClick={(e) => { e.stopPropagation(); openCollabRoom(true); }}
-            >+</button>
+      <div className="sb-group-wrap">
+        <div className="sb-group">
+          <span>🤝 智能体协作</span>
+          <button
+            className="sb-group-add"
+            title="新建协作"
+            aria-label="新建协作"
+            onClick={(e) => { e.stopPropagation(); openCollabRoom(true); }}
+          >+</button>
+        </div>
+        {collabHistory.length === 0 ? (
+          <div style={{ padding: "8px 14px", fontSize: 12, opacity: 0.5, textAlign: "center" }}>
+            暂无协作，点 + 新建
           </div>
-          {collabHistory.map((item: any) => (
+        ) : collabHistory.map((item: any) => (
             <div
               key={item.session_id}
               className="session"
@@ -351,7 +354,6 @@ export default function Sidebar() {
             </div>
           ))}
         </div>
-      )}
       <div className="sb-foot">
         <Button variant="ghost" icon={<Network />} onClick={tap(openCanvas)}>画布</Button>
         <Button variant="ghost" icon={<Archive />} onClick={tap(openArtifacts)}>产物库</Button>
