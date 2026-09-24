@@ -88,6 +88,7 @@ class AgentInstance:
 
         # 发言控制
         self.last_speech_time: float = 0
+        self._last_speech_time: Dict[str, float] = {}  # agent_id -> 上次发言时间（冷却控制）
         self.speech_count: int = 0
         self.max_speeches: int = 4
 
