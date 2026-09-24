@@ -100,7 +100,6 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
             <span className="collab-v2-start-roles-title">团队成员：</span>
             <span className="collab-v2-role-tag" style={{ color: "#e07aa0" }}>👑 Leader</span>
             <span className="collab-v2-role-tag" style={{ color: "#7c9eff" }}>🔍 研究员</span>
-            <span className="collab-v2-role-tag" style={{ color: "#1f9d61" }}>📊 分析师</span>
             <span className="collab-v2-role-tag" style={{ color: "#faad14" }}>✍️ 写手</span>
           </div>
         </div>

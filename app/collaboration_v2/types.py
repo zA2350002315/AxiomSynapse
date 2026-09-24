@@ -290,10 +290,10 @@ PRESET_ROLES: Dict[str, AgentRole] = {
 @dataclass
 class SessionConfig:
     """协作会话配置"""
-    max_speech_rounds: int = 24          # 最大发言轮次
-    silence_timeout: float = 60.0          # 静默超时（秒）
+    max_speech_rounds: int = 8          # 最大发言轮次
+    silence_timeout: float = 30.0          # 静默超时（秒）
     speech_cooldown: float = 5.0           # 发言冷却时间（秒）
     max_agent_speeches: int = 6           # 单个 Agent 最大发言次数
     working_memory_limit: int = 20         # 工作记忆最大消息数
     enable_memory_summary: bool = True      # 启用记忆摘要
-    default_roles: List[str] = field(default_factory=lambda: ["leader", "researcher", "analyst", "writer"])
+    default_roles: List[str] = field(default_factory=lambda: ["leader", "researcher", "writer"])

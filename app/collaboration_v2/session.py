@@ -75,6 +75,7 @@ class CollaborationSession:
         self.created_at: float = time.time()
         self.completed_at: Optional[float] = None
         self.user_request: str = ""
+        self._should_terminate: bool = False  # 终止关键词命中标志
 
         # 初始化 Agent
         self._init_agents(roles or self.config.default_roles)
@@ -364,6 +365,11 @@ class CollaborationSession:
                                 sender_color=agent.color,
                                 msg_type=MessageType.TEXT.value,
                             )
+                            # 终止关键词检测：任务完成/总结/最终结论/APPROVED
+                            _term = content.strip().lower()
+                            if any(kw in _term for kw in ("任务完成", "最终结论", "总结如下", "approved", "[done]", "协作完成")):
+                                logger.info(f"[collab-v2] Termination keyword hit by {agent.name}, completing")
+                                self._should_terminate = True
                             return 1
                     except Exception as e:
                         logger.error(f"[collab-v2] Agent {agent.name} speech error: {e}")
@@ -372,6 +378,12 @@ class CollaborationSession:
                 logger.info(f"[collab-v2] Parallel speech: {len(agents_to_speak)} agents -> {[a.name for a in agents_to_speak]}")
                 results = await asyncio.gather(*[_speak(a) for a in agents_to_speak])
                 published_count = sum(results)
+
+                # 终止关键词命中 -> 直接完成
+                if self._should_terminate:
+                    logger.info("[collab-v2] Termination keyword triggered, completing")
+                    await self._complete()
+                    return
 
                 # 收敛：整批都没有实质发言（全 PASS），且队列已空 -> 完成
                 if published_count == 0 and self.speech_scheduler.get_waiting_count() == 0:
