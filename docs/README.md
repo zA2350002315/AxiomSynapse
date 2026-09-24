@@ -1,159 +1,140 @@
-# AxiomSynapse 文档
+# AxiomSynapse WIKI
 
-> 把重复任务编译成带验收门的确定性程序。
+> 把重复任务编译成带验收门的确定性程序——不止提示注入，还能验收、能对账、能证伪。
 
-## 文档目录
+## 快速导航
 
-### 入门指南
+| 分类 | 文档 | 说明 |
+|------|------|------|
+| 🚀 入门 | [快速开始](./quickstart.md) | 5 分钟安装启动 |
+| 🏗️ 架构 | [架构详解](./architecture.md) | 三层运行时 + 核心模块 |
+| 🔧 开发 | [自定义工具](./how-to/custom-tools.md) | 创建和注册工具 |
+| 🤖 多智能体 | [多智能体编排](./how-to/multi-agent.md) | 协作与编排模式 |
+| 📚 RAG | [RAG 集成](./how-to/rag-integration.md) | 检索增强生成 |
+| 🚢 部署 | [生产部署](./how-to/production-deployment.md) | Docker / K8s / 裸机 |
+| 🔍 排查 | [故障排查](./how-to/troubleshooting.md) | 常见问题 |
+| 🔌 API | [API 参考](./api/README.md) | RESTful 接口文档 |
+| 🔗 互联 | [A2A 互联指南](./A2A-互联指南.md) | A2A 1.0.1 协议 |
+| ⚙️ 配置 | [配置指南](./配置指南.md) | models.json / 环境变量 |
+| 📊 监控 | [可观测性](./observability.md) | 指标 / 日志 / 追踪 |
+| 🧠 记忆 | [记忆架构](./memory_architecture_design.md) | 长期记忆设计 |
+| 💾 恢复 | [异常恢复机制](./异常恢复机制.md) | 崩溃恢复 / 检查点 |
+| 👥 协作 | [协作 V2 架构](./collab-v2-architecture.md) | 多智能体房间 |
 
+---
 
+## 项目概览
 
-* [快速上手](./quickstart.md) — 5 分钟快速开始
+### 核心定位
 
-* [架构详解](./architecture.md) — 系统架构与核心模块
+纯异步 Agent 引擎 + Web 控制台（"Synapse 控制台"），交互参考 OpenAI Codex，支持对话/执行双模式、本地与云端模型并存。
 
-* [A2A 互联指南](./A2A-互联指南.md) — A2A 1.0.1 协议对接
+### 技术栈
 
-### 最佳实践 (How-to)
+| 层 | 技术 |
+|----|------|
+| 后端 | FastAPI + uvicorn + 自研图运行时 |
+| 模型 | litellm 统一接入（Ark / DeepSeek / 本地 llama.cpp） |
+| 前端 | React 18 + Vite + TypeScript + zustand |
+| 协议 | MCP / A2A 1.0.1 |
+| 存储 | SQLite（会话/检查点）+ 文件系统 |
 
-
-
-* [自定义工具](./how-to/custom-tools.md) — 创建和注册自定义工具
-
-* [多智能体编排](./how-to/multi-agent.md) — 5 种编排模式组合智能体
-
-* [RAG 集成](./how-to/rag-integration.md) — 检索增强生成系统
-
-* [生产部署](./how-to/production-deployment.md) — Docker/Kubernetes/ 裸机部署
-
-* [故障排查](./how-to/troubleshooting.md) — 常见问题和解决方案
-
-### API 参考
-
-
-
-* [API 参考](./api/README.md) — 完整的 RESTful API 文档
-
-### 部署
-
-
-
-* [DEPLOY.md](./DEPLOY.md) — 生产部署指南（Docker /supervisor/systemd）
-
-
-
-***
-
-## 核心能力
-
-### 程序物化（Program Materialization）
-
-项目最核心的差异化能力。把 Agent 执行过的成功轨迹编译为确定性程序，下次同类任务直接运行程序而非重新推理。带验收门（pass^N）、账本摊销、腐烂检测。
-
-### 图执行引擎（四层架构）
-
-自研内核，零业务逻辑硬编码，纯异步：
-
-
-
-* 内核引擎：SynapseState / SynapseGraph
-
-* 工具与接口：ToolRegistry / LLMRouter
-
-* 功能节点：CoTProcessor / JSONFixerNode / ContextCompressor
-
-* 持久化：BaseCheckpointSaver / SQLite / Redis
-
-### 工具系统（140+ 工具，按需加载）
-
-
-
-* 内建工具（25 个）：grep\_code、read\_file、read\_file\_lines、write\_file、edit\_file、move\_file、delete\_file、glob\_files、create\_directory、powershell、code\_exec 等
-
-* MCP 工具（137+ 个）：tavily、github、weather、context7、comfyui 等（filesystem 已由内建工具替代，默认不启动）
-
-* 按需加载：默认只注入核心组，其他通过元工具激活
-
-* 慢工具可见但警告：不硬过滤，描述前加警告
-
-### 多智能体
-
-统一入口，两种模式：**实时协作**（V2 卡片房间，Leader / 研究员 / 分析师 / 写手四角色并行分工，按角色收窄工具）+ **预定义编排**（Sequential/Parallel/Debate/Vote/Hierarchical）。A2A 远程互联独立保留。
-
-### RAG 流水线
-
-4 种分块 + 3 种向量存储 + BM25 混合检索，支持 PDF/DOCX/TXT/MD 文件上传与管理。
-
-### Durable Execution
-
-长任务持久化执行，崩溃后从检查点恢复，后台异步执行不阻塞对话。
-
-### 上下文工程
-
-摘要压缩（超阈值自动 LLM 蒸馏 ≤300 字摘要）+ 稳定锚裁剪 + 工具输出离线化（超长输出落盘 + read\_tool\_output 回读）+ 200K token 预算，前端实时用量进度条。
-
-### 可观测性
-
-GraphTracer（节点级耗时 + token 统计）+ OpenTelemetry + 结构化日志 + 会话回放 + Prometheus 指标 + WebSocket 事件总线（/ws 实时推送）。
-
-
-
-***
-
-## 快速开始
-
-
+### 三层运行时（不是三套并行）
 
 ```
-\# 1. 克隆项目
-
-git clone https://github.com/zA2350002315/AxiomSynapse.git
-
-cd AxiomSynapse
-
-\# 2. 安装依赖
-
-python -m venv .venv
-
-.venv\Scripts\activate  # Windows
-
-pip install -r requirements.txt
-
-\# 3. 配置
-
-cp .env.example .env  # 填入 API 密钥
-
-\# 4. 启动（推荐：默认启用全部集成）
-
-python launcher.py start        # 启动 / stop 停止 / restart 重启 / status 状态
-
-\# 或直接：python start\_with\_integrations.py
-
-\# 5. 访问 Web 控制台
-
-\# http://127.0.0.1:8765
+┌─────────────────────────────────────────────────────┐
+│  app/agent_engine/     ToolAgent 高层封装            │
+│  (session / tools / guard / memory / program mixin) │
+└──────────────────────┬──────────────────────────────┘
+                       │ 调用
+┌──────────────────────▼──────────────────────────────┐
+│  app/graph_runtime/    节点定义 + 图构建器            │
+│  (nodes.py / workflow_nodes.py / build_graph)        │
+└──────────────────────┬──────────────────────────────┘
+                       │ 实例化 / 运行
+┌──────────────────────▼──────────────────────────────┐
+│  synapse_agent/         内核引擎（零业务逻辑）        │
+│  (SynapseGraph / SynapseState / LLM / checkpoint)    │
+└─────────────────────────────────────────────────────┘
 ```
 
-## 技术栈
+**硬约束**：`graph_runtime` 不得 import `agent_engine`（单向依赖栈）。
 
+### 核心能力
 
+1. **程序物化** — 把成功轨迹编译为确定性程序，带验收门、账本摊销、腐烂检测
+2. **图执行引擎** — 五类节点（planner → llm → tool → verify → final），数据驱动装配
+3. **工具系统** — 25 个内建工具 + MCP 动态扩展，按需加载
+4. **多智能体** — A2A 跨智能体委派 + collaboration_v2 房间协作
+5. **RAG 与记忆** — 混合检索 + 长期记忆图谱
+6. **安全** — API Key / RBAC / 审计日志 / 工具沙箱
 
-* **语言**：Python 3.10+
+### 当前状态
 
-* **核心依赖**：pydantic>=2.0 + mcp>=2（运行时核心仅这两个）
+- **默认模型**：`ark/glm-5.3-flash`
+- **测试**：844 passed, 1 skipped
+- **CI**：GitHub Actions 自动运行
+- **API 文档**：`http://127.0.0.1:8765/api/docs`
 
-* **LLM 传输**：LiteLLM（OpenAI 兼容 / Anthropic 双协议）
+---
 
-* **Web 服务**：FastAPI（自动文档 / 中间件 / CORS / GZip / WebSocket）+ 通用 handler 适配器（原有 handler 零改动接入）
+## 开发指南
 
-* **前端**：React 18 + TypeScript + Zustand + Vite
+### 启动项目
 
-* **向量存储**：Memory / Chroma / Qdrant
+```bash
+# 后端
+.\.venv\Scripts\python.exe launcher.py start
 
-* **测试**：pytest + pytest-asyncio（885+ 用例，含 E2E / 多轮 / 稳定性）
+# 前端开发（热重载）
+cd frontend
+npm run dev
 
-* **部署**：Docker / Kubernetes / Helm
+# 前端构建（输出到 web/）
+npm run build
+```
 
-## 许可证
+### 常用命令
 
-MIT
+```bash
+# 测试
+.\.venv\Scripts\python.exe -m pytest tests/ -q
+
+# 代码检查
+.\.venv\Scripts\python.exe -m ruff check app/
+
+# 重启后端
+.\.venv\Scripts\python.exe launcher.py restart
+```
+
+### 目录结构
+
+```
+AxiomSynapse/
+├── app/                    # 后端
+│   ├── agent_engine/       # ToolAgent 高层封装
+│   ├── graph_runtime/      # 节点定义 + 图构建
+│   ├── tools_builtin/      # 内建工具
+│   ├── security/           # 认证 / RBAC / 审计
+│   ├── rag/                # RAG 检索
+│   ├── collaboration_v2/   # 多智能体协作
+│   └── fastapi_server.py   # 入口
+├── synapse_agent/          # 内核引擎
+├── frontend/               # 前端
+│   └── src/
+│       ├── components/     # UI 组件
+│       ├── store/          # zustand 状态
+│       └── lib/            # API / 工具
+├── tests/                  # 测试
+├── docs/                   # 文档（本目录）
+├── models.json             # 模型配置
+└── launcher.py             # 启动器
+```
+
+---
+
+## 相关链接
+
+- [GitHub 仓库](https://github.com/zA2350002315/AxiomSynapse)
+- [变更日志](../CHANGELOG.md)
+- [主 README](../README.md)
