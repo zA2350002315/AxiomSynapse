@@ -99,13 +99,11 @@ class ToolsMixin:
                      "且 Python 递归遍历大目录慢，不建议自行递归统计）",
     }
 
-    # 默认激活的核心工具组：仅常驻基础能力；其余组（github/browser/weather/fetch/a2a/...）
-    # 按需经 enable_tool_group 加载。收窄默认注入的 Schema 体积（schema 是 input 大头，
-    # 直接压缓存命中率），可显著提升前缀缓存命中率并减轻弱模型（v4-flash）被 100+ 工具淹没导致的误选。
-    # 模型总能经 _catalog_prompt 发现全部工具名、并经 llm_node「无损兜底」自动激活，
-    # 故功能无损。显式 set_active_groups(None) 仍表示全量注入。
-    # （imagegen 组随生图 MCP server 一并移除：image_gen 已收编为内建常驻工具）
-    DEFAULT_ACTIVE_GROUPS = ("local", "tavily", "context7")  # filesystem MCP 已由内建 write_file/move_file/read_file 等替代，避免 Node.js 启动超时
+    # 默认激活的核心工具组：仅最基础的本地文件操作；其余组全部按需经 enable_tool_group 加载。
+    # 大幅减少默认注入的 Schema 体积（从 ~8k token 降到 ~2k token），显著提升响应速度。
+    # 模型总能经 _catalog_prompt 发现全部工具名、并经 llm_node「无损兜底」自动激活，故功能无损。
+    # （2026-10-17 按需加载优化：从 3 组减到 1 组，tavily/context7 改为按需加载）
+    DEFAULT_ACTIVE_GROUPS = ("local",)  # filesystem MCP 已由内建 write_file/move_file/read_file 等替代
 
     # 传输层故障特征（子进程崩溃/管道断/超时）——区别于普通参数/业务错误
     TRANSPORT_MARKERS = (

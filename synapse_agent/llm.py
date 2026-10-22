@@ -1,4 +1,4 @@
-"""AxiomSynapse · LLM 调用抽象：BaseLLMAdapter / DeepSeekAdapter（litellm 内核）/ LLMRouter 多模型路由。
+﻿"""AxiomSynapse · LLM 调用抽象：BaseLLMAdapter / DeepSeekAdapter（litellm 内核）/ LLMRouter 多模型路由。
 """
 from __future__ import annotations
 
@@ -412,7 +412,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         base_url: str = "https://api.deepseek.com/v1",
         timeout: float = float(os.environ.get("SA_LLM_TIMEOUT", "180")),
         temperature: float = 0.2,
-        max_tokens: int = int(os.environ.get("SA_MAX_TOKENS", "8192")),
+        max_tokens: int = int(os.environ.get("SA_MAX_TOKENS", "128000")),
         reasoning: Optional[bool] = None,
         top_p: Optional[float] = None,
         extra_body: Optional[Dict[str, Any]] = None,
@@ -828,7 +828,7 @@ class ClaudeAdapter(BaseLLMAdapter):
         base_url: str = "https://api.anthropic.com",
         timeout: float = float(os.environ.get("SA_LLM_TIMEOUT", "180")),
         temperature: float = 0.2,
-        max_tokens: int = int(os.environ.get("SA_MAX_TOKENS", "8192")),
+        max_tokens: int = int(os.environ.get("SA_MAX_TOKENS", "128000")),
         anthropic_version: str = "2023-06-01",
         reasoning: Optional[bool] = None,
     ) -> None:

@@ -1,20 +1,21 @@
 ﻿
 :root{
-  --bg1:#000000; --bg2:#0a0a0a;
-  --panel:rgba(20,20,20,.88); --panel2:rgba(30,30,30,.92);
-  --line:rgba(255,255,255,.1);
-  --txt:#f0f0f0; --txt2:#d0d0d0; --txt3:#c0c0c0;
+  /* ChatGPT 白色主题 */
+  --bg1:#ffffff; --bg2:#f9f9f9;
+  --panel:#ffffff; --panel2:#f4f4f4;
+  --line:#e5e5e5;
+  --txt:#0d0d0d; --txt2:#404040; --txt3:#8e8e8e;
   --pink:#10a37f; --pink-text:#10a37f; --purple:#10a37f; --cyan:#10a37f; --green:#10a37f; --red:#ef4444; --amber:#f59e0b;
   --grad:#10a37f;
-  --r:6px;
+  --r:8px;
   /* ===== 语义表面令牌 ===== */
-  --surface:#141414;
-  --surface-2:#1f1f1f;
-  --surface-hover:rgba(255,255,255,.05);
-  --surface-strong:rgba(30,30,30,.96);
-  --border-strong:rgba(255,255,255,.2);
+  --surface:#ffffff;
+  --surface-2:#f4f4f4;
+  --surface-hover:#f0f0f0;
+  --surface-strong:#ffffff;
+  --border-strong:#e5e5e5;
   --on-accent:#ffffff;
-  --shadow:0 4px 24px rgba(0,0,0,.5);
+  --shadow:0 2px 8px rgba(0,0,0,.08);
   --star-opacity:0;
   /* extra.css 兼容变量 */
   --bg:var(--bg1); --text:var(--txt); --text-dim:var(--txt3);
@@ -28,7 +29,7 @@
   --space-1:4px; --space-2:8px; --space-3:12px; --space-4:16px; --space-5:20px; --space-6:24px;
   /* ===== 语义状态色 ===== */
   --danger:var(--red); --warning:var(--amber); --success:var(--green); --info:var(--cyan);
-  /* ===== 遮罩 scrim（统一三套弹窗） ===== */
+  /* ===== 遮罩 scrim ===== */
   --overlay:rgba(0,0,0,.32);
   /* ===== z-index 层级刻度 ===== */
   --z-modal:50; --z-dropdown:60; --z-sidebar:70; --z-overlay:80; --z-toast:99;
@@ -36,7 +37,7 @@
   --grad-user:linear-gradient(135deg,#10a37f,#16a34a);
   --grad-avatar-user:linear-gradient(135deg,#16a34a,#15803d);
   --grad-danger:linear-gradient(120deg,#ef4444,#dc2626);
-  --grad-active:linear-gradient(120deg,rgba(34,197,94,.15),rgba(34,211,238,.1));
+  --grad-active:rgba(16,163,127,.15);
 }
 /* ===== Codex 纯黑终端主题 ===== */
 :root[data-theme="dark"]{
@@ -240,8 +241,25 @@ body{
   color:var(--txt); overflow:hidden;
 }
 #stars{position:fixed;inset:0;z-index:0;pointer-events:none}
-#app{position:relative;z-index:1;display:grid;grid-template-columns:285px 1fr auto;height:100vh;gap:10px;padding:10px}
-.panel{background:var(--surface);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow);display:flex;flex-direction:column;overflow:hidden}
+#app{
+  position:relative;
+  z-index:1;
+  display:grid;
+  grid-template-columns:260px 1fr;
+  height:100vh;
+  gap:0;
+  padding:0;
+  background:var(--bg2);
+}
+.panel{
+  background:var(--surface);
+  border:none;
+  border-radius:0;
+  box-shadow:none;
+  display:flex;
+  flex-direction:column;
+  overflow:hidden;
+}
 
 /* ===== 侧栏 ===== */
 #sidebar{min-height:0}

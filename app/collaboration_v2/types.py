@@ -1,4 +1,4 @@
-"""
+﻿"""
 完整体多智能体协作 v2 - 数据类型定义
 """
 
@@ -176,7 +176,7 @@ class AgentRole:
     personality: str = ""
     model: str = "default"
     temperature: float = 0.7
-    max_tokens: int = 2048
+    max_tokens: int = 128000
 
 
 # ============================================================================

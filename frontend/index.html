@@ -19,15 +19,12 @@
 <link rel="preconnect" href="https://gstatic.loli.net" crossorigin>
 <link href="https://fonts.loli.net/css2?family=ZCOOL+KuaiLe&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <noscript><link href="https://fonts.loli.net/css2?family=ZCOOL+KuaiLe&display=swap" rel="stylesheet"></noscript>
-<!-- 主题防 FOUC：首屏即按 localStorage / 系统偏好设 data-theme -->
+<!-- 强制白色主题（ChatGPT 风格） -->
 <script>
   (function () {
     try {
-      var t = localStorage.getItem('synapse_theme');
-      if (t !== 'light' && t !== 'dark') {
-        t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
-      }
-      document.documentElement.setAttribute('data-theme', t);
+      localStorage.setItem('synapse_theme', 'light');
+      document.documentElement.setAttribute('data-theme', 'light');
     } catch (e) {}
   })();
 </script>

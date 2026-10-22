@@ -3,10 +3,7 @@ import Sidebar from "./components/Sidebar";
 import ChatArea from "./components/ChatArea";
 // 设置弹窗（含 10 个设置面板，~80KB）懒加载：用户点设置按钮才下载
 const SettingsModal = lazy(() => import("./components/SettingsModal"));
-const TracePanel = lazy(() => import("./components/TracePanel"));
 const ArtifactsView = lazy(() => import("./components/ArtifactsView"));
-const CanvasView = lazy(() => import("./components/CanvasView"));
-const ProgramStudio = lazy(() => import("./components/program/ProgramStudio"));
 import StarField from "./components/StarField";
 import Toast from "./components/Toast";
 import ConfirmDialog from "./components/ConfirmDialog";
@@ -20,7 +17,6 @@ import { Loading } from "./components/ui";
 import { CommandPalette } from "./components/CommandPalette";
 import { ShortcutsHelp } from "./components/ShortcutsHelp";
 import { CollabRoom } from "./components/collab-v2";
-import BottomLogPanel from "./components/BottomLogPanel";
 
 import "./components/collab-v2/collab-v2.css";
 import { useConsole } from "./store/console";
@@ -246,9 +242,7 @@ export default function App() {
         {sbOpen && <div className="sb-mask show" onClick={closeSb} />}
         <div className="main-col">
           <ErrorBoundary name="ChatArea"><ChatArea /></ErrorBoundary>
-          <ErrorBoundary name="BottomLogPanel"><BottomLogPanel /></ErrorBoundary>
         </div>
-        <ErrorBoundary name="TracePanel"><Suspense fallback={null}><TracePanel /></Suspense></ErrorBoundary>
       </div>
       <ErrorBoundary name="SettingsModal">
         <Suspense fallback={<div style={{ padding: 40, display: "flex", justifyContent: "center" }}><Loading text="加载中…" /></div>}>
@@ -258,16 +252,6 @@ export default function App() {
       <ErrorBoundary name="ArtifactsView">
         <Suspense fallback={<div style={{ padding: 40, display: "flex", justifyContent: "center" }}><Loading text="加载中…" /></div>}>
           <ArtifactsView />
-        </Suspense>
-      </ErrorBoundary>
-      <ErrorBoundary name="CanvasView">
-        <Suspense fallback={<div style={{ padding: 40, display: "flex", justifyContent: "center" }}><Loading text="加载中…" /></div>}>
-          <CanvasView />
-        </Suspense>
-      </ErrorBoundary>
-      <ErrorBoundary name="ProgramStudio">
-        <Suspense fallback={<div style={{ padding: 40, display: "flex", justifyContent: "center" }}><Loading text="加载中…" /></div>}>
-          <ProgramStudio />
         </Suspense>
       </ErrorBoundary>
       <DirPicker />

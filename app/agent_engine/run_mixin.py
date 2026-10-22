@@ -371,143 +371,191 @@ class RunMixin:
     ) -> Dict[str, Any]:
         """主循环：压缩/路由/注入用户消息/跑图/收尾，含全部原异常处理分支。"""
         try:
-            # 历史摘要压缩：裁剪掉早期对话时，用一次 LLM 调用把要点提炼成摘要，
-            # 后续轮注入——省 token 同时不丢早期信息（目标/路径/结论/未完成项）
-            if dropped:
-                try:
-                    await session_io.compress_history(self, state, dropped)
-                except Exception as exc:  # noqa: BLE001 - 压缩失败不影响主流程
-                    logger.warning("[engine] 历史摘要压缩失败: %s", exc)
-                    logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
-            # 路由前置（Agent 即编译器）：仅开启 + 未在程序/baseline 运行中（防递归）
-            # + 命中已注册程序时，接管流量走编译路径；否则维持默认 loop。默认关闭 → 零行为变化。
-            # scene_hint=dialogue 整段豁免（自动路由 + 自动编译）：闲聊场景零程序化——
-            # keywords（"报告"/"数据库"）与判定闸词表在对话里都是高频误触源；
-            # 显式 @program 直呼在消息解析层、不受此影响。
-            # 2026-09-11 并发修复：程序/baseline 身份经参数判定，不读实例级标志
-            # （并发默认 loop 会误读到别会话的 True 而漏路由）。
-            if (self.enable_program_routing and not program and not baseline_pid
-                    and self.scene_hint != "dialogue"):
-                _pid = self._route_program(user_message)
-                if _pid:
-                    return await self._exec_program(_pid, thread_id, user_message, model=model)
-                # —— 产线接通：路由未命中 → 疑似可程序化新任务 → 现场编译现产现用 ——
-                # 判定闸（_looks_programmable）宁缺毋滥；编译/验证全程在影子线程完成，
-                # 未通过一律返回 None 无缝降级 loop，绝不阻断对话。
-                _auto = await self._maybe_auto_compile(user_message, thread_id, model=model)
-                if _auto is not None:
-                    return _auto
-            # 孤儿 user 收尾：上轮中断遗留的"无 assistant 回复 user"与新消息隔离，
-            # 防模型把旧请求当本轮待办一起处理（2026-09-06 C盘+加密货币实测）。
-            session_io.seal_orphan_user(state)
-            state.messages.append({"role": "user", "content": user_message})
+            # 1. 历史摘要压缩
+            await self._prepare_history(state, dropped)
 
-            # 长会话内存上限：条数超阈值时自动摘要/裁剪，防消息列表无限增长 OOM。
-            # 失败静默——绝不影响主对话流程。
-            try:
-                from app.agent_engine.message_manager import enforce_message_cap
-                await enforce_message_cap(self, state)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("[engine] 消息上限检查失败（不影响主流程）: %s", exc)
-                logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
-            # 用户指令/偏好确定性捕获（引擎级，不依赖模型自觉调 remember）：
-            # 带行为范围的指令（以后/你应该/回答必须…）与显式偏好（我喜欢/我习惯）
-            # 直接 source=user 入库，原话即 evidence；当轮请求（"你可以帮我查下"）不触发。
-            # 协作 agent 线程（collab- 前缀）跳过：角色设定不是用户偏好，避免污染全局记忆。
-            if not thread_id.startswith("collab-"):
-                try:
-                    from app.memory_store import capture_user_directive
-                    _cap = capture_user_directive(user_message)
-                    if _cap:
-                        self._memory.add("preference", _cap, importance=4,
-                                         source="user", evidence=_cap)
-                        logger.info("[memory:%s] 捕获用户指令/偏好（source=user）：%s", thread_id[-8:], _cap[:60])
-                except Exception as exc:  # noqa: BLE001 - 捕获失败不影响主流程
-                    logger.warning("[engine] 产物捕获失败: %s", exc)
-                    logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
-            # 程序运行期预算注入（仅程序 run 经 ``program`` 参数传入时生效；默认 loop 为 None）。
-            # max_steps 直接收紧 state.max_steps；max_tokens/deadline_s 经 _program_budget 交给
-            # llm_node 包裹护栏（route_llm 见 _budget_hit 收尾）。
-            _pr = program
-            if _pr:
-                _b = _pr["budget"]
-                if _b.get("max_steps"):
-                    state.max_steps = min(state.max_steps, int(_b["max_steps"]))
-                if _b.get("max_tokens") or _b.get("deadline_s"):
-                    sp.set(state, "_program_budget", {
-                        "max_tokens": int(_b.get("max_tokens", 0) or 0),
-                        "deadline_s": int(_b.get("deadline_s", 0) or 0),
-                    })
-                if _b.get("deadline_s"):
-                    sp.set(state, "_program_deadline", time.monotonic() + int(_b["deadline_s"]))
-            # 纯对话(Ask)模式：置线程级标记，llm_node 据此摘除全部工具 schema
-            # （全引擎仅 llm_node 设置待执行 tool_calls，无 schema 即零工具/零文件副作用）
-            if mode == "ask":
-                sp.set(state, "_chat_only", True)
-            _wall = float(os.environ.get("SA_RUN_WALL_LIMIT", "200"))
-            if program and program.get("budget", {}).get("deadline_s"):
-                _wall = min(_wall, float(program["budget"]["deadline_s"]))
-            state.deadline_ts = time.monotonic() + _wall
-            final = await _app.run(state)
-            if app is not None and sp.get(final, INTERRUPT_KEY):
-                # 程序局部图挂起：记下本图供 resume 续跑（见 _thread_apps）
-                self._thread_apps[thread_id] = app
-            elif app is not None:
-                self._thread_apps.pop(thread_id, None)
+            # 2. 程序路由判断（命中程序则直接走编译路径返回）
+            program_result = await self._check_program_routing(
+                user_message, thread_id, model, program, baseline_pid
+            )
+            if program_result is not None:
+                return program_result
+
+            # 3. 处理用户消息（孤儿收尾 + 追加 + 内存上限 + 偏好捕获）
+            self._handle_user_message(state, thread_id, user_message)
+
+            # 4. 应用程序预算和运行参数
+            self._apply_run_params(state, mode, program)
+
+            # 5. 运行图
+            final = await self._run_graph(_app, state, app, thread_id)
+
             return self._finalize(thread_id, final)
-        except asyncio.CancelledError:  # 用户点击"停止"：当前节点可能已生成 assistant(tool_calls 但还没执行 tool_node。
-            # 若不清理，残留消息下次请求会触发 LLM 400。清理后落盘，再向上传播取消信号。
-            session_io.sanitize_messages(state)
-            sp.pop(state, TOOL_CALL_KEY, None)
-            state.tool_calls = None
-            sp.pop(state, NODE_DETAIL_KEY, None)
-            session_io.persist_session(self, thread_id, state)
+        except asyncio.CancelledError:
+            self._handle_cancelled(state, thread_id)
             raise
         except MaxStepsExceededError as _mse:
-            _by_wall = getattr(_mse, "reason", "max_steps") == "wall_clock_deadline"
-            _limit_txt = "本轮时间上限" if _by_wall else f"本轮最大执行步数（{self.max_steps}）"
-            # 已达步数上限：尽量返回已有进展，避免向前端抛裸异常（SSE 会直接显示 error）
-            last = ""
-            for m in reversed(state.messages):
-                if m.get("role") == "assistant" and m.get("content"):
-                    last = m["content"]
-                    break
-            # ④ 长任务闭环：超限不再只是"重来一遍"——进度已存档（_autosave_long_task），
-            # 指引用户用"继续"续跑（步数预算全新一轮，剩余步骤由 resume 块还原）。
-            # 截断 = 本轮没跑完（即使计划已对账勾完，收尾汇总也多半没产出）→
-            # 一律提示可续跑，进度已由 _autosave_long_task 存档。
-            _pending = [s for s in (state.plan or [])
-                        if isinstance(s, dict) and not s.get("done")]
-            hint = (f"\n\n⚠ 已达{_limit_txt}，任务未完整结束。"
-                    + (f"进度已存档：剩 {len(_pending)} 步未完成——回复「继续」即可带着"
-                       "全新步数预算从断点接着跑（无需重头开始）。" if _pending else
-                       "回复「继续」可从断点续跑（或设置面板调大「最大步数」后重跑）。"))
-            state.final_output = (last + hint) if last else (
-                f"⚠ 已达{_limit_txt}，任务未完成。"
-                "回复「继续」可从断点续跑。")
-            sp.set(state, "_truncated", True)  # 任务级失败信号：超限强制截断 = 任务未完成
-            return self._finalize(thread_id, state)
-        except Exception as exc:  # noqa: BLE001 - 兜底：任何未预期异常都必须 finalize，否则前端永远转圈
-            # 清理残留的未配对 tool_calls，避免下次请求 LLM 400
-            session_io.sanitize_messages(state)
-            sp.pop(state, TOOL_CALL_KEY, None)
-            state.tool_calls = None
-            err_msg = f"{type(exc).__name__}: {exc}"
-            logger.info(f"[engine:{thread_id[-8:]}] 运行异常: {err_msg}")
-            # 上下文超限：提示用户清理会话或开启摘要压缩
-            if "context" in err_msg.lower() and ("length" in err_msg.lower() or "exceed" in err_msg.lower() or "window" in err_msg.lower()):
-                state.final_output = (
-                    "⚠ 任务上下文超限，执行已中断。\n\n"
-                    "建议：\n"
-                    "1. 开启「历史摘要压缩」（设置面板 → 运行参数）\n"
-                    "2. 或新建会话后重试\n"
-                    "3. 长任务可分拆为多轮对话"
-                )
-            else:
-                state.final_output = f"⚠ 执行出错：{err_msg[:200]}"
-            sp.set(state, "_truncated", True)
-            state.error = err_msg
-            return self._finalize(thread_id, state)
+            return self._handle_max_steps_exceeded(_mse, state, thread_id)
+        except Exception as exc:
+            return self._handle_run_exception(exc, state, thread_id)
+
+    async def _prepare_history(self, state: "SynapseState", dropped: Any) -> None:
+        """历史摘要压缩：裁剪掉早期对话时，用 LLM 把要点提炼成摘要。"""
+        if not dropped:
+            return
+        try:
+            await session_io.compress_history(self, state, dropped)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[engine] 历史摘要压缩失败: %s", exc)
+            logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
+
+    async def _check_program_routing(
+        self,
+        user_message: str,
+        thread_id: str,
+        model: Optional[str],
+        program: Optional[Dict[str, Any]],
+        baseline_pid: Optional[str],
+    ) -> Optional[Dict[str, Any]]:
+        """程序路由判断：命中已注册程序或可自动编译的任务则走编译路径。"""
+        if not (self.enable_program_routing and not program and not baseline_pid
+                and self.scene_hint != "dialogue"):
+            return None
+
+        _pid = self._route_program(user_message)
+        if _pid:
+            return await self._exec_program(_pid, thread_id, user_message, model=model)
+
+        _auto = await self._maybe_auto_compile(user_message, thread_id, model=model)
+        return _auto  # None 表示未命中，继续默认 loop
+
+    def _handle_user_message(
+        self, state: "SynapseState", thread_id: str, user_message: str
+    ) -> None:
+        """处理用户消息：孤儿收尾 + 追加消息 + 内存上限检查 + 偏好捕获。"""
+        # 孤儿 user 收尾：上轮中断遗留的"无 assistant 回复 user"与新消息隔离
+        session_io.seal_orphan_user(state)
+        state.messages.append({"role": "user", "content": user_message})
+
+        # 长会话内存上限：条数超阈值时自动摘要/裁剪
+        try:
+            from app.agent_engine.message_manager import enforce_message_cap
+            asyncio.create_task(enforce_message_cap(self, state))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[engine] 消息上限检查失败（不影响主流程）: %s", exc)
+
+        # 用户指令/偏好捕获（协作线程跳过）
+        if thread_id.startswith("collab-"):
+            return
+        try:
+            from app.memory_store import capture_user_directive
+            _cap = capture_user_directive(user_message)
+            if _cap:
+                self._memory.add("preference", _cap, importance=4,
+                                 source="user", evidence=_cap)
+                logger.info("[memory:%s] 捕获用户指令/偏好：%s", thread_id[-8:], _cap[:60])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[engine] 产物捕获失败: %s", exc)
+
+    def _apply_run_params(
+        self, state: "SynapseState", mode: str, program: Optional[Dict[str, Any]]
+    ) -> None:
+        """应用运行参数：程序预算 + 对话模式 + 墙钟时间限制。"""
+        # 程序运行期预算注入
+        if program:
+            _b = program["budget"]
+            if _b.get("max_steps"):
+                state.max_steps = min(state.max_steps, int(_b["max_steps"]))
+            if _b.get("max_tokens") or _b.get("deadline_s"):
+                sp.set(state, "_program_budget", {
+                    "max_tokens": int(_b.get("max_tokens", 0) or 0),
+                    "deadline_s": int(_b.get("deadline_s", 0) or 0),
+                })
+            if _b.get("deadline_s"):
+                sp.set(state, "_program_deadline", time.monotonic() + int(_b["deadline_s"]))
+
+        # 纯对话(Ask)模式：摘除全部工具 schema
+        if mode == "ask":
+            sp.set(state, "_chat_only", True)
+
+        # 墙钟时间限制
+        _wall = float(os.environ.get("SA_RUN_WALL_LIMIT", "200"))
+        if program and program.get("budget", {}).get("deadline_s"):
+            _wall = min(_wall, float(program["budget"]["deadline_s"]))
+        state.deadline_ts = time.monotonic() + _wall
+
+    async def _run_graph(
+        self,
+        _app: "SynapseGraph",
+        state: "SynapseState",
+        app: Optional["SynapseGraph"],
+        thread_id: str,
+    ) -> Dict[str, Any]:
+        """运行图并处理结果：挂起的程序图记录到 _thread_apps。"""
+        final = await _app.run(state)
+        if app is not None and sp.get(final, INTERRUPT_KEY):
+            self._thread_apps[thread_id] = app
+        elif app is not None:
+            self._thread_apps.pop(thread_id, None)
+        return final
+
+    def _handle_cancelled(self, state: "SynapseState", thread_id: str) -> None:
+        """处理用户取消：清理残留消息，避免下次请求 LLM 400。"""
+        session_io.sanitize_messages(state)
+        sp.pop(state, TOOL_CALL_KEY, None)
+        state.tool_calls = None
+        sp.pop(state, NODE_DETAIL_KEY, None)
+        session_io.persist_session(self, thread_id, state)
+
+    def _handle_max_steps_exceeded(
+        self, _mse: Exception, state: "SynapseState", thread_id: str
+    ) -> Dict[str, Any]:
+        """处理步数/时间超限：尽量返回已有进展，提示用户可续跑。"""
+        _by_wall = getattr(_mse, "reason", "max_steps") == "wall_clock_deadline"
+        _limit_txt = "本轮时间上限" if _by_wall else f"本轮最大执行步数（{self.max_steps}）"
+
+        last = ""
+        for m in reversed(state.messages):
+            if m.get("role") == "assistant" and m.get("content"):
+                last = m["content"]
+                break
+
+        _pending = [s for s in (state.plan or [])
+                    if isinstance(s, dict) and not s.get("done")]
+        hint = (f"\n\n⚠ 已达{_limit_txt}，任务未完整结束。"
+                + (f"进度已存档：剩 {len(_pending)} 步未完成——回复「继续」即可带着"
+                   "全新步数预算从断点接着跑。" if _pending else
+                   "回复「继续」可从断点续跑（或调大「最大步数」后重跑）。"))
+
+        state.final_output = (last + hint) if last else (
+            f"⚠ 已达{_limit_txt}，任务未完成。回复「继续」可从断点续跑。")
+        sp.set(state, "_truncated", True)
+        return self._finalize(thread_id, state)
+
+    def _handle_run_exception(
+        self, exc: Exception, state: "SynapseState", thread_id: str
+    ) -> Dict[str, Any]:
+        """处理运行异常：清理残留，给出友好提示。"""
+        session_io.sanitize_messages(state)
+        sp.pop(state, TOOL_CALL_KEY, None)
+        state.tool_calls = None
+        err_msg = f"{type(exc).__name__}: {exc}"
+        logger.info(f"[engine:{thread_id[-8:]}] 运行异常: {err_msg}")
+
+        if "context" in err_msg.lower() and ("length" in err_msg.lower() or "exceed" in err_msg.lower() or "window" in err_msg.lower()):
+            state.final_output = (
+                "⚠ 任务上下文超限，执行已中断。\n\n"
+                "建议：\n"
+                "1. 开启「历史摘要压缩」（设置面板 → 运行参数）\n"
+                "2. 或新建会话后重试\n"
+                "3. 长任务可分拆为多轮对话"
+            )
+        else:
+            state.final_output = f"⚠ 执行出错：{err_msg[:200]}"
+
+        sp.set(state, "_truncated", True)
+        state.error = err_msg
+        return self._finalize(thread_id, state)
 
     def _run_cleanup(self) -> None:
         """清理阶段：复位本轮 ContextVar（原 _run_impl 的 finally 块，异常/正常均执行）。"""

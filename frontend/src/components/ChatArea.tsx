@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useDeferredValue } from "react";
+﻿import { useEffect, useLayoutEffect, useMemo, useRef, useState, useDeferredValue } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useConsole, _flushSyncRetry } from "../store/console";
 import { useTrace } from "../store/trace";
@@ -94,8 +94,8 @@ export default function ChatArea() {
     getScrollElement: () => msgAreaRef.current,
     estimateSize: () => 140,
     overscan: 8,
-    getItemKey: (i) => allMsgs[i]?.id ?? i,
-    measureElement: (el) => el.getBoundingClientRect().height,
+    getItemKey: (i: number) => allMsgs[i]?.id ?? i,
+    measureElement: (el: Element) => el.getBoundingClientRect().height,
   });
   // 其他会话生成中：显示可点击指示器跳回；当前会话生成中不显示（xe-state-label 已体现）
   const busyTitle = otherBusyId ? (busySessionTitle ?? "会话") : null;
@@ -371,7 +371,7 @@ export default function ChatArea() {
           <div
             style={{ height: virtualizer.getTotalSize(), position: "relative", width: "100%" }}
           >
-            {virtualizer.getVirtualItems().map((vi) => {
+            {virtualizer.getVirtualItems().map((vi: any) => {
               const m = allMsgs[vi.index];
               if (!m) return null;
               const realIndex = vi.index;

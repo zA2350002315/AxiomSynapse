@@ -1,4 +1,4 @@
-"""app/config/base.py — 基础配置（pydantic-settings 驱动的 Settings 单例）。
+﻿"""app/config/base.py — 基础配置（pydantic-settings 驱动的 Settings 单例）。
 
 本模块由原 ``app/config.py`` 迁移而来，行为与默认值完全不变。
 统一配置包 ``app.config`` 的其余子模块：
@@ -64,7 +64,7 @@ class GraphConfig(BaseModel):
     max_task_tokens: int = 0  # 0 表示无限制
     max_context_tokens: int = 128000
     node_timeout: int = 180  # 节点级超时（秒），0 表示无超时；默认 180s 防 LLM 无限挂起
-    planner_max_tokens: int = 800
+    planner_max_tokens: int = 128000
     step_budget_factor: float = 3.0
     explore_nudge: int = 6
     quality_nudge_limit: int = 0
