@@ -63,8 +63,17 @@ async def lifespan(app: FastAPI):
         if st.get('enabled'):
             logger.info(f'[gpu] GPU 加速已启用（{st.get("action")} {st.get("detail")}）')
     threading.Thread(target=_boot_gpu, daemon=True).start()
-    yield
-    logger.info("[server] shutting down…")
+    from app.scheduler import AutomationScheduler
+    import app.bootstrap as bootstrap
+    scheduler = AutomationScheduler(
+        get_agent=lambda: bootstrap.AGENT if bootstrap.AGENT_STARTED else None,
+        run_async_fn=bootstrap.run_async)
+    scheduler.start()
+    try:
+        yield
+    finally:
+        await asyncio.to_thread(scheduler.stop)
+        logger.info("[server] shutting down…")
 
 
 # 从配置读取安全设置
@@ -110,7 +119,7 @@ async def request_timing(request: Request, call_next):
     from app.metrics import record_http_request
     try:
         response = await call_next(request)
-        record_http_request(request.url.path, request.method,
+        record_http_request(getattr(request.scope.get("route"), "path", "/unmatched"), request.method,
                             response.status_code, time.perf_counter() - start)
     except Exception as e:
         elapsed = (time.perf_counter() - start) * 1000
@@ -166,39 +175,20 @@ async def auth_middleware(request: Request, call_next):
         return await call_next(request)
 
     # 白名单放行
-    if path in _AUTH_WHITELIST or any(path.startswith(w) for w in _AUTH_WHITELIST):
+    if path in _AUTH_WHITELIST:
         return await call_next(request)
 
-    # 生产环境才启用认证（开发环境默认关闭，方便调试）
-    from app.config import get_config
-    if not get_config().security.enable_auth:
-        return await call_next(request)
-
-    # 验证 Token
-    auth_header = request.headers.get("Authorization", "")
-    if not auth_header.startswith("Bearer "):
-        return JSONResponse(
-            {"ok": False, "error": "未认证，请先登录", "status_code": 401},
-            status_code=401,
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    token = auth_header[7:]
-    from app.security.auth import get_auth_manager
-    payload = get_auth_manager().verify_token(token)
-
-    if not payload or payload.get("type") != "access":
-        return JSONResponse(
-            {"ok": False, "error": "Token 无效或已过期", "status_code": 401},
-            status_code=401,
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    # 把用户信息注入 request.state，后续接口可以用
-    request.state.user_id = payload.get("sub")
-    request.state.username = payload.get("username")
-    request.state.user_role = payload.get("role")
-
+    from app.http_utils import get_auth_ctx
+    try:
+        ctx = await get_auth_ctx(request)
+        admin_paths = ("/api/security", "/api/mcp", "/api/plugins", "/api/skills",
+                       "/api/settings", "/api/models-config", "/api/image-config",
+                       "/api/service-keys", "/api/workers", "/api/automations", "/api/graph",
+                       "/api/local-llm", "/api/market", "/api/groups", "/api/program")
+        if any(path == p or path.startswith(p + "/") for p in admin_paths) and ctx.user_role != "admin":
+            raise HTTPException(403, "此操作需要管理员权限")
+    except HTTPException as exc:
+        return JSONResponse({"ok": False, "error": exc.detail}, status_code=exc.status_code, headers=exc.headers)
     return await call_next(request)
 
 
@@ -277,31 +267,14 @@ async def prometheus_metrics():
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
-    # 2026-09-23 安全止血：/ws 握手认证。中间件只拦 /api/，此前 /ws 零认证。
-    # 回环（127.0.0.1/localhost/::1）免认证保持开发体验；非回环客户端必须带凭证。
-    _ws_ctx = get_context()
-    _ip = websocket.client.host if websocket.client else ""
-    _is_local = _ip in ("127.0.0.1", "::1", _ws_ctx.host) or (
-        _ws_ctx.host in ("0.0.0.0", "") and _ip in _ws_ctx.self_ips)
-    if not _is_local:
-        # 浏览器 WS 无法自定义 header → 支持 query param；非浏览器客户端可用 Authorization 头。
-        _token = websocket.query_params.get("api_key") or websocket.query_params.get("token") or ""
-        _auth_hdr = websocket.headers.get("authorization", "")
-        if _auth_hdr.startswith("Bearer "):
-            _token = _auth_hdr[7:].strip() or _token
-        _authed = False
-        if _token.startswith("sk-"):
-            try:
-                from app.security.api_keys import get_api_key_manager
-                _authed = get_api_key_manager().validate_key(_token) is not None
-            except Exception:  # noqa: BLE001
-                _authed = False
-        elif _ws_ctx.a2a_token and _token == _ws_ctx.a2a_token:
-            _authed = True
-        if not _authed:
-            await websocket.close(code=1008)  # policy violation：未认证
-            logger.warning("[ws] 非回环连接未通过认证，已拒绝 ip=%s", _ip)
-            return
+    from app.http_utils import authenticate_websocket
+    try:
+        ctx = await authenticate_websocket(websocket)
+        if ctx.user_role != "admin":
+            raise HTTPException(403, "此连接需要管理员权限")
+    except HTTPException:
+        await websocket.close(code=1008)
+        return
     conn_id = await ws_manager.connect(websocket)
     try:
         while True:
@@ -526,6 +499,7 @@ app.add_api_route("/api/snapshots/restore", api_snapshots.handle_snapshot_restor
 # ============================================================================
 
 _POST_EXACT = {
+    "/api/clear": api_chat.handle_clear,
     "/api/chat": api_chat.handle_chat,
     "/api/resume": api_chat.handle_resume,
     "/api/rollback": api_chat.handle_rollback,
@@ -597,15 +571,6 @@ app.add_api_route("/api/security/api-keys/{key_id}/rotate",
                   api_security.handle_security_api_key_rotate, methods=["POST"])
 app.add_api_route("/api/security/api-keys/{key_id}/update",
                   api_security.handle_security_api_key_update, methods=["POST"])
-
-
-# 兜底：未知 POST → 子 Agent 保存（与旧 do_POST else 分支一致）
-@app.post("/{path:path}")
-async def post_fallback(request: Request):
-    path = "/" + request.path_params.get("path", "")
-    if path.startswith("/api/") or path in ("/", "/a2a"):
-        return await api_models.handle_worker_save(request)
-    return JSONResponse({"error": "not found"}, status_code=404)
 
 
 # ============================================================================
@@ -719,11 +684,6 @@ if __name__ == "__main__":
     print(f"  model = {model_line} · base = {base_line}")
     print(f"  API docs → http://{HOST}:{PORT}/api/docs")
     print("  Agent 引擎懒启动：首次 /api/chat 时连接 MCP Servers…")
-
-    AutomationScheduler(
-        get_agent=lambda: app.bootstrap.AGENT if AGENT_STARTED else None,
-        run_async_fn=run_async,
-    ).start()
 
     def _global_exception_handler(loop, context):
         exc = context.get("exception")

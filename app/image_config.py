@@ -149,12 +149,12 @@ def delete_backend(bid: str) -> Dict[str, Any]:
 
 
 def set_default(bid: Optional[str]) -> Dict[str, Any]:
-    """设置默认生图后端（存于 models.json 的 default_image_model；None=取第一个）。"""
+    """设置默认生图后端（存于 models.json 的 default_image_model；None=无默认）。"""
     from app.models_config import load_models, save_models
     d = load_models()
     backends = load_config().get("backends", {})
     if bid and bid not in backends:
         raise ValueError(f"默认后端 '{bid}' 不存在")
-    d["default_image_model"] = bid or next(iter(backends), None)
+    d["default_image_model"] = bid
     save_models(d)
     return load_config()

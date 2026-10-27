@@ -6,11 +6,13 @@ import json
 import logging
 from typing import Any, Dict
 
-from synapse_agent import SynapseState
+from synapse_agent import SynapseState, SynapseError
 from app.graph_runtime.context import NodeContext, _ACTIVE_STATE
 from app.state_schema import sp
 from app.config import get_config
 from synapse_agent.keys import LAST_TOOL_CALL_KEY, TOOL_CALL_KEY
+from app.graph_runtime.recovery import assess_batch, fingerprint, snapshot_outputs
+from synapse_agent.tools import tool_error
 
 from .planner import _render_program_args  # noqa: F401  (re-exported for tool_node)
 
@@ -36,7 +38,6 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
     _is_empty_yield = deps["_is_empty_yield"]
     _offload_tool_output = deps["_offload_tool_output"]
     _extract_citable_tokens = deps["_extract_citable_tokens"]
-    _mark_plan_step = deps["_mark_plan_step"]
     _EXPLORE_TOOLS = deps["_EXPLORE_TOOLS"]
     _is_retrieval_tool = deps["_is_retrieval_tool"]
     _RETRIEVAL_COUNT = deps["_RETRIEVAL_COUNT"]
@@ -60,22 +61,35 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
         })
         return state
     args = dict(call.get("args", {}))
+    def reject(code: str, message: str, retryable: bool = False):
+        error = tool_error(code, message, retryable=retryable)
+        state.tool_calls_log.append({"id": call.get("id"), "name": call["action"], "args": args,
+            "args_key": _args_key(args), "ok": False, "error": error, "error_code": code,
+            "result_preview": error, "outputs": []})
+        sp.set(state, LAST_TOOL_CALL_KEY, {"name": call["action"], "args": args, "ok": False, "error": error})
+        state.messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": error})
+        return state
+    try:
+        ctx.registry.get(call["action"])
+    except (KeyError, SynapseError):
+        return reject("unknown_tool", f"Unknown tool '{call['action']}'，请从可用工具中选择。")
     # 2026-09-22 安全止血：RBAC 权限检查——restricted 角色的 API Key 禁止调用危险工具。
-    # 本机免认证访问（_api_key_role 为 None）和 admin 角色不受限制。
-    _api_key_role = sp.get(state, "_api_key_role")
-    if _api_key_role == "restricted":
+    # 执行身份由入口绑定；委派任务继承上下文，远程未知身份不获得管理员权限。
+    from app.security.context import execution_role
+    _api_key_role = sp.get(state, "_api_key_role", execution_role.get())
+    if _api_key_role != "admin":
         from app.security.api_keys import DANGEROUS_TOOLS
-        if call["action"] in DANGEROUS_TOOLS:
+        spec = ctx.registry.get(call["action"])
+        if (call["action"] in DANGEROUS_TOOLS or _is_write_action(call["action"], ctx.sensitive)
+                or call["action"] in ctx.sensitive or (spec and spec.source and spec.read_only is not True)):
             logger.warning("[rbac-denied:%s] restricted API Key 尝试调用危险工具「%s」，已拒绝",
                            state.thread_id[-8:], call["action"])
-            state.messages.append({
-                "role": "tool",
-                "tool_call_id": call.get("id"),
-                "content": (f"[工具 {call['action']} 报错] 权限不足：当前 API Key 角色为 restricted，"
-                           f"禁止调用危险工具（{call['action']}）。如需执行，请使用 admin 角色的 API Key "
-                           f"或通过本机浏览器访问。"),
-            })
-            return state
+            return reject("permission_denied", f"权限不足：restricted 角色禁止调用危险工具（{call['action']}），需要管理员权限。")
+    from .routing import requires_approval
+    if requires_approval(call, ctx, deps.get("FORCE_APPROVE", {"a2a_delegate"})):
+        approved = sp.pop(state, "_approved_call", None)
+        if approved != call:
+            return reject("approval_required", "此调用需要人工审批，请在主会话发起。")
     # 结构化输出强校验：按工具 pydantic schema 校验参数，常见类型错误自动修复，
     # 无法修复时返回明确错误（带期望 schema），引导模型下一轮修正。
     _param_model = ctx.registry.get_param_model(call["action"])
@@ -84,17 +98,13 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
         if _verr and "校验失败" in _verr:
             # 修复：校验失败必须像正常失败路径一样回填 role=tool 消息，否则提前 return
             # 会跳过末尾 append、隔离执行又忽略返回值，错误被吞、LLM 无法自愈
-            state.messages.append({"role": "tool", "tool_call_id": call.get("id"),
-                                   "content": f"[工具 {call['action']} 报错] {_verr}"})
-            return state
+            return reject("invalid_params", _verr, retryable=True)
         elif _verr:
             logger.info(f"[tool-validate] {call['action']}: {_verr}")
     # 工具边界路径契约：归一化 + 输入类工具的存在性前置检查（错误可行动）
     _perr = _normalize_path_args(call["action"], args)
     if _perr:
-        state.messages.append({"role": "tool", "tool_call_id": call.get("id"),
-                               "content": f"[工具 {call['action']} 报错] {_perr}"})
-        return state
+        return reject("invalid_path", _perr)
     # 机制徽标：load_skill 命中时记录技能名（前端回合 meta 展示技能使用）
     if call["action"] == "load_skill":
         _sk_name = args.get("skill_name") or args.get("name") or "?"
@@ -104,19 +114,31 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
     note = sp.pop(state, APPROVAL_NOTE_KEY, None)  # 人类修正意见（dict 时覆盖参数）
     if isinstance(note, dict):
         args.update(note)
+    from app.program.lifecycle import file_digest, input_paths, output_paths
+    from app.sandbox import _workdir
+    _planned_outputs = output_paths(call["action"], args, "", _workdir())
+    _before_outputs = await asyncio.to_thread(snapshot_outputs, _planned_outputs)
+    _inputs = {}
+    for _path in input_paths(call["action"], args, _workdir()):
+        if _path.is_file():
+            try:
+                _inputs[str(_path)] = await asyncio.to_thread(file_digest, _path)
+            except OSError:
+                pass  # The actual tool still reports its own read failure.
     # 失败止损硬锁：同工具连续失败 ≥3 次后被引擎锁定，后续调用直接拒绝执行（不再让模型反复猜）
     _t0 = time.time()
     # 工具结果短 TTL 缓存（机制层）：同工具+同参数的只读调用在 TTL 内直接回缓存，
     # 砍掉"分页回读同一段/重复检索"类空转轮。只缓存成功且非写类/非执行类/非委派类/
     # 非生图类结果；SA_TOOL_CACHE_TTL=0 关闭。
     _cacheable = (ctx._tool_cache_ttl > 0 and not lock
+                  and not sp.get(state, "_program_id")
                   and call["action"] not in _TOOL_CACHE_NO
                   and "image" not in call["action"].lower()
                   and not _is_write_action(call["action"], ctx.sensitive))
     # 键含 thread_id（2026-09-11）：ctx._tool_cache 实为 agent 级共享（build_graph
     # 每 agent 一次，缓存跨所有会话存活），无 thread 维度会把 A 会话的只读结果
     # 喂给 B 会话中同参的会话相关工具（如 memory_recall 类）。
-    _ck = f"{state.thread_id}|{call['action']}|{json.dumps(args, sort_keys=True, ensure_ascii=False)}"
+    _ck = f"{state.thread_id}|{call['action']}|{json.dumps(args, sort_keys=True, ensure_ascii=False)}|{json.dumps(_inputs, sort_keys=True)}"
     _hit = None
     if _cacheable:
         _hit = ctx._tool_cache.get(_ck)
@@ -153,8 +175,7 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
             except TimeoutError:
                 result = ToolResult(
                     ok=False, name=call["action"],
-                    error=(f"工具「{call['action']}」执行超时"
-                           f"（>{_tool_timeout:.0f}s，可用 SA_TOOL_TIMEOUT 调整）。"))
+                    error=tool_error("timeout", f"工具「{call['action']}」执行超时（>{_tool_timeout:.0f}s），请先核对执行现状。", retryable=True))
         _dur = time.time() - _t0
         # Prometheus 工具调用指标埋点（无副作用）
         try:
@@ -221,11 +242,32 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
             _err_code = json.loads(str(result.error)).get("error_code")
         except (json.JSONDecodeError, ValueError, TypeError):
             pass
+    _outputs = output_paths(result.name, args, result.result if result.ok else "", _workdir())
+    _after_outputs = await asyncio.to_thread(snapshot_outputs, _outputs)
+    _verification = {"status": "not_configured", "issue": None}
+    if result.ok and ctx.enable_verification and callable(ctx._objective_verify):
+        try:
+            _issue = ctx._objective_verify(result.name, str(result.result) if result.result is not None else "")
+        except Exception as exc:
+            _issue = f"验收规则执行失败：{type(exc).__name__}: {exc}"
+        _issue = str(_issue) if _issue else None
+        _has_check = result.name in ("code_exec", "powershell") or result.name in getattr(ctx.agent, "_verify_hooks", {})
+        _verification = {"status": "failed" if _issue else "passed" if _has_check else "not_configured", "issue": _issue}
+    _spec = ctx.registry.get(call["action"])
     state.tool_calls_log.append({
+        "id": call.get("id"),
         "name": result.name, "ok": result.ok,
         "error": result.error if not result.ok else None,
         "error_code": _err_code,
         "args_key": _args_key(args),
+        "args": args,
+        "inputs": _inputs,
+        "result_preview": str(result.result if result.ok else result.error)[:1000],
+        "outputs": _outputs if result.ok else [],
+        "outputs_before": _before_outputs, "outputs_after": _after_outputs,
+        "result_fingerprint": fingerprint({"result": result.result, "outputs": _after_outputs}),
+        "has_output": result.result is not None and bool(str(result.result).strip()),
+        "read_only": getattr(_spec, "read_only", None), "verification": _verification,
     })
     sp.set(state, LAST_TOOL_CALL_KEY, {
         "name": result.name, "args": args, "ok": result.ok,
@@ -253,7 +295,7 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
         sp.set(state, "_empty_yield_streak", _streak)
         logger.info(f"[yield:{state.thread_id[-8:]}] 无产出 {_streak}/{ctx.max_empty_yields}"
               f"（{result.name}）")
-        if _streak >= ctx.max_empty_yields:
+        if ctx.max_empty_yields > 0 and _streak >= ctx.max_empty_yields:
             # 强制收尾：不再让模型继续换方法试错（历史里已有 N 次失败证据）
             state.done = True
             sp.set(state, "_forced_wrapup", True)
@@ -289,14 +331,20 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
         #  时此分支不生效，仅当某实例把阈值调小到 4000 以下时兜底。）
         limit = ctx.max_tool_result_chars
         spec = ctx.registry.get(call["action"])
-        if spec and spec.source == "filesystem":
+        if limit > 0 and spec and spec.source == "filesystem":
             limit = max(limit, 4000)
-        elif call["action"] in ("load_skill", "read_skill_file", "find_skill", "list_skills"):
+        elif limit > 0 and call["action"] in ("load_skill", "read_skill_file", "find_skill", "list_skills"):
             # 技能内容（L1/L2）应完整注入上下文：对齐 Anthropic Agent Skills 标准，
             # SKILL.md 正文与 references 模板是流程指令，不应被默认截断阈值离线化
             # （否则弱模型不会 read_tool_output 取回而卡死）。放宽到至少 30000。
             limit = max(limit, 30000)
-        if len(text) > limit:
+        if limit <= 0:
+            from app.session_io import effective_context_budget
+            from app.tools_builtin import estimate_tokens
+            current_tokens = estimate_tokens(json.dumps(state.messages, ensure_ascii=False))
+            if current_tokens + estimate_tokens(text) > effective_context_budget(ctx.agent):
+                limit = 600  # 当前窗口容纳不下时保留完整磁盘副本和回读路径。
+        if limit > 0 and len(text) > limit:
             if call["action"] in ("read_tool_output", "read_file_lines"):
                 # 豁免离线化（防 读回→离线→再读回 递归死循环，实测 56 步绕路事故）。
                 # 两个工具都自带 offset/limit 分页（read_tool_output 单段上限 20k；
@@ -325,11 +373,6 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
         # （数值/路径/URL，确定性正则，零 LLM）。收尾时若候选回答一个都没引用 → 拦截。
         for _tk in _extract_citable_tokens(text):
             sp.setdefault(state, "_tool_tokens", set()).add(_tk)
-        # 计划完成度打勾：给「首个未完成且 expect_tools 含本工具」的步骤标记完成。
-        # 这是根治"任务没做完就收尾"的进度来源——引擎按结构化契约记录，不依赖模型自述。
-        # 有效产出判定：工具返回值有实质内容才允许兜位打勾（防止空转/失败仍勾去计划）
-        _mark_plan_step(state, result.name,
-                        has_output=bool(str(getattr(result, "result", "") or "").strip()))
         # 传输故障计数恢复：成功响应即清零该组故障（per-thread + 全局），
         # MCP server 重连/抖动恢复后避免永久误下线
         try:
@@ -415,8 +458,16 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
     # 不被清空而幸存）。统一移到此处在主 state 上逐条判定，三类锁全部生效。
     _anomaly_log_n = len(state.tool_calls_log or [])
 
-    def _run_anomaly_locks() -> None:
+    def _finish_tool_batch() -> None:
         _log = state.tool_calls_log or []
+        assess_batch(state, _anomaly_log_n)
+        for entry in _log[_anomaly_log_n:]:
+            if entry["progress"]["changed"] and deps.get("_mark_plan_step"):
+                deps["_mark_plan_step"](state, entry["name"], has_output=True)
+        latest = (sp.get(state, "_execution_strategy") or {}).get("latest") or []
+        if _log[_anomaly_log_n:]:
+            sp.set(state, LAST_TOOL_CALL_KEY, {**(sp.get(state, LAST_TOOL_CALL_KEY) or {}),
+                   "recovery": latest, "progress": _log[-1]["progress"]})
         # 锚点显式化（2026-09-06 审查）：逐条检测必须用"被检条目自身"做锚——
         # 并行 merge 后本轮可能新增多条，_check_anomaly 若取 _log[-1]（末条）做锚，
         # 非末条的同参/语义比对会错位到别的调用上。at=log 下标即当前条。
@@ -447,9 +498,8 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
         _syn = {"id": f"prog_{_pcfg.get('id')}", "action": str(_pcfg["tool"]),
                 "args": _render_program_args(
                     dict(_pcfg.get("args") or {}), sp.get(state, "_node_out") or {})}
-        if (_syn["action"] in FORCE_APPROVE
-                or ctx.hitl_mode == "strict"
-                or (ctx.hitl_mode != "full" and _syn["action"] in ctx.sensitive)):
+        from .routing import requires_approval
+        if requires_approval(_syn, ctx, FORCE_APPROVE):
             sp.set(state, TOOL_CALL_KEY, _syn)
             sp.set(state, "_program_call_pending", True)
             sp.set(state, "_pending_approval_node", _pcfg.get("id"))
@@ -499,7 +549,7 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
             """在隔离容器中执行单个工具调用，返回结果快照（整份 scratchpad + 新增消息）。"""
             import copy
             # 创建 state 的浅拷贝用于并发执行，避免直接修改共享 state
-            local_state = copy.copy(state)
+            local_state = copy.deepcopy(state)
             local_state.messages = list(state.messages)  # 独立的消息列表副本
             # scratchpad 必须 deepcopy：嵌套可变值（plan 等列表/字典）若共享引用，
             # 并行分支会互相污染（浅 dict 拷贝只断开顶层）
@@ -507,15 +557,14 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
             # 列表/集合型累加器断开共享引用并重置为空，仅收集本并发单元结果，
             # 合并时再累加到主 state（防并行互相覆盖丢失）。
             for _k in _LIST_KEYS:
-                if _k in local_state.scratchpad:
-                    local_state.scratchpad[_k] = []
+                sp.set(local_state, _k, [])
             for _k in _SET_KEYS:
                 if _k in local_state.scratchpad:
                     local_state.scratchpad[_k] = set()
             await _exec_one(local_state, call)
             return {
                 "messages": local_state.messages[len(state.messages):],  # 新增的消息
-                "scratch": local_state.scratchpad,
+                "scratch": {**local_state.scratchpad, **{k: getattr(local_state, k) for k in (*_LIST_KEYS, "plan", "done") if hasattr(local_state, k)}},
             }
 
         def _merge_scratch(scr: Dict[str, Any]) -> None:
@@ -551,11 +600,11 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
                         continue
                     if _k == "_stop_lock" and sp.get(state, "_stop_lock"):
                         continue
-                    state.scratchpad[_k] = _v
+                    sp.set(state, _k, _v)
                 elif _k == _STREAK_KEY:
                     continue  # 并行批次结束后统一重算，不用分支快照覆盖
                 else:
-                    state.scratchpad[_k] = _v
+                    sp.set(state, _k, _v)
 
         # 并发执行所有工具调用。return_exceptions=True：单个工具抛未捕获异常时隔离，
         # 不牵连整批成功分支（裸异常转 engine_warns + 占位 tool 消息维持配对）。
@@ -592,15 +641,15 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
                 _empties += 1
         _new_streak = 0 if _progress else _streak_base + _empties
         sp.set(state, _STREAK_KEY, _new_streak)
-        if _new_streak >= ctx.max_empty_yields:
+        if ctx.max_empty_yields > 0 and _new_streak >= ctx.max_empty_yields:
             state.done = True
             sp.set(state, "_forced_wrapup", True)
             logger.info(f"[yield:{state.thread_id[-8:]}] 连续 {_new_streak} 次无产出，强制收尾")
-        _run_anomaly_locks()  # 全部合并完成后统一检测（主 state 完整历史）
+        _finish_tool_batch()  # 全部合并后检查进展、验收与异常。
         await _maybe_persist()  # 状态已完整，可安全落盘
         return state
     # 串行退化路径：执行单个工具调用，保留剩余的 tool_calls（如果有）
     await _exec_one(state, single)
-    _run_anomaly_locks()
+    _finish_tool_batch()
     await _maybe_persist()
     return state

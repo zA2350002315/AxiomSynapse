@@ -54,6 +54,7 @@ interface UiState {
   toggleShortcutsHelp: () => void;
 
   /* 工作目录选择器 */
+  workdir: string;
   dirPickerOpen: boolean;
   openDirPicker: () => void;
   closeDirPicker: () => void;
@@ -67,6 +68,9 @@ interface UiState {
   artifactsOpen: boolean;
   openArtifacts: () => void;
   closeArtifacts: () => void;
+
+  executionOpen: boolean;
+  setExecutionOpen: (open: boolean) => void;
 
   /* 工作流画布（与产物库/设置平级的顶层全屏视图） */
   canvasOpen: boolean;
@@ -180,6 +184,7 @@ export const useUi = create<UiState>((set, get) => ({
   closeShortcutsHelp: () => set({ shortcutsHelpOpen: false }),
   toggleShortcutsHelp: () => set((s) => ({ shortcutsHelpOpen: !s.shortcutsHelpOpen })),
 
+  workdir: "",
   dirPickerOpen: false,
   openDirPicker: () => set({ dirPickerOpen: true }),
   closeDirPicker: () => set({ dirPickerOpen: false }),
@@ -191,6 +196,8 @@ export const useUi = create<UiState>((set, get) => ({
   artifactsOpen: false,
   openArtifacts: () => set({ artifactsOpen: true }),
   closeArtifacts: () => set({ artifactsOpen: false }),
+  executionOpen: false,
+  setExecutionOpen: (open) => set({ executionOpen: open }),
   canvasOpen: false,
   openCanvas: () => set({ canvasOpen: true }),
   closeCanvas: () => set({ canvasOpen: false }),

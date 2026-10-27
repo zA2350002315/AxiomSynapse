@@ -45,7 +45,7 @@ def _bind(eng, fn):
     return fn.__get__(eng)
 
 
-def test_produce_and_run_wires_run_check():
+def test_produce_and_run_executes_once():
     seq = [_valid_json(), _valid_json()]
     calls, run_checks = [], []
 
@@ -59,13 +59,13 @@ def test_produce_and_run_wires_run_check():
 
     async def run_check(art, thread_id, user_message, model):
         run_checks.append(art.id)
-        # 第一次真跑失败，第二次通过
-        return "程序运行失败：verify 未通过" if len(run_checks) == 1 else None
+        return {"reply": "done"}
 
     eng = SimpleNamespace()
     eng.router = SimpleNamespace(chat=chat)
     eng._active_model = lambda: "stub-model"
-    eng._artifact_run_check = run_check
+    eng._run_artifact_once = run_check
+    eng._program_run_failed = lambda result, tid: result.get("error")
     eng.register_program = lambda a: a.id
     eng.produce_and_run = _bind(eng, ToolAgent.produce_and_run)
 
@@ -75,9 +75,9 @@ def test_produce_and_run_wires_run_check():
 
     assert out["_produced"] is True
     assert out["_run_verified"] is True          # 至少一次真跑通过
-    assert len(calls) == 2                        # 编译两次（运行失败触发重编译）
-    assert len(run_checks) == 2                   # 每次静态合法都真跑一次
-    assert out["attempts"] == 2
+    assert len(calls) == 1                        # 只编译一次
+    assert len(run_checks) == 1                   # 真实副作用只发生一次
+    assert out["attempts"] == 1
 
 
 def test_produce_and_run_exhaustion_returns_error():
@@ -85,20 +85,22 @@ def test_produce_and_run_exhaustion_returns_error():
         return SimpleNamespace(content=_valid_json())
 
     async def run_check(art, thread_id, user_message, model):
-        return "程序运行失败：始终不过"
+        return {"reply": "", "error": "程序运行失败：始终不过"}
 
     eng = SimpleNamespace()
     eng.router = SimpleNamespace(chat=chat)
     eng._active_model = lambda: "stub-model"
-    eng._artifact_run_check = run_check
+    eng._run_artifact_once = run_check
+    eng._program_run_failed = lambda result, tid: result.get("error")
     eng.register_program = lambda a: a.id
     eng.produce_and_run = _bind(eng, ToolAgent.produce_and_run)
 
     out = _run(eng.produce_and_run(
         "做点什么", run_thread_id="t", run_user_message="m", max_retries=2))
 
-    assert "error" in out
-    assert any("运行失败" in e for e in out.get("details", []))
+    assert out["_run_verified"] is False
+    assert "运行失败" in out["last_run_error"]
+    assert "error" in out["_run_result"]
     assert out["attempts"] >= 1
 
 

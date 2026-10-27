@@ -165,12 +165,13 @@ def stage_code_text(code: str, thread_id: str, lang: str, first_line: str, seq: 
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     ext = _re.sub(r"[^a-z0-9]", "", _CODE_EXT.get(lang.lower(), lang.lower()))[:8] or "txt"
     safe = _re.sub(r"[^\w\u4e00-\u9fff.-]+", "_", first_line)[:40].strip("._") or f"snippet{seq}"
-    dest_dir = ARTIFACTS_ROOT / "code" / day
+    from app.safe_paths import child_path
     try:
+        dest_dir = child_path(ARTIFACTS_ROOT, "code", day)
+        dest = child_path(dest_dir, f"{thread_id}__{seq:02d}_{safe}.{ext}")
         dest_dir.mkdir(parents=True, exist_ok=True)
-        dest = dest_dir / f"{thread_id}__{seq:02d}_{safe}.{ext}"
         dest.write_text(code, encoding="utf-8")
-    except OSError:
+    except (OSError, ValueError):
         return None
     return "/artifacts/code/" + day + "/" + dest.name
 
@@ -189,13 +190,18 @@ def stage_deliverable(src, thread_id, name=None, kind="file", day=None) -> "str 
         return None
     if day is None:
         day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    dest_dir = ARTIFACTS_ROOT / kind / day
+    from app.safe_paths import child_path
+    try:
+        dest_dir = child_path(ARTIFACTS_ROOT, kind, day)
+        child_path(dest_dir, f"{thread_id}__placeholder")
+    except ValueError:
+        return None
     dest_dir.mkdir(parents=True, exist_ok=True)
     fname = name or srcp.name
     safe = fname.replace("\\", "_").replace("/", "_")
-    dest = dest_dir / f"{thread_id}__{safe}"
+    dest = child_path(dest_dir, f"{thread_id}__{safe}")
     if dest.exists():
-        dest = dest_dir / f"{thread_id}__{srcp.stat().st_size}__{safe}"
+        dest = child_path(dest_dir, f"{thread_id}__{srcp.stat().st_size}__{safe}")
     shutil.copy2(srcp, dest)
     return "/artifacts/" + kind + "/" + day + "/" + dest.name
 

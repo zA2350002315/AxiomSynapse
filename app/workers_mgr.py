@@ -56,9 +56,8 @@ class WorkerManager:
     # ---------- 启动 / 停止 ----------
 
     def _cmd_for(self, cfg: Dict[str, Any]) -> List[str]:
-        worker_py = Path(__file__).resolve().parent / "agent_worker.py"
         cmd = [
-            sys.executable, str(worker_py),
+            sys.executable, "-m", "app.agent_worker",
             "--name", cfg.get("name", cfg["id"]),
             "--id", cfg["id"],
             "--system-prompt", cfg.get("prompt", ""),
@@ -92,7 +91,9 @@ class WorkerManager:
         adapter = MCPToolAdapter(
             self._cmd_for(cfg),
             name=f"worker-{wid}",
+            sensitive_all=True,
             env=child_env,
+            cwd=str(Path(__file__).resolve().parents[1]),
             timeout=120.0,  # 子 Agent 首调慢（加载模型/工具），加大 SDK 读超时防误判
         )
         try:

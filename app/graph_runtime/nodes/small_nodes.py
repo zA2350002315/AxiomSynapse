@@ -9,6 +9,7 @@ from synapse_agent import SynapseState
 from app.graph_runtime.context import NodeContext
 from app.state_schema import sp
 from synapse_agent.keys import NODE_DETAIL_KEY, LAST_TOOL_CALL_KEY
+from app.graph_runtime.recovery import execution_summary
 
 logger = logging.getLogger("synapse_agent.graph_runtime.nodes")
 
@@ -36,6 +37,9 @@ async def final_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
             _final_text = str(_c)
             break
     state.final_output = _final_text
+    if issue := sp.get(state, "_verify_issue"):
+        sp.set(state, "_truncated", True)
+        state.final_output += f"\n\n⚠ 工具结果尚未通过验收：{issue}"
     # 任务完成：重置压缩计数（跨轮续跑时保留，正常完成才清零）
     sp.set(state, "_compress_count", 0)
     # 计划未完成（拦截配额用尽后放行）→ 如实追加提示
@@ -75,7 +79,7 @@ async def fan_node(state: SynapseState, ctx: NodeContext,
         if not tasks:
             continue
         outs = await asyncio.gather(
-            *(ctx._parallel_subrun(state.thread_id, t, budget=max(6, ctx.max_steps // 3))
+            *(ctx._parallel_subrun(state.thread_id, t, budget=max(6, ctx.max_steps // 3) if ctx.max_steps > 0 else 0)
               for t in tasks),
             return_exceptions=True,
         )
@@ -96,7 +100,7 @@ async def fan_node(state: SynapseState, ctx: NodeContext,
 
 async def verify_node(state: SynapseState, ctx: NodeContext,
                        program_predecessor: Optional[callable] = None) -> SynapseState:
-    """客观验证门：对 tool 产出做确定性校验（JSON 合法性、执行失败标记、空结果等）。"""
+    """记录完整工具批次的确定性验收；程序节点遵守显式条件契约。"""
     # 程序标记 verify 节点：走确定性语义契约（evaluate_condition）
     cfg = sp.get(state, "_node_cfg")
     if cfg and cfg.get("condition") and cfg["condition"] != "verification":
@@ -109,10 +113,25 @@ async def verify_node(state: SynapseState, ctx: NodeContext,
             sp.set(state, "_verify_attempts", sp.get(state, "_verify_attempts", 0) + 1)
         else:
             sp.pop(state, "_verify_issue", None)
+            sp.set(state, "_verify_attempts", 0)
+        return state
+    if sp.get(state, "_execution_strategy") is not None:
+        summary = execution_summary(state)
+        if sp.get(state, "_program_current") is not None:
+            issues = [check["issue"] for check in summary["verification"]["checks"] if check["issue"]]
+            if issues:
+                sp.set(state, "_verify_issue", "；".join(issues))
+                sp.set(state, "_verify_attempts", sp.get(state, "_verify_attempts", 0) + 1)
+            else:
+                sp.pop(state, "_verify_issue", None)
+                sp.set(state, "_verify_attempts", 0)
+        sp.set(state, NODE_DETAIL_KEY, {"type": "verification", **summary})
         return state
     # —— default loop 路径：仅对成功工具产出做客观校验 ——
     call = sp.get(state, LAST_TOOL_CALL_KEY) or {}
     if not call.get("ok"):
+        sp.pop(state, "_verify_issue", None)
+        sp.set(state, "_verify_attempts", 0)
         return state
     tool_msgs = [m for m in state.messages if m.get("role") == "tool"]
     text = tool_msgs[-1].get("content", "") if tool_msgs else ""
@@ -122,4 +141,5 @@ async def verify_node(state: SynapseState, ctx: NodeContext,
         sp.set(state, "_verify_attempts", sp.get(state, "_verify_attempts", 0) + 1)
     else:
         sp.pop(state, "_verify_issue", None)
+        sp.set(state, "_verify_attempts", 0)
     return state

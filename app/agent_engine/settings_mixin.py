@@ -41,11 +41,8 @@ class SettingsMixin:
 
 
     def set_max_steps(self, max_steps: int) -> int:
-        """设置图执行步数熔断上限（防死循环）。对新会话生效，已存在会话不追溯。
-
-        max_steps <= 0 时按 0 处理（图创建即报错，仅用于显式禁用）。
-        """
-        self.max_steps = max(1, int(max_steps))
+        """设置每轮步数上限，0 表示不限；已有会话在下一轮使用新设置。"""
+        self.max_steps = max(0, int(max_steps))
         return self.max_steps
 
 

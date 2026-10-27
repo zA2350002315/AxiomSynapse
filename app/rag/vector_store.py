@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -275,22 +276,24 @@ class QdrantVectorStore(BaseVectorStore):
         client = self._get_client()
         points = [
             PointStruct(
-                id=i,
+                id=str(uuid.uuid5(uuid.NAMESPACE_URL, record.id)),
                 vector=record.vector,
                 payload={"text": record.text, "metadata": record.metadata, "id": record.id},
             )
-            for i, record in enumerate(records)
+            for record in records
         ]
         client.upsert(collection_name=self.collection_name, points=points)
 
     def delete(self, ids: List[str]) -> None:
         """删除记录。"""
-        from qdrant_client.models import Filter, FieldCondition, MatchValue
+        from qdrant_client.models import Filter, FieldCondition, MatchAny
+        if not ids:
+            return
         client = self._get_client()
         client.delete(
             collection_name=self.collection_name,
             points_selector=Filter(
-                must=[FieldCondition(key="id", match=MatchValue(value=id)) for id in ids]
+                must=[FieldCondition(key="id", match=MatchAny(any=ids))]
             ),
         )
 

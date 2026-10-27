@@ -44,7 +44,7 @@ def _run_with_capture(tmp_path, size: int):
     agent = make_agent(tmp_path, [
         tc("long_blob", {"size": size}),
         "执行完成",
-    ], on_messages=capture)
+    ], on_messages=capture, max_tool_result_chars=16000)
     agent.registry.register(long_blob)
     agent.sessions.pop(tid, None)
     asyncio.run(agent.run(tid, "跑一下"))
@@ -52,7 +52,7 @@ def _run_with_capture(tmp_path, size: int):
 
 
 class TestToolOffload:
-    """工具输出离线化：阈值 agent_engine.max_tool_result_chars（默认 16000）。
+    """工具输出离线化：显式设置 agent_engine.max_tool_result_chars=16000。
 
     2026-08-28 修正：旧用例用 2000/5000 字符，已低于现行 16000 阈值故不触发——
     非实现 bug。测试规模统一上调到 20000+ 以覆盖真实离线化路径。
@@ -245,7 +245,7 @@ def test_read_file_lines_output_not_offloaded_when_over_cap(tmp_path):
     agent = make_agent(tmp_path, [
         tc("read_file_lines", {"path": abs_path}),  # 默认 limit 200
         "完成",
-    ], on_messages=cap)
+    ], on_messages=cap, max_tool_result_chars=16000)
     tid = f"rfl_{id(tmp_path)}"
     agent.sessions.pop(tid, None)
     asyncio.run(agent.run(tid, "读大文件"))

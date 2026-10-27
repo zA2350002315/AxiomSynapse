@@ -29,8 +29,8 @@ async def planner_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Syn
     import asyncio, os
     from datetime import date as _date
 
-    if ctx.scene_hint == "dialogue":
-        logger.info(f"[planner:{state.thread_id[-8:]}] 跳过规划（scene_hint=dialogue）")
+    if ctx.scene_hint == "dialogue" or sp.get(state, "_chat_only"):
+        logger.info(f"[planner:{state.thread_id[-8:]}] 对话模式，跳过规划")
         return state
     # 线程级跳过：协作 agent 角色明确，无需预规划拆子任务
     if state.thread_id in getattr(ctx.agent, "_thread_no_plan", set()):
@@ -148,7 +148,7 @@ async def planner_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Syn
             try:
                 _factor = float(get_config().graph.step_budget_factor)
                 _need = int(len(steps) * _factor)
-                if _need > state.max_steps:
+                if state.max_steps > 0 and _need > state.max_steps:
                     logger.info(f"[budget:{state.thread_id[-8:]}] 步数预算自适应 "
                           f"{state.max_steps} → {_need}（计划 {len(steps)} 步 × {_factor:g}）")
                     state.max_steps = _need

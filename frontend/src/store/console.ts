@@ -28,7 +28,7 @@ const DEFAULT_MODEL = "";
 
 /** 把模型 id 解析为可读显示名（label → model → id），全 UI 统一口径，避免各组件显示不一致 */
 function resolveModelLabel(cfg: ModelsConfig | null, id: string): string {
-  if (!id) return "默认模型";
+  if (!id) return "未配置模型";
   const m = cfg?.models?.find((x) => x.id === id);
   return m?.label || m?.model || id;
 }
@@ -195,7 +195,7 @@ interface ConsoleState extends PersistedState {
   togglePin: (id: string) => void;
   setSessionTag: (id: string, tag: string | null) => void;
   batchDel: (ids: string[]) => void;
-  clearThread: () => void;
+  clearThread: () => Promise<void>;
   deleteMessage: (index: number) => void;
   editAndResend: (index: number, newText: string) => void;
   setModel: (m: string, label?: string) => void;
@@ -284,6 +284,12 @@ export const useConsole = create<ConsoleState>()(
     (set, get) => {
       /* ---------- 内部工具 ---------- */
 
+      const requireModel = () => {
+        if (get().settings.model) return true;
+        toast("请先在设置的模型页面配置并选择模型，再发送消息");
+        return false;
+      };
+
       const updateSession = (id: string, fn: (s: Session) => Session) =>
         set((st) => {
           const sess = st.sessions[id];
@@ -321,6 +327,7 @@ export const useConsole = create<ConsoleState>()(
     opts?: { regenerateFrom?: string },
     mode: "ask" | "code" = "code",
       ) => {
+        if (!requireModel()) return;
         const trace = useTrace.getState();
         // P2-2：本轮事件就地缓冲——切会话后 trace.events 会被清空重灌，
         // 不能再用「全局 events.length」当切片起点，否则本轮用量静默丢失。
@@ -512,8 +519,8 @@ export const useConsole = create<ConsoleState>()(
         sessions: {},
         active: null,
         settings: { model: DEFAULT_MODEL, groups: [] },
-        // P2-1：初始用「默认模型」占位，避免 syncDefaultModel 异步返回前 UI fallback 到裸 model id
-        modelLabel: "默认模型",
+        // syncDefaultModel 返回前也明确显示未配置状态，避免误以为已有默认模型
+        modelLabel: "未配置模型",
         busyThreads: new Set<string>(),
         attachments: [],
         pendingUploads: [],
@@ -647,11 +654,17 @@ export const useConsole = create<ConsoleState>()(
           ws.broadcast("sessions", { action: "batchDelete", ids: [...drop] });
         },
 
-        clearThread: () => {
+        clearThread: async () => {
           const t = get().active;
           if (!t) return;
+          try {
+            get().abortControllers[t]?.abort();
+            await clearThreadOnServer(t);
+          } catch {
+            toast("清空失败，历史消息已保留，请重试");
+            return;
+          }
           updateSession(t, (s) => ({ ...s, messages: [] }));
-          clearThreadOnServer(t);
           // 落盘成功后再广播：其他标签页 hydrate 才能看到已清空（2026-09-11 多标签同步）
           _syncAndBroadcast(t, "clear");
           void useTrace.getState().loadForThread(t);
@@ -706,6 +719,7 @@ export const useConsole = create<ConsoleState>()(
           }
           const text = newText.trim();
           if (!text) return;
+          if (!requireModel()) return;
           // 删除从 index 开始的所有消息（原用户消息 + 后续 AI 回复）
           updateSession(t, (s) => ({ ...s, messages: s.messages.slice(0, index) }));
           get().syncThread(t);
@@ -729,6 +743,11 @@ export const useConsole = create<ConsoleState>()(
               set((st) => ({
                 settings: { ...st.settings, model: dm },
                 modelLabel: resolveModelLabel(cfg, dm),
+              }));
+            } else {
+              set((st) => ({
+                settings: { ...st.settings, model: "" },
+                modelLabel: "未配置模型",
               }));
             }
           } catch {
@@ -803,6 +822,7 @@ export const useConsole = create<ConsoleState>()(
           }
           // 只拦截「目标会话自身」的生成，其他会话在跑不阻塞跨会话并行发送
           if (!text && !atts.length) return;
+          if (!requireModel()) return;
           if (get().busyThreads.has(t)) {
             toast("当前会话正在生成中");
             return;
@@ -828,6 +848,7 @@ export const useConsole = create<ConsoleState>()(
           const t = get().active;
           if (!t) return;
           if (get().busyThreads.has(t)) return;
+          if (!requireModel()) return;
           // 移除审批占位气泡，结果由本轮回执接管（/api/resume 返回一次性 JSON）
           updateSession(t, (s) => ({ ...s, messages: s.messages.filter((m) => !m.pending) }));
           const trimmed = note?.trim();
@@ -904,6 +925,7 @@ export const useConsole = create<ConsoleState>()(
             toast("有待审批的操作，先处理后才能重新生成");
             return;
           }
+          if (!requireModel()) return;
           // 记录被截掉的最后一条 assistant 消息 id，传给后端做幂等/去重
           const regenFrom = msgs[end]?.id;
           updateSession(t, (st) => ({ ...st, messages: st.messages.slice(0, end), ts: Date.now() }));

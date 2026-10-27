@@ -1,6 +1,7 @@
 ﻿import { useEffect, lazy, Suspense } from "react";
 import Sidebar from "./components/Sidebar";
 import ChatArea from "./components/ChatArea";
+import ExecutionPanel from "./components/chat/ExecutionPanel";
 // 设置弹窗（含 10 个设置面板，~80KB）懒加载：用户点设置按钮才下载
 const SettingsModal = lazy(() => import("./components/SettingsModal"));
 const ArtifactsView = lazy(() => import("./components/ArtifactsView"));
@@ -20,9 +21,9 @@ import { CollabRoom } from "./components/collab-v2";
 
 import "./components/collab-v2/collab-v2.css";
 import { useConsole } from "./store/console";
-import { fetchInterruptedSessions, fetchTools, pushGroups, recoverSession } from "./lib/api";
+import { fetchTools, pushGroups } from "./lib/api";
 import { useTrace } from "./store/trace";
-import { useUi, askConfirm, syncSettingsFromHash, toast } from "./store/ui";
+import { useUi, syncSettingsFromHash, toast } from "./store/ui";
 import { useCollabStore } from "./store/collab";
 import { ws } from "./lib/ws";
 import { notify, requestNotifyPermission } from "./lib/notify";
@@ -33,8 +34,6 @@ import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
    - 若没有任何会话，自动新建一个；
    - 若已有 active 会话，载入其历史轨迹。 */
 export default function App() {
-  const active = useConsole((s) => s.active);
-  const sessions = useConsole((s) => s.sessions);
   const newSession = useConsole((s) => s.newSession);
   const loadForThread = useTrace((s) => s.loadForThread);
 
@@ -55,24 +54,8 @@ export default function App() {
 
   useEffect(() => {
     // 首屏把聊天实际模型同步为配置里的 default_model（避免仍走硬编码 deepseek）
+    const { active, sessions } = useConsole.getState();
     void useConsole.getState().syncDefaultModel();
-    // 任务5：检查未完成会话（崩溃恢复）
-    void (async () => {
-      try {
-        const r = await fetchInterruptedSessions();
-        if (r.total > 0) {
-          const sid = r.sessions[0].thread_id;
-          askConfirm(
-            `检测到 ${r.total} 个未完成会话，是否恢复最近的会话 ${sid.slice(0, 8)}？`,
-            async () => {
-              await recoverSession(sid);
-              toast(`已恢复会话 ${sid.slice(0, 8)}，请发送消息继续`);
-              useConsole.getState().switchSession(sid);
-            },
-          );
-        }
-      } catch { /* 静默：后端不可达时不阻塞首屏 */ }
-    })();
     // 从 URL hash 恢复设置浮层（#settings/<tab>/<sub>）：刷新 / 深链 / 前进后退
     syncSettingsFromHash();
     if (!active && Object.keys(sessions).length === 0) {
@@ -233,6 +216,7 @@ export default function App() {
   const closeSb = useUi((s) => s.closeSb);
   const collabRoomOpen = useCollabStore((s) => s.roomOpen);
   const setCollabRoomOpen = useCollabStore((s) => s.setRoomOpen);
+  const executionOpen = useUi((s) => s.executionOpen);
 
   return (
     <ErrorBoundary>
@@ -241,7 +225,10 @@ export default function App() {
         <Sidebar />
         {sbOpen && <div className="sb-mask show" onClick={closeSb} />}
         <div className="main-col">
-          <ErrorBoundary name="ChatArea"><ChatArea /></ErrorBoundary>
+          <div className="chat-workspace" data-task-open={executionOpen}>
+            <ErrorBoundary name="ChatArea"><ChatArea /></ErrorBoundary>
+            <ErrorBoundary name="ExecutionPanel"><ExecutionPanel /></ErrorBoundary>
+          </div>
         </div>
       </div>
       <ErrorBoundary name="SettingsModal">

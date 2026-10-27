@@ -49,13 +49,13 @@ class NodeContext:
 
     # ===== 图执行相关 =====
     graph_spec: Optional[Dict[str, Any]] = None  # 图拓扑
-    max_steps: int = 50  # 最大步数
-    max_empty_yields: int = 3  # 最大空产出次数
-    max_tool_result_chars: int = 4000  # 最大工具结果字符数
+    max_steps: int = 0  # 0 表示不限
+    max_empty_yields: int = 0  # 0 表示不限
+    max_tool_result_chars: int = 0  # 0 表示完整保留工具输出
     enable_planning: bool = True  # 启用规划
     max_replans: int = 2  # 最大重规划次数
     enable_verification: bool = True  # 启用验证
-    max_verifications: int = 2  # 单工具验证失败重试上限（验证熔断阈值）
+    max_verifications: int = 0  # 0 表示验证失败后继续修正
     router_fail_threshold: int = 3  # 路由器失败阈值
     scene_hint: str = ""  # 场景提示
     _explore_nudge_at: int = 0  # 探索提示位置
@@ -110,13 +110,13 @@ class NodeContext:
             _cot=getattr(agent, "_cot", False),
             # 图执行相关
             graph_spec=getattr(agent, "graph_spec", None),
-            max_steps=getattr(agent, "max_steps", 50),
-            max_empty_yields=getattr(agent, "max_empty_yields", 3),
-            max_tool_result_chars=getattr(agent, "max_tool_result_chars", 4000),
+            max_steps=getattr(agent, "max_steps", 0),
+            max_empty_yields=getattr(agent, "max_empty_yields", 0),
+            max_tool_result_chars=getattr(agent, "max_tool_result_chars", 0),
             enable_planning=getattr(agent, "enable_planning", True),
             max_replans=getattr(agent, "max_replans", 2),
             enable_verification=getattr(agent, "enable_verification", True),
-            max_verifications=getattr(agent, "max_verifications", 2),
+            max_verifications=getattr(agent, "max_verifications", 0),
             router_fail_threshold=getattr(agent, "router_fail_threshold", 3),
             scene_hint=getattr(agent, "scene_hint", ""),
             _explore_nudge_at=getattr(agent, "_explore_nudge_at", 0),

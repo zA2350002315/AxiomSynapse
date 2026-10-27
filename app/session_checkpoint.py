@@ -24,6 +24,7 @@ import sqlite3
 import threading
 import time
 from dataclasses import dataclass, field, asdict
+from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("synapse_agent.session_checkpoint")
@@ -111,11 +112,16 @@ class SessionCheckpointStore:
         self._lock = threading.Lock()
         self._init_db()
 
-    def _get_conn(self) -> sqlite3.Connection:
+    @contextmanager
+    def _get_conn(self):
         conn = sqlite3.connect(self._db_path, timeout=10)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        return conn
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_db(self):
         with self._get_conn() as conn:
@@ -175,10 +181,22 @@ class SessionCheckpointStore:
                 statuses).fetchall()
         return [SessionCheckpoint.from_row(r) for r in rows]
 
-    def delete(self, thread_id: str) -> bool:
+    def mark_recovered(self, checkpoint: SessionCheckpoint) -> bool:
+        """Only transition the exact checkpoint the caller inspected."""
         with self._lock, self._get_conn() as conn:
             cur = conn.execute(
-                "DELETE FROM session_checkpoints WHERE thread_id = ?", (thread_id,))
+                "UPDATE session_checkpoints SET status=?, updated_at=? "
+                "WHERE thread_id=? AND status=? AND updated_at=?",
+                (SessionStatus.RECOVERED, time.time(), checkpoint.thread_id,
+                 checkpoint.status, checkpoint.updated_at))
+            return cur.rowcount == 1
+
+    def delete(self, thread_id: str, *, expected: Optional[SessionCheckpoint] = None) -> bool:
+        with self._lock, self._get_conn() as conn:
+            condition = " AND status=? AND updated_at=?" if expected is not None else ""
+            params = (thread_id, expected.status, expected.updated_at) if expected is not None else (thread_id,)
+            cur = conn.execute(
+                "DELETE FROM session_checkpoints WHERE thread_id = ?" + condition, params)
             conn.commit()
             return cur.rowcount > 0
 
@@ -279,8 +297,7 @@ def load_checkpoint(thread_id: str) -> Optional[SessionCheckpoint]:
 def list_interrupted_sessions() -> List[Dict[str, Any]]:
     """列出所有 interrupted 状态的会话（供 API / UI 调用）。"""
     try:
-        cps = get_store().list_by_status([
-            SessionStatus.INTERRUPTED, SessionStatus.RECOVERED])
+        cps = get_store().list_by_status([SessionStatus.INTERRUPTED])
         return [cp.to_dict() for cp in cps]
     except Exception:  # noqa: BLE001
         return []
@@ -307,6 +324,15 @@ def mark_completed(thread_id: str, state: Any, *,
     """标记会话为 completed（消息正常完成时调用）。"""
     save_checkpoint(thread_id, state, status=SessionStatus.COMPLETED,
                     last_tool_call_id=last_tool_call_id)
+
+
+def mark_interrupted(thread_id: str, state: Any) -> None:
+    """Retain the original recovery evidence when execution stops without acceptance."""
+    store = get_store()
+    checkpoint = store.get(thread_id) or SessionCheckpoint(thread_id=thread_id)
+    checkpoint.status = SessionStatus.INTERRUPTED
+    checkpoint.message_count = len(getattr(state, "messages", []) or [])
+    store.upsert(checkpoint)
 
 
 def mark_interrupted_on_startup() -> int:
@@ -341,6 +367,10 @@ def register_active_session(thread_id: str, state: Any) -> None:
 def unregister_active_session(thread_id: str) -> None:
     """注销进行中的会话。"""
     _active_threads.pop(thread_id, None)
+
+
+def is_session_active(thread_id: str) -> bool:
+    return thread_id in _active_threads
 
 
 def _save_all_active_on_shutdown() -> None:

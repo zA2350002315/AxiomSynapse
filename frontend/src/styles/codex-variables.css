@@ -1,179 +1,127 @@
-﻿/* ================= Codex 变量 ================= */
-
-:root {
-  /* 主色：Codex 绿色 */
-  --pink: #10a37f;
-  --pink-text: #10a37f;
-  --green: #10a37f;
-
-  /* 渐变 */
-  --grad: #10a37f;
-  --grad-user: #10a37f;
-  --grad-avatar-user: #0d8a6a;
-  --grad-active: rgba(16, 163, 127, 0.15);
-
-  /* 背景色：浅色主题默认 */
-  --bg1: #ffffff;
-  --bg2: #f9f9f9;
+/* Shared palette. Component styles consume these tokens in both themes. */
+:root, :root[data-theme="light"] {
+  color-scheme: light;
+  --bg1: #f4f4f4;
+  --bg2: #eeeeee;
   --surface: #ffffff;
-  --surface-2: #f3f4f6;
-  --surface-hover: rgba(0, 0, 0, 0.04);
-
-  /* 边框 */
-  --line: rgba(0, 0, 0, 0.1);
-
-  /* 文字 */
-  --txt: #1f2937;
-  --txt2: #4b5563;
-  --txt3: #6b7280;
-
-  /* 圆角 */
-  --radius-sm: 6px;
-  --radius-md: 8px;
-
-  /* 变量别名 */
-  --text: #1f2937;
-  --text-dim: #4b5563;
-  --text-secondary: #4b5563;
-  --text-tertiary: #6b7280;
-  --text-primary: #1f2937;
-  --bg: #ffffff;
-  --bg-primary: #ffffff;
-  --bg-secondary: #f9f9f9;
-  --bg-tertiary: #f3f4f6;
-  --bg-sub: #f3f4f6;
-  --bg-soft: #f9f9f9;
-  --bg-elev: #ffffff;
-  --bg-input: #f9f9f9;
-  --bg-hover: #f3f4f6;
-  --border-color: rgba(0, 0, 0, 0.1);
-  --border-strong: rgba(0, 0, 0, 0.2);
-  --hover: #f3f4f6;
-  --card-bg: #ffffff;
-  --input-bg: #f9f9f9;
-  --surface-strong: #f3f4f6;
-  --shadow: 0 4px 16px rgba(0,0,0,.1);
-
-  /* 代码块 */
-  --pre-bg: #f6f8fa;
-  --pre-text: #24292f;
-  --pre-border: #d0d7de;
+  --surface-2: #f5f5f5;
+  --surface-hover: #ebebeb;
+  --surface-strong: #ffffff;
+  --sidebar-bg: #f8f8f8;
+  --chat-bg: #ffffff;
+  --line: #e3e3e3;
+  --border-strong: #c9c9c9;
+  --txt: #171717;
+  --txt2: #525252;
+  --txt3: #6b6b6b;
+  --pink: #171717;
+  --pink-text: #262626;
+  --green: #28764c;
+  --purple: #616161;
+  --cyan: #616161;
+  --blue: #616161;
+  --amber: #926017;
+  --red: #ba363e;
+  --danger-rgb: 186, 54, 62;
+  --accent-rgb: 23, 23, 23;
+  --on-accent: #fff;
+  --grad: #171717;
+  --grad-active: #eaeaea;
+  --hero-gradient: linear-gradient(110deg, #171717, #737373);
+  --ambient-one: rgba(0, 0, 0, .025);
+  --ambient-two: rgba(0, 0, 0, .015);
+  --shadow: 0 4px 20px rgba(0, 0, 0, .035);
+  --shadow-pop: 0 22px 70px rgba(0, 0, 0, .14);
+  --overlay: rgba(0, 0, 0, .35);
+  --pre-bg: #f6f6f6;
+  --pre-text: #333333;
+  --pre-border: #e3e3e3;
+  --code-bg: #ededed;
+  --code-text: #333333;
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  --radius-xs: 5px;
+  --radius-sm: 9px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 22px;
+  --r: 12px;
+  --font-ui: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+  --panel: var(--surface-strong);
+  --panel2: var(--surface-2);
+  --text: var(--txt);
+  --txt1: var(--txt);
+  --text-primary: var(--txt);
+  --text-secondary: var(--txt2);
+  --text-muted: var(--txt3);
+  --text-tertiary: var(--txt3);
+  --text-dim: var(--txt3);
+  --bg: var(--bg1);
+  --bg-primary: var(--surface);
+  --bg-secondary: var(--surface-2);
+  --bg-tertiary: var(--surface-hover);
+  --bg-elev: var(--surface);
+  --bg-input: var(--surface-2);
+  --bg-sub: var(--surface-2);
+  --bg-soft: var(--surface-2);
+  --bg-hover: var(--surface-hover);
+  --hover: var(--surface-hover);
+  --card-bg: var(--surface);
+  --input-bg: var(--surface);
+  --btn-bg: var(--surface-2);
+  --log-bg: var(--pre-bg);
+  --txt-dim: var(--txt3);
+  --input-border: var(--line);
+  --border: var(--line);
+  --border-color: var(--line);
+  --accent: var(--pink);
+  --accent-color: var(--pink);
+  --accent-bg: rgba(var(--accent-rgb), .1);
+  --accent-soft: rgba(var(--accent-rgb), .1);
+  --chip-bg: var(--surface-2);
+  --link: var(--pink-text);
+  --strong: var(--txt);
+  --grad-user: var(--grad-active);
+  --grad-avatar-user: var(--grad);
 }
 
-/* ================= 暗色主题 ================= */
 :root[data-theme="dark"] {
-  --pink: #10a37f !important;
-  --pink-text: #10a37f !important;
-  --green: #10a37f !important;
-
-  --grad: #10a37f !important;
-  --grad-user: #10a37f !important;
-  --grad-avatar-user: #0d8a6a !important;
-  --grad-active: rgba(16, 163, 127, 0.15) !important;
-
-  --bg1: #0a0a0a !important;
-  --bg2: #0f0f0f !important;
-  --surface: #1e1e1e !important;
-  --surface-2: #252525 !important;
-  --surface-hover: rgba(255, 255, 255, 0.05) !important;
-
-  --line: rgba(255, 255, 255, 0.15) !important;
-
-  --txt: #f0f0f0 !important;
-  --txt2: #c0c0c0 !important;
-  --txt3: #9a9a9a !important;
-
-  --text: #e0e0e0 !important;
-  --text-dim: #d0d0d0 !important;
-  --text-secondary: #d0d0d0 !important;
-  --text-tertiary: #a0a0a0 !important;
-  --text-primary: #e0e0e0 !important;
-  --bg: #0a0a0a !important;
-  --bg-primary: #141414 !important;
-  --bg-secondary: #1a1a1a !important;
-  --bg-tertiary: #242424 !important;
-  --bg-sub: #1a1a1a !important;
-  --bg-soft: #1a1a1a !important;
-  --bg-elev: #141414 !important;
-  --bg-input: #1a1a1a !important;
-  --bg-hover: #242424 !important;
-  --border-color: rgba(255, 255, 255, 0.1) !important;
-  --border-strong: rgba(255, 255, 255, 0.2) !important;
-  --hover: #242424 !important;
-  --card-bg: #141414 !important;
-  --input-bg: #1a1a1a !important;
-  --surface-strong: #1a1a1a !important;
-  --shadow: 0 4px 16px rgba(0,0,0,.3) !important;
-
-  /* 代码块 */
-  --pre-bg: #161b22 !important;
-  --pre-text: #e6edf3 !important;
-  --pre-border: #30363d !important;
-}
-
-
-/* ================= 会话卡片 ================= */
-:root[data-theme="dark"] .session {
-  border: 1px solid transparent !important;
-  background: transparent !important;
-}
-
-:root[data-theme="dark"] .session:hover {
-  background: rgba(255, 255, 255, 0.05) !important;
-  border-color: transparent !important;
-}
-
-:root[data-theme="dark"] .session.active {
-  background: rgba(16, 163, 127, 0.1) !important;
-  border-left: 2px solid #10a37f !important;
-}
-
-/* ================= 会话操作按钮 ================= */
-:root[data-theme="dark"] .s-del,
-:root[data-theme="dark"] .s-pin-btn,
-:root[data-theme="dark"] .s-ren-btn,
-:root[data-theme="dark"] .s-tag-btn {
-  opacity: 0 !important;
-  color: #a0a0a0 !important;
-  background: transparent !important;
-}
-
-:root[data-theme="dark"] .session:hover .s-del,
-:root[data-theme="dark"] .session:hover .s-pin-btn,
-:root[data-theme="dark"] .session:hover .s-ren-btn,
-:root[data-theme="dark"] .session:hover .s-tag-btn,
-:root[data-theme="dark"] .session.active .s-del,
-:root[data-theme="dark"] .session.active .s-pin-btn,
-:root[data-theme="dark"] .session.active .s-ren-btn,
-:root[data-theme="dark"] .session.active .s-tag-btn,
-:root[data-theme="dark"] .session:focus-within .s-del,
-:root[data-theme="dark"] .session:focus-within .s-pin-btn,
-:root[data-theme="dark"] .session:focus-within .s-ren-btn,
-:root[data-theme="dark"] .session:focus-within .s-tag-btn,
-:root[data-theme="dark"] .s-del:focus-visible,
-:root[data-theme="dark"] .s-pin-btn:focus-visible,
-:root[data-theme="dark"] .s-ren-btn:focus-visible,
-:root[data-theme="dark"] .s-tag-btn:focus-visible {
-  opacity: 1 !important;
-}
-
-:root[data-theme="dark"] .s-del:hover,
-:root[data-theme="dark"] .s-pin-btn:hover,
-:root[data-theme="dark"] .s-ren-btn:hover,
-:root[data-theme="dark"] .s-tag-btn:hover {
-  color: #fff !important;
-  background: rgba(255, 255, 255, 0.1) !important;
-}
-
-/* ================= 模型标签 ================= */
-:root[data-theme="dark"] .s-model {
-  color: #707070 !important;
-  background: transparent !important;
-}
-
-/* ================= 新会话按钮 ================= */
-:root[data-theme="dark"] #sidebar > .ui-btn-primary {
-  background: #10a37f !important;
-  border: none !important;
-  border-radius: 6px !important;
+  color-scheme: dark;
+  --bg1: #090909;
+  --bg2: #111111;
+  --surface: #1b1b1b;
+  --surface-2: #242424;
+  --surface-hover: #303030;
+  --surface-strong: #1b1b1b;
+  --sidebar-bg: #141414;
+  --chat-bg: #111111;
+  --line: #2d2d2d;
+  --border-strong: #454545;
+  --txt: #f2f2f2;
+  --txt2: #c2c2c2;
+  --txt3: #999999;
+  --pink: #ededed;
+  --pink-text: #e0e0e0;
+  --green: #78bb95;
+  --purple: #b0b0b0;
+  --cyan: #b0b0b0;
+  --blue: #b0b0b0;
+  --amber: #d6b379;
+  --red: #ed9298;
+  --danger-rgb: 237, 146, 152;
+  --accent-rgb: 237, 237, 237;
+  --on-accent: #171717;
+  --grad: #ededed;
+  --grad-active: #272727;
+  --hero-gradient: linear-gradient(110deg, #f5f5f5, #a3a3a3);
+  --ambient-one: rgba(255, 255, 255, .025);
+  --ambient-two: rgba(255, 255, 255, .015);
+  --shadow: 0 4px 20px rgba(0, 0, 0, .1);
+  --shadow-pop: 0 28px 90px rgba(0, 0, 0, .5);
+  --overlay: rgba(0, 0, 0, .65);
+  --pre-bg: #151515;
+  --pre-text: #dedede;
+  --pre-border: #333333;
+  --code-bg: #2b2b2b;
+  --code-text: #dedede;
 }

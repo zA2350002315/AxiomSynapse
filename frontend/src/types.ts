@@ -313,6 +313,7 @@ export interface ConnectionDef {
 export interface ModelsConfig {
   providers: Record<string, ProviderDef>;
   models: CustomModelDef[];
+  allow_edit?: boolean;
   default_model?: string;
   default_image_model?: string; // 生图模型与 chat 统一管理：purpose:image 条目同列，默认生图模型同文件标注
 }
@@ -385,6 +386,9 @@ export interface ProgramSummary {
   /** 工件是否已落盘 programs/<id>.json（重启后仍会恢复） */
   persisted: boolean;
   task_description: string;
+  source_thread?: string | null;
+  invalid_reason?: string | null;
+  match_exact?: string | null;
 }
 
 /** get action：完整工件详情 */
@@ -693,6 +697,10 @@ export interface CustomModelDef {
   purpose?: string;
   max_tokens?: number;
   temperature?: number;
+  context_window?: number | null;
+  context_ratio?: number | null;
+  detected_context_window?: number | null;
+  effective_context_tokens?: number;
 }
 
 export type MemoryKind = "preference" | "fact" | "skill" | "todo" | "lesson";

@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 _cfg = get_config()
 _SCAN_INTERVAL = _cfg.automation.scan_interval
-_RUN_TIMEOUT = _cfg.automation.run_timeout
+_RUN_TIMEOUT = _cfg.automation.run_timeout or None
 # 子图失败的返回文本特征（_parallel_subrun 用这些前缀包裹异常，不会抛到外层）
 _FAIL_MARKS = ("[子任务运行失败]", "[执行异常]")
 
@@ -39,7 +39,7 @@ class AutomationScheduler(threading.Thread):
         self._run_async = run_async_fn
         self._running: Set[int] = set()
         self._lock = threading.Lock()
-        self._stop = threading.Event()
+        self._stop_event = threading.Event()
 
     def run(self) -> None:
         # 启动清扫：上次进程被杀/crash 留下的 running 行（否则会被立刻重拾，且卡在 running）
@@ -49,16 +49,16 @@ class AutomationScheduler(threading.Thread):
                 logger.info(f"[scheduler] 启动清扫：{n} 个任务上次执行中断，已标记并重排")
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"[scheduler] 启动清扫失败: {exc}")
-        while not self._stop.is_set():
+        while not self._stop_event.is_set():
             try:
                 self._scan_once()
             except Exception as exc:  # noqa: BLE001 - 调度循环本身不允许死
                 logger.error(f"[scheduler] 扫描异常: {type(exc).__name__}: {exc}")
-            self._stop.wait(_SCAN_INTERVAL)
+            self._stop_event.wait(_SCAN_INTERVAL)
 
     def stop(self, timeout: float = 5.0) -> None:
         """停止调度线程，等待最多 timeout 秒。"""
-        self._stop.set()
+        self._stop_event.set()
         if self.is_alive():
             self.join(timeout=timeout)
             if self.is_alive():

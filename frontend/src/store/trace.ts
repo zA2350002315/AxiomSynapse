@@ -75,6 +75,8 @@ function fingerprint(e: TraceEvent): string {
 export const useTrace = create<TraceState>((set, get) => {
   /** 摄入一批（已按 thread 过滤的）事件；tid 为指纹桶归属会话 */
   const ingest = (cur: TraceEvent[], tid: string) => {
+    const previous = get().events;
+    if (cur.length === previous.length && cur.every((event, index) => fingerprint(event) === fingerprint(previous[index]))) return;
     const seen = seenBucket(tid);
     const buf = [...get().toolBuffer];
     for (const e of cur) {
@@ -92,15 +94,16 @@ export const useTrace = create<TraceState>((set, get) => {
   /** 只保留归属当前目标会话的事件（后端 trace 是进程级全量，跨会话事件会串线） */
   const forActiveThread = (evs: TraceEvent[]) => {
     const tid = get().activeThread;
-    if (!tid) return evs;
+    if (!tid) return [];
     return evs.filter((e) => !e.thread_id || e.thread_id === tid);
   };
 
   const pull = async (threadId: string) => {
     // 会话已切走：丢弃本次结果，否则旧线程快照会覆盖新会话面板
     const active = get().activeThread;
-    if (active && threadId !== active) return;
+    if (threadId !== active) return;
     const d = await fetchTrace();
+    if (get().activeThread !== threadId) return;
     ingest((d.events || []).filter((e) => e.thread_id === threadId), threadId);
   };
 
@@ -154,13 +157,13 @@ export const useTrace = create<TraceState>((set, get) => {
       // 绝不清空全局——否则与异步到达的旧会话 SSE 回调竞态，会误过滤新会话事件。
       if (threadId) seenByThread.delete(threadId);
       set({ activeThread: threadId, events: [], toolBuffer: [] });
-      if (!threadId) return;
+      if (!threadId) { set({ loading: false }); return; }
       try {
         await pull(threadId);
       } catch {
         /* 保留空面板 */
       } finally {
-        set({ loading: false });
+        if (get().activeThread === threadId) set({ loading: false });
       }
     },
 

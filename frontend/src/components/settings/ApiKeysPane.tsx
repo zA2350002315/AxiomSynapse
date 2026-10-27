@@ -47,21 +47,15 @@ function KeyCreatedModal({ data, onClose }: { data: ApiKeyCreateResponse; onClos
   };
 
   return (
-    <div style={{
-      position: "fixed", inset: 0, zIndex: 9999,
-      backgroundColor: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)",
-      display: "flex", alignItems: "center", justifyContent: "center",
-    }} onClick={handleClose}>
-      <div style={{
+    <div className="settings-dialog-mask" onClick={handleClose}>
+      <div className="settings-dialog" style={{
         width: 480, maxWidth: "90vw",
-        backgroundColor: "var(--bg-primary)", borderRadius: 12,
-        border: "1px solid var(--border)", boxShadow: "0 20px 60px rgba(0,0,0,0.4)",
         overflow: "hidden",
       }} onClick={(e) => e.stopPropagation()}>
         {/* 头部 */}
         <div style={{
           padding: "20px 24px",
-          background: "linear-gradient(135deg, rgba(34,197,94,0.1), rgba(34,197,94,0.02))",
+          background: "var(--surface-2)",
           borderBottom: "1px solid var(--border)",
         }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 6 }}>

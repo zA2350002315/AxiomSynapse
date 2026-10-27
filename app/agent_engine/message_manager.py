@@ -5,8 +5,8 @@
 非系统消息压缩成一条 ``[会话摘要] `` 开头的 system 消息；超过硬上限则直接裁剪。
 
 配置（环境变量，运行期可读，测试可 monkeypatch）：
-- ``SA_MAX_MESSAGES``         消息条数硬上限，默认 200
-- ``SA_SUMMARY_THRESHOLD``   触发自动摘要的阈值，默认 150
+- ``SA_MAX_MESSAGES``         消息条数硬上限，默认 0（不限）
+- ``SA_SUMMARY_THRESHOLD``   触发自动摘要的阈值，默认 0（关闭条数触发）
 - ``SA_AUTO_SUMMARY``        是否自动摘要，默认 1（设 0 关闭，仅硬裁剪）
 """
 from __future__ import annotations
@@ -25,11 +25,11 @@ _SUMMARIZE_BATCH = 50
 
 
 def _cfg_max_messages() -> int:
-    return int(os.environ.get("SA_MAX_MESSAGES", "200"))
+    return int(os.environ.get("SA_MAX_MESSAGES", "0"))
 
 
 def _cfg_summary_threshold() -> int:
-    return int(os.environ.get("SA_SUMMARY_THRESHOLD", "150"))
+    return int(os.environ.get("SA_SUMMARY_THRESHOLD", "0"))
 
 
 def _cfg_auto_summary() -> bool:
@@ -133,7 +133,9 @@ async def enforce_message_cap(agent: Any, state: Any) -> Dict[str, Any]:
     thresh = _cfg_summary_threshold()
     stats: Dict[str, Any] = {"before": n, "after": n, "action": "none"}
 
-    if n <= thresh:
+    if max_n <= 0 and thresh <= 0:
+        return stats
+    if thresh > 0 and n <= thresh and (max_n <= 0 or n <= max_n):
         return stats
 
     # 防递归：摘要 LLM 调用期间不再进入本函数
@@ -141,7 +143,7 @@ async def enforce_message_cap(agent: Any, state: Any) -> Dict[str, Any]:
         return stats
 
     # 1) 硬上限：直接裁剪最早的非系统消息
-    if n > max_n:
+    if max_n > 0 and n > max_n:
         kept = _hard_trim(msgs, max_n)
         state.messages = kept
         logger.info("消息已裁剪，保留最近 %d 条", len(kept))
@@ -149,7 +151,7 @@ async def enforce_message_cap(agent: Any, state: Any) -> Dict[str, Any]:
         return stats
 
     # 2) 阈值摘要：把最早一批非系统消息压缩成一条摘要
-    if _cfg_auto_summary():
+    if thresh > 0 and n > thresh and _cfg_auto_summary():
         agent._msg_cap_busy = True
         try:
             replaced = await _summarize_oldest_async(agent, msgs)

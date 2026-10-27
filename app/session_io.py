@@ -186,7 +186,7 @@ def _slim_stale_tools(anchor: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def trim_history(state: SynapseState, anchor_turns: int = 12,
-                 recent_turns: int = 8) -> List[Dict[str, Any]]:
+                 recent_turns: int = 8, *, token_budget: Optional[int] = None) -> List[Dict[str, Any]]:
     """稳定锚裁剪：冻结最老 ``anchor_turns`` 轮作为缓存锚（头部分叉仅限陈旧
     工具输出幂等精简，见下），只压缩中间段（锚与最近窗口之间），丢掉的
     middle 返回供摘要压缩。
@@ -204,14 +204,13 @@ def trim_history(state: SynapseState, anchor_turns: int = 12,
     被数学压死。折叠只缩 content、不动条数/配对/角色，幂等只分叉一次后重稳。
     """
     msgs = state.messages
+    if token_budget is not None and estimate_tokens(json.dumps(msgs, ensure_ascii=False)) <= token_budget:
+        return []
     anchor_n = anchor_turns * 2
     recent_n = recent_turns * 2
     if len(msgs) <= anchor_n + recent_n:
         # 未超阈值：全量历史保留（头部稳定）→ 高命中，不裁中间段；
         # 但对最近窗口之外的老历史仍做陈旧工具输出精简（体积防线，幂等）。
-        stale_zone = msgs[:max(0, len(msgs) - recent_n)]
-        if stale_zone:
-            _slim_stale_tools(stale_zone)  # 原地折叠（浅拷贝共享 dict 引用）
         return []
     middle = list(msgs[anchor_n: len(msgs) - recent_n])
     anchor = list(msgs[:anchor_n])
@@ -240,36 +239,31 @@ def trim_history(state: SynapseState, anchor_turns: int = 12,
                          for m in recent[:-1]):
             break  # tool 在本窗口内，配对有效，保留
         recent.pop()
-    anchor = _slim_stale_tools(anchor)
     state.messages = anchor + recent
     return middle
 
 
 async def compress_history(agent, state: SynapseState, dropped: List[Dict[str, Any]]) -> str:
-    """把被裁掉的对话片段与旧摘要合并，压缩成一份新摘要（≤600 字）存 scratchpad。
-
-    失败时保留旧摘要（不影响主流程）。每次裁剪触发一次 LLM 调用（~1-3k token），
-    换取后续每轮省下的数万 token 与信息连续性。
-    """
+    """将完整历史片段与旧摘要合并为交接记录，保留事实、约束和未完成工作。"""
     old = (state.history_summary if state.history_summary is not None else "")
     frag = "\n".join(
-        f"[{m.get('role')}] {str(m.get('content') or '')[:200]}"
-        for m in dropped[-40:]
-    )[:4000]
+        f"[{m.get('role')}] {str(m.get('content') or '')}"
+        for m in dropped
+    )
     if not frag.strip():
         return old
     if old:
         prompt = (
             f"【旧摘要】\n{old}\n\n【新增对话片段】\n{frag}\n\n"
-            "请把旧摘要与新增片段合并成一份更新后的中文摘要（≤300 字），"
-            "保留：用户核心目标、关键事实（路径/数字/接口/表名）、已确认结论、未完成事项。"
+            "请合并为完整的中文交接记录，不设字数上限。"
+            "保留用户目标、约束、关键事实（路径/数字/接口/表名）、已确认结论、未完成事项及恢复所需细节。"
             "只输出摘要正文。"
         )
     else:
         prompt = (
             f"【对话片段】\n{frag}\n\n"
-            "请压缩成中文摘要（≤300 字），保留：用户核心目标、关键事实"
-            "（路径/数字/接口/表名）、已确认结论、未完成事项。只输出摘要正文。"
+            "请整理为中文交接记录，不设字数上限；保留用户目标、约束、关键事实"
+            "（路径/数字/接口/表名）、已确认结论、未完成事项及恢复所需细节。只输出交接正文。"
         )
     try:
         async with asyncio.timeout(60):  # 压缩是辅助操作，60s 超时防无限挂起
@@ -278,7 +272,7 @@ async def compress_history(agent, state: SynapseState, dropped: List[Dict[str, A
                  {"role": "user", "content": prompt}],
                 model=agent._active_model(),
             )
-        summary = (r.content or "").strip()[:600]
+        summary = (r.content or "").strip()
         if summary:
             state.history_summary = summary
             sp.set(state, "_compress_count",
@@ -319,47 +313,20 @@ def _append_transcript_fallback(agent, dropped: List[Dict[str, Any]], summary: s
 
 
 
-# 本地 llama.cpp 以 -c 32768 建 KV 窗口；预留系统前缀+输出空间，安全预算取 28000。
-# 仅作用于本地模型；云端走 effective_context_budget（跟随模型窗口，未知回退预算线）。
-# 上下文预算跟随模型窗口：有效触发线 = 模型输入窗口 * 比例（约 80%），对齐
-# Claude Code/Cursor 的"按窗口比例压缩"。窗口未知时回退 agent.max_context_tokens。
-_CONTEXT_WINDOW_RATIO = 0.8
-_CONTEXT_BUDGET_FLOOR = 8000
+# 上下文预算跟随模型窗口与可配置比例，窗口未知时回退 agent.max_context_tokens。
+_CONTEXT_WINDOW_RATIO = 0.9
 
 
 def _model_context_window(model_id: Optional[str]) -> Optional[int]:
-    """取模型输入上下文窗口（token）。
-
-    顺序：models.json 模型条目可选字段 ``context_window``（显式最可靠）；其次
-    litellm 内置模型表（标准模型）；都没有返回 None（调用方回退，不编造）。
-    """
+    """按模型配置与真实模型名解析窗口；未知时保留全局兜底。"""
     if not model_id:
         return None
-    try:
-        from app.models_config import load_models
-        data = load_models()
-        entry = next((m for m in data.get("models", []) if m.get("id") == model_id), None)
-        cw = entry.get("context_window") if entry else None
-        if isinstance(cw, int) and cw > 0:
-            return cw
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        import litellm
-        import io as _io
-        import contextlib
-        with contextlib.redirect_stdout(_io.StringIO()), contextlib.redirect_stderr(_io.StringIO()):
-            info = litellm.get_model_info(model_id)
-            v = info.get("max_input_tokens")
-            if isinstance(v, int) and v > 0:
-                return v
-    except Exception:  # noqa: BLE001
-        return None
-    return None
+    from app.models_config import model_context_window
+    return model_context_window(model_id)
 
 
 def effective_context_budget(agent, model_id: Optional[str] = None) -> int:
-    """有效压缩触发线：模型窗口 * 0.8；窗口未知则回退 agent.max_context_tokens（行为不变）。"""
+    """按模型窗口及配置比例整理历史，未知窗口才用全局兜底。"""
     mid = model_id
     if not mid:
         try:
@@ -368,11 +335,12 @@ def effective_context_budget(agent, model_id: Optional[str] = None) -> int:
             mid = None
     window = _model_context_window(mid)
     if window:
-        return max(_CONTEXT_BUDGET_FLOOR, int(window * _CONTEXT_WINDOW_RATIO))
+        from app.models_config import get_model
+        ratio = (get_model(mid) or {}).get("context_ratio")
+        if type(ratio) not in (int, float) or not 0 < ratio <= 1:
+            ratio = _CONTEXT_WINDOW_RATIO
+        return max(1, int(window * ratio))
     return int(getattr(agent, "max_context_tokens", 60000))
-
-
-_LOCAL_CTX_BUDGET = 28000
 
 
 def _active_is_local(agent) -> bool:
@@ -418,23 +386,18 @@ def _fit_local_to_budget(msgs: List[Dict[str, Any]], budget: int) -> List[Dict[s
 
 async def maybe_compress_budget(agent, state: SynapseState,
                                  msgs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """token 预算哨兵（第三道防线，终极兜底）。
-
-    常规上下文管理由 L1 trim_history（条数裁剪）+ L2 compress_history（摘要）负责。
-    本函数只在 L1+L2 仍无法控制 token 时触发：连续压缩 ≥2 次仍超限 → context_reset。
-    不做压缩本身——模型上下文窗口远大于预算线，单次超限通常可正常处理。
-    """
+    """预算内保留原文；超预算时通过完整交接继续当前任务。"""
     is_local = _active_is_local(agent)
-    budget = _LOCAL_CTX_BUDGET if is_local else effective_context_budget(agent)
+    budget = effective_context_budget(agent)
     total = estimate_tokens(json.dumps(msgs, ensure_ascii=False))
     if total <= budget:
         return msgs
     if is_local:
         # 本地硬窗口：配对安全地裁剪到安全预算（云端不进入此分支，行为不变）
         return _fit_local_to_budget(msgs, budget)
-    if state is not None and sp.get(state, "_compress_count", 0) >= 2:
+    if state is not None:
         logger.info(
-            f"[compress] token {total}>{budget} 且压缩计数≥2，触发 context_reset"
+            f"[compress] token {total}>{budget}，创建完整交接记录"
         )
         return await _context_reset(agent, state, msgs)
     return msgs
@@ -445,7 +408,7 @@ async def _context_reset(agent, state: SynapseState,
     """context reset + 结构化交接（2026-09-04，缺口1）。
 
     与压缩的区别：压缩=原地摘要续接（同一份越来越长的历史）；重置=干净的新
-    开局，只带一份交接产物。触发条件：同任务连续压缩 ≥2 次仍超预算。
+    开局，只带一份交接产物。仅在实际上下文超预算时触发。
     保留：3 条头部 system（稳定前缀/缓存）+ 当前最新用户消息 + 交接产物。
     失败语义：LLM 失败则退回普通压缩路径（不阻塞）。
     """
@@ -456,23 +419,23 @@ async def _context_reset(agent, state: SynapseState,
     head = msgs[:head_n]
     body = msgs[head_n:]
     frag = "\n".join(
-        f"[{m.get('role')}] {str(m.get('content') or '')[:200]}"
-        for m in body[-60:]
-    )[:4000]
+        f"[{m.get('role')}] {str(m.get('content') or '')}"
+        for m in body
+    )
     plan = ""
     try:
-        plan = str(state.plan or "")[:800]
+        plan = str(state.plan or "")
     except Exception:  # noqa: BLE001
         plan = ""
     prompt = (f"【执行计划】\n{plan or '（无）'}\n\n【对话片段】\n{frag}")
     try:
         async with asyncio.timeout(60):  # 交接是辅助操作，60s 超时防无限挂起
             r = await agent.router.chat(
-                [{"role": "system", "content": HANDOFF_PROMPT},
+                [{"role": "system", "content": SUMMARY_PROMPT},
                  {"role": "user", "content": prompt}],
                 model=agent._active_model(),
             )
-        handoff = (r.content or "").strip()[:800]
+        handoff = (r.content or "").strip()
     except Exception:  # noqa: BLE001 - 交接失败/超时，原样返回不阻塞
         sp.set(state, "_compress_count", 0)
         return msgs
@@ -491,7 +454,7 @@ async def _context_reset(agent, state: SynapseState,
         "dropped_msgs": len(body) - (1 if last_user else 0),
     })
     logger.info(f"[ctx-reset:{state.thread_id[-8:]}] 上下文重置：交接产物 {len(handoff)} 字，"
-          f"丢弃 {len(body) - (1 if last_user else 0)} 条历史（当前输入保留）", flush=True)
+          f"丢弃 {len(body) - (1 if last_user else 0)} 条历史（当前输入保留）")
     return repair_tool_pairs(head + [handoff_msg] + ([last_user] if last_user else []))
 
 
@@ -543,7 +506,8 @@ def prune_sessions(agent, keep: str) -> None:
     for tid in list(agent.sessions.keys()):
         if removed >= overflow:
             break
-        if tid != keep:
+        lock = getattr(agent, "_thread_locks", {}).get(tid)
+        if tid != keep and not (lock and (lock.locked() or getattr(lock, "_waiters", None))):
             agent.sessions.pop(tid, None)
             # 同步清理步级快照（图内核每节点都深拷贝整个 state 存这里）——
             # 只清 sessions 不清 saver，被淘汰 thread 的整份 state 深拷贝会永久滞留（内存泄漏）
@@ -578,5 +542,12 @@ def persist_session(agent, thread_id: str, state: SynapseState) -> None:
         task = loop.create_task(agent.saver.save(thread_id, state))
         agent._bg_tasks.add(task)
         task.add_done_callback(agent._bg_tasks.discard)
+        saves = agent._session_saves.setdefault(thread_id, set())
+        saves.add(task)
+        def finished(done):
+            saves.discard(done)
+            if not saves and agent._session_saves.get(thread_id) is saves:
+                agent._session_saves.pop(thread_id, None)
+        task.add_done_callback(finished)
     except Exception:  # noqa: BLE001 - 落盘任务创建失败不应静默
         logger.warning("persist_session 落盘任务创建失败: thread_id=%s", thread_id, exc_info=True)

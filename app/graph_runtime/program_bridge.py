@@ -114,6 +114,9 @@ def approval_target(carrier, state) -> str:
     """
     spec = getattr(carrier, "graph_spec", None) or {}
     _nodes = [n for n in spec.get("nodes", []) or [] if isinstance(n, dict)]
+    for node in _nodes:
+        if node.get("__tool_approval_gate__"):
+            return str(node["id"])
     if "approval_node" in {n.get("id") for n in _nodes}:
         return "approval_node"
     for n in _nodes:

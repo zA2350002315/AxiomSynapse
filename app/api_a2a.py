@@ -6,15 +6,8 @@ import time
 from fastapi import Depends, Request
 from fastapi.responses import StreamingResponse
 
+from app.bootstrap import await_engine
 from app.http_utils import fail, get_auth_ctx, ok, sse_frame
-
-
-def _check_bearer(request, ctx) -> bool:
-    """A2A RPC 鉴权：未配置 token 放行，配置了必须匹配。"""
-    tok = ctx.a2a_token
-    if not tok:
-        return True
-    return request.headers.get("authorization", "") == f"Bearer {tok}"
 
 
 async def handle_a2a_rpc(request: Request, ctx=Depends(get_auth_ctx)):
@@ -23,11 +16,6 @@ async def handle_a2a_rpc(request: Request, ctx=Depends(get_auth_ctx)):
     if not isinstance(body, dict):
         return fail(400, "body 必须是 JSON 对象", "INVALID_PARAM")
     rpc_id = body.get("id", "1")
-    if not _check_bearer(request, ctx):
-        # 契约：JSON-RPC 错误走 envelope（HTTP 200 + error.code）
-        return ok({"jsonrpc": "2.0", "id": rpc_id,
-                   "error": {"code": -32000,
-                             "message": "未授权：缺少或错误的 A2A Token"}})
     if ctx.ensure_agent():
         return fail(503, "agent 未就绪", "SERVICE_UNAVAILABLE")
 
@@ -44,7 +32,10 @@ async def handle_a2a_rpc(request: Request, ctx=Depends(get_auth_ctx)):
     async def _async_executor(message: str) -> dict:
         import uuid as _uuid
         tid = "a2a-" + _uuid.uuid4().hex[:12]
-        res = await ctx.agent.run(tid, message, model=ctx.agent.model)
+        from app.security.context import execution_role, execution_owner
+        execution_role.set(ctx.user_role)
+        execution_owner.set(ctx.user_id)
+        res = await await_engine(ctx.agent.run(tid, message, model=ctx.agent.model))
         reply = res.get("reply") or res.get("error") or ""
         transcript = None
         try:
@@ -86,8 +77,7 @@ async def handle_a2a_rpc(request: Request, ctx=Depends(get_auth_ctx)):
             _a2a_subscribe(params, rpc_id),
             media_type="text/event-stream; charset=utf-8")
 
-    return ok(ctx.svc.dispatch(method, params, executor=sync_executor,
-                               id_=rpc_id))
+    return ok(await asyncio.to_thread(ctx.svc.dispatch, method, params, executor=sync_executor, id_=rpc_id))
 
 
 async def _a2a_send_sse(loop, params, rpc_id, sync_executor):
@@ -96,7 +86,7 @@ async def _a2a_send_sse(loop, params, rpc_id, sync_executor):
     event_q: asyncio.Queue = asyncio.Queue()
 
     def on_event(payload: dict) -> None:
-        event_q.put_nowait(payload)
+        loop.call_soon_threadsafe(event_q.put_nowait, payload)
 
     def worker():
         return message_send(params, executor=sync_executor,

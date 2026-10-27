@@ -19,6 +19,9 @@ from typing import Any, Dict, List, Optional
 DANGEROUS_TOOLS = {
     "powershell", "bash", "code_exec", "db_execute", "shell_exec",
     "write_file", "edit_file", "create_directory", "delete_file", "move_file",
+    "execute_sql", "git_clone", "git_commit", "git_branch", "rag_add_document",
+    "state_set", "graph_goto", "graph_add_correction", "materialize_now", "restore_to",
+    "program_call", "run_skill_script",
 }
 
 
@@ -151,13 +154,13 @@ class APIKeyManager:
 
     def _save(self):
         """保存 API Keys 到 JSON 文件。"""
-        try:
-            os.makedirs(os.path.dirname(self._storage_path), exist_ok=True)
-            data = {"keys": [k.__dict__ for k in self._keys.values()]}
-            with open(self._storage_path, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-        except Exception as e:
-            print(f"[api_keys] 保存失败: {e}")
+        from pathlib import Path
+        path = Path(self._storage_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = {"keys": [k.__dict__ for k in self._keys.values()]}
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
 
     def generate_key(
         self,
@@ -279,6 +282,7 @@ class APIKeyManager:
                 if field in allowed_fields and value is not None:
                     setattr(api_key, field, value)
 
+            self._save()
             return api_key
 
     def rotate_key(self, key_id: str) -> Optional[tuple]:
@@ -292,18 +296,25 @@ class APIKeyManager:
             if old_key is None:
                 return None
 
-            # 生成新密钥，保留旧密钥的元数据
-            new_key_id, new_plaintext = self.generate_key(
-                name=f"{old_key.name} (rotated)",
-                user_id=old_key.user_id,
-                expires_in_days=None,  # 轮换后不设过期时间，或可配置
-                rate_limit=old_key.rate_limit,
-                daily_limit=old_key.daily_limit,
-                metadata={**old_key.metadata, "rotated_from": key_id},
-            )
-
-            # 撤销旧密钥
+            from dataclasses import replace
+            new_key_id = f"key_{secrets.token_hex(8)}"
+            new_plaintext = f"sk-{secrets.token_hex(32)}"
+            new_key = replace(old_key, key_id=new_key_id,
+                              key_hash=hashlib.sha256(new_plaintext.encode()).hexdigest(),
+                              name=f"{old_key.name} (rotated)", revoked=False,
+                              created_at=time.time(), last_used_at=None,
+                              metadata={**old_key.metadata, "rotated_from": key_id})
+            self._keys[new_key_id] = new_key
+            self._key_hash_index[new_key.key_hash] = new_key_id
+            was_revoked = old_key.revoked
             old_key.revoked = True
+            try:
+                self._save()
+            except BaseException:
+                old_key.revoked = was_revoked
+                self._keys.pop(new_key_id, None)
+                self._key_hash_index.pop(new_key.key_hash, None)
+                raise
 
             return new_key_id, new_plaintext
 

@@ -36,6 +36,17 @@ jobs:
       - name: Run test suite
         run: timeout 900 pytest -v --durations=25 --tb=short
 
+      - name: Task lifecycle regression (offline)
+        run: python scripts/run_golden.py --offline --min-pass 1
+
+      - name: Upload lifecycle report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lifecycle-offline-report
+          path: data/eval_reports/lifecycle/report_*.json
+          if-no-files-found: ignore
+
   frontend-build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -60,6 +71,9 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Frontend interaction regressions
+        run: node --test tests/*.test.mjs
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4

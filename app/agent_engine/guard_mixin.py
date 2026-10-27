@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-import json
+import re
 import logging
 from typing import Optional
 
@@ -106,28 +106,18 @@ class GuardMixin:
         """U2: 对工具产出做确定性客观校验，返回问题描述或 None（通过）。
 
         纯规则、零 LLM 调用——避免 verify_node 引入额外推理开销与主观漂移：
-        - 空结果；声明为 JSON 但解析失败；强错误标记（Traceback/exit code 1/Exception 等）。
+        - 执行工具退出码，以及工具显式注册的验收规则。
         可通过 ``self._verify_hooks[tool_name] = fn(text)->str|None`` 扩展工具专属校验
         （如 code_exec 跑语法检查）。"""
-        if not text or not text.strip():
-            return "工具返回空结果"
-        stripped = text.strip()
-        if stripped[0] in ("{", "["):
-            try:
-                json.loads(stripped)
-            except (ValueError, json.JSONDecodeError):
-                return "返回内容声明为 JSON 但解析失败"
-        # 测试运行器（pytest/mocha/jest）跑出完成汇总 = 工具执行成功，
-        # 其中的 FAILED/Error:/断言标签都是结果数据（TDD 红阶段本应如此）；
-        # 仅当夹带原始 Traceback（运行器自身崩溃）时才拦截。
-        test_summary = (" passed", " failed", "passing", "failing", "Tests:", "no tests ran")
-        if any(m in text for m in test_summary) and "Traceback (most recent call last)" not in text:
-            pass  # 落到下方 hook 前先视为成功的测试报告
-        else:
-            crash = ("Traceback (most recent call last)", "exit code 1", "Exception raised",
-                     "Error:", "error:", "ERROR:", "FAILED")
-            if any(m in text for m in crash):
-                return "输出含执行失败标记"
+        # 只读执行工具生成的退出状态；日志、源码中的错误关键字属于结果数据。
+        text = (text or "").removeprefix("<untrusted_data>\n").removesuffix("\n</untrusted_data>")
+        status = None
+        if tool_name == "code_exec":
+            status = re.match(r"^exit=(-?\d+)(?:\r?\n|$)", text or "")
+        elif tool_name == "powershell":
+            status = re.match(r"^\[exit=(-?\d+)\](?:\r?\n|$)", text or "")
+        if status and int(status.group(1)) != 0:
+            return f"工具进程退出码为 {status.group(1)}"
         hook = self._verify_hooks.get(tool_name)
         if hook:
             return hook(text)
@@ -207,7 +197,8 @@ class GuardMixin:
         # 反复改同一文件不同措辞"（对齐 OpenHands StuckDetector / LoopGuard 的语义重复）。
         # 用字符级词袋 Jaccard 相似度（零依赖），工具相同且参数语义相近（非完全相同）→
         # 累计达 _SEM_LOCK_N 硬锁该工具（软提示档随 09-03 通道移除）。
-        self._check_semantic_loop(state, tool_name, args, at=at, lock_n=_th["semantic_n"], model_tier=_th["tier"])
+        if not _lock_ok:
+            self._check_semantic_loop(state, tool_name, args, at=at, lock_n=_th["semantic_n"], model_tier=_th["tier"])
 
     def _check_semantic_loop(self, state, tool_name, args, at: Optional[int] = None,
                              lock_n: int = 5, model_tier: str = "medium"):

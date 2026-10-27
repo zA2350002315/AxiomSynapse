@@ -8,24 +8,20 @@
 <title>AxiomSynapse Console · 小E</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="manifest" href="/manifest.webmanifest">
-<meta name="theme-color" content="#fdf6fa">
+<meta name="theme-color" content="#0d1214">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Synapse">
 <link rel="apple-touch-icon" href="/favicon.svg">
-<!-- 二次元圆润字体（中国镜像；swap 失败自动降级系统字体不卡加载）。
-     media=print + onload 切回 all：非渲染阻塞异步加载，避免首屏等字体 -->
-<link rel="preconnect" href="https://fonts.loli.net" crossorigin>
-<link rel="preconnect" href="https://gstatic.loli.net" crossorigin>
-<link href="https://fonts.loli.net/css2?family=ZCOOL+KuaiLe&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
-<noscript><link href="https://fonts.loli.net/css2?family=ZCOOL+KuaiLe&display=swap" rel="stylesheet"></noscript>
-<!-- 强制白色主题（ChatGPT 风格） -->
+<!-- 在首帧应用用户主题，避免加载时闪白。 -->
 <script>
   (function () {
+    var theme = 'dark';
     try {
-      localStorage.setItem('synapse_theme', 'light');
-      document.documentElement.setAttribute('data-theme', 'light');
+      var saved = localStorage.getItem('synapse_theme');
+      if (saved === 'light' || saved === 'dark') theme = saved;
     } catch (e) {}
+    document.documentElement.setAttribute('data-theme', theme);
   })();
 </script>
 </head>

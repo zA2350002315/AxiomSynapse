@@ -95,9 +95,10 @@ class _FakeAgent:
     router = _FakeRouter()
 
 
-def test_maybe_compress_budget_keeps_invariant():
+def test_maybe_compress_budget_keeps_invariant(caplog):
     """构造 keep/droppable 边界：assistant(tool_calls=[X]) 在 droppable 末尾、
     其 tool(X) 在 keep 开头 -> 修复前会产出「tool 紧跟 system」的 400，修复后应 OK。"""
+    caplog.set_level("INFO", logger="synapse_agent.session_io")
     msgs = [{"role": "system", "content": "s"}]
     # 填充 body[0..8]（droppable 主体）
     for k in range(9):

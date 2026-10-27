@@ -19,7 +19,7 @@ _CONFIG_YAML = _ROOT / "config.yaml"
 # 内置默认值
 _DEFAULTS: Dict[str, Any] = {
     "runtime": {
-        "max_steps": 120,
+        "max_steps": 0,
         "max_context_tokens": 60000,
         "tool_lock_tier": "medium",
         "active_tool_groups": ["filesystem", "tavily", "context7", "local"],

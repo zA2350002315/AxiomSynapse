@@ -11,7 +11,10 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from app.http_utils import get_auth_ctx, authenticate_websocket
+from app.security.context import execution_owner, execution_role
+from app.safe_paths import child_path
 from pydantic import BaseModel
 
 from .session import CollaborationSession
@@ -77,7 +80,10 @@ def _make_error(error: str, error_code: str = "ERROR") -> Dict[str, Any]:
 def _get_session(session_id: str) -> CollaborationSession:
     if session_id not in _sessions:
         raise HTTPException(status_code=404, detail=f"Session not found: {session_id}")
-    return _sessions[session_id]
+    session = _sessions[session_id]
+    if execution_role.get() != "admin" and getattr(session, "owner_id", "local") != execution_owner.get():
+        raise HTTPException(403, "无权访问该会话")
+    return session
 
 
 async def _broadcast_to_ws(session_id: str, event_type: str, data: Any) -> None:
@@ -110,7 +116,7 @@ async def _broadcast_to_ws(session_id: str, event_type: str, data: Any) -> None:
 # ============================================================================
 
 @router.post("/sessions")
-async def create_session(req: CreateSessionRequest):
+async def create_session(req: CreateSessionRequest, ctx=Depends(get_auth_ctx)):
     """创建协作会话"""
     try:
         config = SessionConfig(**(req.config or {}))
@@ -118,6 +124,8 @@ async def create_session(req: CreateSessionRequest):
             config=config,
             roles=req.roles,
         )
+
+        session.owner_id = ctx.user_id
 
         # 设置事件回调（用于 WebSocket 推送）
         session.on_message = lambda msg: _broadcast_to_ws(
@@ -156,10 +164,12 @@ async def create_session(req: CreateSessionRequest):
 
 
 @router.get("/sessions")
-async def list_sessions():
+async def list_sessions(ctx=Depends(get_auth_ctx)):
     """列出所有会话"""
     sessions = []
     for session_id, session in _sessions.items():
+        if ctx.user_role != "admin" and getattr(session, "owner_id", "local") != ctx.user_id:
+            continue
         sessions.append({
             "session_id": session_id,
             "status": session.status.value,
@@ -172,27 +182,30 @@ async def list_sessions():
 
 
 @router.get("/sessions/{session_id}")
-async def get_session(session_id: str):
+async def get_session(session_id: str, ctx=Depends(get_auth_ctx)):
     """获取会话详情"""
     session = _get_session(session_id)
     return _make_response(session.get_status())
 
 
 @router.delete("/sessions/{session_id}")
-async def delete_session(session_id: str):
+async def delete_session(session_id: str, ctx=Depends(get_auth_ctx)):
     """删除会话：清理内存会话 + 磁盘历史文件"""
     if session_id in _sessions:
-        session = _sessions[session_id]
+        session = _get_session(session_id)
         await session.stop()
         del _sessions[session_id]
-    hist_file = _COLLAB_HISTORY_DIR / f"{session_id}.json"
+    hist_file = child_path(_COLLAB_HISTORY_DIR, f"{session_id}.json")
     if hist_file.exists():
+        data = json.loads(hist_file.read_text(encoding="utf-8"))
+        if ctx.user_role != "admin" and data.get("owner_id", "local") != ctx.user_id:
+            raise HTTPException(403, "无权访问该会话")
         hist_file.unlink()
     return _make_response({"deleted": True})
 
 
 @router.post("/sessions/{session_id}/stop")
-async def stop_session(session_id: str):
+async def stop_session(session_id: str, ctx=Depends(get_auth_ctx)):
     """停止会话"""
     session = _get_session(session_id)
     await session.stop()
@@ -200,7 +213,7 @@ async def stop_session(session_id: str):
 
 
 @router.post("/sessions/{session_id}/pause")
-async def pause_session(session_id: str):
+async def pause_session(session_id: str, ctx=Depends(get_auth_ctx)):
     """暂停会话"""
     session = _get_session(session_id)
     await session.pause()
@@ -208,7 +221,7 @@ async def pause_session(session_id: str):
 
 
 @router.post("/sessions/{session_id}/resume")
-async def resume_session(session_id: str):
+async def resume_session(session_id: str, ctx=Depends(get_auth_ctx)):
     """恢复会话"""
     session = _get_session(session_id)
     await session.resume()
@@ -216,7 +229,7 @@ async def resume_session(session_id: str):
 
 
 @router.post("/sessions/{session_id}/interrupt")
-async def interrupt_session(session_id: str):
+async def interrupt_session(session_id: str, ctx=Depends(get_auth_ctx)):
     """打断当前发言者"""
     session = _get_session(session_id)
     await session.interrupt()
@@ -224,7 +237,7 @@ async def interrupt_session(session_id: str):
 
 
 @router.post("/sessions/{session_id}/messages")
-async def send_message(session_id: str, req: SendMessageRequest):
+async def send_message(session_id: str, req: SendMessageRequest, ctx=Depends(get_auth_ctx)):
     """发送用户消息"""
     session = _get_session(session_id)
     if session.status not in (SessionStatus.RUNNING, SessionStatus.PAUSED):
@@ -235,7 +248,7 @@ async def send_message(session_id: str, req: SendMessageRequest):
 
 
 @router.get("/sessions/{session_id}/messages")
-async def get_messages(session_id: str, limit: int = 50, offset: int = 0):
+async def get_messages(session_id: str, limit: int = 50, offset: int = 0, ctx=Depends(get_auth_ctx)):
     """获取消息列表"""
     session = _get_session(session_id)
     messages = session.get_messages(limit=limit, offset=offset)
@@ -246,14 +259,14 @@ async def get_messages(session_id: str, limit: int = 50, offset: int = 0):
 
 
 @router.get("/sessions/{session_id}/agents")
-async def get_agents(session_id: str):
+async def get_agents(session_id: str, ctx=Depends(get_auth_ctx)):
     """获取 Agent 列表"""
     session = _get_session(session_id)
     return _make_response(session.get_agents())
 
 
 @router.get("/sessions/{session_id}/agents/{agent_id}")
-async def get_agent(session_id: str, agent_id: str):
+async def get_agent(session_id: str, agent_id: str, ctx=Depends(get_auth_ctx)):
     """获取 Agent 详情"""
     session = _get_session(session_id)
     if agent_id not in session.agents:
@@ -263,7 +276,7 @@ async def get_agent(session_id: str, agent_id: str):
 
 
 @router.get("/history")
-async def list_history():
+async def list_history(ctx=Depends(get_auth_ctx)):
     """列出历史会话"""
     if not _COLLAB_HISTORY_DIR.exists():
         return _make_response([])
@@ -273,6 +286,8 @@ async def list_history():
             try:
                 with open(filepath, "r", encoding="utf-8") as f:
                     data = json.load(f)
+                if ctx.user_role != "admin" and data.get("owner_id", "local") != ctx.user_id:
+                    continue
                 history.append({
                     "session_id": data.get("session_id"),
                     "user_request": data.get("user_request"),
@@ -288,14 +303,16 @@ async def list_history():
 
 
 @router.get("/history/{session_id}")
-async def get_history(session_id: str):
+async def get_history(session_id: str, ctx=Depends(get_auth_ctx)):
     """获取历史会话详情"""
-    filepath = _COLLAB_HISTORY_DIR / f"{session_id}.json"
+    filepath = child_path(_COLLAB_HISTORY_DIR, f"{session_id}.json")
     if not filepath.exists():
         raise HTTPException(status_code=404, detail="History not found")
 
     with open(filepath, "r", encoding="utf-8") as f:
         data = json.load(f)
+    if ctx.user_role != "admin" and data.get("owner_id", "local") != ctx.user_id:
+        raise HTTPException(403, "无权访问该会话")
     return _make_response(data)
 
 
@@ -306,16 +323,13 @@ async def get_history(session_id: str):
 @router.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket, session_id: str):
     """WebSocket 实时消息流"""
-    await websocket.accept()
-
-    # 检查会话是否存在
-    if session_id not in _sessions:
-        await websocket.send_json({
-            "type": "error",
-            "data": {"error": f"Session not found: {session_id}"},
-        })
-        await websocket.close()
+    try:
+        await authenticate_websocket(websocket)
+        session = _get_session(session_id)
+    except (HTTPException, ValueError):
+        await websocket.close(code=1008)
         return
+    await websocket.accept()
 
     # 注册连接
     if session_id not in _ws_connections:

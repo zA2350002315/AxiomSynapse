@@ -590,11 +590,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
 
     async def chat(self, messages: List[Dict[str, Any]], **kwargs: Any) -> LLMResult:
         payload = self._build_payload(messages, kwargs, stream=False)
-        # to_thread 阻塞调用若挂起（半开连接），协程会永久等待且 cancel 杀不掉
-        # 底层线程。wait_for 给协程层兜底：超时后抛 TimeoutError，引擎层捕获降级，
-        # 避免单轮 LLM 卡死整个 agent run（2026-09-08 实测 llm_node 挂 12 分钟）。
-        _to = self.timeout + 30.0  # httpx timeout + 缓冲
-        raw = await asyncio.wait_for(asyncio.to_thread(self._post, payload), timeout=_to)
+        raw = await asyncio.to_thread(self._post, payload)
         return self.parse_output(raw)
 
     def _stream_post(
@@ -618,7 +614,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
             top_p=payload.get("top_p"),
             api_base=self.base_url,
             api_key=self.api_key,
-            timeout=self.timeout,
+            timeout=self._request_timeout(),
             num_retries=0,
             stream=True,
             stream_options={"include_usage": True},
@@ -713,11 +709,8 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         会有竞态。回调应轻量、不抛异常（异常会中断流式聚合）。
         """
         payload = self._build_payload(messages, kwargs, stream=True)
-        # 同 chat()：流式 to_thread 挂起时协程层超时兜底
-        _to = self.timeout + 30.0
-        agg = await asyncio.wait_for(
-            asyncio.to_thread(self._stream_post, payload, on_token, on_reasoning),
-            timeout=_to)
+        # 仅限制网络连接及相邻数据间隔，持续产出的长回答不按总耗时截断。
+        agg = await asyncio.to_thread(self._stream_post, payload, on_token, on_reasoning)
         message: Dict[str, Any] = {"content": agg["content"]}
         if agg["tool_calls"]:
             message["tool_calls"] = agg["tool_calls"]

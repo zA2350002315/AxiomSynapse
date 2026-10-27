@@ -173,11 +173,13 @@ class CollaborationSession:
         self.completed_at = time.time()
 
         # 安全取消后台任务（跳过当前任务，避免 RecursionError）
+        for agent in self.agents.values():
+            agent.cancel()
         self._cancel_background_tasks()
         tasks_to_cancel = []
-        if self._speech_task and not self._speech_task.done():
+        if self._speech_task and self._speech_task is not asyncio.current_task() and not self._speech_task.done():
             tasks_to_cancel.append(self._speech_task)
-        if self._silence_timer and not self._silence_timer.done():
+        if self._silence_timer and self._silence_timer is not asyncio.current_task() and not self._silence_timer.done():
             tasks_to_cancel.append(self._silence_timer)
         if tasks_to_cancel:
             await asyncio.gather(*tasks_to_cancel, return_exceptions=True)
@@ -266,20 +268,13 @@ class CollaborationSession:
 
     async def interrupt(self) -> None:
         """打断当前发言者"""
-        current_speaker = self.speech_scheduler.get_current_speaker()
-        if current_speaker:
-            agent = self.agents.get(current_speaker)
-            if agent:
-                # 取消 Agent 的 LLM 调用
+        for agent in self.agents.values():
+            if agent.is_busy():
                 agent.cancel()
                 await self.message_bus.publish(
                     content=f"⏹️ {agent.name} 被打断",
-                    sender_type=SenderType.SYSTEM.value,
-                    sender_name="系统",
-                    msg_type=MessageType.SYSTEM.value,
-                )
-                await self.speech_scheduler.release_speech_lock(current_speaker)
-                logger.info(f"[collab-v2] Agent {agent.name} interrupted")
+                    sender_type=SenderType.SYSTEM.value, sender_name="系统",
+                    msg_type=MessageType.SYSTEM.value)
 
     # ========================================================================
     # 消息处理
@@ -323,8 +318,11 @@ class CollaborationSession:
         队列中所有等待的 Agent 同时调用 LLM，各自完成后立即推送消息。
         不再使用发言锁（群聊串行），改为真正的并行协作。
         """
-        while self.status == SessionStatus.RUNNING:
+        while self.status in (SessionStatus.RUNNING, SessionStatus.PAUSED):
             try:
+                if self.status == SessionStatus.PAUSED:
+                    await asyncio.sleep(0.1)
+                    continue
                 queue = self.speech_scheduler.get_waiting_queue()
                 if not queue:
                     await self.speech_scheduler.wait_for_speech_opportunity(timeout=1.0)
@@ -413,12 +411,15 @@ class CollaborationSession:
 
         如果连续 silence_timeout 秒没有新消息，认为任务完成。
         """
-        while self.status == SessionStatus.RUNNING:
+        while self.status in (SessionStatus.RUNNING, SessionStatus.PAUSED):
             try:
+                if self.status == SessionStatus.PAUSED:
+                    await asyncio.sleep(0.1)
+                    continue
                 await asyncio.sleep(5)  # 每5秒检查一次
 
                 if self.status != SessionStatus.RUNNING:
-                    break
+                    continue
 
                 elapsed = time.time() - self._last_message_time
                 if elapsed >= self.config.silence_timeout:
@@ -455,11 +456,13 @@ class CollaborationSession:
         )
 
         # 安全取消后台任务（跳过当前任务，避免 RecursionError）
+        for agent in self.agents.values():
+            agent.cancel()
         self._cancel_background_tasks()
         tasks_to_cancel = []
-        if self._speech_task and not self._speech_task.done():
+        if self._speech_task and self._speech_task is not asyncio.current_task() and not self._speech_task.done():
             tasks_to_cancel.append(self._speech_task)
-        if self._silence_timer and not self._silence_timer.done():
+        if self._silence_timer and self._silence_timer is not asyncio.current_task() and not self._silence_timer.done():
             tasks_to_cancel.append(self._silence_timer)
         if tasks_to_cancel:
             await asyncio.gather(*tasks_to_cancel, return_exceptions=True)
@@ -572,6 +575,7 @@ class CollaborationSession:
 
             data = {
                 "session_id": self.session_id,
+                "owner_id": getattr(self, "owner_id", "local"),
                 "user_request": self.user_request,
                 "status": self.status.value,
                 "created_at": self.created_at,

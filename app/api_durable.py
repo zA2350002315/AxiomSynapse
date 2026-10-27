@@ -11,7 +11,7 @@ from fastapi import Depends, Request
 from fastapi.responses import JSONResponse
 
 from app.http_utils import get_auth_ctx
-from app.bootstrap import AppContext
+from app.bootstrap import AppContext, await_engine
 
 logger = logging.getLogger("synapse_agent.api_durable")
 
@@ -54,7 +54,8 @@ async def durable_list_tasks(request: Request, ctx: AppContext = Depends(get_aut
         search = (q.get("q") or [""])[0]
         tm = get_task_manager()
         tasks, total = tm.list_tasks(status=status, thread_id=thread_id or None,
-                                     page=page, page_size=page_size, q=search)
+                                     page=page, page_size=page_size, q=search,
+                                     owner_id=None if ctx.user_role == "admin" else ctx.user_id)
         return _ok({"tasks": [t.to_dict() for t in tasks], "total": total,
                     "page": page, "page_size": page_size,
                     "total_pages": (total + page_size - 1) // page_size})
@@ -74,11 +75,11 @@ async def durable_create_task(request: Request, ctx: AppContext = Depends(get_au
         if not isinstance(input_data, dict):
             return _fail(400, "input 必须是对象", "INVALID_PARAM")
         executor = get_task_executor()
-        task = ctx.run_async(executor.submit_task(
+        task = await await_engine(executor.submit_task(
             name=name, input_data=input_data,
             thread_id=body.get("thread_id", ""),
             description=body.get("description", ""),
-            metadata=body.get("metadata")))
+            metadata={**(body.get("metadata") or {}), "auth_role": ctx.user_role, "owner_id": ctx.user_id}))
         return _ok({"task": task.to_dict(), "message": "任务已提交到后台执行"})
     except Exception as exc:  # noqa: BLE001
         return _fail(500, f"{type(exc).__name__}: {exc}", "DURABLE_ERROR")
@@ -87,9 +88,11 @@ async def durable_create_task(request: Request, ctx: AppContext = Depends(get_au
 async def durable_recover(request: Request, ctx: AppContext = Depends(get_auth_ctx)):
     """POST /api/durable/recover —— 恢复所有未完成任务。"""
     from app.durable_execution import get_task_executor
+    if ctx.user_role != "admin":
+        return _fail(403, "此操作需要管理员权限")
     try:
         executor = get_task_executor()
-        recovered = ctx.run_async(executor.recover_on_startup())
+        recovered = await await_engine(executor.recover_on_startup())
         return _ok({"recovered": recovered, "message": f"已恢复 {recovered} 个未完成任务"})
     except Exception as exc:  # noqa: BLE001
         return _fail(500, f"{type(exc).__name__}: {exc}", "DURABLE_ERROR")
@@ -107,6 +110,9 @@ async def durable_task_route(request: Request, tail: str,
         action = parts[1] if len(parts) > 1 else ""
         method = request.method
         tm = get_task_manager()
+        task = tm.get_task(task_id)
+        if task and ctx.user_role != "admin" and task.metadata.get("owner_id") != ctx.user_id:
+            return _fail(403, "无权访问该任务")
 
         if method == "GET":
             if not action:
@@ -128,12 +134,13 @@ async def durable_task_route(request: Request, tail: str,
 
         if method == "POST":
             if action == "resume":
-                task = ctx.run_async(get_task_executor().resume_task(task_id))
+                body = await _body_json(request)
+                task = await await_engine(get_task_executor().resume_task(task_id, decision=body.get("decision"), note=body.get("note")))
                 if task is None:
                     return _fail(400, f"任务无法恢复（不存在或状态不允许）: {task_id}", "INVALID_STATE")
                 return _ok({"task": task.to_dict(), "message": "任务已恢复执行"})
             if action == "cancel":
-                if not get_task_executor().cancel_task(task_id):
+                if not await await_engine(_cancel_task(task_id)):
                     return _fail(400, f"任务无法取消（不存在或已终态）: {task_id}", "INVALID_STATE")
                 return _ok({"task_id": task_id, "message": "任务已取消"})
             if action == "update":
@@ -142,6 +149,8 @@ async def durable_task_route(request: Request, tail: str,
             return _fail(400, "缺少操作", "INVALID_PARAM")
 
         if method == "DELETE":
+            if task and not task.status.is_terminal:
+                await await_engine(_cancel_task(task_id))
             if not tm.delete_task(task_id):
                 return _fail(404, f"任务不存在: {task_id}", "NOT_FOUND")
             return _ok({"task_id": task_id, "message": "任务已删除"})
@@ -149,6 +158,11 @@ async def durable_task_route(request: Request, tail: str,
         return _fail(405, f"不支持的方法: {method}", "METHOD_NOT_ALLOWED")
     except Exception as exc:  # noqa: BLE001
         return _fail(500, f"{type(exc).__name__}: {exc}", "DURABLE_ERROR")
+
+
+async def _cancel_task(task_id):
+    from app.durable_execution import get_task_executor
+    return get_task_executor().cancel_task(task_id)
 
 
 async def _durable_update(tm, task_id: str, body: dict):
@@ -163,8 +177,8 @@ async def _durable_update(tm, task_id: str, body: dict):
         update_fields["description"] = body["description"]
     if "metadata" in body and isinstance(body["metadata"], dict):
         existing_meta = task.metadata or {}
-        existing_meta.update(body["metadata"])
-        update_fields["metadata"] = existing_meta
+        existing_meta.update({k: v for k, v in body["metadata"].items() if k not in ("owner_id", "auth_role", "approval_decision", "approval_note")})
+        update_fields["metadata"] = __import__("json").dumps(existing_meta)
     if not update_fields:
         return _fail(400, "没有提供要更新的字段", "INVALID_PARAM")
     tm._update_task(task_id, **update_fields)

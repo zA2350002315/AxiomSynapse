@@ -67,6 +67,9 @@ class TaskExecutor:
         立即返回 Task 对象，任务在后台协程中执行。
         HTTP 连接关闭后任务继续运行。
         """
+        from app.security.context import execution_role, execution_owner
+        metadata = {k: v for k, v in (metadata or {}).items() if k not in ("approval_decision", "approval_note")}
+        metadata.update(auth_role=execution_role.get(), owner_id=execution_owner.get())
         task = self.tm.create_task(
             name=name,
             input=input_data,
@@ -75,13 +78,22 @@ class TaskExecutor:
             metadata=metadata,
         )
         # 启动后台执行
-        asyncio.create_task(self._run_task(task.task_id))
+        self._schedule(task.task_id)
         return task
+
+    def _schedule(self, task_id):
+        if task_id in self._running_tasks:
+            return
+        task = asyncio.create_task(self._run_task(task_id))
+        self._running_tasks[task_id] = task
+        def finished(done):
+            if self._running_tasks.get(task_id) is done:
+                self._running_tasks.pop(task_id, None)
+            self._cancelled_tasks.discard(task_id)
+        task.add_done_callback(finished)
 
     async def _run_task(self, task_id: str):
         """在后台执行任务。"""
-        if task_id in self._running_tasks:
-            return  # 已经在运行
 
         async with self._semaphore:
             task = self.tm.get_task(task_id)
@@ -108,7 +120,7 @@ class TaskExecutor:
 
                 # 检查是否有可恢复的检查点
                 checkpoint = self.tm.get_latest_checkpoint(task_id)
-                if checkpoint and task.status == TaskStatus.PAUSED:
+                if checkpoint:
                     # 从检查点恢复
                     self.tm.record_event(task_id, "resume_from_checkpoint", data={"checkpoint_id": checkpoint.checkpoint_id})
                     if self._resume_handler:
@@ -120,6 +132,11 @@ class TaskExecutor:
                     output = await self._exec_handler(task, None)
 
                 # 标记完成
+                if isinstance(output, dict) and output.get("pending"):
+                    self.tm.pause_task(task_id, "human_approval")
+                    return
+                if isinstance(output, dict) and output.get("error"):
+                    raise RuntimeError(str(output["error"]))
                 self.tm.complete_task(task_id, output)
                 self.tm.record_event(task_id, "task_complete", data={"output_keys": list(output.keys()) if isinstance(output, dict) else []})
 
@@ -135,20 +152,22 @@ class TaskExecutor:
                     data={"error": error_msg, "traceback": traceback.format_exc()},
                 )
             finally:
-                self._running_tasks.pop(task_id, None)
+                self._cancelled_tasks.discard(task_id)
 
-    async def resume_task(self, task_id: str) -> Optional[Task]:
+    async def resume_task(self, task_id: str, decision=None, note=None) -> Optional[Task]:
         """恢复暂停或失败的任务。
 
         从最后一个检查点恢复执行。
         """
         task = self.tm.get_task(task_id)
-        if task is None or not task.status.can_resume:
+        if task is None or not task.status.can_resume or task_id in self._running_tasks:
             return None
 
-        # 标记为 pending，然后启动执行
-        self.tm._update_task(task_id, status=TaskStatus.PENDING.value, error=None)
-        asyncio.create_task(self._run_task(task_id))
+        if decision is not None and decision not in ("approve", "reject"):
+            raise ValueError("decision 必须是 approve 或 reject")
+        metadata = {**task.metadata, "approval_decision": decision, "approval_note": note}
+        self.tm._update_task(task_id, status=TaskStatus.PENDING.value, error=None, metadata=metadata)
+        self._schedule(task_id)
         return self.tm.get_task(task_id)
 
     def cancel_task(self, task_id: str) -> bool:
@@ -157,15 +176,15 @@ class TaskExecutor:
         if task is None:
             return False
 
-        if task.status == TaskStatus.RUNNING:
+        if not task.status.is_terminal:
+            self.tm.cancel_task(task_id)
             self._cancelled_tasks.add(task_id)
             # 尝试取消 asyncio task
             async_task = self._running_tasks.get(task_id)
             if async_task:
                 async_task.cancel()
-            return True
-        elif not task.status.is_terminal:
-            self.tm.cancel_task(task_id)
+            else:
+                self._cancelled_tasks.discard(task_id)
             return True
         return False
 
@@ -178,17 +197,19 @@ class TaskExecutor:
         Returns:
             恢复的任务数量
         """
-        tasks, total = self.tm.list_tasks(page=1, page_size=1000)
+        tasks = self.tm.list_recoverable_tasks()
         recovered = 0
         for task in tasks:
+            if task.task_id in self._running_tasks:
+                continue
             if task.status == TaskStatus.RUNNING:
                 # 进程重启后，RUNNING 任务实际上已经中断，重置为 PENDING
                 self.tm._update_task(task.task_id, status=TaskStatus.PENDING.value)
                 self.tm.record_event(task.task_id, "recover_on_startup", data={"reason": "process_restart"})
-                asyncio.create_task(self._run_task(task.task_id))
+                self._schedule(task.task_id)
                 recovered += 1
-            elif task.status in (TaskStatus.PENDING, TaskStatus.PAUSED):
-                asyncio.create_task(self._run_task(task.task_id))
+            elif task.status == TaskStatus.PENDING:
+                self._schedule(task.task_id)
                 recovered += 1
         return recovered
 

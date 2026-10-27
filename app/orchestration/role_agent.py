@@ -130,20 +130,10 @@ class RoleAgent:
         if self._agent is None:
             return {"error": "local agent not configured", "reply": None}
 
-        # 应用角色配置（如果 agent 支持）
-        if hasattr(self._agent, "active_groups") and self.role.tool_groups:
-            self._agent.active_groups = self.role.tool_groups
-        if hasattr(self._agent, "sensitive") and self.role.sensitive_tools:
-            self._agent.sensitive = self.role.sensitive_tools
-        if hasattr(self._agent, "hitl_mode"):
-            self._agent.hitl_mode = self.role.hitl_mode
-
-        # 运行 agent
-        result = await self._agent.run(
-            thread_id or self.role.name,
-            message,
-        )
-        return result
+        if hasattr(self._agent, "registry") and not getattr(self._agent, "_role_configured", False):
+            self._agent = clone_agent_for_role(self.role, self._agent)
+        return await self._agent.run(
+            thread_id or self.role.name, message, model=self.role.model)
 
     async def _run_remote(
         self,
@@ -297,14 +287,22 @@ def clone_agent_for_role(role: AgentRole, base_agent: Any) -> Any:
         active_groups=list(base_agent.active_groups) if base_agent.active_groups else None,
         max_tool_result_chars=getattr(base_agent, 'max_tool_result_chars', 16000),
         max_context_tokens=getattr(base_agent, 'max_context_tokens', 24000),
-        max_steps=getattr(base_agent, 'max_steps', 40),
+        max_steps=getattr(base_agent, 'max_steps', 0),
         enable_planning=getattr(base_agent, 'enable_planning', True),
         enable_verification=getattr(base_agent, 'enable_verification', True),
         memory=getattr(base_agent, '_memory', None),  # 共享记忆存储
     )
 
     # 共享核心资源（替换构造函数中创建的独立实例）
-    new_agent.registry = base_agent.registry  # 共享工具注册表
+    import copy
+    new_agent.registry = copy.copy(base_agent.registry)
+    new_agent.registry._tools = dict(base_agent.registry._tools)
+    new_agent.registry._param_models = dict(base_agent.registry._param_models)
+    new_agent.registry._schema_cache = dict(base_agent.registry._schema_cache)
+    if role.tools:
+        for spec in list(new_agent.registry.list_tools()):
+            if spec.name not in role.tools:
+                new_agent.registry.unregister(spec.name)
     new_agent.saver = base_agent.saver  # 共享检查点保存器
     new_agent.router = base_agent.router  # 共享 LLM 路由器
 
@@ -315,4 +313,7 @@ def clone_agent_for_role(role: AgentRole, base_agent: Any) -> Any:
         new_agent.sensitive = set(role.sensitive_tools)
     new_agent.hitl_mode = role.hitl_mode
 
+    new_agent.role_system_prompt = role.system_prompt
+    new_agent._role_configured = True
+    new_agent._build_graph()
     return new_agent

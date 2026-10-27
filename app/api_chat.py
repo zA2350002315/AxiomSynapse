@@ -11,14 +11,15 @@ import traceback
 from pathlib import Path
 
 from fastapi import Depends, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
-from app.http_utils import (body_json, fail, get_auth_ctx, ok, sse_frame)
+from app.http_utils import (body_json, fail, get_auth_ctx, get_admin_ctx, ok, sse_frame)
 from app.agent_engine import DEFAULT_MAX_STEPS as _DEFAULT_MAX_STEPS
+from app.bootstrap import await_engine
 
 logger = logging.getLogger("synapse_agent.api_chat")
 
-_API_RUN_TIMEOUT = float(os.environ.get("SA_API_RUN_TIMEOUT", "300"))
+_API_RUN_TIMEOUT = float(os.environ.get("SA_API_RUN_TIMEOUT", "0")) or None
 _HEARTBEAT_S = 10.0
 _DRAFTS_PATH = Path("data") / "eval" / "golden_drafts.json"
 
@@ -49,6 +50,22 @@ async def handle_chat(request: Request, ctx=Depends(get_auth_ctx)):
     if not user_msg:
         return fail(400, "缺少用户消息", "INVALID_PARAM")
 
+    if user_msg == "__clear__":
+        return await handle_clear(request, ctx)
+
+    if not model:
+        from app.models_config import configured_default_model
+        model = configured_default_model()
+        if not model:
+            return fail(400, "请先在设置的模型页面配置并选择模型，再发送消息", "MODEL_NOT_CONFIGURED")
+
+    running = ctx.running.get(thread_id)
+    if running and not running.done():
+        from app.bootstrap import _get_cached_request
+        cached = _get_cached_request(thread_id, request_id) if request_id else None
+        if not cached or not cached.get("async_event"):
+            return fail(409, "该会话正在处理消息，请等待完成或先停止", "THREAD_BUSY")
+
     accept = request.headers.get("accept", "")
     if "text/event-stream" in accept:
         return StreamingResponse(
@@ -67,33 +84,60 @@ def _messages_hash(messages) -> str:
 
 async def _chat_json(ctx, thread_id, user_msg, model, request_id, mode="code"):
     """非流式：直接 await agent.run。"""
+    from app.bootstrap import _cache_request, _get_cached_request
+    cached = _get_cached_request(thread_id, request_id) if request_id else None
+    waited = bool(cached and cached.get("async_event") and not cached["async_event"].is_set())
+    if cached and cached.get("async_event"):
+        await cached["async_event"].wait()
+    result = (cached or {}).get("result")
+    if waited and result and (result.get("stopped") or result.get("error")):
+        if result.get("stopped"):
+            return fail(499, "任务已被终止（/api/stop）", "CANCELLED")
+        from app.errors import friendly_error_message
+        return fail(502, friendly_error_message(result["error"]), "MODEL_ERROR")
+    if result is not None and not result.get("error") and not result.get("stopped"):
+        return ok(result)
+    running = ctx.running.get(thread_id)
+    if running and not running.done():
+        return fail(409, "该会话正在处理消息，请等待完成或先停止", "THREAD_BUSY")
     err = ctx.ensure_agent()
-    if err:
-        # 降级纯聊天
-        return await _fallback_chat(ctx, user_msg, err)
-    # 2026-09-22 安全止血：注入 API Key 角色，供工具执行层权限检查
-    ctx.agent._api_key_role = getattr(ctx, "api_key", None) and ctx.api_key.role or None
-    task = asyncio.create_task(
-        ctx.agent.run(thread_id, user_msg, model=model, mode=mode))
+    entry = {"async_event": asyncio.Event()}
+    if request_id:
+        _cache_request(thread_id, request_id, entry)
+    async def execute():
+        if err:
+            return await _fallback_chat(ctx, user_msg, err, model=model)
+        try:
+            result = await await_engine(ctx.agent.run(thread_id, user_msg, model=model, mode=mode))
+            return ok(result)
+        except Exception as exc:
+            logger.info("[chat] %s: %s", type(exc).__name__, exc)
+            return await _fallback_chat(ctx, user_msg, str(exc), model=model)
+    task = asyncio.create_task(execute())
     ctx.running[thread_id] = task  # 登记：/api/stop 可取消非流式任务
     try:
-        result = await task
-        return ok(result)
+        response = await task
+        payload = json.loads(response.body)
+        entry["result"] = (payload.get("data") or {}) if payload.get("ok") else {"error": payload.get("error", "模型调用失败")}
+        return response
     except asyncio.CancelledError:
+        entry["result"] = {"stopped": True}
         return fail(499, "任务已被终止（/api/stop）", "CANCELLED")
     except Exception as exc:  # noqa: BLE001
-        logger.info("[chat] %s: %s", type(exc).__name__, exc)
-        return await _fallback_chat(ctx, user_msg, str(exc))
+        entry["result"] = {"error": str(exc)}
+        raise
     finally:
+        entry["async_event"].set()
         if ctx.running.get(thread_id) is task:
             ctx.running.pop(thread_id, None)
 
 
-async def _fallback_chat(ctx, user_msg, reason):
+async def _fallback_chat(ctx, user_msg, reason, model=None):
     """引擎异常降级：纯聊天（保留人设 prompt）。"""
     try:
         prompt = ctx.svc.build_fallback_prompt(user_msg)
-        reply = ctx.svc.call_deepseek(prompt)
+        from app.config.models import configured_default_model
+        reply = await asyncio.to_thread(ctx.svc.call_deepseek, prompt, model or configured_default_model())
         return ok({"reply": reply, "degraded": True, "degrade_reason": reason})
     except Exception as exc:  # noqa: BLE001
         return fail(502, f"引擎与降级均失败：{exc}", "INTERNAL_ERROR")
@@ -103,23 +147,48 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
     """SSE 流式 async generator：token/reasoning 增量，trace 实时，心跳，幂等缓存。"""
     from app.bootstrap import _cache_request, _get_cached_request
 
-    # 幂等：已完成结果直接回放
+    # 重试只订阅原请求的结果，不创建第二次执行。
     cached = _get_cached_request(thread_id, request_id) if request_id else None
-    if cached and cached.get("result"):
-        result = cached["result"]
+    waited = False
+    if cached and cached.get("async_event"):
+        event = cached["async_event"]
+        waited = not event.is_set()
+        while not event.is_set():
+            try:
+                await asyncio.wait_for(event.wait(), _HEARTBEAT_S)
+            except asyncio.TimeoutError:
+                yield b": ping\n\n"
+    cached_result = (cached or {}).get("result") or {}
+    if waited or (cached and "result" in cached and not cached_result.get("error") and not cached_result.get("stopped")):
+        result = cached_result
+        if result.get("error"):
+            from app.errors import friendly_error_message
+            yield sse_frame({"type": "error", "error": friendly_error_message(result["error"])})
+            return
+        if result.get("stopped"):
+            yield sse_frame({"type": "done", "stopped": True})
+            return
+        if result.get("pending"):
+            yield sse_frame({"type": "pending", "tool_call": result.get("tool_call") or {}, "task": result.get("task")})
+            return
         if result.get("reply"):
             yield sse_frame({"type": "token", "content": result["reply"]})
         yield sse_frame({"type": "done", **_done_fields(result), "cached": True})
+        return
+
+    running = ctx.running.get(thread_id)
+    if running and not running.done():
+        yield sse_frame({"type": "error", "error": "该会话正在处理消息，请等待完成或先停止"})
         return
 
     loop = asyncio.get_event_loop()
     q: asyncio.Queue = asyncio.Queue()
 
     def on_token(text: str) -> None:
-        q.put_nowait(("token_reset" if text == "" else "token", text))
+        loop.call_soon_threadsafe(q.put_nowait, ("token_reset" if text == "" else "token", text))
 
     def on_reasoning(text: str) -> None:
-        q.put_nowait(("reasoning_reset" if text == "" else "reasoning", text))
+        loop.call_soon_threadsafe(q.put_nowait, ("reasoning_reset" if text == "" else "reasoning", text))
 
     err = ctx.ensure_agent()
     if err:
@@ -127,7 +196,6 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
         return
     agent = ctx.agent
     # 2026-09-22 安全止血：注入 API Key 角色，供工具执行层权限检查
-    agent._api_key_role = getattr(ctx, "api_key", None) and ctx.api_key.role or None
 
     # trace 快照（run 启动前）
     sent_keys = set()
@@ -143,18 +211,17 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
             sent_keys.add((e.get("event"), e.get("ts")))
         return fresh
 
-    # 幂等 future（重复请求可等待同一任务）
     done_event = asyncio.Event()
-    result_box: dict = {}
+    entry = {"async_event": done_event}
     if request_id:
-        _cache_request(thread_id, request_id, {"async_event": done_event})
+        _cache_request(thread_id, request_id, entry)
 
-    task = asyncio.create_task(agent.run(
+    task = asyncio.create_task(await_engine(agent.run(
         thread_id, user_msg, stream=True,
-        on_token=on_token, on_reasoning=on_reasoning, model=model, mode=mode))
+        on_token=on_token, on_reasoning=on_reasoning, model=model, mode=mode)))
     ctx.running[thread_id] = task
 
-    max_run_s = float(os.environ.get("SA_SSE_MAX_RUN", "600"))
+    max_run_s = float(os.environ.get("SA_SSE_MAX_RUN", "0"))
     started = loop.time()
     last_write = loop.time()
     last_drain = loop.time()
@@ -165,7 +232,7 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
 
     try:
         while not task.done():
-            if loop.time() - started > max_run_s:
+            if max_run_s > 0 and loop.time() - started > max_run_s:
                 task.cancel()
                 yield _write({"type": "error",
                               "error": f"引擎运行超时（>{max_run_s:.0f}s），已终止。"})
@@ -197,10 +264,10 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
         if fresh:
             yield _write({"type": "trace", "events": fresh})
         result = task.result() or {}
-        result_box["result"] = result
-        if request_id:
-            done_event.set()
-            _cache_request(thread_id, request_id, {"result": result})
+        if result.get("error"):
+            raise RuntimeError(result["error"])
+        entry["result"] = result
+        done_event.set()
 
         if result.get("pending"):
             yield _write({"type": "pending",
@@ -208,7 +275,7 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
                           "task": result.get("task")})
             try:
                 from app.ws_manager import bus
-                await bus.publish("hitl", {
+                bus.publish("hitl", {
                     "thread_id": thread_id,
                     "tool_call": result.get("tool_call") or {},
                     "task": result.get("task"), "ts": time.time()})
@@ -230,11 +297,13 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
         if not task.done():
             task.cancel()
         stopped = {"reply": "", "stopped": True}
-        if request_id:
-            _cache_request(thread_id, request_id, {"result": {**stopped, "cached": True}})
+        entry["result"] = stopped
+        done_event.set()
         yield _write({"type": "done", "stopped": True})
         return
     except Exception as exc:  # noqa: BLE001
+        entry["result"] = {"reply": "", "error": str(exc)}
+        done_event.set()
         client_gone = True  # 连接断开（yield 抛异常）
         logger.info("[sse-error:%s] %s\n%s", thread_id[-8:], exc,
                     traceback.format_exc())
@@ -246,15 +315,14 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
             yield _write({"type": "error", "error": friendly_error_message(exc)})
         except Exception:
             pass  # 客户端已断开，无法写入
-        if request_id:
-            _cache_request(thread_id, request_id,
-                           {"result": {"reply": "", "error": str(exc),
-                                       "cached": True}})
     finally:
+        entry.setdefault("result", {"stopped": True})
+        done_event.set()
         # 客户端断开/异常退出时取消后台任务，避免 LLM 继续消耗 token
         if not task.done():
             task.cancel()
-        ctx.running.pop(thread_id, None)
+        if ctx.running.get(thread_id) is task:
+            ctx.running.pop(thread_id, None)
 
 
 def _done_fields(result: dict) -> dict:
@@ -271,6 +339,7 @@ def _done_fields(result: dict) -> dict:
         "skills_used": result.get("skills_used", []),
         "engine_warns": result.get("engine_warns", []),
         "plan": result.get("plan", []),
+        "execution": result.get("execution"),
         "a2a_delegations": result.get("a2a_delegations", []),
         # 用量/性能（本地与 API 同口径，前端消息底部状态标识）
         "total_tokens": result.get("total_tokens"),
@@ -293,7 +362,7 @@ async def handle_resume(request: Request, ctx=Depends(get_auth_ctx)):
     if ctx.ensure_agent():
         return fail(503, "agent 未就绪", "SERVICE_UNAVAILABLE")
     try:
-        result = await ctx.agent.resume(thread_id, decision=decision, note=note)
+        result = await await_engine(ctx.agent.resume(thread_id, decision=decision, note=note))
         return ok(result)
     except Exception as exc:  # noqa: BLE001
         return fail(502, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
@@ -422,10 +491,42 @@ async def handle_stop(request: Request, ctx=Depends(get_auth_ctx)):
     stopped = bool(task and not task.done())
     if stopped:
         task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
     return ok({"stopped": stopped, "thread_id": thread_id})
 
 
-async def handle_groups(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_clear(request: Request, ctx=Depends(get_auth_ctx)):
+    """清空会话上下文；不经过模型，也不依赖默认模型配置。"""
+    body = await body_json(request)
+    thread_id = str(body.get("thread_id") or "default")
+    previous = ctx.running.get(thread_id)
+    async def clear():
+        if previous and not previous.done():
+            previous.cancel()
+            await asyncio.gather(previous, return_exceptions=True)
+        await await_engine(ctx.agent.clear_session(thread_id))
+        from app.chat_history import get_thread, save_thread
+        history = await asyncio.to_thread(get_thread, thread_id)
+        if history is not None:
+            await asyncio.to_thread(save_thread, thread_id, history.get("title", "新会话"), int(time.time() * 1000), [])
+        from app.bootstrap import _REQUEST_CACHE
+        _REQUEST_CACHE.pop(thread_id, None)
+    task = asyncio.create_task(clear())
+    ctx.running[thread_id] = task
+    try:
+        await task
+        return ok({"thread_id": thread_id, "cleared": True})
+    except asyncio.CancelledError:
+        return fail(499, "清空操作已被取消", "CANCELLED")
+    except Exception:
+        logger.exception("清空会话失败: %s", thread_id)
+        return fail(503, "清空会话失败，请重试", "CLEAR_FAILED")
+    finally:
+        if ctx.running.get(thread_id) is task:
+            ctx.running.pop(thread_id, None)
+
+
+async def handle_groups(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/groups —— 工具组白名单（即时生效 + 落盘）。"""
     body = await body_json(request)
     if ctx.ensure_agent():
@@ -471,7 +572,7 @@ async def handle_rollback(request: Request, ctx=Depends(get_auth_ctx)):
     except (TypeError, ValueError):
         return fail(400, "index 必须是整数", "INVALID_PARAM")
     try:
-        result = await ctx.agent.rollback_thread(thread_id, index)
+        result = await await_engine(ctx.agent.rollback_thread(thread_id, index))
         return ok(result)
     except Exception as exc:  # noqa: BLE001
         return fail(502, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
@@ -486,18 +587,29 @@ async def handle_program(request: Request, ctx=Depends(get_auth_ctx)):
     if ctx.ensure_agent():
         return fail(503, "agent 未就绪", "SERVICE_UNAVAILABLE")
     agent = ctx.agent
-    out = {
-        "routing_enabled": bool(getattr(agent, "enable_program_routing", False)),
-        "routing_env": os.environ.get("SA_PROGRAM_ROUTING", "0"),
-        "programs": agent.list_programs(),
-        "count": len(getattr(agent, "_programs", {}) or {}),
-    }
-    msg = request.query_params.get("message")
-    if msg:
-        try:
+    thread_id = request.query_params.get("thread_id")
+    async def snapshot():
+        session = await agent.program_session(thread_id) if thread_id else None
+        programs = agent.list_programs()
+        out = {"routing_enabled": bool(getattr(agent, "enable_program_routing", False)),
+               "routing_env": os.environ.get("SA_PROGRAM_ROUTING", "0"),
+               "programs": programs, "count": len(programs), "session": session}
+        msg = request.query_params.get("message")
+        if msg:
             out["route_preview"] = agent._route_program(msg)
-        except Exception as exc:  # noqa: BLE001
-            out["route_preview_error"] = f"{type(exc).__name__}: {exc}"
+        return out
+    out = await await_engine(snapshot())
+    session = out["session"]
+    download = request.query_params.get("download")
+    if download:
+        if not session or download not in {a["path"] for a in session["artifacts"]}:
+            return fail(404, "文件不属于当前任务的实际产物", "NOT_FOUND")
+        from app.program.lifecycle import workspace_file
+        try:
+            path = workspace_file(download, session["workdir"])
+        except ValueError as exc:
+            return fail(400, str(exc), "INVALID_PARAM")
+        return FileResponse(path, filename=path.name)
     return ok(out)
 
 
@@ -508,6 +620,43 @@ async def handle_program_post(request: Request, ctx=Depends(get_auth_ctx)):
         return fail(503, "agent 未就绪", "SERVICE_UNAVAILABLE")
     agent = ctx.agent
     action = body.get("action")
+
+    if action in ("save_session", "inspect_artifact"):
+        if ctx.user_role != "admin":
+            return fail(403, "此操作需要管理员权限", "FORBIDDEN")
+        tid = str(body.get("thread_id") or "").strip()
+        if not tid:
+            return fail(400, "需提供当前会话 thread_id", "INVALID_PARAM")
+        running = ctx.running.get(tid)
+        if running and not running.done():
+            return fail(409, "任务仍在执行，请完成后再检查产物", "THREAD_BUSY")
+        try:
+            if action == "save_session":
+                paths = body.get("artifact_paths")
+                expected = body.get("expected_sha256")
+                if (not isinstance(paths, list) or not all(isinstance(p, str) for p in paths)
+                        or (expected is not None and not isinstance(expected, dict))):
+                    return fail(400, "产物路径和检查摘要格式无效", "INVALID_PARAM")
+                return ok(await await_engine(agent.save_session_program(tid, paths, expected)))
+            view = await await_engine(agent.program_session(tid))
+            raw = body.get("path")
+            if not isinstance(raw, str):
+                return fail(400, "path 须为文件路径字符串", "INVALID_PARAM")
+            if raw not in {a["path"] for a in view["artifacts"]}:
+                return fail(404, "未找到本轮实际产物", "NOT_FOUND")
+            from app.program.lifecycle import file_digest, workspace_file
+            path = workspace_file(raw, view["workdir"])
+            try:
+                with path.open(encoding="utf-8-sig") as stream:
+                    content = stream.read(12001)
+                binary = "\x00" in content
+            except UnicodeDecodeError:
+                content, binary = "", True
+            return ok({"path": str(path), "sha256": file_digest(path), "size": path.stat().st_size,
+                       "content": "" if binary else content[:12000], "binary": binary,
+                       "truncated": len(content) > 12000})
+        except (ValueError, OSError) as exc:
+            return fail(400, str(exc), "INVALID_PARAM")
 
     if action == "register":
         src = body.get("artifact") or body.get("path")
@@ -537,7 +686,7 @@ async def handle_program_post(request: Request, ctx=Depends(get_auth_ctx)):
         if not pid:
             return fail(400, "set_enabled 需提供 program_id", "INVALID_PARAM")
         out = agent.set_program_enabled(pid, bool(body.get("enabled", False)))
-        return ok(out) if out.get("ok") else fail(400, "操作失败", "INVALID_PARAM")
+        return ok(out) if out.get("ok") else fail(400, out.get("error", "操作失败"), "INVALID_PARAM")
 
     if action == "update_match":
         pid = body.get("program_id")
@@ -570,7 +719,7 @@ async def handle_program_post(request: Request, ctx=Depends(get_auth_ctx)):
             pid, str(body.get("thread_id") or "default"),
             body.get("message") or "", model=body.get("model"))
         try:
-            result = await asyncio.wait_for(coro, _API_RUN_TIMEOUT)
+            result = await asyncio.wait_for(await_engine(coro), _API_RUN_TIMEOUT)
             return ok(result)
         except Exception as exc:  # noqa: BLE001
             return fail(502, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
@@ -586,8 +735,8 @@ async def handle_program_post(request: Request, ctx=Depends(get_auth_ctx)):
         try:
             from app.program.debug_run import run_workflow_debug
             result = await asyncio.wait_for(
-                run_workflow_debug(agent, art_dict, query,
-                                   max_steps=int(body.get("max_steps", _DEFAULT_MAX_STEPS))),
+                await_engine(run_workflow_debug(agent, art_dict, query,
+                                   max_steps=int(body.get("max_steps", _DEFAULT_MAX_STEPS)))),
                 _API_RUN_TIMEOUT)
         except Exception as exc:  # noqa: BLE001
             return fail(502, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
@@ -622,7 +771,7 @@ async def handle_program_post(request: Request, ctx=Depends(get_auth_ctx)):
                 coro = agent.produce_program(
                     task, tools=body.get("tools"), model=body.get("model"),
                     register=bool(body.get("register", False)))
-            result = await asyncio.wait_for(coro, _API_RUN_TIMEOUT)
+            result = await asyncio.wait_for(await_engine(coro), _API_RUN_TIMEOUT)
             return ok(result)
         except Exception as exc:  # noqa: BLE001
             return fail(502, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
@@ -733,10 +882,16 @@ async def handle_rag_search(request: Request, ctx=Depends(get_auth_ctx)):
     query = request.query_params.get("q", "")
     if not query:
         return fail(400, "缺少 q 参数", "INVALID_PARAM")
-    top_k = int(request.query_params.get("top_k", "5"))
     try:
+        top_k = int(request.query_params.get("top_k", "5"))
+        if not 1 <= top_k <= 100:
+            return fail(400, "top_k 需在 1-100 之间", "INVALID_PARAM")
         results = pipeline.search(query, top_k=top_k)
-        return ok({"query": query, "results": results, "count": len(results)})
+        from dataclasses import asdict
+        records = [asdict(record) for record in results.records]
+        return ok({"query": query, "results": records, "contexts": results.contexts, "count": len(records)})
+    except ValueError as exc:
+        return fail(400, str(exc), "INVALID_PARAM")
     except Exception as exc:  # noqa: BLE001
         return fail(500, f"{type(exc).__name__}: {exc}", "RAG_ERROR")
 
@@ -879,9 +1034,8 @@ async def handle_orchestration_run(request: Request, ctx=Depends(get_auth_ctx)):
                   for r in roles]
         orchestrator = create_orchestrator(mode, agents)
         started = time.time()
-        result = await orchestrator.run(task)
-        steps = [s if isinstance(s, dict) else {"step": str(s)}
-                 for s in getattr(result, "steps", [])]
+        result = await await_engine(orchestrator.run(task, thread_id="orch_" + __import__("uuid").uuid4().hex))
+        steps = [{"agent": name, **output} for name, output in result.agent_results.items()]
         rid = get_orchestration_history().save(
             task=task, mode=mode, roles=roles,
             final_answer=result.final_answer, errors=result.errors,

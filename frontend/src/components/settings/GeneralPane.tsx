@@ -19,8 +19,7 @@ export default function GeneralPane() {
   const [data, setData] = useState<RuntimeSettings | null>(null);
   const [workdir, setWorkdir] = useState("");
   const [hitl, setHitl] = useState<HitlMode>("default");
-  const [maxSteps, setMaxSteps] = useState(120);
-  const [maxCtx, setMaxCtx] = useState(24000);
+  const [maxSteps, setMaxSteps] = useState(0);
   const [lockTier, setLockTier] = useState<"weak" | "medium" | "strict">("medium");
   const [saving, setSaving] = useState(false);
   const dirOpen = useUi((s) => s.dirPickerOpen);
@@ -86,8 +85,7 @@ export default function GeneralPane() {
     setData(d);
     setWorkdir(d.workdir || "");
     setHitl(d.hitl_mode || "default");
-    setMaxSteps(d.max_steps ?? 120);
-    setMaxCtx(d.max_context_tokens ?? 24000);
+    setMaxSteps(d.max_steps ?? 0);
     setLockTier((d.tool_lock_tier as "weak" | "medium" | "strict") || "medium");
   }).catch(() => setData({}));
   useEffect(() => { void load(); }, []);
@@ -216,103 +214,6 @@ export default function GeneralPane() {
           </select>
         </div>
   
-      {/* ===== 文件快照 ===== */}
-      <div className="grp-card plain">
-        <div className="g-head">
-          <span className="g-ic">💾</span>
-          <div className="g-info">
-            <div className="g-name">文件快照（{snaps.length}）</div>
-            <div className="g-desc">写操作执行前自动备份磁盘文件，可一键还原到改动前</div>
-          </div>
-          <Button variant="ghost" size="sm" onClick={loadSnaps}>↻ 刷新</Button>
-        </div>
-        {snapsLoading ? <div style={{ padding: 12 }}><Skeleton variant="list" rows={3} /></div> :
-         snapsError ? <ErrorState message={snapsError} onRetry={loadSnaps} /> :
-         snaps.length === 0 ? <Empty icon="📄" text="还没有文件快照，智能体修改文件后会自动记录到这里" /> :
-         <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 240, overflowY: "auto" }}>
-           {snaps.map((s) => (
-             <div key={s.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "6px 10px", border: "1px solid var(--border, #e5e7eb)", borderRadius: 8 }}>
-               <Chip tone="muted">{SNAP_KIND[s.kind] || s.kind}</Chip>
-               <div style={{ flex: 1, minWidth: 0 }}>
-                 <div style={{ fontSize: 12, fontFamily: "monospace", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.target}</div>
-                 <div style={{ fontSize: 10, opacity: 0.55, marginTop: 2 }}>{fmtSnapTime(s.ts)} · {s.operation}</div>
-               </div>
-               <Button variant="primary" size="sm" disabled={busySnapId === s.id} onClick={() => restoreSnap(s)}>{busySnapId === s.id ? "还原中…" : "还原"}</Button>
-             </div>
-           ))}
-         </div>}
-      </div>
-
-      {/* ===== 用量统计 ===== */}
-      <div className="grp-card plain">
-        <div className="g-head">
-          <span className="g-ic">📊</span>
-          <div className="g-info">
-            <div className="g-name">用量统计</div>
-            <div className="g-desc">Token 用量、响应时间、成本估算（数据存储在本地浏览器）</div>
-          </div>
-          <Segmented value={usageRange} onChange={(v) => setUsageRange(v as "today" | "week" | "month")} options={[{ id: "today", label: "今日" }, { id: "week", label: "本周" }, { id: "month", label: "本月" }]} />
-        </div>
-        {!usageHasData ? (
-          <div style={{ padding: 16, textAlign: "center", fontSize: 12, opacity: 0.6 }}>还没有用量数据，完成一轮对话后自动记录</div>
-        ) : (
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 8 }}>
-            <div style={{ padding: 10, borderRadius: 8, background: "var(--bg-secondary, #f9fafb)", textAlign: "center" }}>
-              <div style={{ fontSize: 18, fontWeight: 700 }}>{fmtTokens(usageStats.totalTokens)}</div>
-              <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>总 Token</div>
-            </div>
-            <div style={{ padding: 10, borderRadius: 8, background: "var(--bg-secondary, #f9fafb)", textAlign: "center" }}>
-              <div style={{ fontSize: 18, fontWeight: 700 }}>{usageStats.turns}</div>
-              <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>对话轮次</div>
-            </div>
-            <div style={{ padding: 10, borderRadius: 8, background: "var(--bg-secondary, #f9fafb)", textAlign: "center" }}>
-              <div style={{ fontSize: 18, fontWeight: 700 }}>{fmtDuration(usageStats.avgDurationMs)}</div>
-              <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>平均响应</div>
-            </div>
-            <div style={{ padding: 10, borderRadius: 8, background: "var(--bg-secondary, #f9fafb)", textAlign: "center" }}>
-              <div style={{ fontSize: 18, fontWeight: 700 }}>${usageCost.toFixed(4)}</div>
-              <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>估算成本</div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* ===== 第三方服务 ===== */}
-      <div className="grp-card plain">
-        <div className="g-head">
-          <span className="g-ic">🔑</span>
-          <div className="g-info">
-            <div className="g-name">第三方服务</div>
-            <div className="g-desc">联网搜索等外部服务的 API Key（加密存储，优先于环境变量）</div>
-          </div>
-        </div>
-        {svcKeys.length === 0 ? (
-          <div style={{ padding: 16, textAlign: "center", fontSize: 12, opacity: 0.6 }}>加载中…</div>
-        ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {svcKeys.map((s) => (
-              <div key={s.id} style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 2 }}>{s.label}</div>
-                  <div style={{ fontSize: 11, opacity: 0.6 }}>{s.desc}{s.env_key ? ` · 环境变量回退: ${s.env_key}` : ""}</div>
-                </div>
-                <input
-                  className="inp"
-                  type="password"
-                  placeholder={s.configured ? "已配置（留空清除）" : "输入 API Key"}
-                  value={svcKeyVals[s.id] || ""}
-                  onChange={(e) => setSvcKeyVals((v) => ({ ...v, [s.id]: e.target.value }))}
-                  style={{ width: 220, fontSize: 12 }}
-                  onKeyDown={(e) => { if (e.key === "Enter") saveSvcKey(s.id); }}
-                />
-                <Button variant="primary" size="sm" disabled={svcSaving === s.id} onClick={() => saveSvcKey(s.id)}>
-                  {svcSaving === s.id ? "保存中…" : s.configured ? "更新" : "保存"}
-                </Button>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
       <div className="set-hint">{HITL_OPTIONS.find((o) => o.value === hitl)?.desc}</div>
       </div>
 
@@ -321,45 +222,21 @@ export default function GeneralPane() {
           <span className="g-ic">🔁</span>
           <div className="g-info">
             <div className="g-name">最大执行步数</div>
-            <div className="g-desc">单个任务图执行步数上限（超限自动收尾；复杂任务调大）</div>
+            <div className="g-desc">0 表示不限，持续执行直到任务完成或手动停止；正数可设置步数上限</div>
           </div>
         </div>
         <div className="set-row">
           <input
             className="inp"
             type="number"
-            min={5}
-            max={2000}
+            min={0}
+            step={1}
             value={maxSteps}
             onChange={(e) => {
               const raw = Number(e.target.value);
-              setMaxSteps(raw);
-              debouncedSave("max_steps", { max_steps: Math.max(5, Math.min(2000, raw || 120)) });
-            }}
-          />
-        </div>
-      </div>
-
-      <div className="grp-card plain">
-        <div className="g-head">
-          <span className="g-ic">📐</span>
-          <div className="g-info">
-            <div className="g-name">上下文预算（token）</div>
-            <div className="g-desc">LLM 调用前估算消息 token，超限自动把旧历史压缩成摘要；调小省成本、调大保细节</div>
-          </div>
-        </div>
-        <div className="set-row">
-          <input
-            className="inp"
-            type="number"
-            min={2000}
-            max={200000}
-            step={1000}
-            value={maxCtx}
-            onChange={(e) => {
-              const raw = Number(e.target.value);
-              setMaxCtx(raw);
-              debouncedSave("max_ctx", { max_context_tokens: Math.max(2000, Math.min(200000, raw || 24000)) });
+              const value = Math.max(0, Math.floor(raw || 0));
+              setMaxSteps(value);
+              debouncedSave("max_steps", { max_steps: value });
             }}
           />
         </div>
@@ -521,7 +398,6 @@ export default function GeneralPane() {
         当前：{hitl === "default" ? "默认权限" : hitl === "full" ? "完全控制" : "始终审批"}
         {" · "}工作目录：{workdir || "（默认）"}
         {" · "}最大步数：{maxSteps}
-        {" · "}上下文预算：{maxCtx} tok
         {" · "}工具保护：{lockTier === "weak" ? "宽松" : lockTier === "strict" ? "严格" : "推荐"}
         {" · "}v{__APP_VERSION__}（{new Date(__APP_BUILD_AT__).toLocaleDateString()} 构建）
       </div>

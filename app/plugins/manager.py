@@ -96,10 +96,23 @@ class PluginManager:
         # 如果指定了插件目录，复制到插件目录
         if plugin_dir and self.plugins_dir:
             import shutil
-            target_dir = self.plugins_dir / manifest.name
-            if target_dir.exists():
-                shutil.rmtree(target_dir)
-            shutil.copytree(plugin_dir, target_dir)
+            import tempfile
+            from app.safe_paths import child_path
+            target_dir = child_path(self.plugins_dir, manifest.name)
+            if Path(plugin_dir).resolve() != target_dir.resolve():
+                # Copy completely before replacing an installed plugin.
+                with tempfile.TemporaryDirectory(dir=self.plugins_dir) as tmp:
+                    staged = Path(tmp) / "new"
+                    backup = Path(tmp) / "old"
+                    shutil.copytree(plugin_dir, staged)
+                    if target_dir.exists():
+                        target_dir.rename(backup)
+                    try:
+                        staged.rename(target_dir)
+                    except BaseException:
+                        if backup.exists():
+                            backup.rename(target_dir)
+                        raise
 
         # 创建插件实例
         instance = PluginInstance(
@@ -199,8 +212,6 @@ class PluginManager:
             print(f"插件不存在: {plugin_name}")
             return False
 
-        # 卸载旧插件
-        self.uninstall(plugin_name)
 
         # 安装新版本
         if source_dir:
@@ -302,7 +313,8 @@ class PluginManager:
 
         # 删除目录
         if self.plugins_dir:
-            plugin_dir = self.plugins_dir / plugin_name
+            from app.safe_paths import child_path
+            plugin_dir = child_path(self.plugins_dir, plugin_name)
             if plugin_dir.exists():
                 import shutil
                 shutil.rmtree(plugin_dir)

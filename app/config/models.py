@@ -33,8 +33,10 @@ Codex 风格：模型就是一个字符串（provider/model-id），provider 是
 from __future__ import annotations
 
 import json
+import copy
 import os
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -81,7 +83,7 @@ def load_models() -> Dict[str, Any]:
     except OSError:
         cur_mtime = None
     if cur_mtime is not None and cur_mtime == _models_cache["mtime"] and _models_cache["data"] is not None:
-        return _models_cache["data"]
+        return copy.deepcopy(_models_cache["data"])
     if not MODELS_FILE.exists():
         _models_cache = {"mtime": cur_mtime, "data": _default_data()}
         return _default_data()
@@ -109,7 +111,7 @@ def load_models() -> Dict[str, Any]:
             d["service_keys"][sk_name] = decrypt_value(sk_val)
 
     _models_cache = {"mtime": cur_mtime, "data": d}
-    return d
+    return copy.deepcopy(d)
 
 
 def model_for_tier(tier: str) -> Optional[str]:
@@ -164,6 +166,7 @@ def configured_default_base_url() -> str:
 
 def save_models(data: Dict[str, Any]) -> None:
     global _models_cache
+    data = copy.deepcopy(data)
     data.setdefault("providers", {})
     data.setdefault("models", [])
     data.setdefault("default_model", None)
@@ -179,7 +182,9 @@ def save_models(data: Dict[str, Any]) -> None:
         if sk_val:
             data["service_keys"][sk_name] = encrypt_value(sk_val)
 
-    MODELS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp = MODELS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, MODELS_FILE)
     _models_cache = {"mtime": None, "data": None}  # 失效缓存，下次读取重新加载
     # 广播配置变更事件（供上层失效各自的派生缓存）
     notify_config_change("models")
@@ -404,7 +409,7 @@ def upsert_connection(entry: Dict[str, Any]) -> Dict[str, Any]:
     - 若提供了 models 列表，则替换该 provider 下的旧 chat 模型，但保留 purpose:image 条目
       （生图通道由 ImagePane 独立管理，本连接界面不触碰）。
     - 若 models 为空，则沿用该 provider 既有 chat 模型（只更新连接名/URL/Key）。
-    - 若该 provider 尚无默认模型且本次写入了 chat 模型，自动把第一个设为默认。
+    - 默认模型由用户显式选择；保存连接不自动选择模型。
     """
     # id 缺省时由 name 自动 slug（防御前端漏传；与前端 slug() 行为一致）
     pid = (entry.get("id") or "").strip()
@@ -443,6 +448,7 @@ def upsert_connection(entry: Dict[str, Any]) -> Dict[str, Any]:
     model_ids = [m.strip() for m in (entry.get("models") or []) if m and m.strip()]
     data = load_models()
     if model_ids:
+        previous = {m["model"]: m for m in data["models"] if m.get("provider") == pid}
         # 移除该 provider 下的旧 chat 模型（保留 image 条目）
         data["models"] = [
             m for m in data["models"]
@@ -450,18 +456,15 @@ def upsert_connection(entry: Dict[str, Any]) -> Dict[str, Any]:
         ]
         for mid in model_ids:
             data["models"].append({
+                **previous.get(mid, {}),
                 "id": f"{pid}/{mid}",
-                "label": mid,
+                "label": previous.get(mid, {}).get("label") or mid,
                 "provider": pid,
                 "model": mid,
                 "purpose": "chat",
             })
-        # 自动设默认：仅当当前尚无默认时才自动设（首建连接行为）。
-        # 不在保存/编辑连接时偷偷覆盖已有默认——否则任意一次保存都会把
-        # 用户精心设的默认冲成刚保存 provider 的第一个模型（曾导致默认在
-        # openrouter/deepseek/... 与 deepseek/deepseek-v4-flash 之间反复跳变）。
-        if not data.get("default_model"):
-            data["default_model"] = f"{pid}/{model_ids[0]}"
+        if data.get("default_model") and not any(m["id"] == data["default_model"] for m in data["models"]):
+            data["default_model"] = None
     save_models(data)
     return data
 
@@ -504,6 +507,14 @@ def upsert_model(entry: Dict[str, Any]) -> Dict[str, Any]:
     mid = (entry.get("id") or "").strip()
     if not _MODEL_ID_RE.match(mid):
         raise ValueError("模型 id 必须为非空 ASCII（字母数字/_/-，可含 /，如 openrouter/gpt-x）")
+    existing_model = get_model(mid) or {}
+    entry = {**existing_model, **entry}
+    window = entry.get("context_window")
+    if window is not None and (type(window) is not int or window <= 0):
+        raise ValueError("context_window 必须是正整数，留空自动识别模型窗口")
+    ratio = entry.get("context_ratio")
+    if ratio is not None and (type(ratio) not in (int, float) or not 0 < ratio <= 1):
+        raise ValueError("context_ratio 必须大于 0 且不超过 1")
     provider = (entry.get("provider") or "").strip()
     base_url = (entry.get("base_url") or "").strip().rstrip("/")
     api_key = (entry.get("api_key") or "").strip()
@@ -547,6 +558,7 @@ def upsert_model(entry: Dict[str, Any]) -> Dict[str, Any]:
     if not entry.get("model"):
         raise ValueError("model（模型名/slug）不能为空")
     rec = {
+        **existing_model,
         "id": mid,
         "label": (entry.get("label") or mid).strip()[:40],
         "provider": provider,
@@ -558,6 +570,8 @@ def upsert_model(entry: Dict[str, Any]) -> Dict[str, Any]:
         "purpose": (entry.get("purpose") or "chat").strip() or "chat",
         # reasoning: 显式声明推理模型（True/False/None）。None 回退 llm.py 子串启发式。
         "reasoning": entry.get("reasoning"),
+        "context_window": window,
+        "context_ratio": ratio,
     }
     data = load_models()
     models = data["models"]
@@ -583,6 +597,46 @@ def get_model(mid: str) -> Optional[Dict[str, Any]]:
     """按 id 取自定义模型条目（生图解析 / worker 模型绑定用）；不存在返回 None。"""
     data = load_models()
     return next((m for m in data["models"] if m["id"] == mid), None)
+
+
+@lru_cache(maxsize=256)
+def _catalog_context_window(model: str) -> Optional[int]:
+    from synapse_agent.llm import _litellm_mod
+    import contextlib
+    import io
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            info = _litellm_mod().get_model_info(model)
+        value = info.get("max_input_tokens")
+        return value if type(value) is int and value > 0 else None
+    except Exception:  # noqa: BLE001 - 自定义端点可能不在模型目录中
+        return None
+
+
+def model_context_window(mid: str, *, use_override: bool = True) -> Optional[int]:
+    data = load_models()
+    entry = next((m for m in data.get("models", []) if m.get("id") == mid), {})
+    provider = data.get("providers", {}).get(entry.get("provider"), {})
+    window = entry.get("context_window")
+    if provider.get("type") == "local":
+        actual = provider.get("context_window")
+        if type(actual) is not int or actual <= 0:
+            actual = 32768
+        if use_override and type(window) is int and window > 0:
+            return min(window, actual)
+        return actual
+    if use_override and type(window) is int and window > 0:
+        return window
+    model = entry.get("model") or mid
+    # 方舟 Plan 的模型别名不在 LiteLLM 表中，额度来源：
+    # https://docs.volcengine.com/docs/ark/agent-plan-personal-opencode?lang=en
+    from urllib.parse import urlsplit
+    endpoint = urlsplit(provider.get("base_url") or "")
+    if (endpoint.hostname == "ark.cn-beijing.volces.com"
+            and endpoint.path.rstrip("/") in ("/api/plan/v3", "/api/plan", "/api/coding/v3", "/api/coding")
+            and model.lower() == "doubao-seed-2.1-pro"):
+        return 1024000
+    return _catalog_context_window(model) if model else None
 
 
 def set_default_model(mid: Optional[str]) -> Dict[str, Any]:

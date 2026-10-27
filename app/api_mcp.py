@@ -11,9 +11,10 @@ from __future__ import annotations
 import time
 from typing import Any, Dict
 
+from app.bootstrap import await_engine
 from fastapi import Depends, Request
 
-from app.http_utils import body_json, fail, get_auth_ctx, ok
+from app.http_utils import body_json, fail, get_admin_ctx, ok
 
 
 def _builtin_name_set(agent) -> set:
@@ -22,7 +23,7 @@ def _builtin_name_set(agent) -> set:
             if not (a.name.startswith("custom-") or a.name.startswith("plugin-"))}
 
 
-async def handle_mcp_list(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_mcp_list(request: Request, ctx=Depends(get_admin_ctx)):
     """GET /api/mcp —— 连接器全量清单。"""
     from app import mcp_config
     err = ctx.ensure_agent()
@@ -92,7 +93,7 @@ def _build_custom_adapter(agent, entry: Dict[str, Any]):
     return MCPToolAdapter(name=aname, **kw)
 
 
-async def handle_mcp_add(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_mcp_add(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/mcp —— 新增/更新自定义 server（enabled=true 即热挂载）。"""
     from app import mcp_config
     body = await body_json(request)
@@ -126,19 +127,21 @@ async def handle_mcp_add(request: Request, ctx=Depends(get_auth_ctx)):
         return fail(400, str(exc), "INVALID_PARAM")
     aname = mcp_config.adapter_name(name, entry["source"])
     attached = []
+    if not entry["enabled"] and any(a.name == aname for a in getattr(agent, "_adapters", [])):
+        await await_engine(agent.remove_mcp_adapter(aname))
     if entry["enabled"]:
         try:
             if any(a.name == aname for a in getattr(agent, "_adapters", [])):
-                await agent.remove_mcp_adapter(aname)
+                await await_engine(agent.remove_mcp_adapter(aname))
             ad = _build_custom_adapter(agent, {**entry, "_cfg_name": name})
-            attached = await agent.add_mcp_adapter(ad)
+            attached = await await_engine(agent.add_mcp_adapter(ad))
         except Exception as exc:  # noqa: BLE001
             return ok({"name": name, "attached": [],
                        "warn": f"已保存但热挂载失败（重启后按清单加载）：{exc}"})
     return ok({"name": name, "attached": attached})
 
 
-async def handle_mcp_toggle(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_mcp_toggle(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/mcp/toggle —— 运行时启用/禁用（attach/detach）。"""
     from app import mcp_config
     body = await body_json(request)
@@ -153,25 +156,25 @@ async def handle_mcp_toggle(request: Request, ctx=Depends(get_auth_ctx)):
         live_names = {a.name for a in getattr(agent, "_adapters", [])}
         if enabled:
             try:
-                ads = await async_rebuild_builtin(agent, name)
+                ads = await await_engine(async_rebuild_builtin(agent, name))
                 return ok({"name": name, "attached": ads})
             except Exception as exc:  # noqa: BLE001
                 return fail(500, f"重建内置连接器失败：{exc}", "INTERNAL_ERROR")
         if name in live_names:
-            await agent.remove_mcp_adapter(name)
+            await await_engine(agent.remove_mcp_adapter(name))
             return ok({"name": name, "attached": []})
         return fail(404, f"未知连接器 '{name}'", "NOT_FOUND")
     mcp_config.set_enabled(name, enabled)
     aname = mcp_config.adapter_name(name, entry.get("source", "custom"))
     if not enabled:
         if any(a.name == aname for a in getattr(agent, "_adapters", [])):
-            await agent.remove_mcp_adapter(aname)
+            await await_engine(agent.remove_mcp_adapter(aname))
         return ok({"name": name, "attached": []})
     try:
         if any(a.name == aname for a in getattr(agent, "_adapters", [])):
-            await agent.remove_mcp_adapter(aname)
+            await await_engine(agent.remove_mcp_adapter(aname))
         ad = _build_custom_adapter(agent, {**entry, "_cfg_name": name})
-        attached = await agent.add_mcp_adapter(ad)
+        attached = await await_engine(agent.add_mcp_adapter(ad))
         return ok({"name": name, "attached": attached})
     except Exception as exc:  # noqa: BLE001
         return fail(500, f"热挂载失败：{exc}", "INTERNAL_ERROR")
@@ -184,11 +187,11 @@ async def async_rebuild_builtin(agent, name: str):
     attached = []
     for ad in ads:
         if ad.name == name:
-            attached = await agent.add_mcp_adapter(ad)
+            attached = await await_engine(agent.add_mcp_adapter(ad))
     return attached
 
 
-async def handle_mcp_delete(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_mcp_delete(request: Request, ctx=Depends(get_admin_ctx)):
     """DELETE /api/mcp?name= —— 删除自定义条目（先 detach 再移出清单）。"""
     from app import mcp_config
     err = ctx.ensure_agent()
@@ -201,6 +204,6 @@ async def handle_mcp_delete(request: Request, ctx=Depends(get_auth_ctx)):
         return fail(400, "内置连接器不可删除（只能禁用）", "INVALID_PARAM")
     aname = mcp_config.adapter_name(name, entry.get("source", "custom"))
     if any(a.name == aname for a in getattr(agent, "_adapters", [])):
-        await agent.remove_mcp_adapter(aname)
+        await await_engine(agent.remove_mcp_adapter(aname))
     mcp_config.remove(name)
     return ok({"name": name})

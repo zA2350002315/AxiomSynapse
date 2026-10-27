@@ -2,6 +2,7 @@
    全部走相对路径 —— 开发期由 vite proxy 转发到 127.0.0.1:8765，
    生产期构建产物由同一个 python 服务托管，同源直连。                            */
 
+import { useUi } from "../store/ui";
 import type {
   A2aResponse,
   A2aInboxResponse,
@@ -298,7 +299,7 @@ export const pushGroups = (groups: string[] | null) =>
 export const fetchModels = () => memoGet<{ models: string[] }>("/api/models", { models: [] }, 30000);
 
 export const fetchModelsConfig = () =>
-  memoGet<ModelsConfig>("/api/models-config", { providers: {}, models: [] });
+  getJson<ModelsConfig>("/api/models-config");
 
 /** 建立/更新一个「连接」（provider + 其 chat 模型，即时重注册进路由器） */
 export const saveConnection = (connection: ConnectionDef) =>
@@ -307,6 +308,9 @@ export const saveConnection = (connection: ConnectionDef) =>
 /** 设置默认模型 */
 export const saveDefaultModel = (default_model: string) =>
   postJson<ModelsConfig>("/api/models-config", { default_model }).then((r) => { invalidateCache("/api/models-config"); return r; });
+
+export const saveModelContext = (id: string, context_window: number | null, context_ratio: number | null) =>
+  postJson<ModelsConfig>("/api/models-config", { model: { id, context_window, context_ratio } }).then((r) => { invalidateCache("/api/models-config"); return r; });
 
 /** WorkBuddy 式快速添加单模型（URL + Key + 模型名，provider 按 host 自动生成） */
 export const saveQuickModel = (model: {
@@ -343,10 +347,20 @@ export const testConnection = (p: {
 
 /* ---------------- 运行时设置（步数 / HITL / 工作目录） ---------------- */
 
-export const fetchSettings = () => memoGet<RuntimeSettings>("/api/settings", {}, 30000);
+export const fetchSettings = async () => {
+  const previousWorkdir = useUi.getState().workdir;
+  const settings = await getJson<RuntimeSettings>("/api/settings");
+  if (useUi.getState().workdir === previousWorkdir) {
+    useUi.setState({ workdir: settings.workdir || "" });
+  }
+  return settings;
+};
 
 export const saveSettings = (patch: Partial<RuntimeSettings>) =>
-  postJson<RuntimeSettings>("/api/settings", patch).then((r) => { invalidateCache("/api/settings"); return r; });
+  postJson<RuntimeSettings>("/api/settings", patch).then((r) => {
+    useUi.setState({ workdir: r.workdir || "" });
+    return r;
+  });
 
 /* ---------------- 上下文统计 ---------------- */
 
@@ -365,8 +379,8 @@ export interface ContextStats {
   near_budget: boolean;
 }
 
-export const getContextStats = (threadId: string) =>
-  safeGet<ContextStats>(`/api/context/stats?thread_id=${encodeURIComponent(threadId)}`, {
+export const getContextStats = (threadId: string, model = "") =>
+  safeGet<ContextStats>(`/api/context/stats?thread_id=${encodeURIComponent(threadId)}&model=${encodeURIComponent(model)}`, {
     thread_id: threadId, budget: 60000, current_tokens: 0, usage_pct: 0,
     message_count: 0, compress_count: 0, last_compress: null,
     compress_history: [], near_budget: false,
@@ -555,14 +569,8 @@ export async function uploadFile(file: File, threadId: string, signal?: AbortSig
 export const stopGeneration = (thread_id: string | null) =>
   postJson<{ ok?: boolean }>("/api/stop", { thread_id });
 
-/** 服务端会把 __clear__ 当作清空该 thread 的检查点信号 */
-export function clearThreadOnServer(thread_id: string): void {
-  void fetch("/api/chat", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ messages: [{ role: "user", content: "__clear__" }], thread_id }),
-  }).catch(() => {});
-}
+export const clearThreadOnServer = (thread_id: string) =>
+  postJson<{ thread_id: string; cleared: boolean }>("/api/clear", { thread_id });
 
 /** 送进 /api/chat 的历史消息：剔除审批占位，只留 role + content */
 export function toWireMessages(msgs: ChatMessage[]): { role: string; content: MsgContent }[] {
@@ -620,6 +628,38 @@ export const fetchPrograms = () =>
 
 export const programPost = (body: Record<string, unknown>) =>
   postJson<Record<string, unknown>>("/api/program", body);
+
+export interface TaskArtifact {
+  path: string;
+  name: string;
+  size: number;
+  sha256: string;
+}
+
+export interface TaskExecution {
+  thread_id: string;
+  can_save: boolean;
+  reason: string;
+  workdir: string;
+  artifacts: TaskArtifact[];
+  tools: { name: string; ok: boolean; error?: string; result: string }[];
+  program: { id: string; version: number; status: string; reason?: string; reused: boolean } | null;
+  recovery: { status: string; summary: string; has_pending_effects: boolean } | null;
+}
+
+export const fetchTaskExecution = (threadId: string) =>
+  getJson<{ session: TaskExecution; programs: ProgramSummary[] }>(
+    `/api/program?thread_id=${encodeURIComponent(threadId)}`);
+
+export const inspectTaskArtifact = (threadId: string, path: string) =>
+  postJson<{ path: string; sha256: string; size: number; content: string; binary: boolean; truncated: boolean }>(
+    "/api/program", { action: "inspect_artifact", thread_id: threadId, path });
+
+export const saveTaskProgram = (threadId: string, expected: Record<string, string>) =>
+  postJson<{ id: string; version: number; note: string }>("/api/program", {
+    action: "save_session", thread_id: threadId,
+    artifact_paths: Object.keys(expected), expected_sha256: expected,
+  });
 
 /** 画布试运行：传入当前 artifact + 输入，返回逐节点产出/顺序/最终输出 */
 export interface WorkflowDebugResult {

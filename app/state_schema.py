@@ -100,6 +100,7 @@ KEY_TOOL_TOKENS = "_tool_tokens"
 # --- 验证门 ---
 KEY_VERIFY_ISSUE = "_verify_issue"
 KEY_VERIFY_EXHAUSTED = "_verify_exhausted"
+KEY_EXECUTION_STRATEGY = "_execution_strategy"
 
 # --- 压缩 ---
 KEY_LAST_COMPRESS = "_last_compress"
@@ -197,6 +198,8 @@ class ScratchpadData(TypedDict, total=False):
     # 验证
     _verify_issue: str
     _verify_exhausted: str
+    _execution_strategy: Dict[str, Any]
+    _acceptance_feedback_done: bool
 
     # 压缩
     _last_compress: Dict[str, Any]
@@ -226,39 +229,55 @@ class _ScratchpadAccessor:
     @staticmethod
     def get(state: Any, key: str, default: Any = None) -> Any:
         """类型安全的 scratchpad.get。"""
+        if key in getattr(type(state), "model_fields", {}):
+            return getattr(state, key)
         return state.scratchpad.get(key, default)
 
     @staticmethod
     def set(state: Any, key: str, value: Any) -> None:
         """类型安全的 scratchpad[key] = value。"""
-        state.scratchpad[key] = value
+        if key in getattr(type(state), "model_fields", {}):
+            setattr(state, key, value)
+            state.scratchpad.pop(key, None)
+        else:
+            state.scratchpad[key] = value
 
     @staticmethod
     def pop(state: Any, key: str, default: Any = None) -> Any:
         """类型安全的 scratchpad.pop。"""
+        field = getattr(type(state), "model_fields", {}).get(key)
+        if field is not None:
+            old = getattr(state, key)
+            setattr(state, key, field.get_default(call_default_factory=True))
+            state.scratchpad.pop(key, None)
+            return old
         return state.scratchpad.pop(key, default)
 
     @staticmethod
     def has(state: Any, key: str) -> bool:
         """键存在性检查。"""
-        return key in state.scratchpad
+        return key in getattr(type(state), "model_fields", {}) or key in state.scratchpad
 
     @staticmethod
     def setdefault(state: Any, key: str, default: Any = None) -> Any:
         """类型安全的 scratchpad.setdefault（返回该键的当前值）。"""
+        if key in getattr(type(state), "model_fields", {}):
+            if getattr(state, key) is None:
+                setattr(state, key, default)
+            return getattr(state, key)
         return state.scratchpad.setdefault(key, default)
 
     @staticmethod
     def inc(state: Any, key: str, amount: int = 1) -> int:
         """计数器自增，返回新值。"""
-        new_val = state.scratchpad.get(key, 0) + amount
-        state.scratchpad[key] = new_val
+        new_val = _ScratchpadAccessor.get(state, key, 0) + amount
+        _ScratchpadAccessor.set(state, key, new_val)
         return new_val
 
     @staticmethod
     def append(state: Any, key: str, value: Any) -> None:
         """列表追加（自动初始化空列表）。"""
-        lst = state.scratchpad.setdefault(key, [])
+        lst = _ScratchpadAccessor.setdefault(state, key, [])
         lst.append(value)
 
     @staticmethod

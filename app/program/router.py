@@ -42,12 +42,21 @@ class ProgramRouter:
         msg = (message or "").strip()
         if not msg:
             return None
+        consultation = bool(re.search(
+            r"不要|不用|不需要|别再|解释|什么意思|区别|^\s*(?:explain|do not|don't)\b", msg, re.I))
         low = msg.lower()
         best_id: Optional[str] = None
         best_score = -1
         for p in programs:
             mm = getattr(p, "match", None)
             if not mm:
+                continue
+            exact = getattr(mm, "exact", None)
+            if exact:
+                if msg == exact.strip():
+                    return getattr(p, "id", None)
+                continue
+            if consultation:
                 continue
             score = 0
             hit = False

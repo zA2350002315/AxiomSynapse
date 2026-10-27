@@ -245,8 +245,7 @@ class MemoryMixin:
         except Exception as exc:  # noqa: BLE001 - 半途失败不回滚（retreat 留痕可查）
             logger.debug("memory distill partial: %s", exc)
         if n_new:
-            logger.info("[memory-distill] 主题归档：%d 条闲置事实 → %d 条主题条目", n_old, n_new,
-                  flush=True)
+            logger.info("[memory-distill] 主题归档：%d 条闲置事实 → %d 条主题条目", n_old, n_new)
         # 归档完成后链式刷新摘要文档（MEMORY.md 层），保持注入内容不过期
         try:
             await self._regen_brief_doc()

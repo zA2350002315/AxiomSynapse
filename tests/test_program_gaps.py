@@ -215,6 +215,8 @@ def test_register_program_gate(tmp_path, monkeypatch):
     eng = SimpleNamespace(_programs={}, _routable_programs=set(),
                           _require_program_acceptance=True)
     eng._persist_artifact = ToolAgent._persist_artifact.__get__(eng)
+    eng._programs_dir = ToolAgent._programs_dir.__get__(eng)
+    eng._program_accepted = ToolAgent._program_accepted.__get__(eng)
     eng._apply_registry_deprecations = lambda: None
     register_program = ToolAgent.register_program.__get__(eng)
     route = ToolAgent._route_program.__get__(eng)

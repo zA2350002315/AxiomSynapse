@@ -196,12 +196,12 @@ def register_rag_tools(registry: Any) -> List[str]:
             """检索知识库，返回相关文档片段。"""
             try:
                 results = pipeline.search(query, top_k=top_k)
-                if not results:
+                if not results.records:
                     return "未找到相关文档"
                 parts = []
-                for i, doc in enumerate(results, 1):
-                    score = doc.get("score", 0)
-                    content = doc.get("content", "")[:500]
+                for i, doc in enumerate(results.records, 1):
+                    score = doc.score
+                    content = doc.text[:500]
                     parts.append(f"[{i}] (相似度: {score:.3f})\n{content}")
                 return "\n\n".join(parts)
             except Exception as exc:
@@ -211,8 +211,8 @@ def register_rag_tools(registry: Any) -> List[str]:
         def rag_add_document(content: str, metadata: Optional[Dict[str, Any]] = None) -> str:
             """添加文档到知识库。"""
             try:
-                ids = pipeline.add_documents([content], metadata=[metadata or {}])
-                return f"文档已添加，ID: {ids[0] if ids else 'unknown'}"
+                chunk_count = pipeline.add_documents([content], metadata=[metadata or {}])
+                return f"文档已添加，分块数: {chunk_count}"
             except Exception as exc:
                 return f"添加失败: {exc}"
 
@@ -299,7 +299,8 @@ def register_orchestration_tools(registry: Any, agent_getter: Optional[Any] = No
                 agents = [create_role_agent(role, agent=agent, clone_agent=True) for role in roles]
                 orchestrator = create_orchestrator(mode, agents)
 
-                result = await orchestrator.run(task)
+                import uuid
+                result = await orchestrator.run(task, thread_id="orch_" + uuid.uuid4().hex)
 
                 parts = [f"编排模式: {mode}", f"参与角色: {', '.join(roles)}"]
                 if result.final_answer:
@@ -376,35 +377,60 @@ def init_durable_execution(agent_getter: Optional[Any] = None) -> Dict[str, Any]
         query = task_input.get("query", task_input.get("message", ""))
         thread_id = task.thread_id or task.task_id
 
-        # 保存检查点（执行前）
-        tm.save_checkpoint(
-            task_id=task.task_id,
-            thread_id=thread_id,
-            step=task.current_step,
-            node_name="agent_run",
-            state={"input": task_input, "thread_id": thread_id},
-            metadata={"task_name": task.name},
-        )
-        tm.record_event(task.task_id, "agent_run_start", node_name="agent_run", step=task.current_step)
+        from synapse_agent import SynapseState
+        from synapse_agent.core import checkpoint_observer
+        from app.security.context import execution_role, execution_owner
+        from app.state_schema import sp
+        from app.bootstrap import await_engine
+        from app.graph_runtime import build_graph
 
-        # 执行 agent（注意：第一个参数是 thread_id，第二个是 user_message）
-        try:
-            result = await agent.run(thread_id, query)
-            output = result if isinstance(result, dict) else {"reply": str(result)}
-            tm.record_event(
-                task.task_id, "agent_run_complete",
-                node_name="agent_run", step=task.current_step,
-                data={"output_keys": list(output.keys())},
-            )
-            tm.update_progress(task.task_id, task.current_step + 1, 1.0)
-            return output
-        except Exception as exc:
-            tm.record_event(
-                task.task_id, "agent_run_error",
-                node_name="agent_run", step=task.current_step,
-                data={"error": f"{type(exc).__name__}: {exc}"},
-            )
-            raise
+        async def drive():
+            role = execution_role.set(task.metadata.get("auth_role", "restricted"))
+            owner = execution_owner.set(task.metadata.get("owner_id", "local"))
+            async def snapshot(graph, state, phase):
+                if state.thread_id != thread_id:
+                    return
+                tm.save_checkpoint(task.task_id, thread_id=thread_id,
+                                   step=state.step_count, node_name=state.next_node or "",
+                                   state={"graph_state": state.model_dump(mode="json"),
+                                          "graph_spec": getattr(graph, "execution_spec", None)},
+                                   metadata={"phase": phase})
+                tm.update_progress(task.task_id, state.step_count, 0.0)
+            token = checkpoint_observer.set(snapshot)
+            try:
+                if checkpoint and "graph_state" in checkpoint.state:
+                    if checkpoint.metadata.get("phase") == "before_node":
+                        raise RuntimeError("节点执行结果不确定，已停止自动恢复以避免重复外部副作用；请核对后新建任务。")
+                    state = SynapseState.model_validate(checkpoint.state["graph_state"])
+                    sp.set(state, "_api_key_role", execution_role.get())
+                    state.deadline_ts = None
+                    spec = checkpoint.state.get("graph_spec")
+                    graph = build_graph(agent, spec=spec, assign_global=False) if spec else agent.app
+                    async with agent._lock_for(thread_id):
+                        agent._run_model_ctx.set(task_input.get("model") or agent.model)
+                        agent._thread_id_ctx.set(thread_id)
+                        try:
+                            if sp.get(state, "_interrupt"):
+                                decision = task.metadata.get("approval_decision")
+                                if decision:
+                                    state = await graph.resume(state, decision=decision, note=task.metadata.get("approval_note"))
+                            elif state.next_node:
+                                state = await graph.run(state, resume_from=state.next_node)
+                            result = agent._finalize(thread_id, state)
+                            pid = sp.get(state, "_program_id")
+                            if pid and not pid.startswith("loop:") and task.metadata.get("approval_decision") != "reject":
+                                return await agent._verify_program_run(pid, thread_id, result)
+                            return result
+                        finally:
+                            agent._run_cleanup()
+                if checkpoint:
+                    raise RuntimeError("旧检查点缺少图状态，无法安全恢复；请核对任务结果。")
+                return await agent.run(thread_id, query, model=task_input.get("model"), mode=task_input.get("mode", "code"))
+            finally:
+                checkpoint_observer.reset(token)
+                execution_role.reset(role)
+                execution_owner.reset(owner)
+        return await await_engine(drive())
 
     executor.set_exec_handler(exec_handler)
     executor.set_resume_handler(exec_handler)  # 恢复时使用相同处理器

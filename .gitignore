@@ -22,6 +22,7 @@ plugins.json
 # 密钥永不进版本历史；模板见 models.json.example（入库）
 models.json
 models.json.bak*
+data/api_keys.json
 
 # ===== 运行时产物 =====
 *.db
@@ -139,6 +140,9 @@ data/*.jsonl
 # 程序物化运行时产物
 programs/*.json
 !programs/README.md
+# 成功轨迹保存的本地程序包含实际参数与文件路径。
+app/programs/task-*.json
+app/programs/*.json.tmp
 
 # 启动脚本运行时日志
 start_with_integrations.log

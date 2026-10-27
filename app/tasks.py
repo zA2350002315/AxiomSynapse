@@ -175,19 +175,24 @@ def save_from_plan(thread_id: str, goal: str, plan: list, last_summary: str = ""
     if not plan:
         return None
     goals: List[str] = []
+    completed_goals: List[str] = []
     done_n = 0
     for s in plan:
         if isinstance(s, dict):
             g = str(s.get("goal") or "").strip()
             if not g:
                 continue
-            goals.append(g)
             if s.get("done"):
+                completed_goals.append(g)
                 done_n += 1
+            else:
+                goals.append(g)
         else:
             g = str(s).strip()
             if g:
                 goals.append(g)
+    # Legacy tasks store a completed prefix; preserve every unfinished step in order.
+    goals = completed_goals + goals
     if not goals:
         return None
     now = time.time()

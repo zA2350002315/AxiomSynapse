@@ -169,8 +169,8 @@ class LocalLLMManager:
         self._sup_thread = None
         # 懒加载相关
         self._last_request_time: float = 0  # 最后一次请求时间
-        self._idle_timeout: int = 30 * 60  # 空闲超时时间（秒），默认 30 分钟
-        self._auto_start_enabled: bool = False  # 是否启用自动启动
+        self._idle_timeout: int = self._saved.get("idle_timeout_minutes", 30) * 60  # 空闲超时时间（秒），默认 30 分钟
+        self._auto_start_enabled: bool = bool(self._saved.get("auto_start_enabled", False))  # 是否启用自动启动
 
     # ------------------------------------------------------------------ status
 
@@ -225,7 +225,11 @@ class LocalLLMManager:
         if not preset:
             return {"ok": False, "error": f"未知模型: {model_id}"}
 
-        dest = MODELS_DIR / preset["filename"]
+        from app.safe_paths import child_path
+        try:
+            dest = child_path(MODELS_DIR, preset["filename"])
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
         if dest.exists():
             return {"ok": True, "message": "模型已存在", "filename": preset["filename"]}
 
@@ -474,6 +478,7 @@ class LocalLLMManager:
                 "type": "local",
             }
 
+        providers[LOCAL_PROVIDER_ID]["context_window"] = self._saved.get("n_ctx", 32768)
         MODELS_JSON.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def add_custom_model(self, model: dict) -> dict:

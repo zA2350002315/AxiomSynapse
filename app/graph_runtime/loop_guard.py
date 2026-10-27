@@ -16,7 +16,7 @@ from typing import Any
 # 让 LLM 陷入"已检索 N 次仍觉得不够"的循环（2026-09-03 实测：search_models
 # 换词 7 次）。识别用「名称特征 + 显式名单」双保险，
 # 累计达阈值后（a）从 tools 摘除阻止再调，（b）注入"已检索 N 次，直接执行/结题"。
-RETRIEVAL_MAX = 3          # 检索类累计上限（业界检索类普遍封顶 3 次）
+RETRIEVAL_MAX = 0          # 0 表示不按检索总次数限制工具可用性
 RETRIEVAL_COUNT = "_retrieval_uses"   # scratchpad 跨轮累计键
 RETRIEVAL_HINTED = "_retrieval_hinted"  # 本轮是否已注入收敛提示（只注入一次）
 RETRIEVAL_TOOLS = {  # 显式名单（优先于名称前缀特征，防误伤）
@@ -45,7 +45,7 @@ def args_key(args: Any) -> str:
         key = json.dumps(args, sort_keys=True, ensure_ascii=False)
     except Exception:  # noqa: BLE001 - 不可序列化则退化为 repr
         key = repr(args)
-    return key[:240]
+    return key
 
 
 # 语义循环检测：识别『同工具 + 换用近义词/等价改写的重复调用』——既有的 args_key

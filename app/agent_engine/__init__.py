@@ -180,7 +180,7 @@ from app.graph_runtime import (
 )
 
 # 统一步数上限（2026-09-22 安全止血：消除四处硬编码 12/30/40/60 不一致）。
-# 单一真源在 app.config.runtime.get_max_steps()：读 runtime_settings.json，缺失回退 40。
+# 单一真源在 app.config.runtime.get_max_steps()：读 runtime_settings.json，缺失回退 0（不限）。
 # 子代理原硬编码 12~30 步过早熔断是 bug——主/子代理统一默认值，子代理仍可经
 # AgentWorker(max_steps=...) 显式覆盖。
 from app.config.runtime import get_max_steps as _get_max_steps
@@ -207,14 +207,14 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
         sensitive_tools: Optional[set] = None,
         hitl_mode: str = "default",
         active_groups: Optional[List[str]] = None,
-        max_tool_result_chars: int = 16000,
+        max_tool_result_chars: int = 0,  # 0 表示完整保留工具输出
         max_context_tokens: int = 24000,
         max_steps: int = DEFAULT_MAX_STEPS,
-        max_empty_yields: int = 3,  # 连续"无产出"工具调用上限（含超时/空返回）→ 强制收尾
+        max_empty_yields: int = 0,  # 0 表示不因空结果次数强制收尾
         enable_planning: bool = True,
         scene_hint: Optional[str] = None,  # 场景提示（人脑系统1/2）："dialogue"=跳过规划 / "task"=强制规划 / None=LLM 自适应判断
         enable_verification: bool = True,
-        max_verifications: int = 2,
+        max_verifications: int = 0,
         echo: bool = True,
         llm_adapter: Optional[BaseLLMAdapter] = None,
         memory_path: Optional[str] = None,
@@ -278,7 +278,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
         self.enable_planning = enable_planning  # 规划节点（Plan-and-Execute）；脚本化测试可关
         self.scene_hint = scene_hint  # 场景提示（系统1/2）：dialogue 跳过规划 / task 强制规划 / None 自适应
         self.enable_verification = enable_verification  # U2: tool 产出客观验证门（verify-then-commit）
-        self.max_verifications = max_verifications  # U2: 单工具验证失败重试上限（防验证死循环）
+        self.max_verifications = max_verifications  # 0 表示验证失败后继续修正
         # —— Agent 即编译器：路由前置（默认关，零行为变化）——
         # 关：所有请求走既有 loop。开：结构化请求（命中已注册程序）走编译路径，闲聊仍走 loop。
         # 运行时经 set_program_routing() 切换；默认由 SA_PROGRAM_ROUTING=1 开启。
@@ -544,6 +544,8 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
         # 可注入 mock adapter（测试/离线）；默认 DeepSeek 真实接入
         if llm_adapter is not None:
             self.router.register(_key, llm_adapter, make_default=True)
+            self.model = _key
+            return
         elif model:
             self.router.register(
                 model,
@@ -621,6 +623,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
     # —— 后台任务治理（信号量限流 / 超时 / 失败计数）——
     def _init_background_tasks(self) -> None:
         self._bg_tasks: set = set()  # 后台任务引用（轨迹经验提炼等，防 GC）
+        self._session_saves: Dict[str, set] = {}
         # 后台任务治理（2026-09-02 审计修复）：无上限/无超时/无失败记录会导致
         # 大量结束请求瞬间堆积后台 task
         self._bg_sem: Optional[asyncio.Semaphore] = None   # 惰性创建（须在事件循环内）

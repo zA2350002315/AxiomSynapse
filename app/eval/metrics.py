@@ -62,7 +62,12 @@ def calculate_accuracy(results: List[Dict[str, Any]]) -> float:
     for result in results:
         if result.get("error"):
             continue  # 有错误的样本视为不正确
-        correct += 1  # 无错误即视为正确
+        score = result.get("score")
+        if score is not None:
+            value = score.get("score", 0) if isinstance(score, dict) else score.score
+            correct += float(value >= 0.5)
+        elif result.get("expected_output") is None:
+            correct += 1
 
     return correct / total if total > 0 else 0.0
 

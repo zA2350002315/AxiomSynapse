@@ -8,7 +8,7 @@
 # ============ 运行时 ============
 runtime:
   # 最大执行步数（智能体一次任务最多走多少步）
-  max_steps: 120
+  max_steps: 0
   
   # 上下文预算（token，超过触发压缩）
   max_context_tokens: 60000

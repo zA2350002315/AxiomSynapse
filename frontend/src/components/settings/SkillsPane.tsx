@@ -531,17 +531,14 @@ function Modal({ title, children, onClose, width = 560 }: {
 }) {
   return (
     <div
-      style={{
-        position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", zIndex: 1000,
-        display: "flex", alignItems: "center", justifyContent: "center", padding: 20,
-      }}
+      className="settings-dialog-mask"
       onClick={onClose}
     >
       <div
+        className="settings-dialog"
         style={{
-          background: "var(--bg1, #fff)", borderRadius: 12, padding: 20,
+          padding: 20,
           width: "100%", maxWidth: width, maxHeight: "85vh", overflow: "auto",
-          boxShadow: "0 20px 60px rgba(0,0,0,0.2)",
         }}
         onClick={(e) => e.stopPropagation()}
       >

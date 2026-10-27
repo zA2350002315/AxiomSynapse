@@ -9,7 +9,7 @@ import os
 from typing import Any, Dict, List, Optional
 
 
-def _run_git_command(repo_path: str, command: str, timeout: int = 30) -> Dict[str, Any]:
+def _run_git_command(repo_path: str, command: List[str], timeout: int = 30) -> Dict[str, Any]:
     """运行 Git 命令。
 
     Args:
@@ -23,10 +23,11 @@ def _run_git_command(repo_path: str, command: str, timeout: int = 30) -> Dict[st
     import subprocess
 
     try:
-        full_command = f"git -C {repo_path} {command}"
+        full_command = ["git", *command]
         result = subprocess.run(
             full_command,
-            shell=True,
+            shell=False,
+            cwd=repo_path,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -66,7 +67,7 @@ def git_clone(url: str, target_path: str, branch: Optional[str] = None, depth: O
             command.extend(["-b", branch])
         if depth:
             command.extend(["--depth", str(depth)])
-        command.extend([url, target_path])
+        command.extend(["--", url, target_path])
 
         result = subprocess.run(command, capture_output=True, text=True, timeout=120)
 
@@ -90,7 +91,7 @@ def git_status(repo_path: str) -> Dict[str, Any]:
     Returns:
         仓库状态
     """
-    result = _run_git_command(repo_path, "status --short")
+    result = _run_git_command(repo_path, ["status", "--short"])
     if result["success"]:
         files = []
         for line in result["stdout"].split("\n"):
@@ -112,7 +113,7 @@ def git_log(repo_path: str, max_count: int = 10) -> Dict[str, Any]:
     Returns:
         提交历史
     """
-    result = _run_git_command(repo_path, f'log --oneline -n {max_count}')
+    result = _run_git_command(repo_path, ["log", "--oneline", "-n", str(int(max_count))])
     if result["success"]:
         commits = []
         for line in result["stdout"].split("\n"):
@@ -134,9 +135,9 @@ def git_diff(repo_path: str, file_path: Optional[str] = None) -> Dict[str, Any]:
     Returns:
         差异内容
     """
-    command = "diff"
+    command = ["diff"]
     if file_path:
-        command += f" {file_path}"
+        command.extend(["--", file_path])
     result = _run_git_command(repo_path, command)
     if result["success"]:
         return {"success": True, "repo_path": repo_path, "file": file_path or "all", "diff": result["stdout"]}
@@ -156,15 +157,15 @@ def git_commit(repo_path: str, message: str, files: Optional[List[str]] = None) 
     """
     # 添加文件
     if files:
-        add_result = _run_git_command(repo_path, f"add {' '.join(files)}")
+        add_result = _run_git_command(repo_path, ["add", "--", *files])
     else:
-        add_result = _run_git_command(repo_path, "add -A")
+        add_result = _run_git_command(repo_path, ["add", "-A"])
 
     if not add_result["success"]:
         return add_result
 
     # 提交
-    commit_result = _run_git_command(repo_path, f'commit -m "{message}"')
+    commit_result = _run_git_command(repo_path, ["commit", "-m", message])
     if commit_result["success"]:
         return {"success": True, "message": "提交成功", "commit_message": message, "files": files or "all"}
     return commit_result
@@ -182,13 +183,13 @@ def git_branch(repo_path: str, branch_name: Optional[str] = None) -> Dict[str, A
     """
     if branch_name:
         # 创建并切换分支
-        result = _run_git_command(repo_path, f"checkout -b {branch_name}")
+        result = _run_git_command(repo_path, ["checkout", "-b", branch_name, "--"])
         if result["success"]:
             return {"success": True, "message": f"已创建并切换到分支: {branch_name}", "current_branch": branch_name}
         return result
     else:
         # 列出分支
-        result = _run_git_command(repo_path, "branch -a")
+        result = _run_git_command(repo_path, ["branch", "-a"])
         if result["success"]:
             branches = []
             current = ""

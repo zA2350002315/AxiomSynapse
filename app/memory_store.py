@@ -17,9 +17,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -185,10 +187,8 @@ class MemoryStore(BaseMemoryStore):
         with self._conn() as c:
             tables = {r[0] for r in c.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
-            if "facts" not in tables:
-                # 首次启用新架构：清掉旧版遗留表（旧 memories 已空 / profiles 为漂移缓存）
-                for legacy in ("memories", "memory_links", "profiles"):
-                    c.execute(f"DROP TABLE IF EXISTS {legacy}")
+            if "facts" not in tables and "memories" in tables:
+                logging.getLogger(__name__).warning("旧版 memories 表已保留，未自动删除；新记忆写入 facts")
             ensure_schema(c, "memory", [SCHEMA, _FTS_SYNC])
 
     @property
@@ -196,11 +196,17 @@ class MemoryStore(BaseMemoryStore):
         return self.path
 
     def connect(self) -> sqlite3.Connection:
-        return self._conn()
-
-    def _conn(self) -> sqlite3.Connection:
         from app.storage import connect as _storage_connect
         return _storage_connect(self.path, row_factory=sqlite3.Row)
+
+    @contextmanager
+    def _conn(self):
+        conn = self.connect()
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     # ---------- 写入 ----------
 
@@ -760,6 +766,8 @@ class MemoryStore(BaseMemoryStore):
             c.execute("DELETE FROM fact_vec")
             c.execute("DELETE FROM scene_vec")
             c.execute("DELETE FROM facts_fts")  # FTS 索引同步清理
+            c.execute("DELETE FROM profile")
+            c.execute("DELETE FROM learn_candidates")
             c.execute("DELETE FROM memdoc")     # 摘要文档同步清理
         # VACUUM 回收物理空间（删完大量数据后文件不收缩的问题）
         try:

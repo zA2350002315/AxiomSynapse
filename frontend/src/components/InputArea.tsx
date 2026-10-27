@@ -1,11 +1,12 @@
 ﻿import { useEffect, useRef, useState } from "react";
 import { useConsole } from "../store/console";
 import { askConfirm, toast, useUi } from "../store/ui";
-import { fetchModelsConfig, saveDefaultModel } from "../lib/api";
+import { fetchModelsConfig, fetchSettings, saveDefaultModel } from "../lib/api";
 import { Button } from "./ui";
 import { FolderOpen, Paperclip, Send, Square, Sparkles, Plus, Trash2 } from "../lib/icons";
 import type { ModelsConfig } from "../types";
 import { ModelSelector } from "./input/ModelSelector";
+import { ContextSettings } from "./input/ContextSettings";
 import { AttachmentBar } from "./input/AttachmentBar";
 import { SlashMenu, type SlashCmd } from "./input/SlashMenu";
 import { useConnectionStatus } from "../hooks/useConnectionStatus";
@@ -23,6 +24,8 @@ export default function InputArea() {
   const removeAttachment = useConsole((s) => s.removeAttachment);
   const cancelUpload = useConsole((s) => s.cancelUpload);
   const openDirPicker = useUi((s) => s.openDirPicker);
+  const workdir = useUi((s) => s.workdir);
+  useEffect(() => { void fetchSettings().catch(() => {}); }, []);
   const model = useConsole((s) => s.settings.model);
   const modelLabel = useConsole((s) => s.modelLabel);
   const { isConnected } = useConnectionStatus();
@@ -92,13 +95,20 @@ export default function InputArea() {
 
   const [mOpen, setMOpen] = useState(false);
   const [mCfg, setMCfg] = useState<ModelsConfig | null>(null);
+  const [mLoading, setMLoading] = useState(false);
+  const [mError, setMError] = useState("");
+
+  const loadModels = () => {
+    setMLoading(true); setMError("");
+    fetchModelsConfig().then(setMCfg)
+      .catch((reason) => setMError(reason instanceof Error ? reason.message : "请检查服务连接后重试"))
+      .finally(() => setMLoading(false));
+  };
 
   const openModels = () => {
     // 每次打开时刷新配置（设置页添加新模型后能立即看到）
     if (!mOpen) {
-      fetchModelsConfig()
-        .then(setMCfg)
-        .catch(() => setMCfg({ providers: {}, models: [] }));
+      loadModels();
     }
     setMOpen(!mOpen);
   };
@@ -125,7 +135,7 @@ export default function InputArea() {
 
   // 统一取 store 的 modelLabel（启动时由配置解析、切换时由 selection 透传），
   // 不再依赖本地 mCfg 是否已加载——避免未点开🧠前显示原始 id、点开后显示标签的不一致。
-  const currentLabel = modelLabel || "默认模型";
+  const currentLabel = modelLabel || model || "选择模型";
 
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -260,6 +270,8 @@ export default function InputArea() {
       setSlashDraft("");
       return;
     }
+    if (!model) { openSettings(); toast("先配置并选择聊天模型，输入内容已保留"); return; }
+    if (pendingUploads.length) { toast("附件仍在上传，输入内容已保留"); return; }
     void send(text);
     pushHistory(text);
     try { localStorage.removeItem(draftKey()); } catch { /* ignore */ }
@@ -463,17 +475,21 @@ export default function InputArea() {
         onRemoveAttachment={removeAttachment}
       />
 
-      <div className="input-wrap">
+      <div className="input-wrap" data-busy={busy}>
         <ModelSelector
           currentLabel={currentLabel}
           model={model}
           open={mOpen}
           chatModels={chatModels}
+          loading={mLoading}
+          error={mError}
           onToggle={openModels}
+          onReload={loadModels}
           onPick={(m) => void pickModel(m)}
         />
-        <Button variant="ghost" size="sm" icon={<FolderOpen />} onClick={openDirPicker} title="选择工作目录">
-          工作目录
+        <ContextSettings key={model} model={model} />
+        <Button variant="ghost" size="sm" icon={<FolderOpen />} onClick={openDirPicker} className="composer-directory" title={`选择工作目录：${workdir || "默认 workspace"}`}>
+          {workdir ? workdir.split(/[\\/]/).filter(Boolean).pop() || workdir : "工作目录"}
         </Button>
         <Button variant="ghost" size="sm" icon={<Sparkles />} onClick={() => setTplOpen(!tplOpen)} title="Prompt 模板" ariaExpanded={tplOpen}>
           模板

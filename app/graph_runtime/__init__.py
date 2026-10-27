@@ -278,7 +278,8 @@ def build_graph(agent, *, spec: Optional[Dict[str, Any]] = None,
     ctx = NodeContext.from_agent(agent)
     # 保存活动 ctx 到 agent：运行时切换 hitl_mode（set_hitl_mode）需即时回写到
     # 本闭包读取的 ctx，否则节点仍按图构建时缓存的旧模式审批，必须重启才生效。
-    agent._node_ctx = ctx
+    if assign_global:
+        agent._node_ctx = ctx
     # ctx.graph_spec 与下方装配消费的 spec 保持同一对象（见 spec 解析块）
 
     # ------------------------------------------------------------------
@@ -417,6 +418,7 @@ def build_graph(agent, *, spec: Optional[Dict[str, Any]] = None,
             "ENGINE_WARNS_KEY": ENGINE_WARNS_KEY,
             "logger": logger,
             "_exec_one": _exec_one,
+            "_mark_plan_step": _mark_plan_step,
         })
 
     async def _exec_one(state: SynapseState, call: Dict[str, Any]) -> SynapseState:
@@ -438,7 +440,6 @@ def build_graph(agent, *, spec: Optional[Dict[str, Any]] = None,
             "_is_empty_yield": _is_empty_yield,
             "_offload_tool_output": _offload_tool_output,
             "_extract_citable_tokens": _extract_citable_tokens,
-            "_mark_plan_step": _mark_plan_step,
             "_EXPLORE_TOOLS": _EXPLORE_TOOLS,
             "_is_retrieval_tool": _is_retrieval_tool,
             "_RETRIEVAL_COUNT": _RETRIEVAL_COUNT,
@@ -450,6 +451,7 @@ def build_graph(agent, *, spec: Optional[Dict[str, Any]] = None,
             "_approval_target": _approval_target,
             "_program_route_or": _program_route_or,
             "LAST_TOOL_CALL_KEY": LAST_TOOL_CALL_KEY,
+            "FORCE_APPROVE": FORCE_APPROVE,
         })
 
     async def verify_node(state: SynapseState) -> SynapseState:
@@ -502,6 +504,19 @@ def build_graph(agent, *, spec: Optional[Dict[str, Any]] = None,
         if getattr(agent, "graph_spec", None) is None:
             agent.graph_spec = agent._load_graph_spec()
         spec = agent.graph_spec
+    if any(n.get("__program__") and n.get("handler") == "tool_node" for n in spec["nodes"]):
+        import copy
+        spec = copy.deepcopy(spec)
+        if not any(n.get("__tool_approval_gate__") for n in spec["nodes"]):
+            ids = {n["id"] for n in spec["nodes"]}
+            gate_id = "_program_approval"
+            while gate_id in ids:
+                gate_id += "_"
+            spec["nodes"].append({"id": gate_id, "handler": "approval_node", "router": "route_approval",
+                                  "__tool_approval_gate__": True})
+        for node in spec["nodes"]:
+            if node.get("__program__") and node.get("handler") == "tool_node":
+                node["router"] = "route_tool"
     ctx.graph_spec = spec  # 与装配消费的拓扑同源（局部图不污染 agent 全局）
     _HANDLERS = {
         "planner_node": planner_node, "llm_node": llm_node,
@@ -516,6 +531,7 @@ def build_graph(agent, *, spec: Optional[Dict[str, Any]] = None,
         "route_fan": route_fan,
         "route_approval": route_approval,
     }
+    app.execution_spec = spec
     _HANDLERS["approval_node"] = HumanApprovalNode(task="tool_approval")
     for n in spec["nodes"]:
         # 条件节点（如验证门）按引擎开关跳过
@@ -651,14 +667,13 @@ def _verify_circuit_break(carrier, state: SynapseState) -> str:
 
     - 无问题 → llm_node（验证通过，继续）。
     - 有问题且未超 ``max_verifications`` → 注入警告回 llm_node 修正（verify-then-fix）。
-    - 超过验证熔断阈值 → **不再回炉重试**，直接降级到 final_node 并附明确失败原因，
-      避免验证恒败时烧满全局步数上限（与 MaxStepsExceeded 降级收尾同构）。
+    - 默认不限重试；调用方显式设置正数上限时，超限才降级到 final_node。
 
     ``carrier``：agent（单测/默认 loop）或 NodeContext（图内路由）。程序拓扑查询经
     ``carrier.graph_spec`` 读本图 spec——读 agent 全局会被并发程序 run 污染。
     """
     issue = sp.get(state, "_verify_issue")
-    max_verifications = getattr(carrier, "max_verifications", 2)
+    max_verifications = getattr(carrier, "max_verifications", 0)
 
     def _abort(attempts: int) -> str:
         """降级收尾：明确告知失败原因（不烧满全局步数上限），程序/默认共用。"""
@@ -688,17 +703,14 @@ def _verify_circuit_break(carrier, state: SynapseState) -> str:
         _on_fail = (_cfg or {}).get("on_fail") or "retry"
         if _on_fail == "retry":
             attempts = sp.get(state, "_verify_attempts", 0)
-            if attempts <= max_verifications:
+            if max_verifications <= 0 or attempts <= max_verifications:
                 return _program_predecessor(carrier, cur) or "final_node"
         # 显式 abort / recompile / 熔断：降级收尾并附失败原因
         return _abort(sp.get(state, "_verify_attempts", 0))
     if not issue:
         return "llm_node"  # 验证通过：继续（回到 llm 决定下一步或收尾）
     attempts = sp.get(state, "_verify_attempts", 0)
-    if attempts <= max_verifications:
-        # 2026-09-03：verify_warnings 注入已随杂音通道砍除——弹回 llm 不再带警告
-        # （模型看不到原因就不会盲目重试）。保留 attempts 递增，超阈值熔断降级收尾。
-        sp.set(state, "verify_warnings", [])  # 兼容占位：无消费者
+    if max_verifications <= 0 or attempts <= max_verifications:
         return "llm_node"
     # 超过验证熔断阈值：降级收尾（与程序 abort 路径共用 _abort）
     return _abort(attempts)

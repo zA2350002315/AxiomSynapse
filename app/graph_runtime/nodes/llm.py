@@ -105,6 +105,14 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
     # 统一收口在 app/injection.py。新增注入源 = 注册一个块，不再改本文件。
     tail_sizes: dict[str, int] = {}  # T0 遥测：各动态尾巴段 char 数
     tail_sizes.update(apply_injections(ctx.agent, state, msgs))
+    from app.graph_runtime.recovery import recovery_feedback
+    feedback = recovery_feedback(state)
+    if feedback:
+        msgs.append({"role": "system", "content": feedback})
+    elif issue := sp.get(state, "_verify_issue"):
+        msgs.append({"role": "system", "content": (
+            f"上一工具结果未通过验证：{issue}。请检查原始结果，修正参数、实现或改用其它工具继续完成任务；"
+            "验证通过前不要把该结果当作已完成。")})
     # 2026-09-03：anomaly_warning / explore_nudge / verify_warnings 三条杂音注入
     # 通道已移除（用户拍板"引擎提醒画蛇添足"）——纠偏提醒放大表演性修订，实测反效果。
     # 2026-09-06：_check_anomaly 的软提示字段写入与 _SEM_HIT_MIN 档同步清除（死代码），
@@ -211,11 +219,10 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
     # 显式注入本次请求（verify/approval 是"门"不是"源"，上溯其前驱）。
     if _is_program_node:
         _outs = sp.get(state, "_node_out") or {}
-        # 上下文瘦身：每个上游节点产出截断到 _PROG_NODE_OUT_MAX chars，
-        # 大文本（fetch 网页/大文件）避免单请求输入膨胀到 33k+ 导致超时。
-        _PROG_NODE_OUT_MAX = int(os.environ.get("SA_PROG_NODE_OUT_MAX", "6000"))
+        # 默认传递完整上游产出，只有显式配置正数时才限制字符数。
+        _PROG_NODE_OUT_MAX = int(os.environ.get("SA_PROG_NODE_OUT_MAX", "0"))
         def _truncate(text: str, limit: int) -> str:
-            if len(text) <= limit:
+            if limit <= 0 or len(text) <= limit:
                 return text
             # 保留前 70% + 后 30%，中间用省略标记，首尾信息都不丢
             head = int(limit * 0.7)
@@ -275,7 +282,7 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
                     "当前为纯对话模式：不要调用任何工具、不要读写文件，直接用自然语言简洁回答。"})
         # 检索收敛（第 2 档）：检索累计达上限 → 摘除全部检索工具，从机制层
         # 阻断“换词反复查询”；并注入一次收敛提示引导直接执行/结题。
-        if _tools_for_round and sp.get(state, _RETRIEVAL_COUNT, 0) >= _RETRIEVAL_MAX:
+        if _tools_for_round and _RETRIEVAL_MAX > 0 and sp.get(state, _RETRIEVAL_COUNT, 0) >= _RETRIEVAL_MAX:
             _tools_for_round = [t for t in _tools_for_round
                                 if not (t.get("function", {}).get("name") or "")
                                 .startswith(("search_", "fetch_", "query_", "lookup_", "find_"))
@@ -489,16 +496,6 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
                 assistant_msg["reasoning_content"] = (
                     "".join(thoughts) if thoughts else _REASONING_FALLBACK
                 )
-            # 工具轮正文折叠（2026-09-06 性能）：带 tool_calls 的轮 content 是模型
-            # "先说后做"的半成品正文——UI 不流式展示（工具轮不抛 token）、却全文
-            # 进历史成为后续每轮输入（实测决策轮出 900-2500 tok 正文，perfprobe-1
-            # 六轮 7.7k tok 输出中 ~5.4k 属此类纯成本）。折叠为一行摘要保留可读性，
-            # 正文不再重复计入后续每轮上下文。推理回传（reasoning_content）保持
-            # 全文（协议义务），最终答复轮（无 tool_calls）不经过此分支、不受影响。
-            if cleaned and len(cleaned) > 120:
-                assistant_msg["content"] = (
-                    f"[工具调用轮] {cleaned[:120].strip()}"
-                    + ("…" if len(cleaned) > 120 else ""))
             break
         # 空完成守卫：无文本且无工具调用 = 退化空响应（本地/弱模型偶发，尤其
         # 工具执行后的总结轮）。收尾质量门 nudge 默认关闭、兜不住这种情况，这里在

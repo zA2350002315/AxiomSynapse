@@ -13,6 +13,17 @@ def _isolated_checkpoint(tmp_path, monkeypatch):
     避免 restore 读到跨模块/历次运行残留的同名线程（t1/t2…）造成污染。"""
     import app.agent_engine as _eng_mod
     monkeypatch.setattr(_eng_mod, "_DEFAULT_CHECKPOINT_DB", str(tmp_path / "ckpt.db"))
+    # Runs now create recovery records too; isolate every default store from the live app.
+    for name in ("TASK_DB", "ARTIFACTS_DB", "AUTOMATION_DB", "CHECKPOINT_DB", "LEDGER_DB",
+                 "TRANSCRIPTS_DB", "MEMORY_PATH", "DURABLE_TASKS_DB", "SESSION_CHECKPOINTS_DB",
+                 "ORCHESTRATION_HISTORY_DB"):
+        monkeypatch.setenv("SA_" + name, str(tmp_path / (name.lower() + ".db")))
+    from app import session_checkpoint, tasks, workers_mgr
+    monkeypatch.setattr(session_checkpoint, "_store", session_checkpoint.SessionCheckpointStore(
+        str(tmp_path / "session_checkpoints.db")))
+    monkeypatch.setattr(workers_mgr, "WORKERS_FILE", tmp_path / "workers.json")
+    monkeypatch.setattr(tasks, "DB_PATH", tmp_path / "legacy_tasks.db")
+    tasks._init(tasks.DB_PATH)
 
 
 @pytest.fixture(scope="session", autouse=True)

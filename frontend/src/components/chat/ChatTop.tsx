@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect } from "react";
 import { Button } from "../ui";
 import { XiaoE, XIAOE_STATE_LABEL } from "../XiaoE";
-import { Menu, Trash2, Sun, Moon, Zap, Database, Download, HardDrive, ChevronDown, AlertTriangle, Terminal } from "../../lib/icons";
+import { Menu, Trash2, Sun, Moon, Zap, Database, Download, HardDrive, ChevronDown, AlertTriangle, Terminal, Search, ListTodo } from "../../lib/icons";
+import { useUi } from "../../store/ui";
 import type { XiaoEState } from "../XiaoE";
 import type { ContextStats } from "../../lib/api";
 
@@ -35,8 +36,11 @@ export function ChatTop({
   onExport?: () => void;
   onToggleLog?: () => void;
 }) {
+  const openCommandPalette = useUi((s) => s.openCommandPalette);
+  const executionOpen = useUi((s) => s.executionOpen);
+  const setExecutionOpen = useUi((s) => s.setExecutionOpen);
   const stateLabel =
-    xeState === "idle" || xeState === "error"
+    xeState === "idle" ? "准备就绪" : xeState === "error"
       ? XIAOE_STATE_LABEL[xeState]
       : XIAOE_STATE_LABEL[xeState] + "…";
   const fmtTok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
@@ -78,7 +82,7 @@ export function ChatTop({
   const history = ctxStats?.compress_history ?? [];
 
   return (
-    <div className="chat-top">
+    <div className="chat-top" data-agent-state={xeState}>
       <div className="chat-title">
         <Button variant="ghost" size="icon" icon={<Menu />} onClick={onToggleSb} title="会话列表" />
         <XiaoE state={xeState} size={48} />
@@ -88,6 +92,9 @@ export function ChatTop({
         </div>
       </div>
       <div className="chat-top-actions">
+        <button className="command-trigger" onClick={openCommandPalette} title="搜索命令（Ctrl+K）">
+          <Search size={14} /><span>搜索命令</span><kbd>Ctrl K</kbd>
+        </button>
         {busyTitle && (
           <button
             className="busy-pill"
@@ -183,6 +190,7 @@ export function ChatTop({
             {cost.pct != null ? ` ${cost.pct}%` : ""}
           </span>
         )}
+        <Button variant="ghost" size="sm" icon={<ListTodo />} onClick={() => setExecutionOpen(!executionOpen)} title="查看本轮任务与产物" ariaExpanded={executionOpen} disabled={!canClear} className="task-panel-trigger">任务</Button>
         <Button variant="ghost" size="sm" icon={<Terminal />} onClick={onToggleLog} title="运行日志（Ctrl+`）" />
         <Button variant="ghost" size="sm" icon={theme === 'dark' ? <Moon /> : <Sun />} onClick={onToggleTheme} title={theme === 'dark' ? '切换到亮色' : '切换到暗色'} />
         <Button variant="ghost" size="sm" icon={<Download />} onClick={onExport} disabled={!canClear} title="导出为 Markdown">导出</Button>

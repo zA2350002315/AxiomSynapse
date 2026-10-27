@@ -1,6 +1,7 @@
 ﻿import { useMemo, useState } from "react";
 import { Brain, Wrench, Check, X, ChevronDown, ChevronRight, Clock } from "../../lib/icons";
 import { useTrace } from "../../store/trace";
+import { currentExecution } from "../../lib/execution";
 
 /* ================= 执行过程（主流 Agent 风格） =================
    折叠态：一行摘要「🔧 搜索2·文件1  🧠 思考2段  ⏱ 3.2s」
@@ -34,7 +35,7 @@ export function ExecutionTimeline({
 }) {
   const [open, setOpen] = useState(false);
   const [expandedStep, setExpandedStep] = useState<string | null>(null);
-  const traceEvents = useTrace((s) => (isLast ? s.events : EMPTY_EVENTS));
+  const traceEvents = useTrace((s) => (isLast && open ? s.events : EMPTY_EVENTS));
   const thinkArr = Array.isArray(thinking) ? thinking : [];
   const toolArr = Array.isArray(tools) ? tools : [];
 
@@ -45,7 +46,7 @@ export function ExecutionTimeline({
     if (isLast && traceEvents.length > 0) {
       let toolIdx = 0;
       let thinkIdx = 0;
-      for (const e of traceEvents) {
+      for (const e of currentExecution(traceEvents, useTrace.getState().activeThread || "").steps) {
         if (!e) continue;
         if (e.event === "node_end" && e.tool?.name && toolIdx < toolArr.length) {
           const t = toolArr[toolIdx++];
@@ -53,8 +54,8 @@ export function ExecutionTimeline({
             id: `tool-${idx++}`,
             type: "tool",
             title: t?.name || e.tool.name,
-            preview: previewArgs(t?.args ?? e.tool?.args),
-            detail: formatArgs(t?.args ?? e.tool?.args),
+            preview: open ? previewArgs(t?.args ?? e.tool?.args) : "",
+            detail: open ? formatArgs(t?.args ?? e.tool?.args) : "",
             ok: t?.ok ?? e.status === "ok",
             dur: t?.dur ?? e.duration_ms,
             error: t?.error ?? e.tool?.error,
@@ -72,7 +73,7 @@ export function ExecutionTimeline({
       }
       while (toolIdx < toolArr.length) {
         const t = toolArr[toolIdx++];
-        result.push({ id: `tool-${idx++}`, type: "tool", title: t?.name || "unknown", preview: previewArgs(t?.args), detail: formatArgs(t?.args), ok: t?.ok, dur: t?.dur, error: t?.error });
+        result.push({ id: `tool-${idx++}`, type: "tool", title: t?.name || "unknown", preview: open ? previewArgs(t?.args) : "", detail: open ? formatArgs(t?.args) : "", ok: t?.ok, dur: t?.dur, error: t?.error });
       }
     } else {
       for (const text of thinkArr) {
@@ -83,7 +84,7 @@ export function ExecutionTimeline({
       }
     }
     return result;
-  }, [thinkArr, toolArr, isLast, traceEvents]);
+  }, [thinkArr, toolArr, isLast, traceEvents, open]);
 
   // 摘要统计（必须在提前 return 之前，保持 hooks 调用数量一致）
   const thinkCount = steps.filter((s) => s.type === "thinking").length;
@@ -121,7 +122,7 @@ export function ExecutionTimeline({
 
   return (
     <div className="exec-process">
-      <button className="exec-process-header" onClick={() => setOpen(!open)}>
+      <button className="exec-process-header" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span className="exec-process-summary">
           {toolSummary && <span className="exec-process-chip"><Wrench size={11} /> {toolSummary}</span>}
           {thinkCount > 0 && <span className="exec-process-chip"><Brain size={11} /> 思考{thinkCount}段</span>}

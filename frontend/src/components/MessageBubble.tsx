@@ -34,10 +34,10 @@ function formatExactTime(ts: number): string {
 
 /** 流式渲染：生成期间用纯文本（white-space: pre-wrap 保留换行），
  *  避免 ReactMarkdown 每帧全量 reparse（>3000 字时低端机每帧 50-100ms）。
- *  节流到 ~7fps 降低 DOM 抖动；消息结束（streaming=false）后由外层切到完整 Markdown。
+ *  纯文本按约 20fps 更新；消息结束（streaming=false）后由外层切到完整 Markdown。
  *  纯文本光标保留在末尾，给用户"正在打字"的感知。 */
 function StreamingMarkdown({ text }: { text: string }) {
-  const mdText = useThrottledValue(text, 150, true);
+  const mdText = useThrottledValue(text, 50, true);
   const hasText = mdText.trim().length > 0;
   return (
     <>
@@ -87,7 +87,7 @@ export default memo(function MessageBubble({
     const cancelEdit = () => setEditing(false);
 
     return (
-      <div className={"msg user" + (highlight ? " search-highlight" : "")}>
+      <div className={"msg user" + (highlight ? " search-highlight" : "")} data-latest={isLast}>
         <div className="avatar">🐾</div>
         <div className="msg-col">
           <div className={"bubble" + (editing ? " editing" : "")}>
@@ -151,7 +151,7 @@ export default memo(function MessageBubble({
   const hasDelegations = Array.isArray(msg.a2a_delegations) && msg.a2a_delegations.length > 0;
 
   return (
-    <div className={"msg bot" + (highlight ? " search-highlight" : "")}>
+    <div className={"msg bot" + (highlight ? " search-highlight" : "")} data-latest={isLast}>
       <div className="avatar">🌸</div>
       <div className="msg-col">
         <div className="bubble">

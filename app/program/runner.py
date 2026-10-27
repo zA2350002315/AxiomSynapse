@@ -86,54 +86,38 @@ class ProgramRunner:
 
     def accept(self, thread_id: Optional[str] = None,
                timeout_s: int = 120) -> Dict[str, Any]:
-        """跑 acceptance.tests；全过则视为可登记。信号客观、可复现。
-
-        返回 {passed, details:[{test, returncode, ok}], pass_n, met}。
-        pass^N 的「N 次连续」是调用方在多次运行间施加的策略；本方法对单次
-        运行做「全测试通过」判定（met = 单次达标）。
-        """
+        """连续验证 pass_n 轮；只检查产物和验收测试，不重放业务工具。"""
         if self.artifact is None:
             return {"passed": False, "details": [], "error": "no artifact"}
-        tests = self.artifact.acceptance.tests
-        if not tests:
+        from app.program.lifecycle import check_artifacts
+        acceptance = self.artifact.acceptance
+        if not acceptance.tests and not acceptance.artifacts:
             return {"passed": False, "details": [], "met": False,
-                    "reason": "artifact 未声明 acceptance.tests"}
+                    "passed_rounds": 0, "reason": "artifact 未声明 acceptance 验收测试或产物"}
         details: List[Dict[str, Any]] = []
-        all_ok = True
-        for t in tests:
-            t = t.strip()
-            try:
-                # 文件形式（.py / 已存在路径）→ 沙箱 run_file（AST 扫描 + 最小 env）
-                # 命令形式（pytest / python -c ...）→ shlex 拆分走 run_command（无 shell）
-                # 彻底去除原 subprocess.run(..., shell=True) 的任意命令执行面。
-                # 相对路径相对仓库根解析（工件随仓库走；调用方 cwd 可能是沙箱工作区）。
-                tp = Path(t)
-                if not tp.is_absolute():
-                    tp = _REPO_ROOT / tp
-                if tp.exists():
-                    res = run_file(tp, timeout=timeout_s)
-                else:
-                    res = run_command(shlex.split(t), timeout=timeout_s)
-                rc = res.exit_code
-                out = (res.output or "") + (res.error or "")
-                if res.is_timeout:
-                    rc = -1
-            except SandboxError as exc:
-                rc = -1
-                out = f"[沙箱拦截] {exc}"
-            except Exception as exc:  # noqa: BLE001
-                rc = -1
-                out = f"[执行异常] {exc}"
-            ok = (rc == 0)
-            all_ok = all_ok and ok
-            details.append({"test": t, "returncode": rc, "ok": ok,
-                            "output": out[:500]})
-        return {
-            "passed": all_ok,
-            "met": all_ok,  # 单次达标；多次连续达标由调用方循环判定
-            "details": details,
-            "pass_n": self.artifact.acceptance.pass_n,
-        }
+        passed_rounds = 0
+        for round_index in range(acceptance.pass_n):
+            current = check_artifacts(acceptance.artifacts)
+            for test in acceptance.tests:
+                try:
+                    path = Path(test.strip())
+                    if not path.is_absolute():
+                        path = _REPO_ROOT / path
+                    result = (run_file(path, timeout=timeout_s) if path.exists()
+                              else run_command(shlex.split(test), timeout=timeout_s))
+                    rc = -1 if result.is_timeout else result.exit_code
+                    output = (result.output or "") + (result.error or "")
+                except Exception as exc:  # noqa: BLE001
+                    rc, output = -1, f"验收执行失败：{exc}"
+                current.append({"test": test, "returncode": rc, "ok": rc == 0,
+                                "output": output[:500], "kind": "test"})
+            details.extend({**detail, "round": round_index + 1} for detail in current)
+            if not all(detail["ok"] for detail in current):
+                break
+            passed_rounds += 1
+        passed = passed_rounds == acceptance.pass_n
+        return {"passed": passed, "met": passed, "details": details,
+                "pass_n": acceptance.pass_n, "passed_rounds": passed_rounds}
 
 
 class ProgramRegistry:

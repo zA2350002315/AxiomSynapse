@@ -30,9 +30,15 @@ export default function DirPicker() {
   const [isRoot, setIsRoot] = useState(false);
   const [pathInput, setPathInput] = useState("");
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [savedWorkdir, setSavedWorkdir] = useState("");
   const cardRef = useRef<HTMLDivElement>(null);
+  const navigationTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useFocusTrap(cardRef, open);
+
+  useEffect(() => () => {
+    if (navigationTimer.current !== null) clearTimeout(navigationTimer.current);
+  }, [open]);
 
   // Esc 关闭目录选择器
   useEffect(() => {
@@ -84,10 +90,18 @@ export default function DirPicker() {
     if (pathInput.trim()) load(pathInput.trim());
   };
 
-  const choose = async () => {
-    await saveSettings({ workdir: current });
-    toast("工作目录已设为 " + current);
-    close();
+  const choose = async (path: string) => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      const settings = await saveSettings({ workdir: path });
+      toast("工作目录已设为 " + settings.workdir);
+      close();
+    } catch (e) {
+      toast("工作目录保存失败：" + (e instanceof Error ? e.message : e));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const makeDir = async () => {
@@ -195,8 +209,14 @@ export default function DirPicker() {
               <div
                 className={"dir-card-item" + (isActive ? " active" : "")}
                 key={d}
-                onClick={() => load(d)}
-                onDoubleClick={choose}
+                onClick={() => {
+                  if (navigationTimer.current !== null) clearTimeout(navigationTimer.current);
+                  navigationTimer.current = setTimeout(() => void load(d), 300);
+                }}
+                onDoubleClick={() => {
+                  if (navigationTimer.current !== null) clearTimeout(navigationTimer.current);
+                  void choose(d);
+                }}
                 title={d}
               >
                 <span className="dir-card-item-ic">📁</span>
@@ -212,8 +232,8 @@ export default function DirPicker() {
           <span className="dir-card-hint">双击目录或点「选择」确认 · 即时生效</span>
           <div className="dir-card-actions">
             <button className="dir-card-btn ghost" onClick={close}>取消</button>
-            <button className="dir-card-btn primary" onClick={choose} disabled={!current}>
-              选择此目录
+            <button className="dir-card-btn primary" onClick={() => void choose(current)} disabled={!current || loading || saving}>
+              {saving ? "保存中…" : "选择此目录"}
             </button>
           </div>
         </div>

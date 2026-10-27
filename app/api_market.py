@@ -2,12 +2,13 @@
 """市场 HTTP 路由（原生 FastAPI）：浏览 / 一键安装 / 卸载。"""
 from __future__ import annotations
 
+from app.bootstrap import await_engine
 from fastapi import Depends, Request
 
-from app.http_utils import body_json, fail, get_auth_ctx, ok
+from app.http_utils import body_json, fail, get_admin_ctx, ok
 
 
-async def handle_market_list(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_market_list(request: Request, ctx=Depends(get_admin_ctx)):
     from app import market_lib
     query = request.query_params.get("q", "")
     try:
@@ -21,7 +22,7 @@ async def handle_market_list(request: Request, ctx=Depends(get_auth_ctx)):
                "sources": ["curated", "registry"], "degraded": degraded})
 
 
-async def handle_market_install(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_market_install(request: Request, ctx=Depends(get_admin_ctx)):
     from app import market_lib, mcp_config
     body = await body_json(request)
     err = ctx.ensure_agent()
@@ -43,9 +44,9 @@ async def handle_market_install(request: Request, ctx=Depends(get_auth_ctx)):
         from app.mcp_adapter import MCPToolAdapter
         aname = mcp_config.adapter_name(item_id, "market")
         if any(a.name == aname for a in getattr(agent, "_adapters", [])):
-            await agent.remove_mcp_adapter(aname)
+            await await_engine(agent.remove_mcp_adapter(aname))
         ad = MCPToolAdapter(name=aname, **mcp_config.build_adapter_kwargs(entry))
-        attached = await agent.add_mcp_adapter(ad)
+        attached = await await_engine(agent.add_mcp_adapter(ad))
     except Exception as exc:  # noqa: BLE001
         return ok({"id": item_id, "attached": [],
                    "warn": f"已写入清单，但热挂载失败（重启后按清单加载）：{exc}"})
@@ -53,7 +54,7 @@ async def handle_market_install(request: Request, ctx=Depends(get_auth_ctx)):
                "hint": f"已安装 {item_id}，挂载 {len(attached)} 个工具"})
 
 
-async def handle_market_delete(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_market_delete(request: Request, ctx=Depends(get_admin_ctx)):
     from app import mcp_config
     err = ctx.ensure_agent()
     if err:
@@ -65,6 +66,6 @@ async def handle_market_delete(request: Request, ctx=Depends(get_auth_ctx)):
         return fail(400, "该连接器不在自定义清单中（内置连接器只能禁用）", "INVALID_PARAM")
     aname = mcp_config.adapter_name(name, entry.get("source", "custom"))
     if any(a.name == aname for a in getattr(agent, "_adapters", [])):
-        await agent.remove_mcp_adapter(aname)
+        await await_engine(agent.remove_mcp_adapter(aname))
     mcp_config.remove(name)
     return ok({"name": name})

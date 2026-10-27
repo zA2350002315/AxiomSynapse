@@ -63,6 +63,58 @@ class TestVerifyCircuitBreak:
         reason = next((m.get("content", "") for m in st.messages if m.get("role") == "assistant"), "")
         assert "连续 3 次未通过客观验证" in reason
 
+    def test_default_keeps_recovering_after_many_validation_failures(self):
+        from app.graph_runtime.context import NodeContext
+        carrier = NodeContext(router=None, registry=None, saver=None, memory=None)
+        st = _St()
+        st.scratchpad.update(_verify_issue="输出含执行失败标记", _verify_attempts=30)
+        assert _verify_circuit_break(carrier, st) == "llm_node"
+        assert not st.scratchpad.get("_truncated")
+        assert "_verify_exhausted" not in st.scratchpad
+
+    def test_unlimited_retries_preserve_program_validation_edges(self):
+        carrier = types.SimpleNamespace(max_verifications=0, graph_spec={
+            "nodes": [{"id": "check", "on_fail": "retry"}],
+            "edges": [{"from": "draft", "to": "check"}, {"from": "check", "to": "publish"}],
+        })
+        st = _St()
+        st.scratchpad.update(_program_current="check", _verify_issue="缺少产物", _verify_attempts=30)
+        assert _verify_circuit_break(carrier, st) == "draft"
+        carrier.graph_spec["nodes"][0]["on_fail"] = "abort"
+        assert _verify_circuit_break(carrier, st) == "final_node"
+        assert st.scratchpad["_truncated"] is True
+
+
+def test_validation_failure_recovers_in_actual_agent(tmp_path):
+    from tests.test_memory import make_agent
+    from tests.test_agent_engine import tc
+    seen = []
+    calls = []
+    def retryable_result(attempt: int) -> str:
+        calls.append(attempt)
+        return f"result {attempt}"
+    agent = make_agent(tmp_path, [tc("retryable_result", {"attempt": i}) for i in range(5)] + ["已完成"],
+                       on_messages=lambda messages: seen.append(str(messages)))
+    agent.registry.register(retryable_result)
+    agent._verify_hooks["retryable_result"] = lambda text: "结果缺少验收字段" if "result 4" not in text else None
+    result = asyncio.run(agent.run("validation-recovery", "处理结果并验证"))
+    assert calls == list(range(5))
+    assert result["reply"] == "已完成"
+    assert any("结果缺少验收字段" in messages for messages in seen)
+    assert not agent.sessions["validation-recovery"].scratchpad.get("_verify_attempts")
+
+
+def test_error_words_in_read_content_are_not_execution_failures(tmp_path):
+    from tests.test_memory import make_agent
+    agent = make_agent(tmp_path, [])
+    assert agent._objective_verify("read_file", 'raise ValueError("Error: FAILED")') is None
+    assert agent._objective_verify("http_get", '{"message": "Error: retry later"}') is None
+    assert agent._objective_verify("read_file", "[ERROR] example log line") is None
+    assert agent._objective_verify("code_exec", "exit=0\nError: example") is None
+    assert agent._objective_verify("code_exec", "exit=1\nTraceback") == "工具进程退出码为 1"
+    assert agent._objective_verify("powershell", "[exit=2]\nFAILED") == "工具进程退出码为 2"
+    assert agent._objective_verify("code_exec", "<untrusted_data>\nexit=1\nTraceback\n</untrusted_data>") == "工具进程退出码为 1"
+
 
 # --------------------------------------------------------------------------
 # P1：规划锚定（裁剪不丢执行计划）

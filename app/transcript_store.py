@@ -16,6 +16,7 @@
 import hashlib
 import sqlite3
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
@@ -63,18 +64,24 @@ class TranscriptStore(BaseTranscriptStore):
         self.path = str(path) if path else str(_db_path("transcripts"))
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         with self._conn() as c:
-            ensure_schema(c, "transcripts", [SCHEMA])
+            ensure_schema(c, "transcripts", [SCHEMA, "DELETE FROM transcripts_fts; INSERT INTO transcripts_fts(rowid, content, thread_id, role) SELECT id, content, thread_id, role FROM transcripts;"])
 
     @property
     def db_path(self) -> str:
         return self.path
 
     def connect(self) -> sqlite3.Connection:
-        return self._conn()
-
-    def _conn(self) -> sqlite3.Connection:
         from app.storage import connect as _storage_connect
         return _storage_connect(self.path)
+
+    @contextmanager
+    def _conn(self):
+        conn = self.connect()
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     # ---------- 写：自动落盘 + 去重 ----------
 
@@ -122,7 +129,7 @@ class TranscriptStore(BaseTranscriptStore):
                 )
                 if c.execute("SELECT changes()").fetchone()[0] > 0:
                     c.execute(
-                        "INSERT INTO transcripts_fts (content, thread_id, role) VALUES (?,?,?)",
+                        "INSERT INTO transcripts_fts (rowid, content, thread_id, role) VALUES (last_insert_rowid(),?,?,?)",
                         (content, thread_id, role),
                     )
                     inserted += 1
@@ -152,10 +159,10 @@ class TranscriptStore(BaseTranscriptStore):
                 try:
                     safe = q.replace('"', '""')
                     rows = c.execute(
-                        f"""SELECT thread_id, role, content, ts,
+                        f"""SELECT transcripts_fts.thread_id, transcripts_fts.role, transcripts_fts.content, transcripts.ts,
                                    snippet(transcripts_fts, 0, '【', '】', '…', 12) AS snip
-                            FROM transcripts_fts
-                            WHERE transcripts_fts MATCH ?{role_clause}
+                            FROM transcripts_fts JOIN transcripts ON transcripts.id=transcripts_fts.rowid
+                            WHERE transcripts_fts MATCH ?{role_clause.replace("role", "transcripts_fts.role")}
                             ORDER BY ts DESC LIMIT ?""",
                         (f'"{safe}"', *role_args, k),
                     ).fetchall()

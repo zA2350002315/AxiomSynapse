@@ -39,10 +39,12 @@ async def route_approval(state: SynapseState, ctx: NodeContext) -> str:
         sp.pop(state, KEY_PROGRAM_CALL_PENDING, None)
         return "__END__"
     # 程序图：审批放行后回到发起审批的程序节点
+    sp.set(state, "_approved_call", sp.get(state, TOOL_CALL_KEY))
     _pn = sp.get(state, "_pending_approval_node")
     if _pn is not None:
         sp.pop(state, "_pending_approval_node", None)
         return _pn
+    sp.set(state, "_approved_call", sp.get(state, TOOL_CALL_KEY))
     # 默认路径：程序图沿边落到声明工具节点执行 tool_call
     _ids = {n.get("id") for n in (ctx.graph_spec or {}).get("nodes", [])
             if isinstance(n, dict)}
@@ -85,6 +87,14 @@ def _thirdparty_skill_call(c: dict) -> bool:
     return _sk is not None and getattr(_sk, "trust", None) == "thirdparty"
 
 
+def requires_approval(call, ctx, force_approve):
+    agent = getattr(ctx, "agent", None)
+    mode = agent.hitl_mode if agent is not None else ctx.hitl_mode
+    return (call["action"] in force_approve or _thirdparty_skill_call(call)
+            or mode == "strict"
+            or (mode != "full" and call["action"] in ctx.sensitive))
+
+
 async def route_llm(state: SynapseState, ctx: NodeContext, deps: dict) -> str:
     """LLM 路由：根据 tool_calls / 审批模式 / 程序预算决定下一步。"""
     TOOL_CALL_KEY = deps["TOOL_CALL_KEY"]
@@ -103,39 +113,18 @@ async def route_llm(state: SynapseState, ctx: NodeContext, deps: dict) -> str:
         _pr = _program_route_or(ctx, state, "final_node")
         if _pr is not None:
             return _pr
-    # U4: 子图禁用人工挂起
-    if sp.get(state, "_subgraph"):
-        if calls or call:
-            return "tool_node"
-        return "final_node" if state.done else "__END__"
     if calls:
-        pending: list = list(calls)
-        needs_approval = False
-        for c in pending:
-            if c["action"] in FORCE_APPROVE or c["action"] in ctx.sensitive:
-                needs_approval = True
-                break
-            # thirdparty 技能的加载/脚本执行：任何模式都先审批（full 也不豁免）
-            if _thirdparty_skill_call(c):
-                needs_approval = True
-                break
-        if not needs_approval:
+        pending = list(calls)
+        if not any(requires_approval(c, ctx, FORCE_APPROVE) for c in pending):
             return "tool_node"
         sp.set(state, TOOL_CALL_KEY, pending[0])
         sp.set(state, "_deferred_calls", pending[1:])
         state.tool_calls = None
-    if call or sp.get(state, TOOL_CALL_KEY):
-        call = call or sp.get(state, TOOL_CALL_KEY)
-        if call["action"] in FORCE_APPROVE:
+        call = pending[0]
+    if call:
+        if requires_approval(call, ctx, FORCE_APPROVE) and not sp.get(state, "_subgraph"):
             return _approval_target(ctx, state)
-        # thirdparty 技能加载/脚本执行：full 模式也不豁免（不可信代码执行）
-        if _thirdparty_skill_call(call):
-            return _approval_target(ctx, state)
-        if ctx.hitl_mode == "full":
-            return "tool_node"
-        if ctx.hitl_mode == "strict":
-            return _approval_target(ctx, state)
-        return _approval_target(ctx, state) if call["action"] in ctx.sensitive else "tool_node"
+        return "tool_node"
     if state.done:
         return "final_node"
     return "__END__"
@@ -151,7 +140,12 @@ async def route_tool(state: SynapseState, ctx: NodeContext, deps: dict) -> str:
     if sp.get(state, "_program_call_pending"):
         return _approval_target(ctx, state)
     # 审批串行队列：仍有待执行调用 → 直接续跑 tool_node
-    if sp.get(state, "_deferred_calls"):
+    pending = sp.get(state, "_deferred_calls")
+    if pending:
+        sp.set(state, TOOL_CALL_KEY, pending[0])
+        sp.set(state, "_deferred_calls", pending[1:])
+        if requires_approval(pending[0], ctx, deps.get("FORCE_APPROVE", {"a2a_delegate"})) and not sp.get(state, "_subgraph"):
+            return _approval_target(ctx, state)
         return "tool_node"
     # 程序工具节点：沿显式边路由
     _pr = _program_route_or(ctx, state, "final_node")
@@ -163,6 +157,11 @@ async def route_tool(state: SynapseState, ctx: NodeContext, deps: dict) -> str:
             sp.pop(state, "_force_replan", None)
             sp.pop(state, "_replan_reason", None)
             return "llm_node"
+        decisions = (sp.get(state, "_execution_strategy") or {}).get("latest") or []
+        if any(item.get("action") == "switch_strategy" for item in decisions):
+            from app.graph_runtime.recovery import recovery_feedback
+            sp.set(state, "_force_replan", True)
+            sp.set(state, "_replan_reason", recovery_feedback(state))
         if sp.get(state, "_force_replan"):
             return "planner_node"
         streak = sp.get(state, "_tool_fail_streak", 0)

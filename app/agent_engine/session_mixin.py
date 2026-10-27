@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 from typing import Any, List
 
 from synapse_agent import SynapseError
@@ -18,6 +19,18 @@ class SessionMixin:
 
     与 ToolAgent 主类组合使用，通过 self 访问主类的所有属性和方法。
     """
+
+    async def clear_session(self, thread_id: str) -> None:
+        async with self._lock_for(thread_id):
+            # 已安排的后台落盘必须结束，否则删除后旧检查点可能重新出现。
+            await asyncio.gather(*self._session_saves.get(thread_id, ()), return_exceptions=True)
+            await self.saver.delete(thread_id)
+            await self._step_saver.delete(thread_id)
+            from app import session_checkpoint
+            session_checkpoint.get_store().delete(thread_id)
+            session_checkpoint.unregister_active_session(thread_id)
+            for name in ("sessions", "_thread_apps", "_rollback_history", "_tool_stop_locks", "_group_failures", "_cmd_fail_windows"):
+                getattr(self, name, {}).pop(thread_id, None)
 
     # 保留以兼容测试与脚本中 ``agent._trim_history()`` 等调用（行为等价，转调 session_io.xxx）。
     def _sanitize_messages(self, state):

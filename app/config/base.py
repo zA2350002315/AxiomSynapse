@@ -59,11 +59,11 @@ class ServerConfig(BaseModel):
 
 class GraphConfig(BaseModel):
     """图执行配置。"""
-    max_steps: int = 50
-    max_empty_yields: int = 3
+    max_steps: int = 0  # 0 表示不限
+    max_empty_yields: int = 0
     max_task_tokens: int = 0  # 0 表示无限制
     max_context_tokens: int = 128000
-    node_timeout: int = 180  # 节点级超时（秒），0 表示无超时；默认 180s 防 LLM 无限挂起
+    node_timeout: int = 0  # 0 表示不限制节点总运行时间
     planner_max_tokens: int = 128000
     step_budget_factor: float = 3.0
     explore_nudge: int = 6
@@ -91,8 +91,8 @@ class HITLConfig(BaseModel):
 class AutomationConfig(BaseModel):
     """定时任务调度配置。"""
     scan_interval: float = 20.0  # 扫描间隔（秒）
-    run_timeout: float = 900.0  # 单次执行超时（秒）
-    default_budget: int = 24  # 默认步数预算
+    run_timeout: float = 0.0  # 0 表示不限制定时任务总运行时间
+    default_budget: int = 0  # 0 表示不限
 
 
 class StorageConfig(BaseModel):

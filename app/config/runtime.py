@@ -19,7 +19,7 @@ from ._signal import notify_config_change
 _ROOT = Path(__file__).resolve().parents[2]
 _CONFIG_PATH = _ROOT / "runtime_settings.json"
 
-DEFAULT_MAX_STEPS = 40
+DEFAULT_MAX_STEPS = 0  # 0 表示不限
 # 上下文预算 = 渐进压缩触发线（P1-1，2026-09-06：24000 → 60000）。
 # 依据：24000 远低于锚头 24 条 + 保留窗口的固有体积（长对话实测输入 31k→91k
 # token 全正常），导致压缩每轮必触发、压完仍超预算的空转——每轮烧 ~9.3s 摘要
@@ -83,7 +83,7 @@ def load_runtime_settings() -> Dict[str, int]:
         try:
             _CONFIG_PATH.write_text(
                 json.dumps(
-                    {"max_steps": max(1, max_steps), "max_context_tokens": max(2000, max_context_tokens)},
+                    {"max_steps": max(0, max_steps), "max_context_tokens": max(2000, max_context_tokens)},
                     ensure_ascii=False,
                     indent=2,
                 ),
@@ -98,7 +98,7 @@ def load_runtime_settings() -> Dict[str, int]:
         _tier = "medium"
 
     return {
-        "max_steps": max(1, max_steps),
+        "max_steps": max(0, max_steps),
         "max_context_tokens": max(2000, max_context_tokens),
         "tool_lock_tier": _tier,
         # 缺失（旧配置文件）→ 默认核心组；显式 null → 全量语义，二者必须区分
@@ -112,7 +112,7 @@ def load_runtime_settings() -> Dict[str, int]:
 def get_max_steps() -> int:
     """统一读取 max_steps 运行时默认值（单一真源）。
 
-    优先级：runtime_settings.json（前端 UI 可配）> 内置回退 DEFAULT_MAX_STEPS(40)。
+    优先级：runtime_settings.json（前端 UI 可配）> 内置回退 DEFAULT_MAX_STEPS(0，不限)。
     环境变量 SA_MAX_STEPS 由 bootstrap 在构造 ToolAgent 时另行叠加（启动期一次性），
     不在此处重复解析。
 
@@ -121,7 +121,7 @@ def get_max_steps() -> int:
     api_chat 回退值）统一走此函数，消除分叉。
     """
     try:
-        return max(1, int(load_runtime_settings().get("max_steps", DEFAULT_MAX_STEPS)))
+        return max(0, int(load_runtime_settings().get("max_steps", DEFAULT_MAX_STEPS)))
     except Exception:  # noqa: BLE001 - 读盘异常回退内置默认，不阻断 import
         return DEFAULT_MAX_STEPS
 
@@ -142,7 +142,7 @@ def save_runtime_settings(
     """
     current = load_runtime_settings()
     if max_steps is not None:
-        current["max_steps"] = max(1, int(max_steps))
+        current["max_steps"] = max(0, int(max_steps))
     if max_context_tokens is not None:
         current["max_context_tokens"] = max(2000, int(max_context_tokens))
     if tool_lock_tier is not None:

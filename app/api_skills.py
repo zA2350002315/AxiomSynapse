@@ -2,10 +2,10 @@
 """技能 / 规则 / 插件 域 HTTP 路由（原生 FastAPI）。"""
 from fastapi import Depends, Request
 
-from app.http_utils import body_json, fail, get_auth_ctx, ok
+from app.http_utils import body_json, fail, get_admin_ctx, ok
 
 
-async def handle_skills_list(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_skills_list(request: Request, ctx=Depends(get_admin_ctx)):
     """GET /api/skills —— 技能库索引 + 使用统计。"""
     from app import skills_lib
     sk = skills_lib.list_skills()
@@ -16,7 +16,7 @@ async def handle_skills_list(request: Request, ctx=Depends(get_auth_ctx)):
 
 
 async def handle_skill_detail(request: Request, name: str,
-                              ctx=Depends(get_auth_ctx)):
+                              ctx=Depends(get_admin_ctx)):
     """GET /api/skills/<name> —— 技能详情（含 SKILL.md 全文）。"""
     from app import skills_lib
     s = skills_lib.get_skill(name)
@@ -25,7 +25,7 @@ async def handle_skill_detail(request: Request, name: str,
     return ok(s.summary() | {"body": s.body})
 
 
-async def handle_skill_create(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_skill_create(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/skills —— 新建技能（body 为完整 SKILL.md 含 frontmatter）。"""
     from app import skills_lib
     body = await body_json(request)
@@ -40,7 +40,7 @@ async def handle_skill_create(request: Request, ctx=Depends(get_auth_ctx)):
 
 
 async def handle_skill_update(request: Request, name: str,
-                              ctx=Depends(get_auth_ctx)):
+                              ctx=Depends(get_admin_ctx)):
     """POST /api/skills/<name> —— 覆盖技能 SKILL.md 全文。"""
     from app import skills_lib
     body = await body_json(request)
@@ -54,7 +54,7 @@ async def handle_skill_update(request: Request, name: str,
 
 
 async def handle_skill_delete(request: Request, name: str,
-                              ctx=Depends(get_auth_ctx)):
+                              ctx=Depends(get_admin_ctx)):
     """DELETE /api/skills/<name> —— 删除技能。"""
     from app import skills_lib
     deleted = skills_lib.delete_skill(name)
@@ -63,7 +63,7 @@ async def handle_skill_delete(request: Request, name: str,
     return fail(404, "未找到技能", "NOT_FOUND")
 
 
-async def handle_skill_import(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_skill_import(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/skills/import —— 从 git 导入技能（trust=thirdparty）。"""
     from app import skills_lib
     body = await body_json(request)
@@ -83,13 +83,13 @@ async def handle_skill_import(request: Request, ctx=Depends(get_auth_ctx)):
         return fail(500, f"导入失败：{exc}", "INTERNAL_ERROR")
 
 
-async def handle_plugins_list(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_plugins_list(request: Request, ctx=Depends(get_admin_ctx)):
     """GET /api/plugins —— 已导入 Agent Plugins 清单。"""
     from app import plugin_lib
     return ok({"plugins": plugin_lib.list_plugins()})
 
 
-async def handle_plugin_import(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_plugin_import(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/plugins —— 从 git 导入 Agent Plugin。"""
     from app import plugin_lib
     body = await body_json(request)
@@ -110,7 +110,7 @@ async def handle_plugin_import(request: Request, ctx=Depends(get_auth_ctx)):
         return fail(500, f"导入失败：{exc}", "INTERNAL_ERROR")
 
 
-async def handle_plugin_delete(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_plugin_delete(request: Request, ctx=Depends(get_admin_ctx)):
     """DELETE /api/plugins?name= —— 卸载插件（级联删技能与 MCP 声明）。"""
     from app import plugin_lib
     pname = request.query_params.get("name", "")
@@ -122,7 +122,7 @@ async def handle_plugin_delete(request: Request, ctx=Depends(get_auth_ctx)):
     return fail(404, "未找到该插件", "NOT_FOUND")
 
 
-async def handle_plugin_manager_list(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_plugin_manager_list(request: Request, ctx=Depends(get_admin_ctx)):
     """GET /api/plugins/manager —— 新插件系统清单。"""
     try:
         from app.plugins import get_plugin_manager
@@ -139,7 +139,7 @@ async def handle_plugin_manager_list(request: Request, ctx=Depends(get_auth_ctx)
         return fail(500, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
 
 
-async def handle_plugin_manager_enable(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_plugin_manager_enable(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/plugins/manager/enable —— 启用插件。"""
     body = await body_json(request)
     name = body.get("name", "")
@@ -155,7 +155,7 @@ async def handle_plugin_manager_enable(request: Request, ctx=Depends(get_auth_ct
         return fail(500, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
 
 
-async def handle_plugin_manager_disable(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_plugin_manager_disable(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/plugins/manager/disable —— 禁用插件。"""
     body = await body_json(request)
     name = body.get("name", "")
@@ -171,7 +171,7 @@ async def handle_plugin_manager_disable(request: Request, ctx=Depends(get_auth_c
         return fail(500, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
 
 
-async def handle_plugin_manager_uninstall(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_plugin_manager_uninstall(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/plugins/manager/uninstall —— 卸载插件。"""
     body = await body_json(request)
     name = body.get("name", "")
@@ -187,7 +187,7 @@ async def handle_plugin_manager_uninstall(request: Request, ctx=Depends(get_auth
         return fail(500, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
 
 
-async def handle_plugin_manager_install(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_plugin_manager_install(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/plugins/manager/install —— 从 URL 或本地目录安装插件。"""
     body = await body_json(request)
     url, source_dir = body.get("url", ""), body.get("source_dir", "")
@@ -205,7 +205,7 @@ async def handle_plugin_manager_install(request: Request, ctx=Depends(get_auth_c
         return fail(500, f"{type(exc).__name__}: {exc}", "PLUGIN_ERROR")
 
 
-async def handle_plugin_manager_update(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_plugin_manager_update(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/plugins/manager/update —— 更新已有插件。"""
     body = await body_json(request)
     name = body.get("name", "")

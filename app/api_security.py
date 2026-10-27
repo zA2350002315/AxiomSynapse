@@ -4,12 +4,12 @@ import logging
 
 from fastapi import Depends, Request
 
-from app.http_utils import body_json, fail, get_auth_ctx, ok
+from app.http_utils import body_json, fail, get_admin_ctx, ok
 
 logger = logging.getLogger("synapse_agent.api_security")
 
 
-async def handle_security_rbac(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_security_rbac(request: Request, ctx=Depends(get_admin_ctx)):
     """GET /api/security/rbac —— RBAC 角色与权限列表。"""
     try:
         from app.security.rbac import get_rbac_manager
@@ -21,7 +21,7 @@ async def handle_security_rbac(request: Request, ctx=Depends(get_auth_ctx)):
         return fail(500, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
 
 
-async def handle_security_api_keys(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_security_api_keys(request: Request, ctx=Depends(get_admin_ctx)):
     """GET /api/security/api-keys —— API 密钥列表（仅元信息）。"""
     try:
         from app.security.api_keys import get_api_key_manager
@@ -33,7 +33,7 @@ async def handle_security_api_keys(request: Request, ctx=Depends(get_auth_ctx)):
         return fail(500, f"{type(exc).__name__}: {exc}", "SECURITY_ERROR")
 
 
-async def handle_security_api_key_create(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_security_api_key_create(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/security/api-keys —— 创建新 API 密钥（明文仅此次返回）。"""
     body = await body_json(request)
     try:
@@ -65,7 +65,7 @@ async def handle_security_api_key_create(request: Request, ctx=Depends(get_auth_
 
 
 async def handle_security_api_key_delete(request: Request, key_id: str,
-                                         ctx=Depends(get_auth_ctx)):
+                                         ctx=Depends(get_admin_ctx)):
     """DELETE /api/security/api-keys/{id} —— 删除 API 密钥。"""
     try:
         from app.security.api_keys import get_api_key_manager
@@ -78,7 +78,7 @@ async def handle_security_api_key_delete(request: Request, key_id: str,
 
 
 async def handle_security_api_key_rotate(request: Request, key_id: str,
-                                         ctx=Depends(get_auth_ctx)):
+                                         ctx=Depends(get_admin_ctx)):
     """POST /api/security/api-keys/{id}/rotate —— 轮换 API 密钥。"""
     try:
         from app.security.api_keys import get_api_key_manager
@@ -100,7 +100,7 @@ async def handle_security_api_key_rotate(request: Request, key_id: str,
 
 
 async def handle_security_api_key_update(request: Request, key_id: str,
-                                         ctx=Depends(get_auth_ctx)):
+                                         ctx=Depends(get_admin_ctx)):
     """PUT /api/security/api-keys/{id} —— 更新 API 密钥元数据。"""
     body = await body_json(request)
     try:
@@ -132,15 +132,15 @@ async def handle_security_api_key_update(request: Request, key_id: str,
         return fail(500, f"{type(exc).__name__}: {exc}", "SECURITY_ERROR")
 
 
-async def handle_security_audit(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_security_audit(request: Request, ctx=Depends(get_admin_ctx)):
     """GET /api/security/audit —— 审计日志查询（分页、搜索）。"""
     try:
-        from app.security.audit_log import AuditLogger
+        from app.security.audit_log import get_audit_logger
         page = max(1, int(request.query_params.get("page", "1")))
         page_size = min(500, max(1, int(request.query_params.get("page_size", "50"))))
         search = request.query_params.get("q", "").lower()
-        audit = AuditLogger()
-        logs = audit.query(limit=page * page_size)
+        audit = get_audit_logger()
+        logs = [entry.to_dict() for entry in audit.query(limit=10000)]
         if search:
             logs = [log for log in logs if search in str(log).lower()]
         total = len(logs)
@@ -158,7 +158,7 @@ async def handle_security_audit(request: Request, ctx=Depends(get_auth_ctx)):
         return fail(500, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
 
 
-async def handle_security_audit_cleanup(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_security_audit_cleanup(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/security/audit/cleanup —— 清理旧审计日志。"""
     body = await body_json(request)
     try:

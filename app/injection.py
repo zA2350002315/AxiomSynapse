@@ -114,7 +114,7 @@ def _block_resume(agent, state, q: str) -> List[Tuple[str, str]]:
     state.plan_origin = goal or q
     sp.set(state, "_resumed_task", task["id"])
     logger.info(f"[resume:{state.thread_id[-8:]}] 续跑任务 {task['id']}："
-          f"剩余 {len(plan)} 步（已完成 {task.get('done_steps')}）", flush=True)
+          f"剩余 {len(plan)} 步（已完成 {task.get('done_steps')}）")
     return [("resume", _tasks.resume_text(task["id"]))]
 
 

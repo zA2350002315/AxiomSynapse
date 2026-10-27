@@ -121,19 +121,26 @@ class Budget(BaseModel):
     deadline_s: int = 0     # 0 = 不限制
 
 
+class ArtifactCheck(BaseModel):
+    path: str = Field(min_length=1)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class Acceptance(BaseModel):
     tests: List[str] = Field(default_factory=list)  # 测试路径或命令
-    pass_n: int = 1                                    # 连续通过次数门槛
+    artifacts: List[ArtifactCheck] = Field(default_factory=list)
+    pass_n: int = Field(default=1, ge=1)                # 连续通过次数门槛
 
 
 class Provenance(BaseModel):
     compiled_by: CompiledBy = "manual"
     trace_ref: Optional[str] = None
     source_task: Optional[str] = None
-    # 运行期真跑验证通过的持久证据（auto-compile 通道注册时固化）。
-    # 重启 scan 恢复时 register 读回该标记 → 视为轻量验收等价物放行进路由池，
-    # 否则无 acceptance.tests 的 llm 产物 fail-closed 只登记不路由（重启即失去复用资格）。
+    # 执行事实与业务验收分离；该标记不能独立授予自动路由资格。
     run_verified: bool = False
+    source_thread: Optional[str] = None
+    environment: Dict[str, Any] = Field(default_factory=dict)
+    invalid_reason: Optional[str] = None
 
 
 class ProgramMatch(BaseModel):
@@ -146,6 +153,7 @@ class ProgramMatch(BaseModel):
     """
 
     keywords: List[str] = Field(default_factory=list)
+    exact: Optional[str] = None  # 已完成任务仅在原任务范围内自动复用
     regex: Optional[str] = None
     priority: int = 0
 
@@ -168,6 +176,8 @@ class ProgramArtifact(BaseModel):
         """返回错误列表（空=OK）。检查边引用的节点存在、tool 节点有 tool 名。"""
         errs: List[str] = []
         ids = {n.id for n in self.nodes}
+        if len(ids) != len(self.nodes):
+            errs.append("节点 ID 重复")
         for n in self.nodes:
             if n.kind == "tool" and not n.tool:
                 errs.append(f"node '{n.id}': kind=tool 必须指定 tool")
@@ -348,7 +358,7 @@ def evaluate_condition(cond: Optional[str], text: str) -> Tuple[bool, Optional[s
         # 绕过 schema 校验流进运行期，也判失败而非静默放行。
         return (False, '契约类型 "program" 未实现（永真占位已废弃）：'
                        "请改用 contains/regex/json_valid/schema/non_empty")
-    return (True, None)
+    return (False, f"未知验收类型：{t}")
 
 
 def load_artifact(path: str | Path) -> ProgramArtifact:

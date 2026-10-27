@@ -113,8 +113,7 @@ export default function PluginsPane() {
                     padding: 12,
                     borderRadius: 8,
                     border: "1px solid var(--border)",
-                    backgroundColor: p.enabled ? "transparent" : "rgba(0,0,0,0.02)",
-                    opacity: p.enabled ? 1 : 0.6,
+                    backgroundColor: p.enabled ? "var(--surface)" : "var(--surface-2)",
                   }}
                 >
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>

@@ -104,7 +104,7 @@ class PluginManifest:
             errors.append("插件名称不能为空")
         else:
             import re
-            if not re.match(r'^[a-zA-Z0-9._-]+$', self.name):
+            if self.name in ('.', '..') or self.name.rstrip('. ') != self.name or not re.fullmatch(r'[a-zA-Z0-9._-]+', self.name):
                 errors.append(f"插件名称不合法: {self.name}（只能包含字母、数字、点、下划线、连字符）")
 
         if not self.version:

@@ -9,6 +9,7 @@ from fastapi import Depends, Request
 
 from app.http_utils import body_json, fail, get_auth_ctx, ok
 from app.state_schema import sp
+from synapse_agent.keys import LAST_MODEL_KEY
 
 logger = logging.getLogger("synapse_agent.api_observability")
 
@@ -61,8 +62,10 @@ async def handle_context_stats(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/context/stats?thread_id=xxx —— 上下文 token 用量 + 压缩历史。"""
     from app.session_io import estimate_tokens, effective_context_budget
     agent = ctx.agent
-    budget = effective_context_budget(agent) if agent else 60000
     thread_id = request.query_params.get("thread_id", "")
+    state = agent.sessions.get(thread_id) if agent and hasattr(agent, "sessions") else None
+    model_id = request.query_params.get("model") or (sp.get(state, LAST_MODEL_KEY) if state else None)
+    budget = effective_context_budget(agent, model_id) if agent else 60000
     if not thread_id:
         sessions = getattr(agent, "sessions", {}) if agent else {}
         overview = []
@@ -77,7 +80,6 @@ async def handle_context_stats(request: Request, ctx=Depends(get_auth_ctx)):
         return ok({"budget": budget, "active_sessions": len(sessions),
                    "sessions": overview})
 
-    state = agent.sessions.get(thread_id) if agent and hasattr(agent, "sessions") else None
     if state is None:
         return ok({
             "thread_id": thread_id, "budget": budget, "current_tokens": 0,

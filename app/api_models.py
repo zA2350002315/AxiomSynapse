@@ -2,9 +2,10 @@
 """模型 / 配置 / 设置 / 子 Agent 域 HTTP 路由（原生 FastAPI）。"""
 from fastapi import Depends, Request
 
-from app.http_utils import (body_json, current_workdir, fail, get_auth_ctx,
+from app.http_utils import (body_json, current_workdir, fail, get_auth_ctx, get_admin_ctx,
                             ok, set_workdir)
 from app.models_config import configured_default_model
+from app.bootstrap import await_engine
 
 
 async def handle_models(request: Request, ctx=Depends(get_auth_ctx)):
@@ -12,17 +13,17 @@ async def handle_models(request: Request, ctx=Depends(get_auth_ctx)):
     agent = ctx.agent
     return ok({
         "models": agent.router.available_models() if agent and agent.router else [],
-        "default": (agent.model if agent else None) or configured_default_model(),
+        "default": configured_default_model() or None,
     })
 
 
-async def handle_automations(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_automations(request: Request, ctx=Depends(get_admin_ctx)):
     """GET /api/automations —— 定时任务列表。"""
     from app import automation_store
     return ok({"automations": automation_store.list_all()})
 
 
-async def handle_automations_post(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_automations_post(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/automations —— 创建 / 启停 / 立即执行。"""
     from app import automation_store
     body = await body_json(request)
@@ -53,7 +54,7 @@ async def handle_automations_post(request: Request, ctx=Depends(get_auth_ctx)):
     return ok({"automations": automation_store.list_all()})
 
 
-async def handle_automations_delete(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_automations_delete(request: Request, ctx=Depends(get_admin_ctx)):
     """DELETE /api/automations?name=<id> —— 删除定时任务。"""
     from app import automation_store
     name = request.query_params.get("name", "").strip()
@@ -76,30 +77,36 @@ def _sanitize_providers(providers: dict) -> dict:
     return safe
 
 
-async def handle_models_config_get(request: Request, ctx=Depends(get_auth_ctx)):
+def _models_config_payload(data: dict, agent) -> dict:
+    from app.models_config import model_context_window, WIRE_APIS
+    from app.session_io import effective_context_budget
+    from app.config import get_config
+    return {
+        "providers": _sanitize_providers(data.get("providers", {})),
+        "models": [{**m, "detected_context_window": model_context_window(m["id"], use_override=False),
+                    "effective_context_tokens": effective_context_budget(agent, m["id"])}
+                   if (m.get("purpose") or "chat") != "image" else m for m in data.get("models", [])],
+        "default_model": data.get("default_model"),
+        "default_image_model": data.get("default_image_model"),
+        "wire_apis": WIRE_APIS,
+        "allow_edit": get_config().security.allow_model_config_edit,
+    }
+
+
+async def handle_models_config_get(request: Request, ctx=Depends(get_admin_ctx)):
     """GET /api/models-config —— 自定义模型配置。"""
     err = ctx.ensure_agent()
     if err:
         return fail(503, "agent 未就绪", "SERVICE_UNAVAILABLE",
                     details={"detail": err})
     try:
-        from app.models_config import load_models, WIRE_APIS
-        from app.config import get_config
-        d = load_models()
-        allow_edit = get_config().security.allow_model_config_edit
-        return ok({
-            "providers": _sanitize_providers(d.get("providers", {})),
-            "models": d.get("models", []),
-            "default_model": d.get("default_model"),
-            "default_image_model": d.get("default_image_model"),
-            "wire_apis": WIRE_APIS,
-            "allow_edit": allow_edit,
-        })
+        from app.models_config import load_models
+        return ok(_models_config_payload(load_models(), ctx.agent))
     except Exception as exc:  # noqa: BLE001
         return fail(500, str(exc), "INTERNAL_ERROR")
 
 
-async def handle_models_config_post(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_models_config_post(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/models-config —— 增改模型 / 厂商（即时重注册进路由器）。"""
     err = ctx.ensure_agent()
     if err:
@@ -121,37 +128,34 @@ async def handle_models_config_post(request: Request, ctx=Depends(get_auth_ctx))
             data = upsert_provider(body["provider"])
             if agent.router:
                 register_custom_models(agent.router, data)
-            return ok({"providers": _sanitize_providers(data.get("providers", {})),
-                       "models": data.get("models", []),
-                       "default_model": data.get("default_model")})
+            return ok(_models_config_payload(data, agent))
         if body.get("model"):
             data = upsert_model(body["model"])
             if agent.router:
                 register_custom_models(agent.router, data)
-            return ok({"providers": _sanitize_providers(data.get("providers", {})),
-                       "models": data.get("models", []),
-                       "default_model": data.get("default_model")})
+            return ok(_models_config_payload(data, agent))
         if "default_model" in body:
             data = set_default_model(body.get("default_model") or None)
-            return ok({"providers": _sanitize_providers(data.get("providers", {})),
-                       "models": data.get("models", []),
-                       "default_model": data.get("default_model")})
+            if agent.router:
+                from app.llm_registry import hot_reload_router
+                hot_reload_router(agent.router, data.get("default_model"))
+            return ok(_models_config_payload(data, agent))
         if body.get("connection"):
             from app.models_config import upsert_connection
             data = upsert_connection(body["connection"])
             if agent.router:
                 register_custom_models(agent.router, data)
-            return ok({"providers": _sanitize_providers(data.get("providers", {})),
-                       "models": data.get("models", []),
-                       "default_model": data.get("default_model")})
+            return ok(_models_config_payload(data, agent))
         return fail(400,
                     "需要 provider / model / default_model / connection 字段之一",
                     "INVALID_PARAM")
+    except ValueError as exc:
+        return fail(400, str(exc), "INVALID_PARAM")
     except Exception as exc:  # noqa: BLE001
         return fail(500, str(exc), "INTERNAL_ERROR")
 
 
-async def handle_models_discover(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_models_discover(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/models/discover —— 调 /v1/models 自动发现模型列表。"""
     body = await body_json(request)
     try:
@@ -166,7 +170,7 @@ async def handle_models_discover(request: Request, ctx=Depends(get_auth_ctx)):
         return fail(500, str(exc), "INTERNAL_ERROR")
 
 
-async def handle_models_test(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_models_test(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/models/test —— 保存前最小 chat 实测（fail-closed）。"""
     body = await body_json(request)
     try:
@@ -187,8 +191,11 @@ async def handle_models_test(request: Request, ctx=Depends(get_auth_ctx)):
         return ok({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
 
 
-async def handle_models_config_delete(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_models_config_delete(request: Request, ctx=Depends(get_admin_ctx)):
     """DELETE /api/models-config?kind=&id= —— 删除模型 / 厂商（级联卸载）。"""
+    from app.config import get_config
+    if not get_config().security.allow_model_config_edit:
+        return fail(403, "生产环境不允许修改模型配置", "FORBIDDEN")
     err = ctx.ensure_agent()
     if err:
         return fail(503, "agent 未就绪", "SERVICE_UNAVAILABLE",
@@ -198,48 +205,31 @@ async def handle_models_config_delete(request: Request, ctx=Depends(get_auth_ctx
     if not mid:
         return fail(400, "缺少 id 参数", "INVALID_PARAM")
     try:
-        from app.models_config import (delete_provider, delete_model,
-                                      delete_connection, load_models)
-        from app.llm_registry import register_custom_models
+        from app.models_config import delete_provider, delete_model, delete_connection
+        from app.llm_registry import hot_reload_router
         agent = ctx.agent
         if kind == "provider":
-            before = load_models()
-            removed = [m["id"] for m in before.get("models", [])
-                       if m.get("provider") == mid]
             data = delete_provider(mid)
             if agent.router:
-                for rm in removed:
-                    try:
-                        agent.router.unregister(rm)
-                    except Exception:  # noqa: BLE001
-                        pass
-                register_custom_models(agent.router, data)
+                hot_reload_router(agent.router, data.get("default_model"))
             return ok({"providers": _sanitize_providers(data.get("providers", {})),
                        "models": data.get("models", [])})
         if kind == "connection":
-            before = load_models()
-            removed = [m["id"] for m in before.get("models", [])
-                       if m.get("provider") == mid
-                       and (m.get("purpose") or "chat") != "image"]
             data = delete_connection(mid)
             if agent.router:
-                for rm in removed:
-                    try:
-                        agent.router.unregister(rm)
-                    except Exception:  # noqa: BLE001
-                        pass
-                register_custom_models(agent.router, data)
-            return ok({"providers": data.get("providers", {}),
+                hot_reload_router(agent.router, data.get("default_model"))
+            return ok({"providers": _sanitize_providers(data.get("providers", {})),
                        "models": data.get("models", [])})
         data = delete_model(mid)
         if agent.router:
-            agent.router.unregister(mid)
+            from app.llm_registry import hot_reload_router
+            hot_reload_router(agent.router, data.get("default_model"))
         return ok({"models": data.get("models", [])})
     except Exception as exc:  # noqa: BLE001
         return fail(500, str(exc), "INTERNAL_ERROR")
 
 
-async def handle_image_config_get(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_image_config_get(request: Request, ctx=Depends(get_admin_ctx)):
     """GET /api/image-config —— 生图配置（读取即脱敏）。"""
     from app.image_config import load_config
     data = load_config()
@@ -249,18 +239,18 @@ async def handle_image_config_get(request: Request, ctx=Depends(get_auth_ctx)):
     return ok(data)
 
 
-async def handle_image_config_post(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_image_config_post(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/image-config —— 增改生图后端。"""
     body = await body_json(request)
     try:
         from app.image_config import upsert_backend, set_default
         if body.get("backend"):
             data = upsert_backend(body["backend"])
-            return ok({"backends": data.get("backends", {}),
+            return ok({"backends": _sanitize_providers(data.get("backends", {})),
                        "default": data.get("default")})
         if "default" in body:
             data = set_default(body.get("default") or None)
-            return ok({"backends": data.get("backends", {}),
+            return ok({"backends": _sanitize_providers(data.get("backends", {})),
                        "default": data.get("default")})
         return fail(400, "需要 backend / default 字段之一", "INVALID_PARAM")
     except ValueError as exc:
@@ -269,7 +259,7 @@ async def handle_image_config_post(request: Request, ctx=Depends(get_auth_ctx)):
         return fail(500, str(exc), "INTERNAL_ERROR")
 
 
-async def handle_image_config_delete(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_image_config_delete(request: Request, ctx=Depends(get_admin_ctx)):
     """DELETE /api/image-config?id= —— 删除生图后端。"""
     bid = request.query_params.get("id", "")
     if not bid:
@@ -277,7 +267,7 @@ async def handle_image_config_delete(request: Request, ctx=Depends(get_auth_ctx)
     try:
         from app.image_config import delete_backend
         data = delete_backend(bid)
-        return ok({"backends": data.get("backends", {}),
+        return ok({"backends": _sanitize_providers(data.get("backends", {})),
                    "default": data.get("default")})
     except Exception as exc:  # noqa: BLE001
         return fail(500, str(exc), "INTERNAL_ERROR")
@@ -299,7 +289,7 @@ def _settings_payload(agent) -> dict:
     }
 
 
-async def handle_settings_get(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_settings_get(request: Request, ctx=Depends(get_admin_ctx)):
     """GET /api/settings —— 运行设置。"""
     err = ctx.ensure_agent()
     if err:
@@ -308,7 +298,7 @@ async def handle_settings_get(request: Request, ctx=Depends(get_auth_ctx)):
     return ok(_settings_payload(ctx.agent))
 
 
-async def handle_settings_post(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_settings_post(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/settings —— 运行设置（即时生效 + 落盘）。"""
     body = await body_json(request)
     err = ctx.ensure_agent()
@@ -330,8 +320,8 @@ async def handle_settings_post(request: Request, ctx=Depends(get_auth_ctx)):
     if body.get("max_context_tokens") is not None:
         try:
             v = int(body["max_context_tokens"])
-            if not 2000 <= v <= 200000:
-                return fail(400, "max_context_tokens 需在 2000-200000 之间",
+            if v < 2000:
+                return fail(400, "max_context_tokens 需不少于 2000，并与模型实际窗口匹配",
                             "INVALID_PARAM")
             agent.max_context_tokens = v
             from app.settings_store import save_runtime_settings
@@ -352,7 +342,7 @@ async def handle_settings_post(request: Request, ctx=Depends(get_auth_ctx)):
     return ok(_settings_payload(agent))
 
 
-async def handle_workers_get(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_workers_get(request: Request, ctx=Depends(get_admin_ctx)):
     """GET /api/workers —— 子 Agent 配置列表 + 运行状态。"""
     from app.workers_mgr import AVAILABLE_TOOLS
     return ok({
@@ -365,7 +355,7 @@ async def handle_workers_get(request: Request, ctx=Depends(get_auth_ctx)):
     })
 
 
-async def handle_worker_save(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_worker_save(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/workers —— 创建/更新子 Agent（即时生效）。"""
     body = await body_json(request)
     wid = str(body.get("id") or "").strip()
@@ -391,23 +381,23 @@ async def handle_worker_save(request: Request, ctx=Depends(get_auth_ctx)):
     try:
         if cfg["enabled"]:
             if wid in ctx.workers.running():
-                await ctx.workers.stop(ctx.agent, wid)
-            await ctx.workers.start(ctx.agent, cfg)
+                await await_engine(ctx.workers.stop(ctx.agent, wid))
+            await await_engine(ctx.workers.start(ctx.agent, cfg))
         else:
-            await ctx.workers.stop(ctx.agent, wid)
+            await await_engine(ctx.workers.stop(ctx.agent, wid))
     except Exception as exc:  # noqa: BLE001
         return fail(502, f"子 Agent 应用失败: {exc}", "INTERNAL_ERROR")
     return ok({"worker": cfg, "running": ctx.workers.running()})
 
 
-async def handle_worker_delete(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_worker_delete(request: Request, ctx=Depends(get_admin_ctx)):
     """DELETE /api/workers?id= —— 删除子 Agent 配置并停止运行。"""
     wid = request.query_params.get("id", "")
     if not wid:
         return fail(400, "缺少 id 参数", "INVALID_PARAM")
     items = [c for c in ctx.svc.load_workers() if c.get("id") != wid]
     ctx.svc.save_workers(items)
-    await ctx.workers.stop(ctx.agent, wid)
+    await await_engine(ctx.workers.stop(ctx.agent, wid))
     return ok({"running": ctx.workers.running()})
 
 
@@ -416,7 +406,7 @@ async def handle_worker_delete(request: Request, ctx=Depends(get_auth_ctx)):
 # 第三方服务 key（Tavily 等）
 # ============================================================================
 
-async def handle_service_keys_get(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_service_keys_get(request: Request, ctx=Depends(get_admin_ctx)):
     """GET /api/service-keys —— 列出第三方服务 key 配置状态。"""
     err = ctx.ensure_agent()
     if err:
@@ -438,7 +428,7 @@ async def handle_service_keys_get(request: Request, ctx=Depends(get_auth_ctx)):
         return fail(500, str(exc), "INTERNAL_ERROR")
 
 
-async def handle_service_keys_post(request: Request, ctx=Depends(get_auth_ctx)):
+async def handle_service_keys_post(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/service-keys —— 设置第三方服务 key。body: {name, key}"""
     err = ctx.ensure_agent()
     if err:

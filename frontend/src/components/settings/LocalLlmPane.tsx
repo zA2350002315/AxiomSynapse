@@ -175,7 +175,7 @@ export function LocalLlmManager() {
     <div className="set-pane" style={{ maxHeight: "70vh", overflowY: "auto" }}>
       {/* 二进制状态 */}
       {!data.binary_exists && (
-        <div className="grp-card" style={{ marginBottom: 12, borderColor: "#f59e0b", background: "rgba(245,158,11,0.05)" }}>
+        <div className="grp-card" style={{ marginBottom: 12, borderColor: "var(--amber)", background: "var(--surface)" }}>
           <div style={{ fontWeight: 600, color: "#f59e0b", marginBottom: 6, fontSize: 13 }}>⚠ llama-server 未安装</div>
           <div className="set-hint">
             请下载 llama-server Windows 版，解压后将 <code>llama-server.exe</code> 放到：

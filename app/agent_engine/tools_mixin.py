@@ -177,7 +177,7 @@ class ToolsMixin:
         if include is not None:
             include = set(include) - self._dead_groups(thread_id)  # 传输故障组自动下线
         # 缓存键：thread_id + include（frozenset 或 None）
-        _cache_key = (thread_id, frozenset(include) if include is not None else None)
+        _cache_key = (id(self.registry), getattr(self.registry, "revision", 0), thread_id, frozenset(include) if include is not None else None)
         _cache = getattr(self, "_build_tools_cache", None)
         if _cache is None:
             _cache = {}
@@ -204,6 +204,8 @@ class ToolsMixin:
                     "group": {"type": "string", "enum": groups, "description": "要激活的工具组名"},
                 }, "required": ["group"]},
             }})
+        if len(_cache) >= 256:
+            _cache.clear()
         _cache[_cache_key] = tools
         return tools
 
@@ -215,14 +217,14 @@ class ToolsMixin:
         """获取 thread 级并发锁（同一会话的 run/resume 串行化，防多线程 HTTP server 竞态）。
 
         锁按 thread_id 缓存，长跑服务会累积海量 thread_id —— 只增不减即内存泄漏。
-        故设上限：超限时回收**当前未被持有**的锁（已释放的锁不存在等待者，回收
-        安全；正在跑的会话锁不动）。极端情况下若全部被占用则记日志并跳过淘汰，
+        故设上限：超限时仅回收既未被持有、也没有等待者的锁。唤醒等待者到其
+        重新持锁之间 locked() 仍可能为 False，不能在此间隙回收。全部被占用则跳过淘汰，
         宁可短暂超限也不破坏互斥语义。
         """
         lock = self._thread_locks.get(thread_id)
         if lock is None:
             if len(self._thread_locks) >= self._THREAD_LOCKS_MAX:
-                for key in [k for k, v in self._thread_locks.items() if not v.locked()]:
+                for key in [k for k, v in self._thread_locks.items() if not v.locked() and not getattr(v, "_waiters", None)]:
                     self._thread_locks.pop(key, None)
                 if len(self._thread_locks) >= self._THREAD_LOCKS_MAX:
                     logger.warning(

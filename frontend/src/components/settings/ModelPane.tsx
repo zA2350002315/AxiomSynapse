@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { fetchModelsConfig, saveDefaultModel } from "../../lib/api";
+import { deleteConnection, deleteModel, fetchModelsConfig, saveDefaultModel } from "../../lib/api";
+import { askConfirm, toast } from "../../store/ui";
 import { useConsole } from "../../store/console";
 import type { ModelsConfig, ProviderDef } from "../../types";
 import ConnectionModal from "../ConnectionModal";
@@ -19,6 +20,8 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
   const [localMgrOpen, setLocalMgrOpen] = useState(false);
   const [defaultingId, setDefaultingId] = useState<string | null>(null);
   const [setDefaultErr, setSetDefaultErr] = useState("");
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deletingConnId, setDeletingConnId] = useState<string | null>(null);
 
   const load = () => {
     setLoading(true);
@@ -63,6 +66,58 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
       .finally(() => setDefaultingId(null));
   };
 
+  const clearDefault = () => {
+    setDefaultingId("");
+    setSetDefaultErr("");
+    saveDefaultModel("")
+      .then((updated) => {
+        setCfg(updated);
+        useConsole.getState().setModel("", "未配置模型");
+        void useConsole.getState().syncDefaultModel();
+      })
+      .catch((e) => setSetDefaultErr(e?.message || "取消默认模型失败"))
+      .finally(() => setDefaultingId(null));
+  };
+
+  const removeModel = (id: string, label: string) => askConfirm(
+    `删除模型「${label}」？删除后需要重新添加才能使用。`,
+    async () => {
+      setDeletingId(id);
+      try {
+        await deleteModel(id);
+        if (useConsole.getState().settings.model === id) {
+          useConsole.getState().setModel("", "未配置模型");
+        }
+        load();
+        void useConsole.getState().syncDefaultModel();
+      } catch (e: any) {
+        toast(`删除失败：${e?.message || e}`);
+      } finally {
+        setDeletingId(null);
+      }
+    },
+  );
+
+  const removeConnection = (id: string, label: string) => askConfirm(
+    `删除连接「${label}」？其对话模型也会移除；生图模型会保留。`,
+    async () => {
+      setDeletingConnId(id);
+      try {
+        const removedIds = chatModels.filter((m) => m.provider === id).map((m) => m.id);
+        await deleteConnection(id);
+        if (removedIds.includes(useConsole.getState().settings.model)) {
+          useConsole.getState().setModel("", "未配置模型");
+        }
+        load();
+        void useConsole.getState().syncDefaultModel();
+      } catch (e: any) {
+        toast(`删除失败：${e?.message || e}`);
+      } finally {
+        setDeletingConnId(null);
+      }
+    },
+  );
+
   return (
     <div className="set-pane">
       {view === "models" && (
@@ -75,7 +130,7 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
 
           <Card
             title="已启用模型"
-            desc={`共 ${chatModels.length} 个对话模型${imageModels.length > 0 ? `，${imageModels.length} 个生图模型` : ""}`}
+            desc={`${cfg?.default_model ? `默认：${chatModels.find((m) => m.id === cfg.default_model)?.label || cfg.default_model}` : "未设置默认模型；聊天前请选择一个模型"} · 共 ${chatModels.length} 个对话模型${imageModels.length > 0 ? `，${imageModels.length} 个生图模型` : ""}`}
             actions={<button className="mini-btn primary" onClick={openNew}>＋ 新增模型</button>}
           >
             {loading ? (
@@ -86,7 +141,7 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
               chatModels.map((m) => {
                 const isDefault = m.id === cfg?.default_model;
                 return (
-                  <div className={"set-pane" + (isDefault ? " is-default" : "")} key={m.id} style={{ marginBottom: 8 }}>
+                  <div className={"set-pane model-config-item" + (isDefault ? " is-default" : "")} key={m.id} style={{ marginBottom: 8 }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                       <span style={{ fontWeight: 600 }}>{m.label || m.model}</span>
                       {isDefault && <Chip tone="ok">默认</Chip>}
@@ -96,11 +151,19 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
                     <div className="dim" style={{ fontSize: 12, marginTop: 2 }}>
                       模型 ID：{m.model}
                     </div>
+                    <div className="dim" style={{ fontSize: 12, marginTop: 4 }}>
+                      上下文：{(m.context_window ?? m.detected_context_window)?.toLocaleString() ?? "未识别，使用兜底预算"}
+                      {(m.context_window ?? m.detected_context_window) ? " token" : ""}
+                      {m.effective_context_tokens != null && ` · ${m.effective_context_tokens.toLocaleString()} token 时整理历史`}
+                    </div>
+                    <div className="dim" style={{ fontSize: 12, marginTop: 4 }}>在对话输入框旁的「上下文」中调整</div>
                     <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
                       {!isDefault && (
                         <button className="mini-btn" disabled={defaultingId === m.id} onClick={() => setDefault(m.id)}>{defaultingId === m.id ? "设置中…" : "设为默认"}</button>
                       )}
+                      {isDefault && <button className="mini-btn" disabled={defaultingId !== null} onClick={clearDefault}>{defaultingId === "" ? "处理中…" : "取消默认"}</button>}
                       <button className="mini-btn" onClick={() => openEdit(m.provider, cfg?.providers[m.provider] || {})}>编辑连接</button>
+                      <button className="mini-btn danger" disabled={deletingId === m.id} onClick={() => removeModel(m.id, m.label || m.model)}>{deletingId === m.id ? "删除中…" : "删除模型"}</button>
                     </div>
                   </div>
                 );
@@ -138,7 +201,7 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
             providers.map(([pid, p]) => {
               const modelCount = chatModels.filter((m) => m.provider === pid).length;
               return (
-                <div className="set-pane" key={pid} style={{ marginBottom: 8 }}>
+                <div className="set-pane model-config-item" key={pid} style={{ marginBottom: 8 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                     <span style={{ fontWeight: 600 }}>{p.name || pid}</span>
                     <Chip>{modelCount} 个模型</Chip>
@@ -149,6 +212,7 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
                   </div>
                   <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
                     <button className="mini-btn" onClick={() => openEdit(pid, p)}>编辑 Key</button>
+                    <button className="mini-btn danger" disabled={deletingConnId === pid} onClick={() => removeConnection(pid, p.name || pid)}>{deletingConnId === pid ? "删除中…" : "删除连接"}</button>
                   </div>
                 </div>
               );
@@ -171,25 +235,15 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
       {/* 本地推理管理弹窗 */}
       {localMgrOpen && (
         <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(0,0,0,0.5)",
-            zIndex: 1000,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-          }}
+          className="settings-dialog-mask"
           onClick={() => setLocalMgrOpen(false)}
         >
           <div
+            className="settings-dialog"
             style={{
-              background: "var(--bg1, #fff)",
-              borderRadius: 12,
               width: "min(560px, 90vw)",
               maxHeight: "85vh",
               overflow: "hidden",
-              boxShadow: "0 20px 60px rgba(0,0,0,0.3)",
             }}
             onClick={(e) => e.stopPropagation()}
           >

@@ -298,7 +298,7 @@ function RawLogs() {
       {/* 工具栏：搜索 + 线程过滤 + 操作 */}
       <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "6px 12px", borderBottom: "1px solid var(--border, rgba(255,255,255,.05))", flexWrap: "wrap" }}>
         <input value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="搜索关键词…" style={{
-          padding: "3px 8px", borderRadius: 4, fontSize: 11, background: "rgba(255,255,255,.05)",
+          padding: "3px 8px", borderRadius: 4, fontSize: 11, background: "var(--surface)",
           border: "1px solid var(--border, rgba(255,255,255,.1))", color: "var(--txt)", width: 140,
         }} />
         {threadFilter && (
@@ -341,7 +341,7 @@ function RawLogs() {
                 </span>
               </div>
               {expanded && (
-                <div style={{ margin: "4px 0 6px 28px", padding: "8px 10px", borderRadius: 6, background: "rgba(0,0,0,.25)", border: "1px solid rgba(255,255,255,.06)", fontSize: 10 }}>
+                <div style={{ margin: "4px 0 6px 28px", padding: "8px 10px", borderRadius: 6, background: "var(--pre-bg)", border: "1px solid var(--line)", fontSize: 10 }}>
                   <div style={{ color: "var(--txt-dim)", marginBottom: 4, fontWeight: 700 }}>结构化字段</div>
                   <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-all", color: "#b794f4", fontSize: 10 }}>
                     {JSON.stringify(l.f || {}, null, 2)}
@@ -461,7 +461,7 @@ function AuditLogs() {
                 <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.action || e.resource || "（无操作描述）"}</span>
                 {e.user_id && <span style={{ opacity: 0.5, flexShrink: 0 }}>{e.user_id}</span>}
               </div>
-              {isExp && <div style={{ marginTop: 4, padding: "6px 8px", background: "rgba(0,0,0,0.03)", borderRadius: 4, whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
+              {isExp && <div style={{ marginTop: 4, padding: "6px 8px", background: "var(--surface-2)", borderRadius: 4, whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
                 {e.resource && <div><b>资源：</b>{e.resource}</div>}
                 {e.ip_address && <div><b>IP：</b>{e.ip_address}</div>}
                 {e.trace_id && <div><b>Trace ID：</b>{e.trace_id}</div>}

@@ -181,6 +181,8 @@ def build_router_from_env(
         adapter = _resolve_default_adapter(default_model, env)
         if adapter is not None:
             router.register(default_model, adapter, make_default=True)
+        else:
+            router._default_model = None
 
 
 def hot_reload_router(router: LLMRouter, default_model: Optional[str]) -> List[str]:
@@ -194,4 +196,6 @@ def hot_reload_router(router: LLMRouter, default_model: Optional[str]) -> List[s
             router.unregister(mid)
     if default_model and default_model in router.available_models():
         router.register(default_model, router.adapter_for(default_model), make_default=True)
+    else:
+        router._default_model = None
     return registered

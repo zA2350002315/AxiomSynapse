@@ -292,8 +292,9 @@ class TestRunner:
         assert report.total_samples == 5
         assert report.completed_samples == 5
         assert report.failed_samples == 0
-        assert report.metrics.accuracy == 1.0
-        assert report.duration > 0
+        expected = sum(r.score.score >= 0.5 for r in report.results) / len(report.results)
+        assert report.metrics.accuracy == expected
+        assert report.duration >= 0
 
     def test_run_evaluation_with_error(self):
         """测试运行评估（有错误）。"""

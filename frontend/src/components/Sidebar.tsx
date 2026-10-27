@@ -183,8 +183,8 @@ export default function Sidebar() {
           <XiaoE state={xeState} size={34} />
         </div>
         <div className="sb-title">
-          Synapse 控制台
-          <small>纯异步 Agent 引擎</small>
+          Synapse<span className="brand-dot">.</span>
+          <small>AXIOM AI WORKSPACE</small>
         </div>
         {selectMode && (
           <Button variant="ghost" size="icon" icon={<X />} title="退出批量选择"

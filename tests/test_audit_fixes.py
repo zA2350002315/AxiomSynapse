@@ -115,7 +115,7 @@ def test_prune_sessions_cleans_leak_dicts():
     agent = type("A", (), {})()
     agent.sessions = {f"t{i}": object() for i in range(total)}
     agent.sessions[keep] = object()
-    agent._thread_locks = {f"t{i}": f"lock{i}" for i in range(total)}
+    agent._thread_locks = {f"t{i}": asyncio.Lock() for i in range(total)}
     agent._tool_stop_locks = {f"t{i}": "probe" for i in range(total)}
     agent._group_failures = {f"t{i}": {"mcp": 2} for i in range(total)}
     agent._step_saver = None
@@ -173,7 +173,7 @@ def test_kill_tree_kills_grandchild():
 
     parent = subprocess.Popen(
         [sys.executable, "-c",
-         "import subprocess, sys\n"
+         "import subprocess, sys, time\n"
          "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
          "print(c.pid, flush=True)\n"
          "time.sleep(60)"],

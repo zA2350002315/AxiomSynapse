@@ -147,6 +147,8 @@ class TestConvenienceAPI:
                            status=SessionStatus.INTERRUPTED, summary="中断1")
         sc.save_checkpoint("t-201", type("S", (), {"messages": []})(),
                            status=SessionStatus.COMPLETED, summary="完成")
+        sc.save_checkpoint("t-202", type("S", (), {"messages": []})(),
+                           status=SessionStatus.RECOVERED, summary="已恢复")
         sessions = sc.list_interrupted_sessions()
         assert len(sessions) == 1
         assert sessions[0]["thread_id"] == "t-200"
@@ -256,6 +258,7 @@ class TestAgentIntegration:
 
         cp = sc.load_checkpoint("crash-1")
         assert cp.status == "recovered"
+        assert sc.list_interrupted_sessions() == []
 
         # 5. 模拟 API discard：删除检查点
         assert sc.delete_checkpoint("crash-1") is True

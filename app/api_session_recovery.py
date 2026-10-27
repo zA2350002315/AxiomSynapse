@@ -22,6 +22,13 @@ from app import session_checkpoint as _sc
 logger = logging.getLogger("synapse_agent.api_session_recovery")
 
 
+def _is_running(ctx, thread_id):
+    task = getattr(ctx, "running", {}).get(thread_id)
+    lock = getattr(getattr(ctx, "agent", None), "_thread_locks", {}).get(thread_id)
+    return ((task is not None and not task.done()) or (lock is not None and lock.locked())
+            or _sc.is_session_active(thread_id))
+
+
 async def handle_list_interrupted(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/sessions/interrupted —— 列出所有未完成会话。"""
     sessions = _sc.list_interrupted_sessions()
@@ -38,8 +45,14 @@ async def handle_recover_session(request: Request, name: str,
     tid = name.strip("/")
     if not tid:
         return fail(400, "missing session id", "INVALID_PARAM")
+    if _is_running(ctx, tid):
+        return fail(409, "会话仍在执行，请先停止后再恢复", "THREAD_BUSY")
 
-    cp = _sc.load_checkpoint(tid)
+    try:
+        cp = _sc.get_store().get(tid)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[recovery] 读取检查点失败 thread=%s: %s", tid[-8:], exc)
+        return fail(503, "检查点读取失败，请重试", "RECOVERY_LOAD_FAILED")
     if cp is None:
         return fail(404, f"会话 {tid} 无检查点记录", "NOT_FOUND")
 
@@ -48,12 +61,11 @@ async def handle_recover_session(request: Request, name: str,
 
     # 标记为 recovered（完整状态由 SQLiteCheckpointSaver 持久化，前端加载即可）
     try:
-        from app.session_checkpoint import get_store, SessionCheckpoint, SessionStatus
-        store = get_store()
-        cp.status = SessionStatus.RECOVERED
-        store.upsert(cp)
+        if not _sc.get_store().mark_recovered(cp):
+            return fail(409, "会话状态已经变化，请刷新后重试", "STATE_CHANGED")
     except Exception as exc:  # noqa: BLE001
         logger.warning("[recovery] 恢复标记失败 thread=%s: %s", tid[-8:], exc)
+        return fail(503, "恢复状态保存失败，请重试", "RECOVERY_SAVE_FAILED")
 
     return ok({
         "thread_id": tid,
@@ -71,9 +83,21 @@ async def handle_discard_session(request: Request, name: str,
     tid = name.strip("/")
     if not tid:
         return fail(400, "missing session id", "INVALID_PARAM")
+    if _is_running(ctx, tid):
+        return fail(409, "会话仍在执行，请先停止后再放弃恢复", "THREAD_BUSY")
 
-    deleted = _sc.delete_checkpoint(tid)
-    if not deleted:
+    try:
+        cp = _sc.get_store().get(tid)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[recovery] 读取检查点失败 thread=%s: %s", tid[-8:], exc)
+        return fail(503, "检查点读取失败，请重试", "RECOVERY_LOAD_FAILED")
+    if cp is None:
         return fail(404, f"会话 {tid} 无检查点记录", "NOT_FOUND")
+    try:
+        if not _sc.get_store().delete(tid, expected=cp):
+            return fail(409, "会话状态已经变化，请刷新后重试", "STATE_CHANGED")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[recovery] 放弃恢复失败 thread=%s: %s", tid[-8:], exc)
+        return fail(503, "检查点删除失败，请重试", "RECOVERY_SAVE_FAILED")
 
     return ok({"thread_id": tid, "discarded": True})

@@ -41,21 +41,18 @@ class ProgramMixin:
         - ProgramArtifact 实例
         返回程序 id。同时落 ProgramRegistry 状态（best-effort）。
 
-        ``verified_ok=True``（自动生产通道）：程序经 produce_and_run **运行期真跑验证**
-        通过——这是「已验证的执行」而非模型自述，与验收门同向（fail-closed 防的是
-        「没验证过的坏程序」毒回路）。真跑验证过的 llm 产程序直接视为轻量验收等价物，
-        允许进自动路由池自我复用；无此标记仍走确定性验收门（fail-closed）。
+        ``verified_ok=True`` 只记录程序曾成功执行。自动路由还须通过明确的验收测试
+        或实际文件检查，不能仅凭回复非空取得复用资格。
 
-        持久化：dict / ProgramArtifact 来源注册成功后落盘 ``programs/<id>.json``
-        （重启 scan 恢复的持久层）；str/Path 来源本身已在盘，不重复写。
-        ``verified_ok`` 通道会把 run_verified 固化进工件 provenance——重启后 scan
-        恢复读回该标记仍可进路由池（无 acceptance.tests 的 llm 产物不因此失去复用资格）。
+        持久化：注册前落盘 ``programs/<id>.json``（重启 scan 恢复的持久层）；
+        仅扫描本目录中的文件时不重复写。
+        重启后 scan 重新检查验收与环境，保留程序的下线状态。
         """
         from app.program.runner import ProgramRegistry, ProgramRunner
         from app.program.schema import ProgramArtifact
         _from_file = False
         if isinstance(source, ProgramArtifact):
-            art = source
+            art = source.model_copy(deep=True)
         elif isinstance(source, dict):
             art = ProgramArtifact.model_validate(source)
         elif isinstance(source, (str, Path)):
@@ -63,27 +60,24 @@ class ProgramMixin:
             _from_file = True
         else:
             raise TypeError(f"不支持的 program source 类型：{type(source)}")
+        from app.safe_paths import child_path
+        child_path(Path.cwd(), art.id)
+        errors = ProgramRunner(art).validate()
+        if errors:
+            raise ValueError("程序拓扑无效：" + "; ".join(errors))
         if verified_ok:
             # 运行期真跑验证是「发生过的事实」，固化进工件持久层供重启后重放判断
             art.provenance.run_verified = True
+        if persist and (not _from_file or Path(source).resolve() !=
+                        (self._programs_dir() / f"{art.id}.json").resolve()):
+            self._persist_artifact(art)
         self._programs[art.id] = art
         # —— 验收门（Gap 3）：自动路由只放行「过确定性验收」的程序——无测试声明或
         # 验收未过一律仅登记不路由（fail-closed，毒回路防护通电）。信号源是测试通过
         # 与否，不是模型自述（与已砍的 distill 回流相反）。显式 @program <id> 直呼
         # 不受限（用户明确意图，且运行失败有 recompile 自愈兜底）。
         if self._require_program_acceptance:
-            if verified_ok or art.provenance.run_verified:
-                # 自动生产通道（或重启后重放其持久标记）：运行期真跑已验证，轻量验收等价物
-                _ok = True
-            elif art.acceptance.tests:
-                try:
-                    _rep = ProgramRunner(art).accept()
-                    _ok = bool(_rep.get("passed"))
-                except Exception as exc:  # noqa: BLE001 - 验收执行异常按未过处理
-                    logger.warning("[program] %s 验收执行异常: %s", art.id, exc)
-                    _ok = False
-            else:
-                _ok = False
+            _ok = self._program_accepted(art)
             if _ok:
                 self._routable_programs.add(art.id)
             else:
@@ -100,12 +94,6 @@ class ProgramMixin:
                 ProgramRegistry().register(art)
             except Exception as exc:  # noqa: BLE001 - 状态库不可用时不影响内存路由
                 logger.debug("[program] register db skip: %s", exc)
-        # —— 持久化：非文件来源落盘（重启恢复的持久层）；失败不阻断注册
-        if persist and not _from_file:
-            try:
-                self._persist_artifact(art)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("[program] %s 落盘失败: %s", art.id, exc)
         # —— 同步登记处「已下线」状态到路由池（用户曾 deprecate 的重注册后仍不自动路由）
         self._apply_registry_deprecations()
         logger.info("[program] 已注册程序 %s (v%s, 节点 %d)", art.id, art.version, len(art.nodes))
@@ -146,12 +134,16 @@ class ProgramMixin:
         """把工件写盘为 ``programs/<id>.json``（幂等覆盖，重启恢复的持久层）。"""
         d = self._programs_dir()
         d.mkdir(parents=True, exist_ok=True)
-        p = d / f"{art.id}.json"
-        p.write_text(art.model_dump_json(indent=2), encoding="utf-8")
+        from app.safe_paths import child_path
+        p = child_path(d, f"{art.id}.json")
+        tmp = p.with_suffix(".json.tmp")
+        tmp.write_text(art.model_dump_json(indent=2), encoding="utf-8")
+        os.replace(tmp, p)
         return p
 
     def _artifact_on_disk(self, pid: str) -> Optional[Path]:
-        p = self._programs_dir() / f"{pid}.json"
+        from app.safe_paths import child_path
+        p = child_path(self._programs_dir(), f"{pid}.json")
         return p if p.is_file() else None
 
     def _apply_registry_deprecations(self) -> None:
@@ -163,7 +155,9 @@ class ProgramMixin:
             from app.program.runner import ProgramRegistry
             rows = ProgramRegistry().list()
             for r in rows:
-                if r.get("status") == "deprecated" and r.get("id") in self._routable_programs:
+                current = self._programs.get(r.get("id"))
+                if (r.get("status") == "deprecated" and current
+                        and r.get("version") == current.version):
                     self._routable_programs.discard(r["id"])
         except Exception as exc:  # noqa: BLE001 - 状态库不可用不影响路由
             logger.debug("[program] deprecations sync skip: %s", exc)
@@ -196,7 +190,7 @@ class ProgramMixin:
 
         - 下线：移出自动路由池 + DB 置 deprecated（重启后由 register 的状态保留语义
           + _apply_registry_deprecations 继续保持下线）。
-        - 恢复：若过验收门（或 run_verified）重新进池 + DB 置 active。
+        - 恢复：重新通过验收门和环境检查后进池 + DB 置 active。
         """
         art = self._programs.get(pid)
         if art is None:
@@ -207,15 +201,19 @@ class ProgramMixin:
         except Exception as exc:  # noqa: BLE001
             reg = None
         if enabled:
+            previous_reason = art.provenance.invalid_reason
+            art.provenance.invalid_reason = None
             ok = False
             if not self._require_program_acceptance:
                 ok = True
-            elif art.provenance.run_verified or art.acceptance.tests:
-                ok = True  # 曾过验收 / 曾真跑验证的，恢复即放行（与 register 判定同向）
+            else:
+                ok = self._program_accepted(art)
             if ok:
                 self._routable_programs.add(pid)
+                self._persist_artifact(art)
             else:
-                return {"ok": False, "error": f"程序 {pid} 未过验收门，无法恢复自动路由（可 @program 显式调用）"}
+                art.provenance.invalid_reason = previous_reason
+                return {"ok": False, "error": f"程序 {pid} 未通过验收或环境检查，请重新完成任务、检查产物并保存"}
             if reg:
                 reg.promote(pid, art.version)
             note = "已恢复自动路由"
@@ -244,11 +242,14 @@ class ProgramMixin:
             art.match = None
         else:
             art.match = ProgramMatch(keywords=new_kw, regex=new_rx,
+                                     exact=cur.exact if cur else None,
                                      priority=cur.priority if cur else 0)
         # —— 重新判定路由资格（与 register_program 同款，避免双写判定）——
         if self._require_program_acceptance:
             # 有触发规则 + 曾过验收/真跑验证 才保留自动路由资格
-            _ok = bool(art.match is not None and (art.provenance.run_verified or art.acceptance.tests))
+            from app.program.runner import ProgramRunner
+            accepted = self._program_accepted(art)
+            _ok = bool(art.match is not None and accepted)
             if _ok:
                 self._routable_programs.add(pid)
             else:
@@ -274,7 +275,10 @@ class ProgramMixin:
                 "id": art.id, "version": art.version, "nodes": len(art.nodes),
                 "match_keywords": (m.keywords if m else []),
                 "match_regex": (m.regex if m else None),
-                "has_acceptance": bool(art.acceptance.tests),
+                "has_acceptance": bool(art.acceptance.tests or art.acceptance.artifacts),
+                "invalid_reason": art.provenance.invalid_reason,
+                "match_exact": m.exact if m else None,
+                "source_thread": art.provenance.source_thread,
                 "run_verified": bool(art.provenance.run_verified),
                 "routed": art.id in self._routable_programs,
                 "persisted": self._artifact_on_disk(art.id) is not None,
@@ -288,8 +292,196 @@ class ProgramMixin:
             })
         return out
 
+    def _program_accepted(self, art) -> bool:
+        from app.program.runner import ProgramRunner
+        from app.program.lifecycle import environment_change
+        from app.sandbox import _workdir
+        try:
+            if art.provenance.invalid_reason:
+                return False
+            if art.provenance.environment and environment_change(art, self.registry, _workdir()):
+                return False
+            return bool(ProgramRunner(art).accept().get("passed"))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[program] %s 验收失败: %s", art.id, exc)
+            return False
+
+    async def program_session(self, thread_id: str) -> Dict[str, Any]:
+        """当前任务的执行、文件证据与恢复信息；不扫描其他会话或弹窗。"""
+        from app.program.lifecycle import file_digest, workspace_file
+        from app.sandbox import _workdir
+        from app.state_schema import sp
+        from app import session_checkpoint
+        state = self.sessions.get(thread_id)
+        if state is None:
+            state = await self.saver.load(thread_id)
+        checkpoint = session_checkpoint.load_checkpoint(thread_id)
+        calls = list(state.tool_calls_log) if state else []
+        root = _workdir().resolve()
+        paths = set()
+        for call in calls:
+            if not call.get("ok"):
+                continue
+            paths.update(call.get("outputs", []))
+        files = []
+        seen = set()
+        for raw in sorted(paths):
+            try:
+                path = workspace_file(raw, root)
+                if str(path) in seen:
+                    continue
+                seen.add(str(path))
+                files.append({"path": str(path), "name": path.name, "size": path.stat().st_size,
+                              "sha256": await asyncio.to_thread(file_digest, path)})
+            except (OSError, ValueError):
+                continue
+        reason = ""
+        if not state or not state.final_output:
+            reason = "先完成一次包含文件产物的任务"
+        elif state.error or sp.get(state, "_interrupt") or sp.get(state, "_truncated"):
+            reason = "当前任务尚未正常完成，请先处理失败或恢复执行"
+        elif not calls:
+            reason = "本轮为普通对话，没有可复用的工具步骤"
+        elif any(not call.get("ok") or "args" not in call for call in calls):
+            reason = "本轮缺少完整、成功的工具执行记录，请重新执行任务"
+        elif not files:
+            reason = "尚未发现工作目录内可检查的文件产物"
+        return {"thread_id": thread_id, "can_save": not reason, "reason": reason,
+                "workdir": str(root), "artifacts": files,
+                "tools": [{"name": c["name"], "ok": c.get("ok"), "error": c.get("error"),
+                           "result": c.get("result_preview", "")} for c in calls],
+                "program": sp.get(state, "_program_result") if state else None,
+                "recovery": ({"status": checkpoint.status, "summary": checkpoint.summary,
+                              "has_pending_effects": checkpoint.has_pending_effects}
+                             if checkpoint and checkpoint.status == session_checkpoint.SessionStatus.INTERRUPTED else None)}
+
+    async def save_session_program(self, thread_id: str, paths: List[str],
+                                   expected: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+        """将实际成功调用及用户检查过的文件保存为固定任务程序；不再执行工具。"""
+        import copy
+        import uuid
+        from app.program.schema import ProgramArtifact
+        from app.program.lifecycle import capture_environment, file_digest, workspace_file
+        from app.program.runner import ProgramRegistry
+        from app.sandbox import _workdir
+        lock = self._lock_for(thread_id)
+        if lock.locked():
+            raise ValueError("任务仍在执行，请完成后再检查保存")
+        async with lock:
+            view = await self.program_session(thread_id)
+            if not view["can_save"]:
+                raise ValueError(view["reason"])
+            if not paths:
+                raise ValueError("请至少选择一个已经检查的文件产物")
+            available = {item["path"] for item in view["artifacts"]}
+            root = _workdir().resolve()
+            checks = []
+            for raw in dict.fromkeys(paths):
+                path = workspace_file(raw, root)
+                if str(path) not in available:
+                    raise ValueError("只能保存本轮实际产生的文件")
+                digest = file_digest(path)
+                if expected and expected.get(str(path)) != digest:
+                    raise ValueError("检查后文件已变化，请重新检查后保存")
+                checks.append({"path": str(path), "sha256": digest})
+            state = self.sessions.get(thread_id) or await self.saver.load(thread_id)
+            task = next(str(m.get("content", "")) for m in reversed(state.messages) if m.get("role") == "user")
+            calls = state.tool_calls_log
+            old = next((a for a in self._programs.values()
+                        if a.provenance.source_thread == thread_id and a.provenance.source_task == task), None)
+            nodes = [{"id": f"step-{i}", "kind": "tool", "tool": c["name"],
+                      "args": copy.deepcopy(c["args"])} for i, c in enumerate(calls)]
+            nodes.append({"id": "done", "kind": "answer", "template": "已复用经过检查的步骤。产物：\n" + "\n".join(paths)})
+            environment = capture_environment(self.registry, calls, root, [c["path"] for c in checks])
+            art = ProgramArtifact.model_validate({
+                "id": old.id if old else "task-" + uuid.uuid4().hex[:12],
+                "version": old.version + 1 if old else 1, "task": {"description": task},
+                "nodes": nodes, "edges": [[a["id"], b["id"]] for a, b in zip(nodes, nodes[1:])],
+                "acceptance": {"artifacts": checks}, "match": {"exact": task},
+                "provenance": {"compiled_by": "manual", "source_task": task, "source_thread": thread_id,
+                               "run_verified": True, "environment": environment}})
+            if not await asyncio.to_thread(self._program_accepted, art):
+                raise ValueError("产物验收未通过，程序未保存")
+            # Publish the file before exposing this version in the in-memory routing pool.
+            self._persist_artifact(art)
+            self.register_program(art, persist=False)
+            ProgramRegistry().promote(art.id, art.version)
+            self.enable_program_routing = True
+            return {"id": art.id, "version": art.version, "routed": True,
+                    "artifacts": checks, "note": "已保存。仅在相同任务、工作目录和输入未变化时自动复用。"}
+
     def _load_program_artifact(self, pid: str):
         return self._programs.get(pid)
+
+    def _record_program_result(self, thread_id: str, result: dict, info: dict) -> dict:
+        from app.state_schema import sp
+        from app import session_io
+        result["program"] = info
+        state = self.sessions.get(thread_id)
+        if state is not None:
+            sp.set(state, "_program_result", info)
+            from app import session_checkpoint
+            if info.get("status") == "failed":
+                state.error = info.get("reason") or "程序验收未通过"
+                sp.set(state, "_truncated", True)
+                session_checkpoint.mark_interrupted(thread_id, state)
+            elif info.get("status") == "verified":
+                session_checkpoint.mark_completed(thread_id, state)
+            if (info.get("status") in ("verified", "failed") and sp.get(state, "_program_artifact")
+                    and not sp.get(state, "_acceptance_feedback_done")):
+                passed = info["status"] == "verified"
+                for memory_id in state.used_memories or []:
+                    self._memory.feedback(memory_id, 0.5 if passed else -1.0)
+                self._memory.add_scene(thread_id, "程序验收通过" if passed else "程序验收未通过")
+                sp.set(state, "_acceptance_feedback_done", True)
+            from app.graph_runtime.recovery import execution_summary
+            result["execution"] = execution_summary(state)
+            session_io.persist_session(self, thread_id, state)
+        return result
+
+    def _invalidate_program(self, art, reason: str) -> None:
+        current = self._programs.get(art.id)
+        if current is None or current != art:
+            return  # A paused run must not disable or overwrite a replacement definition.
+        art = current
+        art.provenance.invalid_reason = reason
+        self.set_program_enabled(art.id, False)
+        self._persist_artifact(art)
+
+    async def _verify_program_run(self, pid: str, thread_id: str, result: dict, art=None) -> dict:
+        """The same business acceptance applies after direct execution, approval and recovery."""
+        if result.get("pending"):
+            return result
+        from app.state_schema import sp
+        from app.program.schema import ProgramArtifact
+        from app.program.runner import ProgramRunner
+        state = self.sessions.get(thread_id)
+        if art is None:
+            snapshot = sp.get(state, "_program_artifact") if state is not None else None
+            art = ProgramArtifact.model_validate(snapshot) if snapshot else self._load_program_artifact(pid)
+        failure = self._program_run_failed(result, thread_id)
+        report = None
+        if art is None:
+            failure = "程序定义已不存在，无法验收恢复后的结果"
+        elif not failure and (art.acceptance.tests or art.acceptance.artifacts):
+            report = await asyncio.to_thread(ProgramRunner(art).accept)
+            calls = getattr(state, "tool_calls_log", [])
+            executed = not art.provenance.source_thread or (
+                len(calls) == sum(n.kind == "tool" for n in art.nodes) and all(c.get("ok") for c in calls))
+            if not executed:
+                failure = "工具未完整成功执行，无法确认产物为本次生成"
+            elif not report["passed"]:
+                failure = "产物验收未通过"
+        if failure:
+            if art is not None:
+                self._invalidate_program(art, failure)
+            result["error"] = failure
+        elif report is None:
+            return result
+        return self._record_program_result(thread_id, result, {
+            "id": pid, "version": art.version if art else None,
+            "status": "failed" if failure else "verified", "reason": failure,
+            "reused": True, "acceptance": report})
 
     def _route_program(self, message: str) -> Optional[str]:
         """路由决策（纯启发，无 LLM）。
@@ -340,6 +532,17 @@ class ProgramMixin:
         if art is None:
             logger.info("[program-route:%s] 程序 %s 未注册，回退默认 loop", thread_id[-8:], pid)
             return await self._run_impl(thread_id, user_message, model=model)
+        if art.provenance.source_thread:
+            changed = art.provenance.invalid_reason or await asyncio.to_thread(self._check_program_rot, art)
+            if changed:
+                self._invalidate_program(art, changed)
+                info = {"id": pid, "version": art.version, "status": "invalidated",
+                        "reason": changed, "reused": False}
+                if user_message.strip().startswith("@program "):
+                    return self._record_program_result(thread_id, {"error": changed, "reply": ""}, info)
+                result = await self._run_impl(thread_id, user_message, model=model)
+                info["fallback"] = True
+                return self._record_program_result(thread_id, result, info)
         # 并发防护（2026-09-11 重构）：物化改为构建**局部图**并经参数显式传给
         # _run_impl，不再改写实例级 graph_spec / self.app / _in_program_run /
         # _program_run——并发会话的默认 loop 与程序 run 各用各的图，互不串扰。
@@ -369,6 +572,7 @@ class ProgramMixin:
                 program_ctx = {
                     "program_id": art.id,
                     "budget": art.budget.model_dump(),
+                    "artifact": art.model_dump(mode="json"),
                 }
                 # 物化（编译）计时：to_graph_spec + build_graph 是一次性固定开销，
                 # 落 ledger 供摊销曲线分母（墙钟 ms；token 维度由 amortize 显式传入）。
@@ -387,9 +591,16 @@ class ProgramMixin:
                                                 program=program_ctx)
 
                 # —— 运行失败 → 重编译自愈（至多 max_recompiles 次）——
+                if last_res.get("pending"):
+                    return last_res
                 fail = self._program_run_failed(last_res, thread_id)
                 if not fail:
-                    return last_res
+                    return await self._verify_program_run(pid, thread_id, last_res, art)
+                if art.provenance.source_thread:
+                    return await self._verify_program_run(pid, thread_id, last_res, art)
+                state = self.sessions.get(thread_id)
+                if state is not None and state.tool_calls_log:
+                    return last_res  # Tool attempts may already have external effects.
                 if art.provenance.compiled_by == "manual":
                     # 手写工件运行失败：如实返回，不让 LLM 重写人工成果（毒回路纪律）
                     return {"error": f"程序 {pid} 运行失败（manual 归属，不自动重编译）：{fail}"}
@@ -413,6 +624,12 @@ class ProgramMixin:
         - 拓扑合法性复检（防手工改库/版本错配导致的静默失效）。
         registry 不可用时不误报（返回 None，交给运行期真实失败信号）。
         """
+        if art.provenance.environment:
+            from app.program.lifecycle import environment_change
+            from app.sandbox import _workdir
+            changed = environment_change(art, self.registry, _workdir())
+            if changed:
+                return changed
         try:
             live = {t.name for t in self.registry.list_tools()}
         except Exception as exc:  # noqa: BLE001
@@ -539,6 +756,7 @@ class ProgramMixin:
             program_ctx = {
                 "program_id": art.id,
                 "budget": art.budget.model_dump(),
+                "artifact": art.model_dump(mode="json"),
             }
             from app.agent_engine import build_graph
             local_app = build_graph(self, spec=art.to_graph_spec(),
@@ -595,17 +813,7 @@ class ProgramMixin:
                               register: bool = False,
                               register_verified: bool = False,
                               max_retries: int = 2) -> Dict[str, Any]:
-        """重编译回路接真 run：编译 → 真跑 → 跑挂了把运行错误喂回重编译，闭环。
-
-        区别于 produce_program（仅静态 JSON/schema/拓扑校验）：本方法在每次编译出合法
-        工件后，会**真实执行**该程序一次（经 _run_artifact_once 复用引擎），若运行失败则
-        把运行错误作为反馈回模型重出，直至跑通或重试耗尽。返回工件 dict（含 _produced /
-        _run_verified / attempts / last_run_error 元信息）；重试耗尽返回 error 诊断，不冒泡。
-
-        ``register_verified=True``（对话自动生产通道）：register=True 时以「运行期真跑
-        已验证」身份注册（见 register_program.verified_ok），使产出的程序进自动路由池
-        自我复用；手动 API produce 保持 False，仍走确定性验收门（fail-closed）。
-        """
+        """静态编译可重试；真实执行仅一次，返回工件、验证状态及本次运行结果。"""
         from app.program.producer import ProgramProducer, ProduceError
 
         async def _call(messages, m=None):
@@ -623,12 +831,9 @@ class ProgramMixin:
             r = await self.router.chat(messages, model=_model)
             return getattr(r, "content", None) or (r if isinstance(r, str) else "")
 
-        async def _check(art):
-            return await self._artifact_run_check(art, run_thread_id, run_user_message, model)
-
         producer = ProgramProducer(llm=_call, max_retries=max_retries)
         try:
-            art = await producer.produce(task, tools=tools, model=model, run_check=_check)
+            art = await producer.produce(task, tools=tools, model=model)
         except ProduceError as exc:
             # 重试耗尽（静态或运行期始终不通过）：返回诊断，不冒泡进 API 主流程
             return {
@@ -638,14 +843,19 @@ class ProgramMixin:
                 "details": exc.errors,
                 "raw_last": exc.raw,
             }
+        run_result = await self._run_artifact_once(art, run_thread_id, run_user_message, model)
+        failure = self._program_run_failed(run_result, run_thread_id)
         out = art.model_dump()
         out["_produced"] = True
         out["_source_task"] = task
-        out["_run_verified"] = True   # 走到这里说明至少一次真跑通过
+        out["_run_result"] = run_result
+        out["_run_verified"] = failure is None
+        if failure:
+            out["last_run_error"] = failure
         out["attempts"] = producer.last_calls
         if register:
             try:
-                pid = self.register_program(art, verified_ok=register_verified)
+                pid = self.register_program(art, verified_ok=register_verified and failure is None)
                 out["_registered_as"] = pid
             except Exception as exc:  # noqa: BLE001
                 out["_register_error"] = f"{type(exc).__name__}: {exc}"
@@ -716,23 +926,14 @@ class ProgramMixin:
 
     async def _maybe_auto_compile(self, message: str, thread_id: str,
                                   model: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        """对话主链自动生产：路由未命中 + 疑似可程序化任务 → 现产现用。
-
-        执行序列（全部在影子线程完成验证，主线程零污染）：
-          1. produce_and_run：LLM 编译 → 在 ``ac-*`` 影子线程**真跑验证**（失败反馈重编，
-             至多重试耗尽）→ register(verified_ok=True) 进自动路由池；
-          2. 验证通过 → 在主线程正式 _exec_program 一次（真结果自然进主会话）；
-          3. 编译失败/不可程序化/超限次 → 返回 None，主链无缝降级 loop，绝不阻断对话。
-        """
+        """编译后在当前会话执行一次，直接返回真实结果，不重放外部副作用。"""
         if not self.enable_auto_compile:
             return None
         if self._ac_attempts.get(thread_id, 0) >= self._ac_max_per_thread:
             return None
         if not self._looks_programmable(message):
             return None
-        import uuid as _uuid
         self._ac_attempts[thread_id] = self._ac_attempts.get(thread_id, 0) + 1
-        shadow = f"ac-{thread_id[-6:]}-{_uuid.uuid4().hex[:6]}"
         try:
             # 传完整 OpenAPI schema（含参数与必填标注），而非工具名列表：只给名字的话
             # 编译器无从知道必填参数，产出的程序会因 args 缺参在运行期 invalid_params
@@ -742,22 +943,14 @@ class ProgramMixin:
             res = await self.produce_and_run(
                 message,
                 tools=tools, model=model,
-                run_thread_id=shadow, run_user_message=message,
+                run_thread_id=thread_id, run_user_message=message,
                 register=True, register_verified=True)
         except Exception as exc:  # noqa: BLE001 - 自动生产任何异常都降级，不阻断对话
-            logger.warning("[auto-compile:%s] 自动生产异常，降级 loop："
-                  f"{type(exc).__name__}: {exc}", flush=True)
-            return None
-        if res.get("error") or not res.get("_run_verified"):
-            reason = (res.get("last_run_error") or res.get("error")
-                      or "未知原因")[:160]
-            logger.warning("[auto-compile:%s] 编译未通过，降级 loop：%s", thread_id[-8:], reason)
-            return None
-        pid = res.get("_registered_as") or res.get("id")
-        if not pid:
-            return None
-        logger.info("[auto-compile:%s] 已自产程序 %s （%s 次 LLM 调用，真跑验证通过）→ 正式执行", thread_id[-8:], pid, res.get('attempts', '?'))
-        return await self._exec_program(pid, thread_id, message, model=model)
+            logger.warning("[auto-compile:%s] 自动生产异常，停止本次执行：%s: %s",
+                           thread_id[-8:], type(exc).__name__, exc)
+            return {"error": f"自动编译或执行失败：{type(exc).__name__}: {exc}", "reply": ""}
+        # A real run already happened: return it, including failure or pending approval.
+        return res.get("_run_result")
 
     async def add_mcp_adapter(self, adapter: "MCPToolAdapter") -> List[str]:
         """运行时动态接入一个 MCP server（子 Agent 等）：握手 + 注册其全部工具。

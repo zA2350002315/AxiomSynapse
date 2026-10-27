@@ -143,6 +143,7 @@ class TestTruncationLimit:
             "done",
         ]
         agent = _mk_agent(script)
+        agent.max_tool_result_chars = 16000
         agent.registry.register(list_directory, source="filesystem")
         agent.registry.register(fake_normal)
 

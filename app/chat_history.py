@@ -92,10 +92,9 @@ def _backup_legacy(path: Path) -> None:
     try:
         bak = path.with_name(f"{path.name}.corrupt-{int(time.time())}")
         path.replace(bak)
-        logger.info(f"[history] 旧版历史 {path.name} 解析失败，已备份为 {bak.name}，以空历史启动",
-              flush=True)
+        logger.info(f"[history] 旧版历史 {path.name} 解析失败，已备份为 {bak.name}，以空历史启动")
     except Exception:  # noqa: BLE001
-        logger.info("[history] 旧版历史解析失败且备份失败：保留原文件待人工处理", flush=True)
+        logger.info("[history] 旧版历史解析失败且备份失败：保留原文件待人工处理")
 
 
 def _write_index(threads_meta: Dict[str, Dict[str, Any]]) -> None:

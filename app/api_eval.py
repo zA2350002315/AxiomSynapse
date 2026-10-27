@@ -3,7 +3,9 @@
 import json
 import logging
 import time
+import uuid
 from pathlib import Path
+from app.safe_paths import child_path
 
 from fastapi import Depends, Request
 
@@ -23,6 +25,8 @@ async def handle_eval_datasets(request: Request, ctx=Depends(get_auth_ctx)):
                                  "size": f.stat().st_size})
         return ok({"datasets": datasets, "count": len(datasets),
                    "note": "数据集存储于 data/eval_datasets/，可用 app.eval.dataset.EvalDataset 创建"})
+    except ValueError as exc:
+        return fail(400, str(exc), "INVALID_PARAM")
     except Exception as exc:  # noqa: BLE001
         return fail(500, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
 
@@ -32,7 +36,9 @@ async def handle_eval_run(request: Request, ctx=Depends(get_auth_ctx)):
     body = await body_json(request)
     try:
         from app.eval.dataset import create_example_dataset, EvalDataset
-        from app.eval.runner import run_evaluation
+        from app.eval.runner import EvalRunner
+        from app.eval.scorer import create_scorer
+        from app.bootstrap import await_engine
 
         dataset_name = body.get("dataset_name")
         scorer_type = body.get("scorer_type", "rule")
@@ -41,7 +47,7 @@ async def handle_eval_run(request: Request, ctx=Depends(get_auth_ctx)):
         max_concurrent = int(body.get("max_concurrent", 4))
 
         if dataset_name:
-            dataset_path = Path("data") / "eval_datasets" / f"{dataset_name}.jsonl"
+            dataset_path = child_path(Path("data") / "eval_datasets", f"{dataset_name}.jsonl")
             if not dataset_path.exists():
                 return fail(404, f"数据集不存在: {dataset_name}", "NOT_FOUND")
             dataset = EvalDataset.load(str(dataset_path))
@@ -58,23 +64,12 @@ async def handle_eval_run(request: Request, ctx=Depends(get_auth_ctx)):
                             details={"detail": err})
             agent = ctx.agent
 
-            async def agent_fn(query: str) -> str:
-                try:
-                    result = await agent.run(f"eval_{int(time.time())}", query)
-                    return result.get("reply", "") or str(result)
-                except Exception as e:  # noqa: BLE001
-                    return f"[agent error] {e}"
+            async def agent_fn(query: str):
+                return await await_engine(agent.run(f"eval_{uuid.uuid4().hex}", query))
 
-        report = run_evaluation(
-            agent_fn=agent_fn,
-            dataset=dataset,
-            scorer_type=scorer_type,
-            max_concurrent=max_concurrent,
-            limit=max_samples if max_samples and max_samples > 0 else None,
-        )
-        # run_evaluation 若返回协程（异步 agent_fn）则 await
-        if hasattr(report, "__await__"):
-            report = await report
+        runner = EvalRunner(agent_fn=agent_fn, scorer=create_scorer(scorer_type),
+                            max_concurrent=max(1, min(32, max_concurrent)))
+        report = await runner.run(dataset, limit=max_samples if max_samples and max_samples > 0 else None)
 
         reports_dir = Path("data") / "eval_reports"
         reports_dir.mkdir(parents=True, exist_ok=True)
@@ -93,6 +88,8 @@ async def handle_eval_run(request: Request, ctx=Depends(get_auth_ctx)):
             encoding="utf-8")
         return ok({"report": report_dict, "saved_to": str(report_path),
                    "report_name": report_name})
+    except ValueError as exc:
+        return fail(400, str(exc), "INVALID_PARAM")
     except Exception as exc:  # noqa: BLE001
         return fail(500, f"{type(exc).__name__}: {exc}", "EVAL_ERROR")
 
@@ -101,11 +98,13 @@ async def handle_eval_report_detail(request: Request, report_name: str,
                                     ctx=Depends(get_auth_ctx)):
     """GET /api/eval/reports/{name} —— 查看单个评估报告。"""
     try:
-        report_path = Path("data") / "eval_reports" / f"{report_name}.json"
+        report_path = child_path(Path("data") / "eval_reports", f"{report_name}.json")
         if not report_path.exists():
             return fail(404, f"报告不存在: {report_name}", "NOT_FOUND")
         report = json.loads(report_path.read_text(encoding="utf-8"))
         return ok({"report": report, "name": report_name})
+    except ValueError as exc:
+        return fail(400, str(exc), "INVALID_PARAM")
     except Exception as exc:  # noqa: BLE001
         return fail(500, f"{type(exc).__name__}: {exc}", "EVAL_ERROR")
 
@@ -122,13 +121,15 @@ async def handle_eval_dataset_create(request: Request, ctx=Depends(get_auth_ctx)
     try:
         datasets_dir = Path("data") / "eval_datasets"
         datasets_dir.mkdir(parents=True, exist_ok=True)
-        dataset_path = datasets_dir / f"{name}.jsonl"
+        dataset_path = child_path(datasets_dir, f"{name}.jsonl")
         with open(dataset_path, "w", encoding="utf-8") as f:
             for i, sample in enumerate(samples):
                 sample.setdefault("id", f"{name}_{i}")
                 f.write(json.dumps(sample, ensure_ascii=False) + "\n")
         return ok({"name": name, "sample_count": len(samples),
                    "path": str(dataset_path)})
+    except ValueError as exc:
+        return fail(400, str(exc), "INVALID_PARAM")
     except Exception as exc:  # noqa: BLE001
         return fail(500, f"{type(exc).__name__}: {exc}", "EVAL_ERROR")
 
@@ -163,6 +164,8 @@ async def handle_eval_datasets_list(request: Request, ctx=Depends(get_auth_ctx))
             "total": total, "page": page, "page_size": page_size,
             "total_pages": (total + page_size - 1) // page_size,
         })
+    except ValueError as exc:
+        return fail(400, str(exc), "INVALID_PARAM")
     except Exception as exc:  # noqa: BLE001
         return fail(500, f"{type(exc).__name__}: {exc}", "EVAL_ERROR")
 
@@ -171,11 +174,13 @@ async def handle_eval_report_delete(request: Request, report_name: str,
                                     ctx=Depends(get_auth_ctx)):
     """DELETE /api/eval/reports/{name} —— 删除评估报告。"""
     try:
-        report_path = Path("data") / "eval_reports" / f"{report_name}.json"
+        report_path = child_path(Path("data") / "eval_reports", f"{report_name}.json")
         if not report_path.exists():
             return fail(404, f"报告不存在: {report_name}", "NOT_FOUND")
         report_path.unlink()
         return ok({"name": report_name, "deleted": True})
+    except ValueError as exc:
+        return fail(400, str(exc), "INVALID_PARAM")
     except Exception as exc:  # noqa: BLE001
         return fail(500, f"{type(exc).__name__}: {exc}", "EVAL_ERROR")
 
@@ -184,11 +189,13 @@ async def handle_eval_dataset_delete(request: Request, dataset_name: str,
                                      ctx=Depends(get_auth_ctx)):
     """DELETE /api/eval/datasets/{name} —— 删除评估数据集。"""
     try:
-        dataset_path = Path("data") / "eval_datasets" / f"{dataset_name}.jsonl"
+        dataset_path = child_path(Path("data") / "eval_datasets", f"{dataset_name}.jsonl")
         if not dataset_path.exists():
             return fail(404, f"数据集不存在: {dataset_name}", "NOT_FOUND")
         dataset_path.unlink()
         return ok({"name": dataset_name, "deleted": True})
+    except ValueError as exc:
+        return fail(400, str(exc), "INVALID_PARAM")
     except Exception as exc:  # noqa: BLE001
         return fail(500, f"{type(exc).__name__}: {exc}", "EVAL_ERROR")
 
@@ -215,5 +222,7 @@ async def handle_eval_reports(request: Request, ctx=Depends(get_auth_ctx)):
             "total": total, "page": page, "page_size": page_size,
             "total_pages": (total + page_size - 1) // page_size,
         })
+    except ValueError as exc:
+        return fail(400, str(exc), "INVALID_PARAM")
     except Exception as exc:  # noqa: BLE001
         return fail(500, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")

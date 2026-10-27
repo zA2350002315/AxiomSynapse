@@ -10,6 +10,7 @@ from synapse_agent import SynapseState
 from synapse_agent.keys import ENGINE_WARNS_KEY, INTERRUPT_KEY
 from app.state_schema import sp
 from app import session_io, skills_lib, artifacts
+from app.graph_runtime.recovery import execution_summary
 
 logger = logging.getLogger("synapse_agent.agent_engine")
 
@@ -88,7 +89,12 @@ class FinalizeMixin:
         # 任务5：会话检查点 —— 正常完成时标记 completed，注销活跃会话
         try:
             from app import session_checkpoint as _sc
-            _sc.mark_completed(thread_id, state)
+            contract = (sp.get(state, "_program_artifact") or {}).get("acceptance") or {}
+            awaiting_acceptance = bool(contract.get("tests") or contract.get("artifacts"))
+            if not sp.get(state, INTERRUPT_KEY) and not state.error and not sp.get(state, "_truncated") and not awaiting_acceptance:
+                _sc.mark_completed(thread_id, state)
+            elif not sp.get(state, INTERRUPT_KEY) and (state.error or sp.get(state, "_truncated")):
+                _sc.mark_interrupted(thread_id, state)
             _sc.unregister_active_session(thread_id)
         except Exception:  # noqa: BLE001
             pass
@@ -131,11 +137,11 @@ class FinalizeMixin:
         # 记忆反馈（记忆即决策·闭环）：正常产出 +0.5 强化，无产出 -1 衰减，score<=0 自动淘汰
         # 审批挂起（intr）不衰减：任务只是暂停等用户确认，不是记忆的错
         mem_ids = state.used_memories or []
-        if mem_ids and not intr:
+        if mem_ids and not intr and not sp.get(state, "_program_artifact"):
             has_reply = bool(state.final_output) or any(
                 m.get("role") == "assistant" and m.get("content") for m in state.messages
             )
-            delta = -1.0 if not has_reply else 0.5
+            delta = 0.5 if has_reply and not state.error and not sp.get(state, "_truncated") else -1.0
             for mid in mem_ids:
                 self._memory.feedback(mid, delta)
         # 超级进化记忆 · 第 1 层：原文自动存档（FTS5 全文检索，零 LLM 成本）
@@ -158,8 +164,10 @@ class FinalizeMixin:
             _last_req = next((m.get("content", "") for m in reversed(state.messages)
                               if m.get("role") == "user"), "")
             _tools_seq = " → ".join((state.tools_used or [])[:6]) or "无工具"
-            _outcome = "完成" if state.final_output and not state.error else (
+            _outcome = "完成" if state.final_output and not state.error and not sp.get(state, "_truncated") else (
                 "中断" if state.error or sp.get(state, "_truncated") else "无产出")
+            if sp.get(state, "_program_artifact") and _outcome == "完成":
+                _outcome = "待验收"
             self._memory.add_scene(thread_id, f"请求：{_last_req[:120]}｜工具：{_tools_seq}｜结果：{_outcome}")
         except Exception as exc:  # noqa: BLE001 - 情景落盘失败不影响交付
             logger.warning("finalize 兜底吞异常: %s: %s", type(exc).__name__, exc, exc_info=True)
@@ -268,6 +276,7 @@ class FinalizeMixin:
             "a2a_delegations": sp.get(state, "_a2a_delegations", []),
             # 工具 TTL 缓存命中数（本轮）：前端可见的成本优化徽标
             "tool_cache_hits": sp.get(state, "_tool_cache_hits", 0),
+            "execution": execution_summary(state),
         }
 
 

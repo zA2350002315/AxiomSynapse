@@ -377,7 +377,7 @@ class AgentInstance:
         run_async 的同步阻塞卡住 uvicorn 循环。
         """
         import asyncio as _aio
-        from app.bootstrap import AGENT, ensure_agent, run_async
+        from app.bootstrap import AGENT, ensure_agent, await_engine
 
         # 懒启动主引擎（幂等 + 内部加锁；丢线程避免阻塞事件循环）
         await _aio.to_thread(ensure_agent)
@@ -387,27 +387,21 @@ class AgentInstance:
         # 按角色收窄该线程的工具面（线程级，不影响普通聊天和其他 agent）
         groups = ROLE_TOOL_GROUPS.get(self.role.role_id)
 
-        def _drive():
+        async def _drive():
             if groups is not None:
                 AGENT.set_thread_tool_groups(self.thread_id, groups)
-            AGENT.set_thread_no_plan(self.thread_id, True)  # 协作角色明确，跳过 planner
-            return run_async(AGENT.run(self.thread_id, user_msg, model=model), timeout=300.0)
+            AGENT.set_thread_no_plan(self.thread_id, True)
+            return await AGENT.run(self.thread_id, user_msg, model=model)
 
-        # 瞬时错误重试 1 次（API 限流 / 网络抖动 / 并发竞争），间隔 3s
-        last_exc = None
-        for attempt in (1, 2):
-            try:
-                result = await _aio.to_thread(_drive)
-                break
-            except Exception as _e:
-                last_exc = _e
-                if attempt == 1:
-                    logger.warning(f"[collab-v2] {self.name} 引擎调用第1次失败（{type(_e).__name__}），3s后重试: {repr(_e)[:200]}")
-                    await _aio.sleep(3)
-                else:
-                    logger.error(f"[collab-v2] {self.name} 引擎调用重试仍失败: {repr(_e)[:300]}", exc_info=True)
-        else:
-            return f"[出错] {self.name} 引擎调用失败：{type(last_exc).__name__}: {str(last_exc)[:100]}"
+        self._engine_task = _aio.create_task(await_engine(_drive()))
+        try:
+            result = await _aio.wait_for(self._engine_task, 300.0)
+        except _aio.CancelledError:
+            if self._cancel_event.is_set():
+                return ""
+            raise
+        finally:
+            self._engine_task = None
 
         if not isinstance(result, dict):
             return ""
@@ -435,6 +429,9 @@ class AgentInstance:
     def cancel(self) -> None:
         """取消当前发言（打断）"""
         self._cancel_event.set()
+        task = getattr(self, "_engine_task", None)
+        if task and not task.done():
+            task.cancel()
 
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典"""

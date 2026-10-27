@@ -478,6 +478,7 @@ class MCPToolAdapter:
                 description=spec.get("description", "") or f"MCP 工具 {tname}",
                 schema=input_schema,
                 source=self.name,
+                read_only=(spec.get("annotations") or {}).get("readOnlyHint"),
                 priority=0,  # 所有工具平等，模型根据场景自己判断
             )
             names.append(reg_name)

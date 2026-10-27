@@ -166,14 +166,23 @@ def migrate_legacy_dbs() -> List[Tuple[str, str]]:
             continue
         try:
             dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(src), str(dst))
+            if src.suffix == ".db":
+                from contextlib import closing
+                import tempfile
+                fd, temp_name = tempfile.mkstemp(dir=dst.parent, suffix=".migrating")
+                os.close(fd)
+                temporary = Path(temp_name)
+                try:
+                    with closing(sqlite3.connect(src)) as source, closing(sqlite3.connect(temporary)) as target:
+                        source.backup(target)
+                    os.link(temporary, dst)
+                    # Retain the source as a backup, including any live WAL writer.
+                finally:
+                    temporary.unlink(missing_ok=True)
+            else:
+                shutil.move(str(src), str(dst))
             moved.append((str(src), str(dst)))
-            # 携带 WAL/SHM 旁文件
-            for suffix in ("-wal", "-shm"):
-                side = src.with_name(src.name + suffix)
-                if side.exists() and not side.with_name(dst.name + suffix).exists():
-                    shutil.move(str(side), str(side.with_name(dst.name + suffix)))
-        except OSError as e:
+        except (OSError, sqlite3.Error) as e:
             logger.warning("migrate legacy %s -> %s failed: %s", src, dst, e)
 
     # 产物文件目录：artifacts/ 随 artifacts.db 一起归入 data/

@@ -9,6 +9,7 @@ import json
 import os
 import sqlite3
 import time
+from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Tuple
 
 from .models import Task, TaskStatus, Checkpoint, ExecutionEvent
@@ -31,10 +32,15 @@ class TaskManager:
         os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
         self._init_db()
 
-    def _get_conn(self) -> sqlite3.Connection:
+    @contextmanager
+    def _get_conn(self):
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_db(self):
         """初始化数据库表。"""
@@ -142,6 +148,7 @@ class TaskManager:
         page: int = 1,
         page_size: int = 20,
         q: str = "",
+        owner_id: Optional[str] = None,
     ) -> Tuple[List[Task], int]:
         """列出任务（支持分页、状态过滤、搜索）。
 
@@ -160,6 +167,9 @@ class TaskManager:
             conditions.append("(name LIKE ? OR description LIKE ?)")
             params.extend([f"%{q}%", f"%{q}%"])
 
+        if owner_id is not None:
+            conditions.append("json_extract(metadata, '$.owner_id') = ?")
+            params.append(owner_id)
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
 
         with self._get_conn() as conn:
@@ -171,6 +181,13 @@ class TaskManager:
 
         tasks = [self._row_to_task(row) for row in rows]
         return tasks, total
+
+    def list_recoverable_tasks(self) -> List[Task]:
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM tasks WHERE status IN ('pending', 'running') ORDER BY created_at"
+            ).fetchall()
+        return [self._row_to_task(row) for row in rows]
 
     def _row_to_task(self, row: sqlite3.Row) -> Task:
         """将数据库行转换为 Task 对象。"""
@@ -199,6 +216,9 @@ class TaskManager:
         """更新任务字段。"""
         if not fields:
             return
+        for key in ("metadata", "input", "output"):
+            if key in fields and isinstance(fields[key], (dict, list)):
+                fields[key] = json.dumps(fields[key], ensure_ascii=False)
         fields["updated_at"] = time.time()
         set_clause = ", ".join(f"{k} = ?" for k in fields)
         values = list(fields.values()) + [task_id]
@@ -238,7 +258,7 @@ class TaskManager:
     def complete_task(self, task_id: str, output: Dict[str, Any]) -> Optional[Task]:
         """标记任务完成。"""
         task = self.get_task(task_id)
-        if task is None:
+        if task is None or task.status != TaskStatus.RUNNING:
             return None
         self._update_task(
             task_id,
@@ -252,7 +272,7 @@ class TaskManager:
     def fail_task(self, task_id: str, error: str) -> Optional[Task]:
         """标记任务失败。"""
         task = self.get_task(task_id)
-        if task is None:
+        if task is None or task.status in (TaskStatus.CANCELLED, TaskStatus.COMPLETED):
             return None
         self._update_task(
             task_id,
@@ -333,7 +353,7 @@ class TaskManager:
         """获取任务的最新检查点。"""
         with self._get_conn() as conn:
             row = conn.execute(
-                "SELECT * FROM checkpoints WHERE task_id = ? ORDER BY created_at DESC LIMIT 1",
+                "SELECT * FROM checkpoints WHERE task_id = ? ORDER BY rowid DESC LIMIT 1",
                 (task_id,),
             ).fetchone()
             if row is None:
@@ -344,7 +364,7 @@ class TaskManager:
         """列出任务的所有检查点。"""
         with self._get_conn() as conn:
             rows = conn.execute(
-                "SELECT * FROM checkpoints WHERE task_id = ? ORDER BY created_at DESC LIMIT ?",
+                "SELECT * FROM checkpoints WHERE task_id = ? ORDER BY rowid DESC LIMIT ?",
                 (task_id, limit),
             ).fetchall()
         return [self._row_to_checkpoint(row) for row in rows]

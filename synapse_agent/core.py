@@ -1,6 +1,10 @@
 ﻿"""AxiomSynapse · 内核引擎层：状态模型、节点注册、条件路由、异步主循环、步数熔断、Hooks、节点重试（零业务逻辑）。
 """
 from __future__ import annotations
+from contextvars import ContextVar
+
+checkpoint_observer = ContextVar("checkpoint_observer", default=None)
+
 
 import asyncio
 import inspect
@@ -110,7 +114,7 @@ class SynapseState(BaseModel):
     # 基础元数据
     thread_id: str = Field(description="会话/任务唯一ID")
     step_count: int = Field(default=0, description="当前图执行的总步数")
-    max_steps: int = Field(default=20, description="防死循环的最大步数限制")
+    max_steps: int = Field(default=20, description="最大步数，0 表示不限")
     deadline_ts: Optional[float] = Field(
         default=None, description="本轮墙钟截止时间戳（epoch 秒）；到点在节点间优雅收尾，不中途取消工具")
 
@@ -352,13 +356,16 @@ class SynapseGraph:
         current = resume_from or self._entry_point
         while True:
             # 防死循环：每轮开始前检查
-            if state.step_count >= state.max_steps:
+            if state.max_steps > 0 and state.step_count >= state.max_steps:
                 raise MaxStepsExceededError(step_count=state.step_count, max_steps=state.max_steps)
             if state.deadline_ts is not None and time.monotonic() >= state.deadline_ts:
                 raise MaxStepsExceededError(
                     step_count=state.step_count, max_steps=state.max_steps,
                     reason="wall_clock_deadline")
             state.next_node = current
+            observer = checkpoint_observer.get()
+            if observer is not None:
+                await observer(self, state, "before_node")
             for hook in self._start_hooks:
                 try:
                     await self._maybe_await(hook(current, state))
@@ -378,8 +385,21 @@ class SynapseGraph:
                 state.next_node = current
                 if self._checkpoint_saver is not None:
                     await self._checkpoint_saver.save(state.thread_id, state)
+                if observer is not None:
+                    await observer(self, state, "interrupted")
                 return state
             state.step_count += 1
+            try:
+                nxt = await self._route(current, state)
+            except Exception as exc:  # noqa: BLE001 - 路由异常不得带崩整个 run
+                # 路由器（决策函数）抛错与节点失败同构：写入 state.error 优雅收尾，
+                # 由调用方（_finalize / 错误路由）消化。此前裸抛会让一次路由 bug
+                # 炸掉整轮已完成的节点工作（checkpoint 已逐步落盘，但 reply 全无）。
+                state.error = f"[router:{current}] {type(exc).__name__}: {exc}"
+                logger.exception("Router for node '%s' failed; ending run with error", current)
+                state.next_node = None
+                return state
+            state.next_node = None if nxt is None or nxt == END else nxt
             # Checkpoint 先于 end_hooks 落盘：save() 完成本节点唯一一次深拷贝，
             # end 钩子（rollback 快照等）经 saver.peek() 复用该副本，避免每节点
             # 深拷贝 ×2。end 钩子均为只读观测者（tracer/ledger/rollback），不修改
@@ -392,20 +412,11 @@ class SynapseGraph:
                 except Exception as exc:  # noqa: BLE001 - 观测钩子异常隔离：不得带崩业务 run
                     logger.exception("on_node_end hook '%s' failed (isolated): %s",
                                      getattr(hook, "__name__", hook), exc)
-            try:
-                nxt = await self._route(current, state)
-            except Exception as exc:  # noqa: BLE001 - 路由异常不得带崩整个 run
-                # 路由器（决策函数）抛错与节点失败同构：写入 state.error 优雅收尾，
-                # 由调用方（_finalize / 错误路由）消化。此前裸抛会让一次路由 bug
-                # 炸掉整轮已完成的节点工作（checkpoint 已逐步落盘，但 reply 全无）。
-                state.error = f"[router:{current}] {type(exc).__name__}: {exc}"
-                logger.exception("Router for node '%s' failed; ending run with error", current)
-                state.next_node = None
+            if observer is not None:
+                await observer(self, state, "after_node")
+            if state.next_node is None:
                 return state
-            if nxt is None or nxt == END:
-                state.next_node = None
-                return state
-            current = nxt
+            current = state.next_node
 
     async def interrupt(
         self,

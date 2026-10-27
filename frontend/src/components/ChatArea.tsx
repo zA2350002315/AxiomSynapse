@@ -1,4 +1,4 @@
-﻿import { useEffect, useLayoutEffect, useMemo, useRef, useState, useDeferredValue } from "react";
+﻿import { useEffect, useMemo, useRef, useState, useDeferredValue } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useConsole, _flushSyncRetry } from "../store/console";
 import { useTrace } from "../store/trace";
@@ -12,12 +12,14 @@ import { ChatTop } from "./chat/ChatTop";
 import { getContextStats, type ContextStats } from "../lib/api";
 import { useConnectionStatus, onReconnected } from "../hooks/useConnectionStatus";
 import { toast } from "../store/ui";
+import { applyTheme } from "../lib/theme";
 
 
 /* ================= 中间聊天区 =================
    顶栏（小E 状态 + 会话标题 + 当前模型 + 清空）、消息流（自动滚到底）、底部输入区。 */
 export default function ChatArea() {
   const active = useConsole((s) => s.active);
+  const selectedModel = useConsole((s) => s.settings.model);
   // 「其他正在生成」的会话 id：用于切走后顶栏指示器跳回（当前会话生成中不显示）
   const otherBusyId = useConsole((s) => {
     for (const id of s.busyThreads) if (id !== s.active) return id;
@@ -79,8 +81,10 @@ export default function ChatArea() {
   const allMsgs = session?.messages ?? [];
 
   const msgAreaRef = useRef<HTMLDivElement>(null);
+  const msgContentRef = useRef<HTMLDivElement>(null);
   const [showJump, setShowJump] = useState(false);
   const isAtBottomRef = useRef(true);  // 用户是否在底部，用于决定是否自动滚动
+  const scrollLayout = useRef({ width: 0, progress: 1, restoring: false, user: false });
   const [unreadCount, setUnreadCount] = useState(0);  // 未读新消息数
 
   /* ---------- 消息列表虚拟滚动 ----------
@@ -114,14 +118,14 @@ export default function ChatArea() {
     let cancelled = false;
     const fetchCtx = async () => {
       try {
-        const s = await getContextStats(active);
+        const s = await getContextStats(active, selectedModel);
         if (!cancelled) setCtxStats(s);
       } catch { /* 静默失败，不影响聊天 */ }
     };
     fetchCtx();
     const timer = setInterval(fetchCtx, 5000);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [active]);
+    }, [active, selectedModel]);
 
   const matches = useMemo(() => {
     if (!searchQuery.trim()) return [];
@@ -194,12 +198,17 @@ export default function ChatArea() {
   const onScroll = () => {
     const el = msgAreaRef.current;
     if (!el) return;
+    if (scrollLayout.current.width && scrollLayout.current.width !== el.clientWidth) { scrollLayout.current.user = false; return; }
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     const atBottom = distFromBottom < 50;
-    isAtBottomRef.current = atBottom;
+    if (!scrollLayout.current.restoring && (!atBottom || scrollLayout.current.user)) {
+      isAtBottomRef.current = atBottom;
+      scrollLayout.current.progress = el.scrollTop / Math.max(1, el.scrollHeight - el.clientHeight);
+    }
     setShowJump(distFromBottom > 300);
     if (atBottom && unreadCount > 0) setUnreadCount(0);
   };
+  const onUserScroll = () => { scrollLayout.current.restoring = false; scrollLayout.current.user = true; };
   const jumpBottom = () => {
     const el = msgAreaRef.current;
     if (el) {
@@ -220,30 +229,38 @@ export default function ChatArea() {
     }
   }, [allMsgs.length, active]);
 
-  // 流式输出自动跟随：patchLast 原地更新内容时消息数不变，
-  // 需监听最后一条消息的内容/思考长度，在底部时逐帧滚动（useLayoutEffect 避免闪烁）
-  const lastMsg = allMsgs[allMsgs.length - 1];
-  const lastContentLen = lastMsg?.content?.length ?? 0;
-  const lastThinkingLen = Array.isArray(lastMsg?.thinking)
-    ? lastMsg.thinking.reduce((s: number, t: unknown) => s + (typeof t === "string" ? t.length : JSON.stringify(t ?? "").length), 0)
-    : 0;
-  const lastToolsLen = Array.isArray(lastMsg?.tools) ? lastMsg.tools.length : 0;
-  useLayoutEffect(() => {
+  // Follow actual rendered height changes, rather than forcing layout for every token.
+  useEffect(() => {
     const el = msgAreaRef.current;
-    if (!el) return;
-    if (isAtBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [lastContentLen, lastThinkingLen, lastToolsLen]);
+    const content = msgContentRef.current;
+    if (!el || !content) return;
+    scrollLayout.current = { width: el.clientWidth, progress: 1, restoring: false, user: false };
+    let settleFrame = 0;
+    const observer = new ResizeObserver(() => {
+      const resized = scrollLayout.current.width !== el.clientWidth;
+      scrollLayout.current.width = el.clientWidth;
+      if (resized) { scrollLayout.current.restoring = !isAtBottomRef.current; scrollLayout.current.user = false; }
+      if (isAtBottomRef.current) el.scrollTop = el.scrollHeight;
+      else if (scrollLayout.current.restoring) {
+        el.scrollTop = scrollLayout.current.progress * Math.max(0, el.scrollHeight - el.clientHeight);
+        cancelAnimationFrame(settleFrame);
+        // Virtual rows can finish measuring one frame after the pane width changes.
+        settleFrame = requestAnimationFrame(() => {
+          settleFrame = requestAnimationFrame(() => { scrollLayout.current.restoring = false; });
+        });
+      }
+    });
+    observer.observe(content);
+    observer.observe(el);
+    return () => { observer.disconnect(); cancelAnimationFrame(settleFrame); };
+  }, [active, allMsgs.length > 0]);
 
   // 主题切换（暗色/亮色）：持久化 localStorage，配合 index.html 防 FOUC 脚本
   const [theme, setTheme] = useState<'light' | 'dark'>(() =>
     document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
   const toggleTheme = () => {
     const next = theme === 'dark' ? 'light' : 'dark';
-    document.documentElement.setAttribute('data-theme', next);
-    try { localStorage.setItem('synapse_theme', next); } catch {}
-    setTheme(next);
+    setTheme(applyTheme(next));
   };
 
   const onClear = () => {
@@ -358,7 +375,8 @@ export default function ChatArea() {
         </div>
       )}
 
-      <div id="msgArea" ref={msgAreaRef} onScroll={onScroll} aria-live="polite" aria-label="消息列表">
+      <div id="msgArea" ref={msgAreaRef} onScroll={onScroll} onWheel={onUserScroll} onTouchMove={onUserScroll} onPointerDown={onUserScroll}
+        onKeyDownCapture={(event) => { if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) onUserScroll(); }} aria-live="polite" aria-label="消息列表">
         {(showJump || unreadCount > 0) && (
           <button className="jump-bottom" onClick={jumpBottom} title={unreadCount > 0 ? `${unreadCount} 条新消息` : "回到底部"}>
             <ArrowDown size={ICON_SIZE} />
@@ -369,6 +387,7 @@ export default function ChatArea() {
           <EmptyState />
         ) : (
           <div
+            ref={msgContentRef}
             style={{ height: virtualizer.getTotalSize(), position: "relative", width: "100%" }}
           >
             {virtualizer.getVirtualItems().map((vi: any) => {

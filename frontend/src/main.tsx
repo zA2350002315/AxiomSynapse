@@ -1,13 +1,14 @@
 ﻿import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
-import "./styles/codex-variables.css";
 import "./styles/style.css";
 import "./styles/extra.css";
+import "./styles/codex-variables.css";
+import "./styles/ui-polish.css";
+import "./styles/task-workspace.css";
+import { initializeTheme } from "./lib/theme";
 
-// 强制白色主题（ChatGPT 风格）
-document.documentElement.setAttribute("data-theme", "light");
-localStorage.setItem("synapse_theme", "light");
+initializeTheme();
 
 // PWA：注册轻量 Service Worker（仅离线兜底，不缓存应用代码）
 if ("serviceWorker" in navigator && import.meta.env.PROD) {

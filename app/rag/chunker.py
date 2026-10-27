@@ -43,7 +43,11 @@ class FixedLengthChunker(BaseChunker):
             chunk_size: 每块的字符数
             overlap: 相邻块的重叠字符数
         """
+        if chunk_size <= 0:
+            raise ValueError("chunk_size 必须大于 0")
         self.chunk_size = chunk_size
+        if overlap < 0 or overlap >= chunk_size:
+            raise ValueError("overlap 必须满足 0 <= overlap < chunk_size")
         self.overlap = overlap
 
     def chunk(self, text: str, **kwargs) -> List[Chunk]:
@@ -76,6 +80,8 @@ class RecursiveChunker(BaseChunker):
             chunk_size: 每块的最大字符数
             separators: 分隔符列表（按优先级排序）
         """
+        if chunk_size <= 0:
+            raise ValueError("chunk_size 必须大于 0")
         self.chunk_size = chunk_size
         self.separators = separators or ["\n\n", "\n", "。", "！", "？", ".", "!", "?", " ", ""]
 
@@ -158,6 +164,8 @@ class MarkdownChunker(BaseChunker):
         Args:
             chunk_size: 每块的最大字符数
         """
+        if chunk_size <= 0:
+            raise ValueError("chunk_size 必须大于 0")
         self.chunk_size = chunk_size
 
     def chunk(self, text: str, **kwargs) -> List[Chunk]:
@@ -214,6 +222,8 @@ class SemanticChunker(BaseChunker):
             embedder: 嵌入模型（需要有 embed 方法）
             threshold: 相似度阈值（低于此值则分割）
         """
+        if chunk_size <= 0:
+            raise ValueError("chunk_size 必须大于 0")
         self.chunk_size = chunk_size
         self.embedder = embedder
         self.threshold = threshold

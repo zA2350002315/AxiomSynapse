@@ -1,13 +1,19 @@
 name: golden-set
 
 # Golden Set 评测：消耗真实 token，仅手动触发；不在 push/PR 自动跑。
-# 需要 repo secret ARK_API_KEY。跳过条件：secret 缺失 → 提示后正常退出（不红 CI）。
+# 需要 repo secret ARK_API_KEY；缺少凭证时明确失败，不能把未运行算作通过。
 on:
   workflow_dispatch:
     inputs:
       min_pass:
         description: "通过率门禁（0~1）"
         default: "0.8"
+      model:
+        description: "真实评测使用的模型"
+        default: "ark/doubao-seed-2.1-pro"
+      base_url:
+        description: "OpenAI 兼容服务地址"
+        default: "https://ark.cn-beijing.volces.com/api/plan/v3"
 
 jobs:
   golden:
@@ -26,16 +32,19 @@ jobs:
       - name: Run golden set against live instance
         env:
           ARK_API_KEY: ${{ secrets.ARK_API_KEY }}
+          GOLDEN_MIN_PASS: ${{ inputs.min_pass }}
+          GOLDEN_MODEL: ${{ inputs.model }}
+          GOLDEN_BASE_URL: ${{ inputs.base_url }}
         run: |
           if [ -z "$ARK_API_KEY" ]; then
-            echo "::notice::ARK_API_KEY 未配置，跳过 Golden Set（不阻塞 CI）"
-            exit 0
+            echo "::error::ARK_API_KEY 未配置，真实模型评测未运行"
+            exit 1
           fi
-          python scripts/run_golden.py --min-pass "${{ inputs.min_pass }}"
+          python scripts/run_golden.py --min-pass "$GOLDEN_MIN_PASS" --model "$GOLDEN_MODEL" --base-url "$GOLDEN_BASE_URL"
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: golden-report
-          path: eval/report_*.json
+          path: data/eval_reports/lifecycle/report_*.json
           if-no-files-found: ignore

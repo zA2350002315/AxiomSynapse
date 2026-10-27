@@ -26,7 +26,7 @@ def _json_safe(v: Any) -> Any:
 
 
 async def run_workflow_debug(agent, artifact_dict: dict[str, Any], query: str,
-                             max_steps: int = 60) -> dict[str, Any]:
+                             max_steps: int = 0) -> dict[str, Any]:
     """对一份工作流 artifact（dict）做试运行。
 
     :param artifact_dict: ProgramArtifact.model_dump 同构的 dict

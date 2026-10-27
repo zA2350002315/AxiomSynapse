@@ -220,59 +220,85 @@ def set_workdir(raw: str) -> Optional[str]:
 # 鉴权依赖（原 fastapi_adapter.get_auth_ctx）
 # ============================================================================
 
-def get_auth_ctx(request: Request):
-    """FastAPI 依赖：鉴权（本机免 token，外部需 Bearer API Key 或 SA_A2A_TOKEN）+ 注入 AppContext。"""
+def authenticate(connection):
+    """Resolve one identity for HTTP and WebSocket entry points."""
+    import copy
+    import hmac
     from app.bootstrap import get_context
+    from app.config import get_config
 
-    ctx = get_context()
-    ip = request.client.host if request.client else ""
-    is_local = ip in ("127.0.0.1", "::1", ctx.host) or (
-        ctx.host in ("0.0.0.0", "") and ip in ctx.self_ips)
+    ctx = copy.copy(get_context())
+    ctx.api_key = None
+    ctx.api_key_id = None
+    ctx.user_id = None
+    ctx.user_role = "restricted"
+    header = connection.headers.get("authorization", "")
+    token = header[7:].strip() if header.lower().startswith("bearer ") else ""
+    if connection.scope["type"] == "websocket" and not token:
+        token = connection.query_params.get("api_key") or connection.query_params.get("token") or ""
+    if token.startswith("sk-"):
+        from app.security.api_keys import get_api_key_manager
+        mgr = get_api_key_manager()
+        with mgr._lock:
+            key = mgr.validate_key(token)
+            if key is None:
+                raise HTTPException(401, "无效或已过期的 API Key")
+            if not key.check_rate_limit():
+                retry = 60 - int(time.time()) % 60
+                raise HTTPException(429, "请求过于频繁", headers={"Retry-After": str(retry)})
+            key.increment_usage()
+        ctx.api_key, ctx.api_key_id = key, key.key_id
+        ctx.user_id, ctx.user_role = key.user_id, key.role
+    elif token and ctx.a2a_token and hmac.compare_digest(token, ctx.a2a_token):
+        ctx.user_id = "a2a"
+    elif token:
+        from app.security.auth import get_auth_manager
+        manager = get_auth_manager()
+        payload = manager.verify_token(token)
+        user = manager.get_user_by_id(payload.get("sub")) if payload and payload.get("type") == "access" else None
+        if user is None or user.disabled:
+            raise HTTPException(401, "Token 无效或已过期")
+        ctx.user_id = user.user_id
+        ctx.user_role = "admin" if user.role == "admin" else "restricted"
+    elif (connection.client and connection.client.host in ("127.0.0.1", "::1")) and not get_config().security.enable_auth:
+        ctx.user_id, ctx.user_role = "local", "admin"
+    else:
+        raise HTTPException(401, "缺少或错误的认证凭证")
+    return ctx
 
-    auth_header = request.headers.get("Authorization", "")
-    bearer_token = ""
-    if auth_header.startswith("Bearer "):
-        bearer_token = auth_header[7:].strip()
 
-    # API Key 认证（sk- 开头）—— 本机和外部都支持
-    api_key_obj = None
-    if bearer_token.startswith("sk-"):
-        try:
-            from app.security.api_keys import get_api_key_manager
-            mgr = get_api_key_manager()
-            api_key_obj = mgr.validate_key(bearer_token)
-        except Exception:
-            api_key_obj = None
-        if api_key_obj is None:
-            raise HTTPException(
-                status_code=401,
-                detail={"error": "无效或已过期的 API Key",
-                        "hint": "请检查 API Key 是否正确、未过期、未超出限额"},
-            )
-        # 限流接线（2026-09-23）：每分钟滑动窗口。先 check 再 increment。
-        # 超限 → 429 + Retry-After（秒级，距下个分钟窗口重置）。
-        # 仅对携带有效 API Key 的请求生效；本机无 key 访问不进入此分支（向后兼容）。
-        if not api_key_obj.check_rate_limit():
-            retry_after = 60 - (int(time.time()) % 60)
-            raise HTTPException(
-                status_code=429,
-                detail={"error": "请求过于频繁，已触发 API Key 限流",
-                        "retry_after_seconds": retry_after},
-                headers={"Retry-After": str(retry_after)},
-            )
-        api_key_obj.increment_usage()
-        # 认证成功，注入 API Key 上下文
-        ctx.api_key = api_key_obj
-        ctx.api_key_id = api_key_obj.key_id
-        return ctx
+async def get_auth_ctx(request: Request):
+    from app.security.context import execution_owner, execution_role
+    ctx = getattr(request.state, "auth_ctx", None)
+    if ctx is None:
+        ctx = authenticate(request)
+        request.state.auth_ctx = ctx
+    execution_role.set(ctx.user_role)
+    execution_owner.set(ctx.user_id)
+    return ctx
 
-    # 外部访问：需要 SA_A2A_TOKEN（兼容旧认证方式）
-    if not is_local:
-        tok = ctx.a2a_token
-        if tok and bearer_token != tok:
-            raise HTTPException(
-                status_code=401,
-                detail={"error": "缺少或错误的认证凭证",
-                        "hint": "外部访问需 Authorization: Bearer <API Key 或 SA_A2A_TOKEN>"},
-            )
+
+async def get_admin_ctx(request: Request):
+    ctx = await get_auth_ctx(request)
+    if ctx.user_role != "admin":
+        raise HTTPException(403, "此操作需要管理员权限")
+    return ctx
+
+
+async def authenticate_websocket(websocket):
+    from urllib.parse import urlsplit
+    from app.config import get_config
+    from app.security.context import execution_owner, execution_role
+    origin = websocket.headers.get("origin")
+    allowed = get_config().security.cors_origins_list
+    # Same-origin remains valid when the UI uses the configured local service port.
+    same_origin = False
+    if origin:
+        parsed = urlsplit(origin)
+        same_origin = parsed.scheme in ("http", "https") and parsed.netloc == websocket.headers.get("host")
+    if origin and not same_origin and origin not in allowed:
+        raise HTTPException(403, "WebSocket Origin 不允许")
+    ctx = authenticate(websocket)
+    execution_role.set(ctx.user_role)
+    execution_owner.set(ctx.user_id)
     return ctx

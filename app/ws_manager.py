@@ -66,7 +66,7 @@ class EventBus:
             try:
                 topic, event = await self._queue.get()
                 with self._lock:
-                    subs = list(self._subscribers.get(topic, set()))
+                    subs = list(self._subscribers.get(topic, set()) | self._subscribers.get("*", set()))
                 for sub_id, cb in subs:
                     try:
                         if asyncio.iscoroutinefunction(cb):
@@ -207,7 +207,7 @@ class WebSocketManager:
             decision = message.get("decision", "approve")
             note = message.get("note", "")
             if thread_id:
-                self._hitl_decision(thread_id, decision, note)
+                await self._hitl_decision(thread_id, decision, note)
                 await self._send(conn_id, {"type": "hitl_submitted", "thread_id": thread_id, "decision": decision})
 
     @staticmethod
@@ -222,34 +222,15 @@ class WebSocketManager:
             logger.warning(f"[ws] _stop_agent failed: thread={thread_id}, error={e}")
 
     @staticmethod
-    def _hitl_decision(thread_id: str, decision: str, note: str):
-        """HITL 审批决定（调用现有 resume 逻辑）。"""
-        try:
-            from app.bootstrap import _LOOP
-            from app.api_chat import handle_resume
-            # 构造一个最小 adapter 来调用 handle_resume
-            # 直接走事件循环执行 resume
-            body = {"thread_id": thread_id, "decision": decision, "note": note}
-            # handle_resume 需要 h 参数，用一个最小 mock
-            import asyncio
-
-            class _MiniH:
-                def __init__(self):
-                    self.request_id = uuid.uuid4().hex[:16]
-                    from app.bootstrap import _SVC
-                    self.svc = _SVC
-                def _json(self, code, data):
-                    pass
-                def _success(self, data=None, **extra):
-                    pass
-                def _error(self, code, msg, code2="", details=None):
-                    pass
-
-            h = _MiniH()
-            # handle_resume 是同步函数，内部用 run_async 桥接
-            handle_resume(h, body)
-        except Exception as exc:
-            logger.info(f"[ws] hitl_decision failed: {exc}")
+    async def _hitl_decision(thread_id: str, decision: str, note: str):
+        from app.bootstrap import get_context, await_engine
+        ctx = get_context()
+        if await asyncio.to_thread(ctx.ensure_agent):
+            raise RuntimeError("agent 未就绪")
+        result = await await_engine(ctx.agent.resume(thread_id, decision=decision, note=note))
+        if result.get("error"):
+            raise RuntimeError(result["error"])
+        return result
 
     @property
     def connection_count(self) -> int:

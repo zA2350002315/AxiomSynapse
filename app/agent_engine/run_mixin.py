@@ -42,6 +42,8 @@ _TRANSIENT_SCRATCHPAD_KEYS = frozenset({
     "generated_images", "tools_used", "tool_calls_log", "thinking_logs",
     "skills_used", "_engine_warns",
     "_truncated", "_empty_yield_streak",
+    "_execution_strategy",
+    "_acceptance_feedback_done",
     # 注：无工具档位键需清理——lite/full 状态机已整体移除（2026-09-06 路径乙：
     # schema 出口瘦身替代降档，恒注入全量，tools_md5 单一恒定，前缀天然稳定）。
     "_a2a_delegations", "_tool_tokens", "_quality_nudges", "_refusal_addressed",
@@ -56,7 +58,7 @@ _TRANSIENT_SCRATCHPAD_KEYS = frozenset({
     # （program 参数 → program_id；baseline_pid → loop:pid）。若上一轮是
     # 程序运行、本轮是普通 loop 且 state 仍在内存（未走 restore 的剥离路径），
     # 残留的 _program_id 会让 ledger 把普通 loop 误归因到该程序名下。
-    "_program_id",
+    "_program_id", "_approved_call", "_program_budget", "_program_deadline", "_program_result", "_program_artifact",
     # 2026-09-06：last_usage/_last_model/last_tool_call 是**上轮/上次进程**
     # 的 LLM 账本残留。跨 run 不清 → 重启后 checkpoint 恢复的旧 usage 被
     # 首个不发 LLM 的节点（如多轮短路 planner）的 node_end 读到并 emit 到
@@ -216,19 +218,19 @@ class RunMixin:
         # 行为不变：prepare 内的早返回（引擎未初始化 / 挂起待审批）仍在 try/finally
         # 之前返回，与原代码一致；loop 的异常处理原样保留；cleanup 即原 finally 块。
         prepared = await self._run_prepare(
-            thread_id,
+            thread_id, user_message=user_message,
             stream=stream, on_token=on_token, on_reasoning=on_reasoning,
             model=model, app=app, program=program, baseline_pid=baseline_pid,
         )
         if isinstance(prepared, dict):
             return prepared
-        _app, state, dropped = prepared
+        _app, state = prepared
         try:
             return await self._run_loop(
                 thread_id, user_message,
                 model=model, mode=mode, app=app, program=program,
                 baseline_pid=baseline_pid,
-                _app=_app, state=state, dropped=dropped,
+                _app=_app, state=state,
             )
         finally:
             self._run_cleanup()
@@ -250,10 +252,11 @@ class RunMixin:
         app: Optional["SynapseGraph"],
         program: Optional[Dict[str, Any]],
         baseline_pid: Optional[str],
+        user_message: str = "",
     ):
         """准备阶段：解析图/状态、恢复挂起、清理上轮瞬态、注入本轮身份。
 
-        返回 ``(_app, state, dropped)`` 供主循环使用；若需提前结束（引擎未初始化 /
+        返回 ``(_app, state)`` 供主循环使用；若需提前结束（引擎未初始化 /
         挂起待审批）则直接返回错误 dict，由 ``_run_impl`` 原样上抛。
         """
         _app = app if app is not None else self.app
@@ -284,11 +287,14 @@ class RunMixin:
             state.max_steps = self.max_steps  # 运行时同步最新步数上限（set_max_steps 即时生效）
         # 2026-09-22 安全止血：注入当前请求的 API Key 角色到 state，供工具执行层做权限检查。
         # None = 本机免认证访问（不受限制），"restricted"/"admin" = API Key 认证的角色。
-        sp.set(state, "_api_key_role", getattr(self, "_api_key_role", None))
+        from app.security.context import execution_role
+        sp.set(state, "_api_key_role", execution_role.get())
+        role_prompt = getattr(self, "role_system_prompt", "")
+        if role_prompt and not any(m.get("role") == "system" and m.get("content") == role_prompt for m in state.messages):
+            state.messages.insert(0, {"role": "system", "content": role_prompt})
         # 中断/取消后可能残留未配对 assistant(tool_calls)，下次喂给 LLM 会 400；
         # 无论窗口是否裁剪都先做一轮尾部清理。
         session_io.sanitize_messages(state)
-        dropped = session_io.trim_history(state)
         self._stream_cb_ctx.set(on_token if stream else None)
         self._reasoning_cb_ctx.set(on_reasoning if stream else None)
         self._run_model_ctx.set(model or self.model)
@@ -310,6 +316,11 @@ class RunMixin:
         # 出错线程的下一次提问带着旧错误直接瞬杀（2026-09-06 diag-crypto-p3 实测，
         # llm_node 400 后 error 残留在 checkpoint，续问必复现同错误）。
         state.error = None
+        state.done = False
+        state.final_output = None
+        state.next_node = None
+        state.tool_calls = None
+        state.parallel_groups = []
         # MCP dead-group auto-recovery: attempt reconnect before building tools
         await self._try_reconnect_dead_adapters()
         # U1/U3: 新一轮重置重规划预算与连续失败计数（防跨轮累计锁死）
@@ -320,6 +331,7 @@ class RunMixin:
         # U2: 重置验证门计数与残留标志
         sp.set(state, "_verify_attempts", 0)
         sp.pop(state, "_verify_issue", None)
+        sp.pop(state, "_verify_exhausted", None)
         sp.pop(state, "verify_warnings", None)
         # 清理上轮产物字段，避免跨轮/跨窗口污染（如 generated_images 被持久化后，
         # 新窗口继续同一 thread 时把旧图再次当成本轮产物返回）。
@@ -344,6 +356,8 @@ class RunMixin:
         # （否则并发默认 loop 会被误归因到别会话正在跑的程序）。
         if program:
             sp.set(state, "_program_id", program["program_id"])
+            if program.get("artifact"):
+                sp.set(state, "_program_artifact", program["artifact"])
         elif baseline_pid:
             sp.set(state, "_program_id", "loop:" + baseline_pid)
         # 任务5：会话检查点 —— 新消息开始时标记 running（供崩溃恢复检测）
@@ -353,7 +367,7 @@ class RunMixin:
             _sc.register_active_session(thread_id, state)
         except Exception:  # noqa: BLE001
             pass
-        return _app, state, dropped
+        return _app, state
 
     async def _run_loop(
         self,
@@ -367,15 +381,15 @@ class RunMixin:
         baseline_pid: Optional[str],
         _app: "SynapseGraph",
         state: "SynapseState",
-        dropped: Any,
     ) -> Dict[str, Any]:
         """主循环：压缩/路由/注入用户消息/跑图/收尾，含全部原异常处理分支。"""
         try:
             # 1. 历史摘要压缩
-            await self._prepare_history(state, dropped)
+            await self._prepare_history(state)
 
             # 2. 程序路由判断（命中程序则直接走编译路径返回）
-            program_result = await self._check_program_routing(
+            self._apply_run_params(state, mode, program)
+            program_result = None if mode == "ask" else await self._check_program_routing(
                 user_message, thread_id, model, program, baseline_pid
             )
             if program_result is not None:
@@ -384,8 +398,6 @@ class RunMixin:
             # 3. 处理用户消息（孤儿收尾 + 追加 + 内存上限 + 偏好捕获）
             self._handle_user_message(state, thread_id, user_message)
 
-            # 4. 应用程序预算和运行参数
-            self._apply_run_params(state, mode, program)
 
             # 5. 运行图
             final = await self._run_graph(_app, state, app, thread_id)
@@ -399,13 +411,22 @@ class RunMixin:
         except Exception as exc:
             return self._handle_run_exception(exc, state, thread_id)
 
-    async def _prepare_history(self, state: "SynapseState", dropped: Any) -> None:
-        """历史摘要压缩：裁剪掉早期对话时，用 LLM 把要点提炼成摘要。"""
+    async def _prepare_history(self, state: "SynapseState") -> None:
+        """仅在上下文压力下压缩历史；交接失败时恢复原文。"""
+        original = list(state.messages)
+        old_summary = state.history_summary
+        dropped = session_io.trim_history(state, token_budget=session_io.effective_context_budget(self))
         if not dropped:
             return
         try:
             await session_io.compress_history(self, state, dropped)
+            if state.history_summary == old_summary:
+                state.messages = original
+        except asyncio.CancelledError:
+            state.messages = original
+            raise
         except Exception as exc:  # noqa: BLE001
+            state.messages = original
             logger.warning("[engine] 历史摘要压缩失败: %s", exc)
             logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
 
@@ -426,8 +447,8 @@ class RunMixin:
         if _pid:
             return await self._exec_program(_pid, thread_id, user_message, model=model)
 
-        _auto = await self._maybe_auto_compile(user_message, thread_id, model=model)
-        return _auto  # None 表示未命中，继续默认 loop
+        # New tasks run normally. Save a reusable program only after inspecting the real artifacts.
+        return None
 
     def _handle_user_message(
         self, state: "SynapseState", thread_id: str, user_message: str
@@ -465,7 +486,7 @@ class RunMixin:
         if program:
             _b = program["budget"]
             if _b.get("max_steps"):
-                state.max_steps = min(state.max_steps, int(_b["max_steps"]))
+                state.max_steps = min(state.max_steps, int(_b["max_steps"])) if state.max_steps > 0 else int(_b["max_steps"])
             if _b.get("max_tokens") or _b.get("deadline_s"):
                 sp.set(state, "_program_budget", {
                     "max_tokens": int(_b.get("max_tokens", 0) or 0),
@@ -479,10 +500,11 @@ class RunMixin:
             sp.set(state, "_chat_only", True)
 
         # 墙钟时间限制
-        _wall = float(os.environ.get("SA_RUN_WALL_LIMIT", "200"))
+        _wall = float(os.environ.get("SA_RUN_WALL_LIMIT", "0"))
         if program and program.get("budget", {}).get("deadline_s"):
-            _wall = min(_wall, float(program["budget"]["deadline_s"]))
-        state.deadline_ts = time.monotonic() + _wall
+            _program_wall = float(program["budget"]["deadline_s"])
+            _wall = min(_wall, _program_wall) if _wall > 0 else _program_wall
+        state.deadline_ts = time.monotonic() + _wall if _wall > 0 else None
 
     async def _run_graph(
         self,
@@ -506,6 +528,13 @@ class RunMixin:
         state.tool_calls = None
         sp.pop(state, NODE_DETAIL_KEY, None)
         session_io.persist_session(self, thread_id, state)
+        from app import session_checkpoint
+        try:
+            session_checkpoint.mark_interrupted(thread_id, state)
+        except Exception as exc:
+            logger.warning("取消会话的恢复状态保存失败: %s", exc)
+        finally:
+            session_checkpoint.unregister_active_session(thread_id)
 
     def _handle_max_steps_exceeded(
         self, _mse: Exception, state: "SynapseState", thread_id: str
@@ -664,10 +693,10 @@ class RunMixin:
             return {"error": (f"审批已超时（>{_ttl}s 未响应），"
                               f"操作 '{_call.get('action') or _call.get('name') or '?'}' 已自动作废，"
                               "请重新发起")}
+        from app.security.context import execution_role
+        sp.set(state, "_api_key_role", execution_role.get())
         self._run_model_ctx.set(model or self.model)
         self._thread_id_ctx.set(thread_id)
-        # trace_id 系统性注入：以完整 thread_id 作为 trace_id（非 thread_id[-8:] 截断），
-        # 经 contextvars 在 asyncio 任务内自动传播到子代理/工具/LLM 调用的日志。
         from app.tracing import set_trace_id as _set_trace_id
         _set_trace_id(thread_id)
         from app.file_snapshot import set_thread_id as _set_snap_thread
@@ -676,7 +705,11 @@ class RunMixin:
             final = await _app.resume(state, decision=decision, note=note)
             if sp.get(final, INTERRUPT_KEY) is None:
                 self._thread_apps.pop(thread_id, None)  # 挂起链结束
-            return self._finalize(thread_id, final)
+            result = self._finalize(thread_id, final)
+            pid = sp.get(final, "_program_id")
+            if pid and not pid.startswith("loop:") and decision != "reject":
+                return await self._verify_program_run(pid, thread_id, result)
+            return result
         finally:
             # ContextVar 全部复位（此前只复位 model——thread/stream 残留会
             # 泄漏到同一 task 的后续代码）
@@ -689,7 +722,7 @@ class RunMixin:
 
 
 
-    async def _parallel_subrun(self, parent_id: str, task: str, budget: int = 12) -> str:
+    async def _parallel_subrun(self, parent_id: str, task: str, budget: int = 0) -> str:
         """U4: 并发子任务执行单元。为单个子任务构建独立子图（复用主图节点闭包，独立 SynapseState），
         跑至产出 final_output 后返回结果文本。子图禁用 HITL 挂起与流式上抛，避免卡死/污染主图。"""
         import uuid
@@ -698,6 +731,8 @@ class RunMixin:
             messages=[{"role": "user", "content": task}],
             max_steps=budget,
         )
+        from app.security.context import execution_role
+        sp.set(sub, "_api_key_role", execution_role.get())
         sp.set(sub, "_subgraph", True)  # 子图标志：禁用 HITL 挂起 + 流式 token 上抛
         fns = self._node_fns
         sub_app = SynapseGraph(state_schema=SynapseState, checkpoint_saver=None)
@@ -761,7 +796,7 @@ class RunMixin:
         try:
             import json as _json
             from pathlib import Path as _Path
-            p = _Path(__file__).resolve().parent / "graph_config.json"
+            p = _Path(__file__).resolve().parents[1] / "graph_config.json"
             if p.exists():
                 with p.open(encoding="utf-8") as _f:
                     spec = _json.load(_f)

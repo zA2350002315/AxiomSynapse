@@ -43,6 +43,7 @@ class ToolSpec:
     func: Callable
     source: Optional[str] = None  # 工具来源（如 MCP server 名）；None = 本地注册
     priority: int = 0  # 工具优先级，数字越大越排在 tools 列表前面，模型更可能选择
+    read_only: Optional[bool] = None
 
 
 @dataclass
@@ -141,6 +142,24 @@ def _build_parameters_schema(fn: Callable, args_desc: Dict[str, str]) -> Dict[st
     return {"type": "object", "properties": properties, "required": required}
 
 
+class _ToolError(str):
+    """Preserve failure provenance without changing the JSON text returned to callers."""
+
+
+def parse_tool_error(value: Any) -> Optional[dict]:
+    """Only the explicit error contract changes a successful transport into a tool failure."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, TypeError):
+            return None
+    if (isinstance(value, dict) and isinstance(value.get("error_code"), str)
+            and value["error_code"].strip() and isinstance(value.get("message"), str)
+            and type(value.get("retryable")) is bool):
+        return value
+    return None
+
+
 def tool_error(error_code: str, message: str, retryable: bool = False, **extra: Any) -> str:
     """统一错误契约（文档 §3.2.4）：{error_code, message, retryable, ...}。
 
@@ -150,7 +169,7 @@ def tool_error(error_code: str, message: str, retryable: bool = False, **extra: 
     payload = {"error_code": error_code, "message": (message or "")[:500],
                "retryable": bool(retryable)}
     payload.update(extra)
-    return json.dumps(payload, ensure_ascii=False)
+    return _ToolError(json.dumps(payload, ensure_ascii=False))
 
 
 # —— schema 瘦身（2026-09-06 路径乙：全量恒注入替代 lite/full 档位）。
@@ -192,6 +211,7 @@ class ToolRegistry:
 
     def __init__(self, name: str = "default") -> None:
         self.name = name
+        self.revision = 0
         self._tools: Dict[str, ToolSpec] = {}
         self._param_models: Dict[str, Type[BaseModel]] = {}
         # 禁用名单：注册时直接跳过（体验副本/受限实例用，SA_DISABLE_TOOLS 注入）。
@@ -212,6 +232,7 @@ class ToolRegistry:
         schema: Optional[Dict[str, Any]] = None,
         source: Optional[str] = None,
         priority: int = 0,
+        read_only: Optional[bool] = None,
     ) -> Callable:
         """注册一个工具函数；返回原函数（可继续当装饰器用）。
 
@@ -247,8 +268,10 @@ class ToolRegistry:
             func=fn,
             source=source,
             priority=priority,
+            read_only=read_only,
         )
         self._tools[tool_name] = spec
+        self.revision += 1
         if schema is not None:
             self._param_models[tool_name] = self._model_from_schema(tool_name, schema)
         else:
@@ -291,6 +314,7 @@ class ToolRegistry:
     def unregister(self, name: str) -> None:
         """注销指定工具（运行时动态移除 MCP server / 子 Agent 时使用）。"""
         self._tools.pop(name, None)
+        self.revision += 1
         self._param_models.pop(name, None)  # 配套清理：漏掉会留孤儿校验模型（内存泄漏）
         self._schema_cache.pop(name, None)  # 失效 schema 缓存
 
@@ -406,9 +430,20 @@ class ToolRegistry:
     def _classify_error(exc: Exception) -> tuple:
         """错误分类 → (error_code, retryable)。文本关键词兜底识别 MCP 参数类失败。"""
         low = str(exc).lower()
+        if isinstance(exc, FileNotFoundError):
+            return "not_found", False
+        if isinstance(exc, PermissionError):
+            return "permission_denied", False
         if isinstance(exc, TimeoutError):
             return "timeout", True
-        if isinstance(exc, (ConnectionError, OSError)):
+        status = getattr(exc, "status_code", None) or getattr(exc, "status", None) or getattr(exc, "code", None)
+        if status == 429:
+            return "rate_limited", True
+        if status in (401, 403):
+            return "permission_denied", False
+        if status == 404:
+            return "not_found", False
+        if isinstance(exc, ConnectionError) or (type(status) is int and status >= 500):
             return "network_error", True
         if any(k in low for k in ToolRegistry._PARAM_ERR_KEYWORDS):
             return "invalid_params", True
@@ -451,14 +486,19 @@ class ToolRegistry:
                         "tool_timeout",
                         f"工具执行超时（{int(timeout_s)}s），已取消",
                         retryable=False))
+            failure = parse_tool_error(result) if isinstance(result, _ToolError) else None
+            if failure is not None:
+                return ToolResult(ok=False, name=name, error=json.dumps(failure, ensure_ascii=False, default=str))
             return ToolResult(ok=True, name=name, result=result)
         except ValidationError as exc:
             return ToolResult(ok=False, name=name, error=tool_error(
                 "invalid_params", self._fmt_validation_error(exc), retryable=True))
         except Exception as exc:  # noqa: BLE001 - 工具异常一律转换为标准化结果
             code, retryable = self._classify_error(exc)
+            retry_after = (getattr(exc, "headers", None) or {}).get("Retry-After")
+            extra = {"retry_after": retry_after} if code == "rate_limited" and retry_after is not None else {}
             return ToolResult(ok=False, name=name, error=tool_error(
-                code, f"{type(exc).__name__}: {exc}", retryable=retryable))
+                code, f"{type(exc).__name__}: {exc}", retryable=retryable, **extra))
 
     async def acall(self, name: str, **kwargs: Any) -> ToolResult:
         """异步调用工具（kwargs 便捷形式）——内部委托 acall_with。

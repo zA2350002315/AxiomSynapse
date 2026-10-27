@@ -142,7 +142,8 @@ def start_config_watcher():
                 try:
                     from app.llm_registry import hot_reload_router
                     from app.config.models import configured_default_model
-                    ids = hot_reload_router(AGENT.router, configured_default_model())
+                    AGENT.model = configured_default_model() or None
+                    ids = hot_reload_router(AGENT.router, AGENT.model)
                     logger.info(f"[config] models.json 已热加载，注册 {len(ids)} 个模型")
                 except Exception as exc:  # noqa: BLE001
                     logger.info(f"[config] models.json 热加载失败: {exc}")
@@ -150,7 +151,7 @@ def start_config_watcher():
                 snap["rt"] = _mtime(rp)
                 try:
                     rt = load_runtime_settings()
-                    if rt.get("max_steps"):
+                    if rt.get("max_steps") is not None:
                         AGENT.max_steps = int(rt["max_steps"])
                     if rt.get("max_context_tokens"):
                         AGENT.max_context_tokens = int(rt["max_context_tokens"])
@@ -405,6 +406,13 @@ def run_async(coro, timeout: float = 300.0):
         raise
 
 
+async def await_engine(coro):
+    """Await and cancel engine work on the loop that owns its MCP transports."""
+    if _LOOP is None or asyncio.get_running_loop() is _LOOP:
+        return await coro
+    return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(coro, _LOOP))
+
+
 class _ClientGone(Exception):
     """SSE 客户端提前断开：写入 wfile 失败。"""
 
@@ -533,8 +541,10 @@ def ensure_agent() -> str:
                 logger.warning("发布 agent ready WS 事件失败: %s", e)
             # 初始化新模块集成（RAG / 多智能体 / 预构建工具集 / 可观测性）
             # 所有集成都通过环境变量控制，默认禁用，不影响现有功能
+            _durable_executor = None
             try:
                 _integration_result = init_all_integrations(AGENT.registry, agent_getter=lambda: AGENT)
+                _durable_executor = _integration_result.get("durable_execution", {}).get("task_executor")
                 _total_extra = (len(_integration_result.get("extra_tools", []))
                                + len(_integration_result.get("rag_tools", []))
                                + len(_integration_result.get("orchestration_tools", [])))
@@ -573,6 +583,12 @@ def ensure_agent() -> str:
                 AGENT.scan_programs_dir()
             except Exception as exc:  # noqa: BLE001 - 程序扫描失败不影响主引擎
                 logger.info(f"[agent] 程序目录扫描失败: {exc}")
+            if _durable_executor is not None:
+                try:
+                    recovered = run_async(_durable_executor.recover_on_startup())
+                    logger.info("[durable] 启动恢复已调度 %d 个任务", recovered)
+                except Exception:
+                    logger.exception("[durable] 启动恢复失败")
             # 本地模型懒加载：不在服务启动时自动启动，用户配置/选择后才启动
             def _init_local():
                 global _RESTORED_MGR
