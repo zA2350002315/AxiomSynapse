@@ -18,6 +18,11 @@ const DEDUP_MS = 30_000;
 let _inFlight = 0;
 const MAX_IN_FLIGHT = 4;
 
+export function isResizeObserverNotification(message: string): boolean {
+  return message === "ResizeObserver loop completed with undelivered notifications."
+    || message === "ResizeObserver loop limit exceeded";
+}
+
 export function reportClientError(e: ClientError): void {
   const message = (e.message || "").trim();
   if (!message) return;

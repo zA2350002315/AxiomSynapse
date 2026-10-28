@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useUi } from "../store/ui";
 import { isRetryable } from "../lib/api";
-import { reportClientError } from "../lib/clientLog";
+import { isResizeObserverNotification, reportClientError } from "../lib/clientLog";
 
 const NOISE = ["favicon", "404"];
 const isNoise = (s: string) => NOISE.some((n) => s.includes(n));
@@ -21,6 +21,10 @@ export default function ErrorBar() {
     const onErr = (e: ErrorEvent) => {
       const msg = e.message || "";
       if (!msg || isNoise(msg)) return;
+      if (isResizeObserverNotification(msg)) {
+        reportClientError({ level: "warning", message: msg, url: e.filename, line: e.lineno, col: e.colno });
+        return;
+      }
       const detail = [
         e.error instanceof Error ? e.error.stack : "",
         e.filename ? `at ${e.filename}:${e.lineno}:${e.colno}` : "",
