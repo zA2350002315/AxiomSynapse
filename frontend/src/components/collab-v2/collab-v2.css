@@ -71,7 +71,7 @@
 .collab-v2-start-btn {
   padding: 12px 24px;
   background: var(--pink);
-  color: white;
+  color: var(--on-accent);
   border: none;
   border-radius: 10px;
   font-size: 15px;
@@ -106,7 +106,7 @@
 .collab-v2-loading-overlay {
   position: absolute;
   inset: 0;
-  background: rgba(255, 255, 255, 0.8);
+  background: color-mix(in srgb, var(--bg1) 80%, transparent);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -202,7 +202,7 @@
 
 .collab-v2-toolbar-btn.primary {
   background: var(--pink);
-  color: white;
+  color: var(--on-accent);
   border-color: var(--pink);
 }
 
@@ -494,7 +494,7 @@
 
 .collab-v2-message-bubble.human-bubble {
   background: var(--pink);
-  color: white;
+  color: var(--on-accent);
   border-bottom-right-radius: 4px;
 }
 
@@ -840,7 +840,7 @@
 
 .collab-v2-input-btn.send-btn {
   background: var(--pink);
-  color: white;
+  color: var(--on-accent);
   font-weight: 500;
 }
 
@@ -891,7 +891,7 @@
   height: 52px;
   border-radius: 50%;
   background: var(--pink);
-  color: white;
+  color: var(--on-accent);
   border: none;
   font-size: 24px;
   cursor: pointer;
@@ -948,3 +948,10 @@
   from { opacity: 0; transform: scale(0.96) translateY(8px); }
   to { opacity: 1; transform: scale(1) translateY(0); }
 }
+
+:root[data-theme="dark"] .collab-v2-tool-call-header { border-color: var(--line); }
+:root[data-theme="dark"] .collab-v2-tool-call-name { color: var(--txt); }
+:root[data-theme="dark"] .collab-v2-tool-result-message.success { border-color: var(--green); }
+:root[data-theme="dark"] .collab-v2-tool-result-message.error { border-color: var(--red); }
+:root[data-theme="dark"] .collab-v2-tool-result-message.success .collab-v2-tool-result-header { color: var(--green); }
+:root[data-theme="dark"] .collab-v2-tool-result-message.error .collab-v2-tool-result-header { color: var(--red); }

@@ -312,7 +312,7 @@ export default function SkillsPane() {
                 cursor: "pointer", transition: "all 0.15s",
                 background: category === c.id ? "var(--accent, #3b82f6)" : "transparent",
                 borderColor: category === c.id ? "var(--accent, #3b82f6)" : "var(--border, #d1d5db)",
-                color: category === c.id ? "#fff" : "inherit",
+                color: category === c.id ? "var(--on-accent)" : "inherit",
                 opacity: category === c.id ? 1 : 0.7,
               }}
             >

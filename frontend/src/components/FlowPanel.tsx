@@ -514,7 +514,7 @@ function FilterChip({ active, onClick, label, count, color, icon }: {
         borderRadius: 10, border: "1px solid", cursor: "pointer", transition: "all 0.15s",
         background: active ? (color || "var(--accent, #3b82f6)") : "transparent",
         borderColor: active ? (color || "var(--accent, #3b82f6)") : "var(--border, #d1d5db)",
-        color: active ? "#fff" : "inherit",
+        color: active ? (color ? "#fff" : "var(--on-accent)") : "inherit",
         opacity: active ? 1 : 0.7,
       }}
     >
