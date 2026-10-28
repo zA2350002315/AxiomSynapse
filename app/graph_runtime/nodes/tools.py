@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 from typing import Any, Dict
 
 from synapse_agent import SynapseState, SynapseError
@@ -171,9 +172,9 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
             # 工具调用级超时护栏（2026-09-02 修复）：某工具（网络/子代理/阻塞后端）挂起时
             # 不再拖死整条图主循环；超时返回可读错误，交由引擎既有失败自愈/重规划路径兜底。
             # 使用 asyncio.timeout（定时器护栏，不额外 create_task，保持轻量）。
-            _tool_timeout = float(get_config().tools.tool_timeout)
+            _tool_timeout = float(os.getenv("SA_TOOL_TIMEOUT") or get_config().tools.tool_timeout)
             try:
-                async with asyncio.timeout(_tool_timeout):
+                async with asyncio.timeout(_tool_timeout if _tool_timeout > 0 else None):
                     _stok = _ACTIVE_STATE.set(state)
                     try:
                         result = await ctx.registry.acall_with(call["action"], args)
@@ -182,7 +183,7 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
             except TimeoutError:
                 result = ToolResult(
                     ok=False, name=call["action"],
-                    error=tool_error("timeout", f"工具「{call['action']}」执行超时（>{_tool_timeout:.0f}s），请先核对执行现状。", retryable=True))
+                    error=tool_error("timeout", f"工具「{call['action']}」执行超时（>{_tool_timeout:g}s），请先核对执行现状。", retryable=_spec is not None and _spec.read_only is True))
         _dur = time.time() - _t0
         # Prometheus 工具调用指标埋点（无副作用）
         try:

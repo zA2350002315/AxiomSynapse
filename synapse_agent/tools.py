@@ -44,6 +44,7 @@ class ToolSpec:
     source: Optional[str] = None  # 工具来源（如 MCP server 名）；None = 本地注册
     priority: int = 0  # 工具优先级，数字越大越排在 tools 列表前面，模型更可能选择
     read_only: Optional[bool] = None
+    source_version: Optional[str] = None
 
 
 @dataclass
@@ -233,6 +234,7 @@ class ToolRegistry:
         source: Optional[str] = None,
         priority: int = 0,
         read_only: Optional[bool] = None,
+        source_version: Optional[str] = None,
     ) -> Callable:
         """注册一个工具函数；返回原函数（可继续当装饰器用）。
 
@@ -269,6 +271,7 @@ class ToolRegistry:
             source=source,
             priority=priority,
             read_only=read_only,
+            source_version=source_version,
         )
         self._tools[tool_name] = spec
         self.revision += 1
@@ -468,24 +471,32 @@ class ToolRegistry:
             validated = model.model_validate(kwargs)
             # exclude_unset：只透传调用方显式提供的参数（外部工具不要塞默认值）
             call_args = validated.model_dump(exclude_unset=True)
+            timeout_s = float(os.getenv("SA_TOOL_TIMEOUT") or 0)
             if inspect.iscoroutinefunction(spec.func):
-                result = await spec.func(**call_args)
+                timeout = asyncio.timeout(timeout_s if timeout_s > 0 else None)
+                try:
+                    async with timeout:
+                        result = await spec.func(**call_args)
+                except TimeoutError:
+                    if not timeout.expired():
+                        raise
+                    return ToolResult(ok=False, name=name, error=tool_error(
+                        "timeout", f"工具执行超时（{timeout_s:g}s），请先核对实际状态",
+                        retryable=spec.read_only is True))
             else:
                 # 同步工具丢到线程池执行，避免阻塞事件循环。
                 # 工具函数大多是 IO 密集型（文件读写、HTTP、SQLite 查、进程等待），
                 # 用默认线程池（默认 = min(32, os.cpu_count() + 4)）足够。
-                # P2 还债：外层 wait_for 超时兜底，防止自定义工具永久阻塞 worker 线程。
-                timeout_s = float(os.getenv("SA_TOOL_TIMEOUT", "30"))  # 默认30s，长IO工具用 SA_TOOL_TIMEOUT 覆盖
                 try:
                     result = await asyncio.wait_for(
                         asyncio.to_thread(spec.func, **call_args),
-                        timeout=timeout_s,
+                        timeout=timeout_s if timeout_s > 0 else None,
                     )
                 except asyncio.TimeoutError:
                     return ToolResult(ok=False, name=name, error=tool_error(
                         "tool_timeout",
-                        f"工具执行超时（{int(timeout_s)}s），已取消",
-                        retryable=False))
+                        f"工具执行超时（{timeout_s:g}s）；同步工具可能仍在运行，请先核对实际状态",
+                        retryable=spec.read_only is True))
             failure = parse_tool_error(result) if isinstance(result, _ToolError) else None
             if failure is not None:
                 return ToolResult(ok=False, name=name, error=json.dumps(failure, ensure_ascii=False, default=str))

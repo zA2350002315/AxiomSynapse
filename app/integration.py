@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 from typing import Any, Dict, List, Optional
@@ -390,11 +391,17 @@ def init_durable_execution(agent_getter: Optional[Any] = None) -> Dict[str, Any]
             async def snapshot(graph, state, phase):
                 if state.thread_id != thread_id:
                     return
-                tm.save_checkpoint(task.task_id, thread_id=thread_id,
-                                   step=state.step_count, node_name=state.next_node or "",
-                                   state={"graph_state": state.model_dump(mode="json"),
-                                          "graph_spec": getattr(graph, "execution_spec", None)},
-                                   metadata={"phase": phase})
+                write = asyncio.create_task(asyncio.to_thread(
+                    tm.save_checkpoint, task.task_id, thread_id=thread_id,
+                    step=state.step_count, node_name=state.next_node or "",
+                    state={"graph_state": state.model_dump(mode="json"),
+                           "graph_spec": getattr(graph, "execution_spec", None)},
+                    metadata={"phase": phase}))
+                try:
+                    await asyncio.shield(write)
+                except asyncio.CancelledError:
+                    await asyncio.gather(write, return_exceptions=True)
+                    raise
             token = checkpoint_observer.set(snapshot)
             try:
                 if checkpoint and "graph_state" in checkpoint.state:

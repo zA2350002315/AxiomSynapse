@@ -31,7 +31,11 @@ def _is_running(ctx, thread_id):
 
 async def handle_list_interrupted(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/sessions/interrupted —— 列出所有未完成会话。"""
-    sessions = _sc.list_interrupted_sessions()
+    try:
+        sessions = _sc.list_interrupted_sessions()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[recovery] 列出检查点失败: %s", exc)
+        return fail(503, "检查点读取失败，请重试", "RECOVERY_LOAD_FAILED")
     return ok({"sessions": sessions, "total": len(sessions)})
 
 

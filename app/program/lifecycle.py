@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
+import marshal
+import os
 from pathlib import Path
+from synapse_agent import SynapseError
 
 
 def file_digest(path) -> str:
@@ -56,17 +60,28 @@ def output_paths(name, args, result, root) -> list[str]:
 
 
 def tool_signature(spec) -> str:
-    payload = {"parameters": spec.parameters, "source": spec.source, "read_only": spec.read_only}
+    payload = {"parameters": spec.parameters, "source": spec.source, "read_only": spec.read_only,
+               "source_version": spec.source_version}
+    code = getattr(spec.func, "__code__", None)
+    if code:
+        payload["bytecode"] = hashlib.sha256(marshal.dumps(code)).hexdigest()
+    try:
+        payload["implementation"] = inspect.getsource(spec.func)
+    except (OSError, TypeError):
+        payload["implementation"] = f"{getattr(spec.func, '__module__', '')}:{getattr(spec.func, '__qualname__', '')}"
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def input_paths(name, args, root) -> list[Path]:
     # Only explicit file/directory reads are tracked. External services need their own acceptance tests.
-    if not any(word in name.lower() for word in ("read", "list", "grep", "search_files", "directory_tree")):
+    if not any(word in name.lower() for word in ("read", "list", "grep", "search_files", "directory_tree", "glob_files", "find_files")):
         return []
     paths = []
-    for key in ("path", "file_path", "directory", "dir_path", "paths", "root"):
-        value = args.get(key)
+    for key, value in args.items():
+        lower = str(key).lower()
+        if lower not in ("path", "paths", "file", "filename", "directory", "dir", "folder", "root", "source") and not lower.endswith(
+                ("_path", "_paths", "_file", "_filename", "_directory", "_dir", "_folder")):
+            continue
         for item in value if isinstance(value, list) else [value]:
             if isinstance(item, str):
                 try:
@@ -78,27 +93,56 @@ def input_paths(name, args, root) -> list[Path]:
     return paths
 
 
-def input_digest(path, outputs=()) -> str:
+def input_digest(path, outputs=(), recursive=False) -> str:
     path = Path(path)
     if path.is_file():
         return file_digest(path)
-    # A listing tracks child names; contents of files actually read are tracked separately.
     excluded = {Path(p).resolve() for p in outputs}
+    if recursive:
+        digest, visited, separator = hashlib.sha256(), set(), b""
+        digest.update(b"[")
+        def record(entry):
+            nonlocal separator
+            digest.update(separator)
+            digest.update(json.dumps(entry, ensure_ascii=False).encode())
+            separator = b", "
+        def raise_walk_error(error):
+            raise error
+        for folder, dirs, files in os.walk(path, followlinks=True, onerror=raise_walk_error):
+            current = Path(folder)
+            identity = current.resolve()
+            if identity in visited:
+                dirs[:] = []
+                continue
+            visited.add(identity)
+            dirs[:] = sorted(name for name in dirs if (current / name).resolve() not in excluded)
+            for name in dirs:
+                record((str((current / name).relative_to(path)), "directory"))
+            for name in sorted(files):
+                child = current / name
+                if child.resolve() in excluded:
+                    continue
+                record((str(child.relative_to(path)), file_digest(child) if child.is_file() else "other"))
+        digest.update(b"]")
+        return digest.hexdigest()
     entries = sorted((p.name, p.is_dir()) for p in path.iterdir() if p.resolve() not in excluded)
     return hashlib.sha256(json.dumps(entries, ensure_ascii=False).encode()).hexdigest()
 
 
 def capture_environment(registry, calls, root, outputs) -> dict:
-    tools, inputs = {}, {}
+    tools, inputs, recursive_inputs = {}, {}, set()
     for call in calls:
         tools[call["name"]] = tool_signature(registry.get(call["name"]))
         for path in input_paths(call["name"], call["args"], root):
             # In-place edits depend on the checked output too; later user edits must invalidate replay.
-            inputs[str(path)] = input_digest(path, outputs)
+            if path.is_dir() and any(term in call["name"].lower() for term in ("grep", "search_files", "directory_tree", "glob_files", "find_files")):
+                recursive_inputs.add(str(path))
+            inputs[str(path)] = input_digest(path, outputs, recursive=str(path) in recursive_inputs)
         for path, digest in call.get("inputs", {}).items():
             if path not in outputs and file_digest(path) != digest:
                 raise ValueError(f"首次执行后输入已经变化，请先重新完成任务：{path}")
-    return {"workdir": str(Path(root).resolve()), "tools": tools, "inputs": inputs}
+    return {"workdir": str(Path(root).resolve()), "tools": tools, "inputs": inputs,
+            "recursive_inputs": sorted(recursive_inputs)}
 
 
 def environment_change(artifact, registry, root) -> str | None:
@@ -110,13 +154,13 @@ def environment_change(artifact, registry, root) -> str | None:
     for name, signature in environment.get("tools", {}).items():
         try:
             if tool_signature(registry.get(name)) != signature:
-                return f"工具 {name} 的参数或来源已变化"
-        except KeyError:
+                return f"工具 {name} 的参数、来源或实现已变化"
+        except (KeyError, SynapseError):
             return f"工具 {name} 已不可用"
     outputs = [check.path for check in artifact.acceptance.artifacts]
     for path, digest in environment.get("inputs", {}).items():
         try:
-            if input_digest(path, outputs) != digest:
+            if input_digest(path, outputs, recursive=path in environment.get("recursive_inputs", [])) != digest:
                 return f"输入已变化：{path}"
         except OSError:
             return f"输入已不可用：{path}"

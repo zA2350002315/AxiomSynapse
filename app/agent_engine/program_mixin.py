@@ -380,7 +380,7 @@ class ProgramMixin:
                 path = workspace_file(raw, root)
                 if str(path) not in available:
                     raise ValueError("只能保存本轮实际产生的文件")
-                digest = file_digest(path)
+                digest = await asyncio.to_thread(file_digest, path)
                 if expected and expected.get(str(path)) != digest:
                     raise ValueError("检查后文件已变化，请重新检查后保存")
                 checks.append({"path": str(path), "sha256": digest})
@@ -392,7 +392,7 @@ class ProgramMixin:
             nodes = [{"id": f"step-{i}", "kind": "tool", "tool": c["name"],
                       "args": copy.deepcopy(c["args"])} for i, c in enumerate(calls)]
             nodes.append({"id": "done", "kind": "answer", "template": "已复用经过检查的步骤。产物：\n" + "\n".join(paths)})
-            environment = capture_environment(self.registry, calls, root, [c["path"] for c in checks])
+            environment = await asyncio.to_thread(capture_environment, self.registry, calls, root, [c["path"] for c in checks])
             art = ProgramArtifact.model_validate({
                 "id": old.id if old else "task-" + uuid.uuid4().hex[:12],
                 "version": old.version + 1 if old else 1, "task": {"description": task},
@@ -554,7 +554,7 @@ class ProgramMixin:
         try:
             for attempt in range(max_recompiles + 1):
                 # —— 腐烂检测（环境漂移）前置门 ——
-                rot = self._check_program_rot(art)
+                rot = await asyncio.to_thread(self._check_program_rot, art)
                 if rot and art.provenance.compiled_by == "manual":
                     # 手写工件不被 LLM 自动重写（毒回路纪律）：腐烂如实报错，人工修订
                     return {"error": f"程序 {pid} 腐烂（manual 归属，不自动重编译）：{rot}"}

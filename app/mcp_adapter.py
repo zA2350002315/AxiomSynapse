@@ -289,6 +289,8 @@ class MCPToolAdapter:
                     "name": t.name,
                     "description": t.description or "",
                     "inputSchema": t.input_schema or {},
+                    "annotations": (t.annotations.model_dump(by_alias=True, exclude_none=True)
+                                    if getattr(t, "annotations", None) is not None else {}),
                 }
                 for t in listed.tools
                 if wanted is None or t.name in wanted
@@ -479,6 +481,7 @@ class MCPToolAdapter:
                 schema=input_schema,
                 source=self.name,
                 read_only=(spec.get("annotations") or {}).get("readOnlyHint"),
+                source_version=self._server_info.get("version") or None,
                 priority=0,  # 所有工具平等，模型根据场景自己判断
             )
             names.append(reg_name)

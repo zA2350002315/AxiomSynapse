@@ -288,19 +288,13 @@ def save_checkpoint(thread_id: str, state: Any, *,
 
 def load_checkpoint(thread_id: str) -> Optional[SessionCheckpoint]:
     """加载会话检查点元数据。"""
-    try:
-        return get_store().get(thread_id)
-    except Exception:  # noqa: BLE001
-        return None
+    return get_store().get(thread_id)
 
 
 def list_interrupted_sessions() -> List[Dict[str, Any]]:
     """列出所有 interrupted 状态的会话（供 API / UI 调用）。"""
-    try:
-        cps = get_store().list_by_status([SessionStatus.INTERRUPTED])
-        return [cp.to_dict() for cp in cps]
-    except Exception:  # noqa: BLE001
-        return []
+    cps = get_store().list_by_status([SessionStatus.INTERRUPTED])
+    return [cp.to_dict() for cp in cps]
 
 
 def delete_checkpoint(thread_id: str) -> bool:

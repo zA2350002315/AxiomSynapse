@@ -41,15 +41,15 @@ def test_resumed_program_still_runs_artifact_acceptance(tmp_path, monkeypatch, c
     async def scenario():
         await engine.run("original", task)
         await engine.save_session_program("original", [str(output)])
+        engine.hitl_mode = "strict"
+        engine._build_graph()
+        result = await engine.run("approval", task)
+        assert result.get("pending"), result
         if corrupt:
             def bad_report(source, output_path):
                 Path(output_path).write_text('{"count":99}', encoding="utf-8")
                 return {"output_path": output_path}
             engine.registry.get("write_report").func = bad_report
-        engine.hitl_mode = "strict"
-        engine._build_graph()
-        result = await engine.run("approval", task)
-        assert result.get("pending"), result
         for _ in range(4):
             result = await engine.resume("approval", "approve")
             if not result.get("pending"):

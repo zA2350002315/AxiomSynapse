@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import sqlite3
 import time
 import traceback
 from pathlib import Path
@@ -603,7 +604,11 @@ async def handle_program(request: Request, ctx=Depends(get_auth_ctx)):
         if msg:
             out["route_preview"] = agent._route_program(msg)
         return out
-    out = await await_engine(snapshot())
+    try:
+        out = await await_engine(snapshot())
+    except sqlite3.Error as exc:
+        logger.warning("[program] 读取会话检查点失败: %s", exc)
+        return fail(503, "检查点读取失败，请重试", "RECOVERY_LOAD_FAILED")
     session = out["session"]
     download = request.query_params.get("download")
     if download:

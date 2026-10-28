@@ -74,7 +74,7 @@ class ToolsConfig(BaseModel):
     """工具配置。"""
     disable_tools: List[str] = Field(default_factory=list)
     tool_cache_ttl: int = 30
-    tool_timeout: int = 600  # 全局工具超时（秒），可用 SA_TOOL_TIMEOUT 覆盖；powershell 内部上限同此量级
+    tool_timeout: int = 0  # 0 表示不限；可用 SA_TOOL_TIMEOUT 显式设置秒数。
     cmd_circuit_fails: int = 6
     cmd_circuit_window: int = 10
 

@@ -7,15 +7,25 @@ import { readFile } from "node:fs/promises";
 globalThis.localStorage = { getItem: () => null };
 const bundle = await build({
   stdin: {
-    contents: 'export { fetchSettings, saveSettings } from "./src/lib/api"; export { useUi } from "./src/store/ui";',
+    contents: 'export { fetchSettings, saveSettings, fetchInterruptedSessions } from "./src/lib/api"; export { useUi } from "./src/store/ui";',
     resolveDir: fileURLToPath(new URL("..", import.meta.url)),
   },
   bundle: true, write: false, platform: "node", format: "esm",
   define: { "import.meta.env.VITE_API_BASE": '""' },
 });
-const { fetchSettings, saveSettings, useUi } = await import(
+const { fetchSettings, saveSettings, fetchInterruptedSessions, useUi } = await import(
   `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`);
 const respond = (data) => new Response(JSON.stringify({ ok: true, data }));
+
+test("recovery list reports errors instead of presenting an empty list", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({ ok: false, error: "检查点读取失败，请重试" }), { status: 503 });
+    await assert.rejects(fetchInterruptedSessions(), /检查点读取失败/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
 
 test("system settings sections are rendered once", async () => {
   const source = await readFile(new URL("../src/components/settings/GeneralPane.tsx", import.meta.url), "utf8");

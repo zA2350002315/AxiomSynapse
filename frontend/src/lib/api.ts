@@ -800,8 +800,7 @@ export interface InterruptedSession {
 }
 
 export const fetchInterruptedSessions = () =>
-  safeGet<{ sessions: InterruptedSession[]; total: number }>(
-    "/api/sessions/interrupted", { sessions: [], total: 0 });
+  getJson<{ sessions: InterruptedSession[]; total: number }>("/api/sessions/interrupted");
 
 export const recoverSession = (threadId: string) =>
   postJson<{ thread_id: string; status: string; needs_confirmation: boolean }>(

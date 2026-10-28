@@ -44,7 +44,7 @@ def recovery_for(entry: dict) -> dict:
         category, action = "environment", "inspect_state"
     elif code in ("timeout", "tool_timeout", "network_error", "rate_limited"):
         category = "transient"
-        action = "retry_later" if failure.get("retryable") and (entry.get("read_only") is True or code == "rate_limited") else "inspect_state"
+        action = "retry_later" if failure.get("retryable") and entry.get("read_only") is True else "inspect_state"
     else:
         category = "execution"
         action = "inspect_state" if entry.get("read_only") is False or entry.get("outputs_before") or entry.get("outputs_after") else "switch_strategy"
