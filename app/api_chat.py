@@ -571,9 +571,14 @@ async def handle_rollback(request: Request, ctx=Depends(get_auth_ctx)):
         index = int(body.get("index"))
     except (TypeError, ValueError):
         return fail(400, "index 必须是整数", "INVALID_PARAM")
+    running = ctx.running.get(thread_id)
+    if running is not None and not running.done():
+        return fail(409, "会话仍在执行，请先停止后再回退", "THREAD_BUSY")
     try:
         result = await await_engine(ctx.agent.rollback_thread(thread_id, index))
         return ok(result)
+    except BlockingIOError as exc:
+        return fail(409, str(exc), "THREAD_BUSY")
     except Exception as exc:  # noqa: BLE001
         return fail(502, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
 

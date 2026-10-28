@@ -69,27 +69,33 @@ class SessionMixin:
         还原后状态写回 SQLite saver，下一轮 /api/chat 的 restore_session 即加载回退点，
         实现「用户反悔 / 撤回到上一节点」语义。返回回退后的回退点元信息。
         """
-        hist = self._rollback_history.get(thread_id)
-        if not hist:
-            raise SynapseError(f"thread '{thread_id}' 暂无回退点（需先跑过至少一个节点）")
-        if index < 0 or index >= len(hist):
-            raise SynapseError(f"index 越界：合法范围 0~{len(hist) - 1}，收到 {index}")
-        snap = hist[index]["state"].model_copy(deep=True)
-        # 写回持久 checkpoint：下一轮恢复即落到该回退点（in-memory _step_saver 由 run 期间重写，无需动）。
-        await self.saver.save(thread_id, snap)
-        # 截断尾部：回退点之后的历史已失效
-        self._rollback_history[thread_id] = hist[:index + 1]
-        e = hist[index]
-        # 清掉内存里的旧活动会话，强制下一轮从 saver 重新加载回退点
-        self.sessions.pop(thread_id, None)
-        return {
-            "rolled_back_to": index,
-            "node": e["node"],
-            "step_count": e["step_count"],
-            "ts": e["ts"],
-            "preview": e["preview"],
-            "remaining_points": len(self._rollback_history[thread_id]),
-        }
+        lock = self._lock_for(thread_id)
+        if lock.locked() or getattr(lock, "_waiters", None):
+            raise BlockingIOError("会话仍在执行，请先停止后再回退")
+        async with lock:
+            # 旧后台保存必须先结束，避免在回退写入之后覆盖它。
+            await asyncio.gather(*self._session_saves.get(thread_id, ()), return_exceptions=True)
+            hist = self._rollback_history.get(thread_id)
+            if not hist:
+                raise SynapseError(f"thread '{thread_id}' 暂无回退点（需先跑过至少一个节点）")
+            if index < 0 or index >= len(hist):
+                raise SynapseError(f"index 越界：合法范围 0~{len(hist) - 1}，收到 {index}")
+            snap = hist[index]["state"].model_copy(deep=True)
+            # 写回持久 checkpoint：下一轮恢复即落到该回退点（in-memory _step_saver 由 run 期间重写，无需动）。
+            await self.saver.save(thread_id, snap)
+            # 截断尾部：回退点之后的历史已失效
+            self._rollback_history[thread_id] = hist[:index + 1]
+            e = hist[index]
+            # 清掉内存里的旧活动会话，强制下一轮从 saver 重新加载回退点
+            self.sessions.pop(thread_id, None)
+            return {
+                "rolled_back_to": index,
+                "node": e["node"],
+                "step_count": e["step_count"],
+                "ts": e["ts"],
+                "preview": e["preview"],
+                "remaining_points": len(self._rollback_history[thread_id]),
+            }
 
     def _prune_sessions(self, keep):
         return session_io.prune_sessions(self, keep)

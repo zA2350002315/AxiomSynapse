@@ -119,7 +119,8 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
     _planned_outputs = output_paths(call["action"], args, "", _workdir())
     _before_outputs = await asyncio.to_thread(snapshot_outputs, _planned_outputs)
     _inputs = {}
-    for _path in input_paths(call["action"], args, _workdir()):
+    _read_paths = input_paths(call["action"], args, _workdir())
+    for _path in _read_paths:
         if _path.is_file():
             try:
                 _inputs[str(_path)] = await asyncio.to_thread(file_digest, _path)
@@ -130,8 +131,13 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
     # 工具结果短 TTL 缓存（机制层）：同工具+同参数的只读调用在 TTL 内直接回缓存，
     # 砍掉"分页回读同一段/重复检索"类空转轮。只缓存成功且非写类/非执行类/非委派类/
     # 非生图类结果；SA_TOOL_CACHE_TTL=0 关闭。
+    # 目录工具可能递归读取，文件指纹不足以判断这类缓存是否仍然有效。
+    _spec = ctx.registry.get(call["action"])
     _cacheable = (ctx._tool_cache_ttl > 0 and not lock
                   and not sp.get(state, "_program_id")
+                  and _spec.read_only is not False
+                  and (not _spec.source or _spec.read_only is True)
+                  and not any(path.is_dir() for path in _read_paths)
                   and call["action"] not in _TOOL_CACHE_NO
                   and "image" not in call["action"].lower()
                   and not _is_write_action(call["action"], ctx.sensitive))
@@ -253,7 +259,6 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
         _issue = str(_issue) if _issue else None
         _has_check = result.name in ("code_exec", "powershell") or result.name in getattr(ctx.agent, "_verify_hooks", {})
         _verification = {"status": "failed" if _issue else "passed" if _has_check else "not_configured", "issue": _issue}
-    _spec = ctx.registry.get(call["action"])
     state.tool_calls_log.append({
         "id": call.get("id"),
         "name": result.name, "ok": result.ok,
