@@ -397,8 +397,7 @@ class SynapseGraph:
                 # 炸掉整轮已完成的节点工作（checkpoint 已逐步落盘，但 reply 全无）。
                 state.error = f"[router:{current}] {type(exc).__name__}: {exc}"
                 logger.exception("Router for node '%s' failed; ending run with error", current)
-                state.next_node = None
-                return state
+                nxt = None
             state.next_node = None if nxt is None or nxt == END else nxt
             # Checkpoint 先于 end_hooks 落盘：save() 完成本节点唯一一次深拷贝，
             # end 钩子（rollback 快照等）经 saver.peek() 复用该副本，避免每节点
@@ -489,8 +488,7 @@ class SynapseGraph:
             # （追加 assistant 消息、置 tool_calls、累加 scratchpad 计数器、写
             # last_usage 等）。若直接重跑下一次 attempt，会带着上一次的半成品状态
             # → 消息重复 / 计数翻倍 / 工具调用残留，重试反而放大污染。
-            # 仅在「本次失败后还会重试」时付深拷贝快照的代价（max_retries 通常 ≤2，
-            # 且只在真发生可重试异常时才走到这里，正常路径零开销）。
+            # 本次失败后还会重试时必须预先备份，失败后才复制已无法撤销原地改写。
             snapshot = (current.model_copy(deep=True)
                         if attempt < spec.max_retries else None)
             try:

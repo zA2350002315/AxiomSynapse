@@ -12,6 +12,7 @@ from app.state_schema import sp
 from app.config import get_config
 from synapse_agent.keys import LAST_TOOL_CALL_KEY, TOOL_CALL_KEY
 from app.graph_runtime.recovery import assess_batch, fingerprint, snapshot_outputs
+from app.graph_runtime.loop_guard import RETRIEVAL_COUNT
 from synapse_agent.tools import tool_error
 
 from .planner import _render_program_args  # noqa: F401  (re-exported for tool_node)
@@ -536,7 +537,7 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
         # 合并是实现正确性的关键：字段必须按「累加/覆盖」区分策略，否则并行分支互相覆盖
         # 会丢失数据——list/set 型累加器走累加，plan 走并集打勾，其余标量才覆盖。
         _LIST_KEYS = ("tools_used", "tool_calls_log", "generated_images",
-                      "skills_used", "_recent_tool_sigs")  # 列表累加
+                      "skills_used", "_recent_tool_sigs", "_a2a_delegations")  # 列表累加
         # 注：_recent_tool_sigs 2026-09-06 审查加入——此前在 _exec_one（影子）内
         # append 且不在 _LIST_KEYS → 并行分支 merge 时走标量后写覆盖，只留最后完成
         # 分支的 append，其余分支丢失（与 tool_calls_log 同类"累加器在影子视图"模式，
@@ -549,16 +550,16 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
         # 空产出计数不做后写覆盖（并行分支从同一过期基线各自 +1，覆盖会使计数永远停在 1）；
         # 批次合并后据各分支结果统一重算（见 gather 之后）。
         _STREAK_KEY = "_empty_yield_streak"
+        _COUNTER_KEYS = ("_tool_cache_hits", "_explore_reads", RETRIEVAL_COUNT)
 
         async def _exec_isolated(call: Dict[str, Any]) -> Dict[str, Any]:
-            """在隔离容器中执行单个工具调用，返回结果快照（整份 scratchpad + 新增消息）。"""
+            """隔离执行；仅返回新增消息、累加器和实际改变的状态。"""
             import copy
-            # 创建 state 的浅拷贝用于并发执行，避免直接修改共享 state
-            local_state = copy.deepcopy(state)
-            local_state.messages = list(state.messages)  # 独立的消息列表副本
-            # scratchpad 必须 deepcopy：嵌套可变值（plan 等列表/字典）若共享引用，
-            # 并行分支会互相污染（浅 dict 拷贝只断开顶层）
-            local_state.scratchpad = copy.deepcopy(state.scratchpad)
+            # 累加历史在分支内会清空，复制前先移除，保留历史消息的深度隔离。
+            updates = {k: [] for k in _LIST_KEYS if k in type(state).model_fields}
+            updates["scratchpad"] = {k: v for k, v in state.scratchpad.items()
+                                     if k not in (*_LIST_KEYS, *_SET_KEYS)}
+            local_state = copy.deepcopy(state.model_copy(update=updates))
             # 列表/集合型累加器断开共享引用并重置为空，仅收集本并发单元结果，
             # 合并时再累加到主 state（防并行互相覆盖丢失）。
             for _k in _LIST_KEYS:
@@ -567,17 +568,20 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
                 if _k in local_state.scratchpad:
                     local_state.scratchpad[_k] = set()
             await _exec_one(local_state, call)
+            changed = {k: v for k, v in local_state.scratchpad.items()
+                       if k in (*_LIST_KEYS, *_SET_KEYS) or k not in state.scratchpad or v != state.scratchpad[k]}
+            for key in _COUNTER_KEYS:
+                if key in changed:
+                    changed[key] -= sp.get(state, key, 0)
             return {
                 "messages": local_state.messages[len(state.messages):],  # 新增的消息
-                "scratch": {**local_state.scratchpad, **{k: getattr(local_state, k) for k in (*_LIST_KEYS, "plan", "done") if hasattr(local_state, k)}},
+                "scratch": {**changed, **{k: getattr(local_state, k) for k in (*_LIST_KEYS, "plan", "done") if hasattr(local_state, k)}},
+                "deleted": state.scratchpad.keys() - local_state.scratchpad.keys() - set((*_LIST_KEYS, *_SET_KEYS)),
+                "empty_streak": sp.get(local_state, _STREAK_KEY, 0),
             }
 
         def _merge_scratch(scr: Dict[str, Any]) -> None:
-            """把单个并行分支的 scratchpad 按键归并到主 state。
-            列表/集合累加、plan 并集打勾、其余标量后写覆盖（取最后一个执行分支）。
-            2026-09-02 修复：原实现整段 diff 后 update，plan/_tool_tokens 会被最后一个
-            分支整体覆盖——把别的分支勾掉的步骤写回 undone、引用 token 只留最后一笔。
-            """
+            """列表/集合及计数累加、计划取并集，标量只合并实际变化。"""
             for _k, _v in scr.items():
                 if _k in _LIST_KEYS:
                     if _v:
@@ -586,6 +590,8 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
                         sp.setdefault(state, _k, [])
                 elif _k in _SET_KEYS:
                     sp.setdefault(state, _k, set()).update(_v or set())
+                elif _k in _COUNTER_KEYS:
+                    sp.set(state, _k, sp.get(state, _k, 0) + _v)
                 elif _k == "plan":
                     # 计划并集：任一并行分支勾掉的步骤都视为完成（不整段覆盖）。
                     main = state.plan
@@ -606,50 +612,61 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
                     if _k == "_stop_lock" and sp.get(state, "_stop_lock"):
                         continue
                     sp.set(state, _k, _v)
-                elif _k == _STREAK_KEY:
-                    continue  # 并行批次结束后统一重算，不用分支快照覆盖
+                elif _k in (_STREAK_KEY, "_tool_fail_streak"):
+                    continue  # 按本批实际结果统一重算。
                 else:
                     sp.set(state, _k, _v)
 
-        # 并发执行所有工具调用。return_exceptions=True：单个工具抛未捕获异常时隔离，
-        # 不牵连整批成功分支（裸异常转 engine_warns + 占位 tool 消息维持配对）。
-        _streak_base = sp.get(state, _STREAK_KEY, 0)  # 进入批次时的空产出基线
-        results = await asyncio.gather(
-            *[_exec_isolated(c) for c in calls], return_exceptions=True)
-        for i, r in enumerate(results):
-            if isinstance(r, BaseException):
-                c = calls[i] if i < len(calls) else None
-                _ename = type(r).__name__
-                sp.setdefault(state, ENGINE_WARNS_KEY, []).append(
-                    f"并行工具执行异常：{_ename}: {str(r)[:120]}")
-                if c is not None:
-                    # 补占位 tool 消息，维持 function-calling 配对（否则下轮 repair 剥离/400）
-                    state.messages.append({
-                        "role": "tool",
-                        "tool_call_id": c.get("id"),
-                        "content": f"[工具 {c.get('action','?')} 执行异常：{_ename}: {str(r)[:160]}]",
-                    })
-                continue
-            state.messages.extend(r["messages"])  # 保持消息顺序
-            _merge_scratch(r["scratch"])
-        # 空产出计数统一重算：分支快照从同一基线各自 +1，不能直接覆盖。
-        # 规则：批次内任一分支遇到非空（有实质进展）→ 计数清零；否则基线 + 空产出分支数。
-        _empties = 0
-        _progress = False
-        for _r in results:
-            if isinstance(_r, BaseException):
-                continue
-            _bs = _r["scratch"].get(_STREAK_KEY, _streak_base)
-            if _bs == 0:
-                _progress = True
-            elif _bs > _streak_base:
-                _empties += 1
-        _new_streak = 0 if _progress else _streak_base + _empties
-        sp.set(state, _STREAK_KEY, _new_streak)
-        if ctx.max_empty_yields > 0 and _new_streak >= ctx.max_empty_yields:
-            state.done = True
-            sp.set(state, "_forced_wrapup", True)
-            logger.info(f"[yield:{state.thread_id[-8:]}] 连续 {_new_streak} 次无产出，强制收尾")
+        async def _run_batch(batch):
+            if not batch:
+                return
+            streak_base = sp.get(state, _STREAK_KEY, 0)
+            fail_streak = sp.get(state, "_tool_fail_streak", 0)
+            results = await asyncio.gather(*[_exec_isolated(c) for c in batch], return_exceptions=True)
+            empties, progress = 0, False
+            for call, result in zip(batch, results):
+                if isinstance(result, BaseException):
+                    name = type(result).__name__
+                    sp.setdefault(state, ENGINE_WARNS_KEY, []).append(
+                        f"并行工具执行异常：{name}: {str(result)[:120]}")
+                    state.messages.append({"role": "tool", "tool_call_id": call.get("id"),
+                        "content": f"[工具 {call.get('action','?')} 执行异常：{name}: {str(result)[:160]}]"})
+                    continue
+                state.messages.extend(result["messages"])
+                for key in result["deleted"]:
+                    state.scratchpad.pop(key, None)
+                _merge_scratch(result["scratch"])
+                for entry in result["scratch"].get("tool_calls_log", []):
+                    fail_streak = 0 if entry.get("ok") else fail_streak + 1
+                branch_streak = result["empty_streak"]
+                progress = progress or branch_streak == 0
+                empties += int(branch_streak > streak_base)
+            sp.set(state, "_tool_fail_streak", fail_streak)
+            new_streak = 0 if progress else streak_base + empties
+            sp.set(state, _STREAK_KEY, new_streak)
+            if ctx.max_empty_yields > 0 and new_streak >= ctx.max_empty_yields:
+                state.done = True
+                sp.set(state, "_forced_wrapup", True)
+                logger.info(f"[yield:{state.thread_id[-8:]}] 连续 {new_streak} 次无产出，强制收尾")
+
+        capacity = max(1, int(get_config().server.io_workers))
+        batch = []
+        for call in calls:
+            try:
+                read_only = ctx.registry.get(call["action"]).read_only is True
+            except (KeyError, SynapseError):
+                read_only = False
+            if read_only:
+                batch.append(call)
+                if len(batch) >= capacity:
+                    await _run_batch(batch)
+                    batch = []
+            else:
+                # shortcut: 缺少可靠资源读写集，写入及未知副作用按序执行；有资源契约后再放开独立写入。
+                await _run_batch(batch)
+                batch = []
+                await _run_batch([call])
+        await _run_batch(batch)
         _finish_tool_batch()  # 全部合并后检查进展、验收与异常。
         await _maybe_persist()  # 状态已完整，可安全落盘
         return state

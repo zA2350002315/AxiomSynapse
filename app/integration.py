@@ -395,7 +395,6 @@ def init_durable_execution(agent_getter: Optional[Any] = None) -> Dict[str, Any]
                                    state={"graph_state": state.model_dump(mode="json"),
                                           "graph_spec": getattr(graph, "execution_spec", None)},
                                    metadata={"phase": phase})
-                tm.update_progress(task.task_id, state.step_count, 0.0)
             token = checkpoint_observer.set(snapshot)
             try:
                 if checkpoint and "graph_state" in checkpoint.state:

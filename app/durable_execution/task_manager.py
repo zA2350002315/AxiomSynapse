@@ -336,9 +336,11 @@ class TaskManager:
                     ckpt.created_at, json.dumps(ckpt.metadata, ensure_ascii=False),
                 ),
             )
+            conn.execute(
+                "UPDATE tasks SET last_checkpoint_id = ?, current_step = ?, updated_at = ? WHERE task_id = ?",
+                (ckpt.checkpoint_id, ckpt.step, time.time(), task_id),
+            )
             conn.commit()
-        # 更新任务的最后检查点 ID
-        self._update_task(task_id, last_checkpoint_id=ckpt.checkpoint_id)
         return ckpt
 
     def get_checkpoint(self, checkpoint_id: str) -> Optional[Checkpoint]:
