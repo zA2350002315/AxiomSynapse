@@ -37,7 +37,7 @@ jobs:
         run: timeout 900 pytest -v --durations=25 --tb=short
 
       - name: Task lifecycle regression (offline)
-        run: python scripts/run_golden.py --offline --min-pass 1
+        run: python scripts/run_golden.py --offline --extended --min-pass 1
 
       - name: Upload lifecycle report
         if: always()

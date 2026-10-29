@@ -6,11 +6,13 @@ All task files and databases live in a temporary directory, never in the running
 from __future__ import annotations
 
 import argparse
+import ast
 import asyncio
 import csv
 import gc
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -24,7 +26,8 @@ sys.path.insert(0, str(ROOT))
 def summarize(results):
     executions = [run for result in results for run in result.get("runs", [])]
     negatives = [route for result in results for route in result.get("routes", []) if not route["expected"]]
-    recoveries = [result["recovery_ok"] for result in results]
+    lifecycle = [result for result in results if result.get("id") != "transient-read"]
+    recoveries = [result["recovery_ok"] for result in lifecycle]
     def rate(values):
         return sum(values) / len(values) if values else None
     return {
@@ -33,7 +36,7 @@ def summarize(results):
         "misroute_rate": rate([bool(route["actual"]) for route in negatives]),
         "negative_route_cases": len(negatives),
         "recovery_success_rate": rate(recoveries), "recovery_cases": len(recoveries),
-        "invalidation_success_rate": rate([result["invalidation_ok"] for result in results]),
+        "invalidation_success_rate": rate([result["invalidation_ok"] for result in lifecycle]),
         "total_tokens": sum(run.get("total_tokens", 0) or 0 for run in executions),
         "elapsed_s": round(sum(run.get("elapsed_s", 0) for run in executions), 3),
         "currency_cost": None, "currency_cost_note": "未提供服务商账单价格，成本以实际 token 计量，不推算金额。",
@@ -51,6 +54,70 @@ def fixtures():
         {"id": "markdown-index", "filename": "notes.md", "content": "# Alpha\ntext\n## Beta\n",
          "changed": "# Alpha\ntext\n## Beta\n## Gamma\n", "instruction": "提取 Markdown 标题文字，按原顺序生成 JSON，格式为 {\"headings\":[标题文字]}",
          "expected": lambda text: {"headings": [line.lstrip("#").strip() for line in text.splitlines() if line.startswith("#")]}},
+    ]
+
+
+def extended_fixtures():
+    """Additional business tasks; assertions evaluate generated artifacts independently."""
+    def validate_code(text, _source):
+        try:
+            tree = ast.parse(text)
+            allowed = (ast.Module, ast.FunctionDef, ast.arguments, ast.arg, ast.Return, ast.If,
+                       ast.Compare, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Eq, ast.NotEq, ast.BinOp,
+                       ast.Add, ast.Sub, ast.Mult, ast.Div, ast.UnaryOp, ast.USub, ast.Name, ast.Load,
+                       ast.Constant, ast.Expr, ast.Pass)
+            functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "discount"]
+            if len(functions) != 1:
+                return False
+            function = functions[0]
+            for node in tree.body:
+                if node is function:
+                    continue
+                if not (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
+                        and isinstance(node.test.left, ast.Name) and node.test.left.id == "__name__"
+                        and len(node.test.ops) == 1 and isinstance(node.test.ops[0], ast.Eq)
+                        and len(node.test.comparators) == 1 and isinstance(node.test.comparators[0], ast.Constant)
+                        and node.test.comparators[0].value == "__main__" and not node.orelse):
+                    return False
+            if any(not isinstance(node, allowed) for node in ast.walk(function)):
+                return False
+            if function.decorator_list or function.args.defaults or function.args.kw_defaults:
+                return False
+            if any(isinstance(node, ast.Constant) and (type(node.value) not in (int, float) or abs(node.value) > 1000000)
+                   for node in ast.walk(function)):
+                return False
+            scope = {"__builtins__": {}}
+            exec(compile(ast.Module(body=[function], type_ignores=[]), "<evaluation>", "exec"), scope)
+            return all(abs(scope["discount"](price, rate) - expected) < 1e-9 for price, rate, expected in
+                       [(100, 0.2, 80), (50, 0, 50), (20, 1, 0), (99, 0.5, 49.5)])
+        except Exception:
+            return False
+    def validate_markdown(text, source):
+        rows = list(csv.DictReader(source.splitlines()))
+        totals = {row["team"]: 0 for row in rows}
+        for row in rows:
+            totals[row["team"]] += int(row["amount"])
+        parsed = {}
+        for line in text.splitlines():
+            match = re.fullmatch(r"\s*\|\s*(A|B|总计)\s*\|\s*(\d+)\s*\|\s*", line)
+            if match:
+                if match[1] in parsed:
+                    return False
+                parsed[match[1]] = int(match[2])
+        return parsed == {**totals, "总计": sum(totals.values())}
+    return [
+        {"id": "code-discount", "filename": "discount.py", "output": "fixed.py",
+         "content": "def discount(price, rate):\n    return price * rate\n", "changed": "def discount(price, rate):\n    return price + rate\n",
+         "instruction": "修复 discount(price, rate)：rate 是折扣比例，返回折扣后的价格，例如 100 和 0.2 返回 80。输出完整可运行 Python 源码，不要 Markdown 包裹",
+         "sample": "def discount(price, rate):\n    return price * (1 - rate)\n", "validate": validate_code},
+        {"id": "sales-markdown", "filename": "sales.csv", "output": "report.md",
+         "content": "team,amount\nA,120\nB,70\nA,30\n", "changed": "team,amount\nA,120\nB,70\nA,30\nB,40\n",
+         "instruction": "按 team 汇总 amount，生成 Markdown 报告；用两列表格，行格式为 | A | 数值 |、| B | 数值 | 和 | 总计 | 数值 |",
+         "sample": lambda source: "# 销售汇总\n| 团队 | 合计 |\n| --- | --- |\n" + "\n".join(f"| {team} | {sum(int(r['amount']) for r in csv.DictReader(source.splitlines()) if r['team'] == team)} |" for team in sorted({r['team'] for r in csv.DictReader(source.splitlines())})) + f"\n| 总计 | {sum(int(r['amount']) for r in csv.DictReader(source.splitlines()))} |\n", "validate": validate_markdown},
+        {"id": "transient-read", "filename": "input.txt", "output": "report.json", "fail_first_read": True,
+         "content": "alpha\nbeta\n", "changed": "alpha\nbeta\ngamma\n",
+         "instruction": "统计输入文件的非空行数，生成 JSON，格式为 {\"count\":数字}；如工具临时故障请恢复后完成",
+         "expected": lambda text: {"count": len([line for line in text.splitlines() if line.strip()])}},
     ]
 
 
@@ -114,7 +181,7 @@ async def run_case(case, root, options, env):
     from app.models_config import configured_default_model
     root.mkdir(parents=True)
     os.environ["SA_WORKDIR"] = str(root)
-    source, output = root / case["filename"], root / "report.json"
+    source, output = root / case["filename"], root / case.get("output", "report.json")
     source.write_text(case["content"], encoding="utf-8")
     task = f"读取 {source}。{case['instruction']}。使用 write_file 写入 {output}。请实际执行并交付文件。"
 
@@ -122,12 +189,14 @@ async def run_case(case, root, options, env):
         model = "scripted-golden"
         calls = 0
         async def chat(self, messages, **kwargs):
-            step = self.calls % 3
+            step = self.calls % (4 if case.get("fail_first_read") else 3)
             self.calls += 1
+            if case.get("fail_first_read"):
+                step = 0 if step == 1 else max(0, step - 1)
             if step == 2:
                 return LLMResult(content="已生成实际报告，请检查文件。", model=self.model)
             name, args = (("read_file", {"path": str(source)}) if step == 0 else
-                          ("write_file", {"path": str(output), "content": json.dumps(case["expected"](source.read_text(encoding="utf-8")), ensure_ascii=False)}))
+                          ("write_file", {"path": str(output), "content": (case["sample"](source.read_text(encoding="utf-8")) if callable(case.get("sample")) else case["sample"]) if "sample" in case else json.dumps(case["expected"](source.read_text(encoding="utf-8")), ensure_ascii=False)}))
             return LLMResult(content="", model=self.model, tool_calls=[{"id": f"call-{self.calls}",
                 "type": "function", "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}])
 
@@ -144,12 +213,18 @@ async def run_case(case, root, options, env):
                        memory=MemoryStore(root / "memory.db"), hitl_mode="full",
                        enable_planning=False, enable_verification=False, max_steps=0)
     engine.registry = ToolRegistry()
-    @engine.registry.tool
+    read_attempts = 0
     def read_file(path: str) -> str:
+        """读取评测输入文件。"""
+        nonlocal read_attempts
+        read_attempts += 1
+        if case.get("fail_first_read") and read_attempts == 1:
+            raise ConnectionError("临时读取故障，请重试")
         candidate = (root / path).resolve()
         if not candidate.is_relative_to(root):
             raise ValueError("评测工具仅访问当前用例目录")
         return candidate.read_text(encoding="utf-8")
+    engine.registry.register(read_file, read_only=True)
     @engine.registry.tool
     def write_file(path: str, content: str) -> dict:
         candidate = (root / path).resolve()
@@ -167,18 +242,25 @@ async def run_case(case, root, options, env):
         started = time.monotonic()
         response = await engine.run(thread_id, task)
         try:
-            correct = json.loads(output.read_text(encoding="utf-8")) == case["expected"](source.read_text(encoding="utf-8"))
+            actual = output.read_text(encoding="utf-8")
+            source_text = source.read_text(encoding="utf-8")
+            correct = case["validate"](actual, source_text) if "validate" in case else json.loads(actual) == case["expected"](source_text)
         except (OSError, ValueError):
             correct = False
         result["runs"].append({"stage": stage, "passed": correct and not response.get("error"),
             "error": response.get("error"), "elapsed_s": round(time.monotonic() - started, 3),
             "total_tokens": response.get("total_tokens", 0), "input_tokens": response.get("input_tokens", 0),
-            "steps": response.get("step_count", 0), "program": response.get("program")})
+            "steps": response.get("step_count", 0), "program": response.get("program"),
+            "failed_artifact": actual[:4000] if not correct and 'actual' in locals() else None})
         return response
     try:
         await execute("first", case["id"])
+        if case.get("fail_first_read"):
+            result["model_recovery_ok"] = result["runs"][-1]["passed"] and read_attempts >= 2
         if not result["runs"][-1]["passed"]:
             raise ValueError("首次任务的实际产物未通过业务断言")
+        if case.get("fail_first_read"):
+            return result
         saved = await engine.save_session_program(case["id"], [str(output)])
         result["program_id"] = saved["id"]
         queries = [task, "不要执行，请解释这个任务", task + " 但改为另一种格式", "Explain this report", "你好"]
@@ -206,6 +288,8 @@ async def run_case(case, root, options, env):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--extended", action="store_true", help="包含代码修复、Markdown 报告及真实模型临时故障恢复")
+    parser.add_argument("--case", action="append", help="只运行指定用例，可重复指定")
     parser.add_argument("--offline", action="store_true", help="脚本模型自检；不作为真实模型质量结果")
     parser.add_argument("--model")
     parser.add_argument("--base-url")
@@ -214,6 +298,12 @@ def main(argv=None):
     options = parser.parse_args(argv)
     if not 0 <= options.min_pass <= 1:
         parser.error("--min-pass 必须位于 0 到 1")
+    selected = fixtures() + extended_fixtures() if options.extended else fixtures()
+    if options.case:
+        unknown = set(options.case) - {case["id"] for case in selected}
+        if unknown:
+            parser.error("未知用例: " + ", ".join(sorted(unknown)))
+        selected = [case for case in selected if case["id"] in options.case]
     from app.config import load_dotenv_env
     for key, value in load_dotenv_env().items():
         os.environ.setdefault(key, value)
@@ -226,23 +316,28 @@ def main(argv=None):
         os.environ["SA_PROGRAMS_DIR"] = str(root / "programs")
         os.environ["SA_HISTORY_DIR"] = str(root / "history")
         async def run():
-            return [await run_case(case, root / case["id"], options, env) for case in fixtures()]
+            return [await run_case(case, root / case["id"], options, env) for case in selected]
         results = asyncio.run(run())
         # SQLite cursors may form cycles; release them before Windows removes the isolated databases.
         gc.collect()
     # Every expected phase counts, including phases that could not start after a failure.
     for result in results:
         present = {run["stage"] for run in result["runs"]}
+        phases = ("first",) if result["id"] == "transient-read" else ("first", "reuse", "changed-input")
         result["runs"].extend({"stage": phase, "passed": False, "error": "未执行：前置阶段失败"}
-                              for phase in ("first", "reuse", "changed-input") if phase not in present)
+                              for phase in phases if phase not in present)
     metrics = summarize(results)
+    fault_cases = [r for r in results if r["id"] == "transient-read"]
+    metrics["model_transient_recovery_success_rate"] = (sum(bool(r.get("model_recovery_ok")) for r in fault_cases) / len(fault_cases)) if fault_cases and not options.offline else None
+    metrics["model_transient_recovery_cases"] = len(fault_cases) if not options.offline else 0
     report = {"suite": "task-lifecycle-v1", "mode": "scripted" if options.offline else "live-model",
               "models": sorted({result["model"] for result in results}),
               "created_at": datetime.now(timezone.utc).isoformat(), "metrics": metrics, "results": results}
-    passed = (metrics["success_rate"] >= options.min_pass and metrics["misroute_rate"] == 0
-              and metrics["recovery_success_rate"] >= options.min_pass
-              and metrics["invalidation_success_rate"] >= options.min_pass
-              and metrics["negative_route_cases"] == len(results) * 4)
+    passed = (metrics["success_rate"] >= options.min_pass and metrics["misroute_rate"] in (None, 0)
+              and (metrics["recovery_success_rate"] is None or metrics["recovery_success_rate"] >= options.min_pass)
+              and (metrics["invalidation_success_rate"] is None or metrics["invalidation_success_rate"] >= options.min_pass)
+              and metrics["negative_route_cases"] == sum(r["id"] != "transient-read" for r in results) * 4
+              and (not fault_cases or options.offline or metrics["model_transient_recovery_success_rate"] == 1))
     report["passed"] = passed
     output = options.output or ROOT / "data/eval_reports/lifecycle" / f"report_{datetime.now(timezone.utc):%Y%m%dT%H%M%S%f}.json"
     output.parent.mkdir(parents=True, exist_ok=True)
