@@ -1,5 +1,18 @@
 import type { Session, TraceEvent } from "../types";
 
+export function taskNoticeAction(pending: boolean, recovery: boolean) {
+  return pending ? "approval" : recovery ? "recover" : "chat";
+}
+
+export function programOutcome(program: { status: string; fallback?: boolean }) {
+  if (program.status === "invalidated") return program.fallback
+    ? { title: "原程序失效，已改用普通执行", description: "请检查本次执行结果。" }
+    : { title: "原程序已失效", description: "请检查失效原因后重新执行任务。" };
+  if (program.status === "failed") return { title: "本次执行未通过验收", description: "请检查验收结果后再继续。" };
+  if (program.status === "verified") return { title: "本次复用已通过验收", description: "已按保存的步骤执行，并核验实际产物。" };
+  return { title: "程序状态待确认", description: "请查看执行记录。" };
+}
+
 /** Subscribe to task boundaries, not the text that changes with every streamed token. */
 export function executionContext(state: { active: string | null; sessions: Record<string, Session>; busyThreads: Set<string> }) {
   const messages = state.active ? state.sessions[state.active]?.messages : undefined;

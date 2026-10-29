@@ -4,45 +4,16 @@
 
 > [变更日志](./CHANGELOG.md) | [文档目录](./docs/README.md) | [快速开始](./docs/quickstart.md) | [API 参考](./docs/api/README.md)
 
-## 为什么是 AxiomSynapse
+## 核心流程
 
-主流 Agent 框架把轨迹经验蒸馏为**提示注入式**策略记忆（AWM / ReasoningBank）——每次执行都要重新推理、重新调用工具、重新消耗 token。
+AxiomSynapse 面向可重复的智能体任务：先执行任务并检查实际产物，再将成功步骤保存为可复用程序。相同任务再次执行前会检查工作目录、输入和工具变化，程序执行后还会核验产物。输入变化或验收失败时，系统会停用程序并说明原因；已经发生的写操作不会自动重放。
 
-AxiomSynapse 把同样的经验编译为**带验收门的可执行程序**：
+评测包含隔离文件任务、代码修复、Markdown 报告和模拟临时读取故障。离线模式使用脚本模型验证机制；真实模型模式会产生费用。此前扩展评测还发现：首次执行读取生成文件时，该产物可能被误识别为输入，导致删除产物后的复用失效。评测覆盖范围及已知限制见[任务交付与程序复用](docs/task-lifecycle.md)。
 
-- **验收（pass^N）**：程序每次运行都过验收门，不达标自动回退 loop 模式
-- **对账（账本摊销）**：累计成本曲线实时可见，交叉点之后程序模式持续省钱
-- **证伪（fail-closed 注册）**：程序腐烂自动检测下线，不会用过期程序处理新任务
-
-### 判决实验
-
-生产任务 memory-tidy（每日 04:00 automation，模型 ark/glm-5.3-flash）：
-
-| 模式 | Token / 次 | 相对基线 | 方差 |
-|------|-----------|---------|------|
-| Loop 基线 | 17.4k | — | — |
-| 程序模式 | **5.2k** | **-70%** | ±2.4% |
-
-**交叉点：第 1 次执行。** 程序编译成本在第一次运行后即收回，之后每次都省 70%。
-
-![判决实验：程序 vs loop 累计成本摊销曲线](docs/judgment_curve.svg)
-
-复现：`python scripts/run_golden.py --min-pass 0.8`（需 ARK_API_KEY）
-
-### 多轮实测（5 轮 A/B）
-
-同一任务（统计目录下 txt 并生成报告，模型 ark/glm-5.3-flash）连续 5 轮，默认 loop 与程序路由逐轮对比；R1 程序为含编译的首次，R2–R5 为程序复用。稳态（R2–R5）均值：
-
-| 指标 | 默认 loop | 程序复用 | 优化 |
-|------|----------|---------|------|
-| 单次耗时 | 39.2s | **4.9s** | **快 8.1×** |
-| 总 token | 69.3k | **4.9k** | **省 92.9%（14.1×）** |
-
-![多轮实测：默认 loop vs 程序路由（左：耗时，右：token，对数轴）](docs/perf_loop_vs_program.svg)
-
-> 程序复用每次只发 1 次 LLM、llm 节点不带工具 schema（输入稳定在 ~4.5k），前缀缓存命中率 98.7%；默认 loop 每轮都要重新携带完整工具 schema 并多轮决策，步数与 token 随模型决策波动。优势仅对**可重复的固定流水线任务**成立，开放任务/闲聊不触发程序路由。复现：`python scripts/bench_multi_round.py`，绘图 `python scripts/plot_bench.py`
-
----
+```bash
+python scripts/run_golden.py --offline --extended --min-pass 1  # 离线机制回归
+python scripts/run_golden.py --extended --min-pass 0.8          # 真实模型，消耗 token
+```
 
 ## 快速开始
 
@@ -81,7 +52,7 @@ python -m app.fastapi_server
 - **成功轨迹保存**：完成任务、检查文件后保存程序，不重放写操作；显式编译仍可使用 producer
 - **实际产物验收**：连续通过声明的测试和文件内容检查，执行成功标记不能代替业务验收
 - **registry**：程序注册、版本管理、腐烂检测、自动下线
-- **预算护栏**：程序运行有步数/时间预算，超预算自动熔断
+- **预算护栏**：可为程序显式配置步数和时间预算；全局单工具时限默认不设置
 
 完整操作和质量评测见[任务交付与程序复用](docs/task-lifecycle.md)。`scripts/run_golden.py` 默认使用已配置的真实模型，`--offline` 仅验证流程机制；报告记录成功率、误路由率、检查点恢复、失效处理、token 和耗时。
 
@@ -134,14 +105,13 @@ app.set_entry_point("llm_reason")
 state = await app.run(SynapseState(thread_id="task-1"))
 ```
 
-### 工具系统（163 个工具，按需加载）
+### 工具系统
 
-- **内建工具**：grep_code、read_file_lines、edit_file、powershell、code_exec、http_get、db_query 等
-- **MCP 工具**（133+ 个）：filesystem、tavily、github、weather、context7、comfyui、sequential-thinking 等
-- **按需加载**：默认只注入核心组（local/filesystem/tavily/context7），其他通过 `enable_tool_group` 元工具激活
-- **慢工具可见但警告**：directory_tree / search_files 等递归工具仍注入但描述前加【慢工具警告】
-- **工具结果缓存**：LRU + TTL 300s + 容量 400，只读工具命中缓存直接返回
-- **MCP 常驻**：session 保持，不每次重建连接
+- **内建工具**：包括文件读写、代码搜索、PowerShell、HTTP 和数据库操作。
+- **外部工具**：可连接 MCP 服务；具体工具和连接状态取决于当前配置与服务是否可用。
+- **按需加载**：默认激活 `local` 工具组；其他已连接的组可按配置或 `enable_tool_group` 激活。线程级配置也可能调整可用范围。
+- **查看当前状态**：`GET /api/tools` 返回注册工具、来源、启用状态和数量。注册或启用不代表外部服务一定可调用。
+- **只读缓存**：符合缓存条件的只读调用可复用结果；具体行为受工具声明和运行状态影响。
 
 ### 多智能体编排
 
@@ -191,7 +161,7 @@ state = await app.run(SynapseState(thread_id="task-1"))
 |------|------|
 | **请求幂等性** | 同一消息重复发送直接返回缓存结果（按 thread_id 分组 LRU），避免重复执行 |
 | **收尾质量门** | 5 类检查合并单道守门：无端拒答 / 事实无证据 / 计划未完成 / 查了不引用 / 泄露 untrusted_data |
-| **工具按需加载** | 不每次发 163 个工具 Schema，默认只发核心组，需要时元工具激活 |
+| **工具按需加载** | 按当前激活组注入工具 Schema，可按需激活已连接的其他组 |
 | **慢工具警告** | 不硬过滤慢工具，描述前加警告，模型自己判断是否使用 |
 | **写承诺门** | 确定性写校验，防止模型编造文件路径 |
 | **上下文瘦身** | analyze 节点上游产出截断 6000 字符 + 历史 tool 消息丢弃，避免 33k 大请求超时 |
@@ -203,10 +173,10 @@ state = await app.run(SynapseState(thread_id="task-1"))
 ## 前端交互
 
 - **可交互网页生成**：模型输出 ```app 代码块时，前端自动渲染为 sandbox iframe（支持 JS/CSS/内联资源），可刷新 / 查看源码 / 新标签页打开
-- **工具步骤内嵌**：每条 assistant 消息下方展示工具调用卡片（序号 / 状态 / 工具名 / 耗时 / 参数预览），点击展开完整参数 JSON
+- **任务面板**：查看执行进度、工具结果与文件产物；检查产物后可保存程序，存在中断检查点时可从任务面板恢复。
 - **流式优化**：流式输出期间渲染纯文本（避免每帧重新解析 Markdown），结束后自动切回 Markdown 渲染
 - **全局快捷键**：Ctrl+K 命令面板 / Ctrl+, 设置 / Esc 关弹窗 / Enter 发送 / Shift+Enter 换行 / ↑↓ 输入历史
-- **暗色模式**：完整暗色主题 + 微动效（面板淡入 / 消息滑入 / 按钮按下缩放 / 输入框聚焦光环）
+- **暗色模式**：暗色主题 + 微动效（面板淡入 / 消息滑入 / 按钮按下缩放 / 输入框聚焦光环）
 
 ## 安全与人机协同
 
@@ -238,15 +208,15 @@ helm install axiom-synapse deploy/k8s/axiom-synapse
 python -m pytest tests/ -q
 ```
 
-**单元测试 + E2E，全程零真实 LLM/key（离线 mock 驱动）。**
+离线测试使用模拟模型；接口和聊天 E2E 可能需要运行中的服务或真实模型凭据。
 
 覆盖：核心引擎（线性流 / 分支纠错 / 并发隔离 / 条件跳转 / 规划 / max_steps 熔断）+ 工具与 MCP（内建 HTTP/SQLite/沙箱 / 官方 SDK 适配）+ 记忆 / 审批 / 定时任务 / 程序运行时（验收门・腐烂检测・摊销）+ 前端 e2e + 核心聊天流程 E2E。
 
 **测试类型：**
-- 单元测试：`pytest tests/ -q`（818 个，离线/mock 驱动）
+- 单元测试：`pytest tests/ -q`（请按环境准备测试依赖）
 - 接口集成测试：`python scripts/test_all_apis.py`（66 个接口，需启动服务）
 - 聊天流程 E2E：`pytest tests/e2e_chat_flow.py -v`（7 个，需启动服务 + API Key）
-- Golden Set 评测：`python scripts/run_golden.py --min-pass 0.8`（需 ARK_API_KEY）
+- Golden Set 评测：`python scripts/run_golden.py --extended --min-pass 0.8`（需要已配置的模型，可能产生费用）
 
 CI：GitHub Actions（Ubuntu + Python 3.13），每次 push 自动运行单元测试。
 
@@ -288,10 +258,10 @@ axiom-synapse/
 
 ## 评估框架
 
-`app.eval` 模块，支持数据集管理、多维度指标、规则/LLM/人工三种评分器：
+`app.eval` 提供数据集和评分器；任务闭环的独立评测脚本另行记录执行、路由和恢复结果：
 
-- **指标**：准确率 / 工具调用成功率 / 平均步数 / 延迟 / token 消耗 / 成本
-- **运行**：`python scripts/run_golden.py --min-pass 0.8`
+- **闭环指标**：任务成功率 / 误路由率 / 脚本化检查点恢复 / 失效处理 / token 与耗时；金额取决于可用的计价数据
+- **运行**：`python scripts/run_golden.py --extended --min-pass 0.8`（真实模型会产生费用）
 - **CI**：`.github/workflows/golden.yml`，手动触发，自动上传报告
 
 ## 技术栈

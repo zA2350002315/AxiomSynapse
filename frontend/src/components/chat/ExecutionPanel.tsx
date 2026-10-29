@@ -7,7 +7,7 @@ import {
   fetchTaskExecution, inspectTaskArtifact, recoverSession, saveTaskProgram,
   programPost, type TaskExecution, type TaskArtifact,
 } from "../../lib/api";
-import { currentExecution, executionContext } from "../../lib/execution";
+import { currentExecution, executionContext, programOutcome, taskNoticeAction } from "../../lib/execution";
 import { Button, Skeleton, Tabs } from "../ui";
 import {
   AlertTriangle, Check, ChevronRight, Download, FileText,
@@ -141,7 +141,7 @@ export default memo(function ExecutionPanel() {
   const status = pending ? "等待你的审批" : busy ? "任务执行中" : loading ? "正在读取执行记录"
     : error && !view ? "记录暂不可用"
     : view?.recovery ? "任务可恢复" : failed ? "需要处理" : stopped ? "任务已停止"
-    : view?.program?.status === "invalidated" ? "已重新规划" : view?.program?.status === "verified" ? "产物已验收"
+    : view?.program?.status === "invalidated" ? (view.program.fallback ? "已重新执行" : "程序已失效") : view?.program?.status === "verified" ? "产物已验收"
     : checkedCount ? "产物已确认" : view?.artifacts.length ? "产物待检查" : "本轮执行记录";
   const tone = pending || (!busy && (failed || view?.recovery || error)) ? "attention" : busy ? "active" : "idle";
   const returnToChat = () => {
@@ -177,12 +177,12 @@ export default memo(function ExecutionPanel() {
               {(pending || view?.recovery || stopped) && <div className="task-notice"><RotateCcw size={17} /><div>
                 <strong>{pending ? "这一步需要你确认" : view?.recovery ? "从中断处继续" : "执行已停止"}</strong>
                 <p>{pending ? "返回对话查看工具参数，批准或拒绝本次操作。" : view?.recovery?.summary || "已有结果会保留，可在对话中说明下一步。"}</p>
-                {view?.recovery ? <Button size="sm" icon={<RotateCcw />} loading={working === "recover"} disabled={busy || !!working} onClick={recover}>恢复并继续</Button>
+                {taskNoticeAction(pending, !!view?.recovery) === "recover" ? <Button size="sm" icon={<RotateCcw />} loading={working === "recover"} disabled={busy || !!working} onClick={recover}>恢复并继续</Button>
                   : <Button size="sm" onClick={returnToChat}>返回对话</Button>}
               </div></div>}
               {view?.program && <div className={`task-notice ${view.program.status === "failed" ? "danger" : ""}`}><Shield size={17} /><div>
-                <strong>{view.program.status === "invalidated" ? "原程序失效，已改用普通执行" : view.program.status === "failed" ? "本次执行未通过验收" : "本次复用已通过验收"}</strong>
-                <p>{view.program.reason || "已按保存的步骤执行，并核验实际产物。"}</p><code>{view.program.id} · v{view.program.version}</code>
+                <strong>{programOutcome(view.program).title}</strong>
+                <p>{view.program.reason || programOutcome(view.program).description}</p><code>{view.program.id} · v{view.program.version}</code>
               </div></div>}
               <div className="task-run-summary"><span>{busy ? nodeLabel(execution.current || "正在准备") : `${tools.length} 次工具调用`}</span><span>{duration != null ? `${duration.toFixed(1)}s` : ""}</span></div>
               {!!view?.artifacts.length && <button className="task-result-link" onClick={() => setTab("task-files")}><FileText size={15} /><span>{view.artifacts.length} 个文件可查看</span><ChevronRight size={14} /></button>}

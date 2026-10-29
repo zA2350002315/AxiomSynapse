@@ -643,7 +643,7 @@ export interface TaskExecution {
   workdir: string;
   artifacts: TaskArtifact[];
   tools: { name: string; ok: boolean; error?: string; result: string }[];
-  program: { id: string; version: number; status: string; reason?: string; reused: boolean } | null;
+  program: { id: string; version: number; status: string; reason?: string; reused: boolean; fallback?: boolean } | null;
   recovery: { status: string; summary: string; has_pending_effects: boolean } | null;
 }
 
