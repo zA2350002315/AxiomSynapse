@@ -6,7 +6,7 @@
  */
 
 import { create } from "zustand";
-import type { AgentStatus, CollabMessage, SessionStatus } from "../lib/collabV2Api";
+import type { AgentStatus, CollabMessage, SessionStatus, PendingApprovals } from "../lib/collabV2Api";
 
 interface CollabState {
   sessionId: string | null;
@@ -20,6 +20,7 @@ interface CollabState {
   connected: boolean;
   acceptance: string;
   interrupted: boolean;
+  pendingApprovals: PendingApprovals;
   roomOpen: boolean;
 
   // actions
@@ -36,6 +37,7 @@ interface CollabState {
   setConnected: (v: boolean) => void;
   setAcceptance: (v: string) => void;
   setInterrupted: (v: boolean) => void;
+  setPendingApprovals: (v: PendingApprovals) => void;
   clearError: () => void;
   setRoomOpen: (v: boolean) => void;
   reset: () => void;
@@ -53,6 +55,7 @@ export const useCollabStore = create<CollabState>((set) => ({
   connected: false,
   acceptance: "not_configured",
   interrupted: false,
+  pendingApprovals: {},
   roomOpen: false,
 
   setSessionId: (id) => set({ sessionId: id }),
@@ -77,6 +80,7 @@ export const useCollabStore = create<CollabState>((set) => ({
   setConnected: (connected) => set({ connected }),
   setAcceptance: (acceptance) => set({ acceptance }),
   setInterrupted: (interrupted) => set({ interrupted }),
+  setPendingApprovals: (pendingApprovals) => set({ pendingApprovals }),
   clearError: () => set({ error: null }),
   setRoomOpen: (v) => set({ roomOpen: v }),
   reset: () =>
@@ -92,5 +96,6 @@ export const useCollabStore = create<CollabState>((set) => ({
       connected: false,
       acceptance: "not_configured",
       interrupted: false,
+      pendingApprovals: {},
     }),
 }));

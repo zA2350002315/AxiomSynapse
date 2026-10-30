@@ -20,7 +20,8 @@ export type MessageType = "text" | "tool_call" | "tool_result" | "system" | "hum
 
 export type SenderType = "agent" | "human" | "system";
 
-export type SessionStatus = "running" | "paused" | "completed" | "stopped" | "failed";
+export type SessionStatus = "running" | "pausing" | "paused" | "completed" | "stopped" | "failed";
+export type PendingApprovals = Record<string, { task?: string | null; tool_call?: Record<string, unknown>; resolution_state?: "resolving" | "outcome_unknown"; decision?: string }>;
 
 export interface AgentStatus {
   agent_id: string;
@@ -63,6 +64,7 @@ export interface SessionStatusData {
   agents: AgentStatus[];
   task_acceptance?: { status: string };
   interrupted?: boolean;
+  pending_approvals?: PendingApprovals;
 }
 
 export interface CollabArtifact { path: string; name: string; size: number; sha256: string; sources?: string[] }
@@ -127,6 +129,9 @@ export const collabV2Api = {
 
   resumeSession: (sessionId: string) =>
     postJson<SessionStatusData>(`${BASE}/sessions/${sessionId}/resume`, {}),
+
+  resolveApproval: (sessionId: string, agentId: string, decision: "approve" | "reject") =>
+    postJson<SessionStatusData>(`${BASE}/sessions/${sessionId}/approval`, { agent_id: agentId, decision }),
 
   interruptSession: (sessionId: string) =>
     postJson<{ interrupted: boolean }>(`${BASE}/sessions/${sessionId}/interrupt`, {}),

@@ -13,6 +13,7 @@ import {
   type CollabMessage,
   type SessionStatus,
   type SessionStatusData,
+  type PendingApprovals,
 } from "../lib/collabV2Api";
 import { useCollabStore } from "../store/collab";
 
@@ -25,6 +26,7 @@ export interface UseCollabV2Return {
   connected: boolean;
   acceptance: string;
   interrupted: boolean;
+  pendingApprovals: PendingApprovals;
   messages: CollabMessage[];
   agents: AgentStatus[];
   userRequest: string;
@@ -35,6 +37,7 @@ export interface UseCollabV2Return {
   stopSession: () => Promise<void>;
   pauseSession: () => Promise<void>;
   resumeSession: () => Promise<void>;
+  resolveApproval: (agentId: string, decision: "approve" | "reject") => Promise<void>;
   sendMessage: (content: string, mentions?: string[], clientMessageId?: string) => Promise<boolean>;
   interrupt: () => void;
   clearError: () => void;
@@ -90,6 +93,7 @@ function bindWsListeners() {
     s.setStatus(d.status);
     s.setAcceptance(d.task_acceptance?.status || "not_configured");
     s.setInterrupted(!!d.interrupted);
+    s.setPendingApprovals(d.pending_approvals || {});
     if (d.agents?.length) s.setAgents(d.agents);
     s.setCurrentSpeaker(d.current_speaker);
     if (d.user_request) s.setUserRequest(d.user_request);
@@ -112,6 +116,7 @@ export function useCollabV2(): UseCollabV2Return {
   const connected = useCollabStore((s) => s.connected);
   const acceptance = useCollabStore((s) => s.acceptance);
   const interrupted = useCollabStore((s) => s.interrupted);
+  const pendingApprovals = useCollabStore((s) => s.pendingApprovals);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -159,6 +164,7 @@ export function useCollabV2(): UseCollabV2Return {
       s.setStatus(data.status);
       s.setAcceptance(data.task_acceptance?.status || "not_configured");
       s.setInterrupted(!!data.interrupted);
+      s.setPendingApprovals(data.pending_approvals || {});
       s.setAgents(data.agents || []);
       s.setUserRequest(data.user_request);
     } catch (e) {
@@ -174,6 +180,7 @@ export function useCollabV2(): UseCollabV2Return {
     s.setAgents([]);
     s.setAcceptance("not_configured");
     s.setInterrupted(false);
+    s.setPendingApprovals({});
 
     try {
       const result = await collabV2Api.createSession(request, roles);
@@ -209,8 +216,8 @@ export function useCollabV2(): UseCollabV2Return {
     const sid = useCollabStore.getState().sessionId;
     if (!sid) return;
     try {
-      await collabV2Api.pauseSession(sid);
-      useCollabStore.getState().setStatus("paused");
+      const result = await collabV2Api.pauseSession(sid);
+      if (result?.status) useCollabStore.getState().setStatus(result.status);
     } catch (e: any) {
       useCollabStore.getState().setError(e.message);
     }
@@ -220,11 +227,25 @@ export function useCollabV2(): UseCollabV2Return {
     const sid = useCollabStore.getState().sessionId;
     if (!sid) return;
     try {
-      await collabV2Api.resumeSession(sid);
-      useCollabStore.getState().setStatus("running");
+      const result = await collabV2Api.resumeSession(sid);
+      if (result?.status) useCollabStore.getState().setStatus(result.status);
     } catch (e: any) {
       useCollabStore.getState().setError(e.message);
     }
+  }, []);
+
+  const resolveApproval = useCallback(async (agentId: string, decision: "approve" | "reject") => {
+    const sid = useCollabStore.getState().sessionId;
+    if (!sid) return;
+    try {
+      const result = await collabV2Api.resolveApproval(sid, agentId, decision);
+      if (!result?.session_id) throw new Error("审批未确认，请检查会话状态");
+      if (useCollabStore.getState().sessionId === sid) {
+        useCollabStore.getState().setStatus(result.status);
+        useCollabStore.getState().setPendingApprovals(result.pending_approvals || {});
+        useCollabStore.getState().clearError();
+      }
+    } catch (e) { useCollabStore.getState().setError(e instanceof Error ? e.message : "审批失败"); }
   }, []);
 
   const sendMessage = useCallback(async (content: string, mentions: string[] = [], clientMessageId?: string) => {
@@ -263,6 +284,7 @@ export function useCollabV2(): UseCollabV2Return {
     connected,
     acceptance,
     interrupted,
+    pendingApprovals,
     messages,
     agents,
     userRequest,
@@ -273,6 +295,7 @@ export function useCollabV2(): UseCollabV2Return {
     stopSession,
     pauseSession,
     resumeSession,
+    resolveApproval,
     sendMessage,
     interrupt,
     clearError,

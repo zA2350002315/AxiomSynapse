@@ -90,7 +90,7 @@ class AgentInstance:
         self.last_speech_time: float = 0
         self._last_speech_time: Dict[str, float] = {}  # agent_id -> 上次发言时间（冷却控制）
         self.speech_count: int = 0
-        self.max_speeches: int = 4
+        self.max_speeches: int = 0
 
         # 内部状态
         self._is_processing: bool = False
@@ -104,6 +104,7 @@ class AgentInstance:
         self.on_tool_call_end: Optional[callable] = None
         self.on_speech_start: Optional[callable] = None
         self.on_speech_end: Optional[callable] = None
+        self.on_approval_required: Optional[callable] = None
 
     # ========================================================================
     # 状态管理
@@ -148,7 +149,8 @@ class AgentInstance:
             return
 
         # 添加到记忆
-        self.memory.add_message(message)
+        if not any(item.msg_id == message.msg_id for item in self.memory.short_term_memory):
+            self.memory.add_message(message)
 
         # 如果正在处理，加入待处理队列，处理完成后再检查
         if self._is_processing:
@@ -166,6 +168,8 @@ class AgentInstance:
                         await result
                 except Exception as e:
                     logger.error(f"[collab-v2] on_speech_start error: {e}")
+                    if message.sender_type == SenderType.HUMAN.value:
+                        raise
 
     def _should_respond(self, message: CollabMessage) -> int:
         """判断是否需要响应，返回优先级
@@ -285,6 +289,9 @@ class AgentInstance:
                 logger.info(f"[collab-v2] Agent {self.name} speech was cancelled")
                 return ""
 
+            if not final_text or not final_text.strip():
+                return ""
+
             # [PASS] 过滤：无增量信息，不发布消息（收敛机制）
             if final_text and final_text.strip().upper().replace(" ", "") in ("[PASS]", "PASS"):
                 logger.info(f"[collab-v2] Agent {self.name} PASS (no new info)")
@@ -333,7 +340,7 @@ class AgentInstance:
                 lines.append(f"[系统] {m.content}")
             else:
                 lines.append(f"[{m.sender_name}]: {m.content}")
-        return "\n".join(lines)[:6000]
+        return "\n".join(lines)
 
     def _build_engine_user_message(self) -> str:
         """构造喂给主引擎 AGENT.run 的 user_message。
@@ -341,12 +348,8 @@ class AgentInstance:
         主引擎按 thread_id 维护各自历史，因此首轮给完整背景，
         后续轮只喂群聊里的新消息，避免重复堆叠。
         """
-        all_msgs = self.memory.get_short_term_memory()
+        all_msgs = self.memory.short_term_memory
         new_msgs = [m for m in all_msgs if m.msg_id not in self._seen_msg_ids]
-        for m in new_msgs:
-            self._seen_msg_ids.add(m.msg_id)
-
-        self._turn += 1
         # 是否在新消息里被点名/分工
         named = any(self.name in m.content for m in new_msgs)
         duty = (
@@ -361,7 +364,7 @@ class AgentInstance:
             f"当前工作目录：{_workdir()}。除非用户指定其他位置，文件产物应保存在此目录。\n"
             f"你的职责：{self.role.description}。需要查资料/跑工具就直接调用。{duty}"
         )
-        if self._turn == 1:
+        if self._turn == 0:
             return (
                 f"# 你的角色设定\n{self.system_prompt}\n\n"
                 f"# 群聊记录\n{self._format_transcript(all_msgs)}"
@@ -397,12 +400,13 @@ class AgentInstance:
         run_async 的同步阻塞卡住 uvicorn 循环。
         """
         import asyncio as _aio
-        from app.bootstrap import ensure_agent, await_engine
+        from app.bootstrap import ensure_agent
 
         # 懒启动主引擎（幂等 + 内部加锁；丢线程避免阻塞事件循环）
         await _aio.to_thread(ensure_agent)
         from app.bootstrap import AGENT
 
+        message_ids = {m.msg_id for m in self.memory.short_term_memory if m.msg_id not in self._seen_msg_ids}
         user_msg = self._build_engine_user_message()
         model = None if self.model == "default" else self.model
         # 按角色收窄该线程的工具面（线程级，不影响普通聊天和其他 agent）
@@ -414,9 +418,24 @@ class AgentInstance:
             AGENT.set_thread_no_plan(self.thread_id, True)
             return await AGENT.run(self.thread_id, user_msg, model=model)
 
-        tracer = getattr(AGENT, "tracer", None)
+        result = await self._execute_engine(AGENT, _drive())
+        if not isinstance(result, dict):
+            return ""
+        if result.get("error"):
+            return f"[出错] {str(result['error'])[:120]}"
+        self._seen_msg_ids.update(message_ids)
+        self._turn += 1
+        if result.get("pending"):
+            if self.on_approval_required:
+                await self.on_approval_required(self.agent_id, result)
+            return ""
+        return result.get("reply", "") or ""
+
+    async def _execute_engine(self, engine, operation):
+        from app.bootstrap import await_engine
+        tracer = getattr(engine, "tracer", None)
         seen = {id(record) for record in tracer.events()} if tracer else set()
-        self._engine_task = _aio.create_task(await_engine(_drive()))
+        self._engine_task = asyncio.create_task(await_engine(operation))
         async def forward_trace():
             while True:
                 if tracer:
@@ -424,17 +443,17 @@ class AgentInstance:
                         await self._forward_tool_trace(tracer.events(), seen)
                     except RuntimeError:
                         pass
-                await _aio.sleep(0.2)
-        trace_task = _aio.create_task(forward_trace())
+                await asyncio.sleep(0.2)
+        trace_task = asyncio.create_task(forward_trace())
         try:
-            result = await _aio.wait_for(self._engine_task, 300.0)
-        except _aio.CancelledError:
+            return await self._engine_task
+        except asyncio.CancelledError:
             if self._cancel_event.is_set():
-                return ""
+                return {"error": "操作已取消"}
             raise
         finally:
             trace_task.cancel()
-            await _aio.gather(trace_task, return_exceptions=True)
+            await asyncio.gather(trace_task, return_exceptions=True)
             if tracer:
                 try:
                     await self._forward_tool_trace(tracer.events(), seen)
@@ -442,14 +461,21 @@ class AgentInstance:
                     logger.warning("[collab-v2] 无法读取最终工具轨迹")
             self._engine_task = None
 
-        if not isinstance(result, dict):
-            return ""
-        if result.get("error"):
-            return f"[出错] {str(result['error'])[:120]}"
-        if result.get("pending"):
-            logger.info(f"[collab-v2] Agent {self.name} hit pending (HITL), skip")
-            return ""
-        return result.get("reply", "") or ""
+    async def resolve_approval(self, decision: str) -> Dict[str, Any]:
+        from app.bootstrap import ensure_agent
+        await asyncio.to_thread(ensure_agent)
+        from app.bootstrap import AGENT
+        async def _drive():
+            groups = ROLE_TOOL_GROUPS.get(self.role.role_id)
+            if groups is not None:
+                AGENT.set_thread_tool_groups(self.thread_id, groups)
+            AGENT.set_thread_no_plan(self.thread_id, True)
+            if self.thread_id not in AGENT.sessions:
+                from app import session_io
+                await session_io.restore_session(AGENT, self.thread_id)
+            return await AGENT.resume(self.thread_id, decision=decision, model=None if self.model == "default" else self.model)
+        self._cancel_event.clear()
+        return await self._execute_engine(AGENT, _drive())
 
 
     # ========================================================================

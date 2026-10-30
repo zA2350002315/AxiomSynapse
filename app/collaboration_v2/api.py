@@ -49,6 +49,11 @@ class SendMessageRequest(BaseModel):
     client_message_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
 
 
+class ApprovalRequest(BaseModel):
+    agent_id: str
+    decision: str
+
+
 class AcceptSessionRequest(BaseModel):
     artifacts: Dict[str, str] = Field(default_factory=dict)
     message_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
@@ -184,6 +189,7 @@ async def list_sessions(ctx=Depends(get_auth_ctx)):
 async def get_session(session_id: str, ctx=Depends(get_auth_ctx)):
     """获取会话详情"""
     session = _get_session(session_id)
+    await session.refresh_acceptance()
     return _make_response(session.get_status())
 
 
@@ -223,7 +229,20 @@ async def pause_session(session_id: str, ctx=Depends(get_auth_ctx)):
 async def resume_session(session_id: str, ctx=Depends(get_auth_ctx)):
     """恢复会话"""
     session = _get_session(session_id)
-    await session.resume()
+    try:
+        await session.resume()
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return _make_response(session.get_status())
+
+
+@router.post("/sessions/{session_id}/approval")
+async def resolve_approval(session_id: str, req: ApprovalRequest, ctx=Depends(get_auth_ctx)):
+    session = _get_session(session_id)
+    try:
+        await session.resolve_approval(req.agent_id, req.decision)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     return _make_response(session.get_status())
 
 
@@ -239,9 +258,6 @@ async def interrupt_session(session_id: str, ctx=Depends(get_auth_ctx)):
 async def send_message(session_id: str, req: SendMessageRequest, ctx=Depends(get_auth_ctx)):
     """发送用户消息"""
     session = _get_session(session_id)
-    if session.status not in (SessionStatus.RUNNING, SessionStatus.PAUSED):
-        raise HTTPException(status_code=400, detail="Session is not active")
-
     try:
         message = await session.send_user_message(req.content, req.mentions, req.client_message_id)
     except ValueError as exc:
@@ -405,7 +421,7 @@ async def restore_history(session_id: str, ctx=Depends(get_auth_ctx)):
         raise HTTPException(403, "无权访问该会话")
     if session_id in _sessions:
         raise HTTPException(409, "会话仍在运行，请返回现有会话")
-    if data.get("status") not in (SessionStatus.RUNNING.value, SessionStatus.PAUSED.value):
+    if data.get("status") not in (SessionStatus.RUNNING.value, SessionStatus.PAUSING.value, SessionStatus.PAUSED.value):
         raise HTTPException(400, "该会话无需恢复")
     session = CollaborationSession.from_snapshot(data)
     _bind_session(session)
@@ -444,6 +460,7 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
 
         # 发送当前会话状态
         session = _sessions[session_id]
+        await session.refresh_acceptance()
         await websocket.send_json({
             "type": "session_state",
             "data": session.get_status(),

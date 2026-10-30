@@ -52,6 +52,7 @@ class SenderType(str, Enum):
 class SessionStatus(str, Enum):
     """协作会话状态"""
     RUNNING = "running"       # 运行中
+    PAUSING = "pausing"       # 等待当前执行结束
     PAUSED = "paused"         # 已暂停
     COMPLETED = "completed"   # 已完成
     STOPPED = "stopped"       # 已停止
@@ -290,10 +291,10 @@ PRESET_ROLES: Dict[str, AgentRole] = {
 @dataclass
 class SessionConfig:
     """协作会话配置"""
-    max_speech_rounds: int = 8          # 最大发言轮次
+    max_speech_rounds: int = 0          # 0 表示不限
     silence_timeout: float = 30.0          # 静默超时（秒）
     speech_cooldown: float = 5.0           # 发言冷却时间（秒）
-    max_agent_speeches: int = 6           # 单个 Agent 最大发言次数
+    max_agent_speeches: int = 0           # 0 表示不限
     working_memory_limit: int = 20         # 工作记忆最大消息数
     enable_memory_summary: bool = True      # 启用记忆摘要
     default_roles: List[str] = field(default_factory=lambda: ["leader", "researcher", "writer"])

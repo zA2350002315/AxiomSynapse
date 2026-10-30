@@ -33,6 +33,7 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
     connected,
     acceptance,
     interrupted: wasInterrupted,
+    pendingApprovals,
     messages,
     agents,
     userRequest,
@@ -43,6 +44,7 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
     stopSession,
     pauseSession,
     resumeSession,
+    resolveApproval,
     sendMessage,
     interrupt,
     clearError,
@@ -62,6 +64,8 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
   const [checked, setChecked] = useState<Record<string, string>>({});
   const [artifactError, setArtifactError] = useState("");
   const [reviewBusy, setReviewBusy] = useState(false);
+  const [approvalBusy, setApprovalBusy] = useState<string | null>(null);
+  const [acceptanceUnavailable, setAcceptanceUnavailable] = useState(false);
 
   useEffect(() => {
     setArtifacts(null); setPreview(null); setChecked({}); setArtifactError("");
@@ -73,6 +77,28 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
     }).catch((e) => { if (active) setArtifactError(e instanceof Error ? e.message : "无法读取产物"); });
     return () => { active = false; };
   }, [sessionId, status]);
+
+  useEffect(() => {
+    if (acceptance !== "invalidated" || !sessionId) return;
+    setChecked({}); setPreview(null);
+    let active = true;
+    collabV2Api.getArtifacts(sessionId).then((items) => { if (active && Array.isArray(items)) setArtifacts(items); })
+      .catch(() => { if (active) setArtifactError("无法重新读取产物，请重试"); });
+    return () => { active = false; };
+  }, [sessionId, acceptance]);
+
+  useEffect(() => {
+    if (!sessionId || status !== "completed" || acceptance !== "user_confirmed") { setAcceptanceUnavailable(false); return; }
+    let active = true;
+    let checking = false;
+    const refresh = () => { if (checking) return; checking = true; void collabV2Api.getSession(sessionId).then((data) => {
+      if (!data?.task_acceptance?.status) throw new Error("无法复核验收状态");
+      if (active) { setAcceptanceUnavailable(false); useCollabStore.getState().setAcceptance(data.task_acceptance.status); }
+    }).catch(() => { if (active) setAcceptanceUnavailable(true); }).finally(() => { checking = false; }); };
+    refresh();
+    const timer = setInterval(refresh, 10000);
+    return () => { active = false; clearInterval(timer); };
+  }, [sessionId, status, acceptance]);
 
   const inspectArtifact = async (path: string) => {
     if (!sessionId) return;
@@ -99,7 +125,7 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
     if (sessionId) return;
     let active = true;
     collabV2Api.listHistory().then((items) => {
-      if (active) setInterrupted(items.filter((item) => item.status === "running" || item.status === "paused"));
+      if (active) setInterrupted(items.filter((item) => item.status === "running" || item.status === "pausing" || item.status === "paused"));
     }).catch(() => { if (active) setHistoryError("无法读取可恢复的协作会话"); });
     return () => { active = false; };
   }, [sessionId]);
@@ -201,8 +227,9 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
           <span className="collab-v2-toolbar-title">多智能体协作</span>
           <span className={`collab-v2-toolbar-status status-${status}`}>
             {status === "running" && "🟢 运行中"}
-            {status === "paused" && (wasInterrupted ? "中断 · 待恢复" : "已暂停")}
-            {status === "completed" && (acceptance === "user_confirmed" ? "已人工确认所选内容" : "讨论结束 · 待检查")}
+            {status === "pausing" && "正在暂停 · 等待当前执行结束"}
+            {status === "paused" && (Object.keys(pendingApprovals).length ? "已暂停 · 等待审批" : wasInterrupted ? "中断 · 待恢复" : "已暂停")}
+            {status === "completed" && (acceptance === "user_confirmed" ? (acceptanceUnavailable ? "已人工确认 · 暂无法复核" : "已人工确认所选内容") : acceptance === "invalidated" ? "产物已变化 · 请重新检查" : "讨论结束 · 待检查")}
             {status === "stopped" && "⏹ 已停止"}
             {status === "failed" && "❌ 失败"}
           </span>
@@ -220,8 +247,9 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
               </button>
             </>
           )}
+          {(status === "pausing" || status === "paused") && <button className="collab-v2-toolbar-btn danger" onClick={stopSession}>⏹ 停止</button>}
           {status === "paused" && (
-            <button ref={resumeTriggerRef} className="collab-v2-toolbar-btn primary" onClick={() => setShowResume(true)}>
+            <button ref={resumeTriggerRef} className="collab-v2-toolbar-btn primary" disabled={Object.keys(pendingApprovals).length > 0} onClick={() => setShowResume(true)}>
               ▶ 继续
             </button>
           )}
@@ -250,6 +278,15 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
           <button onClick={clearError}>✕</button>
         </div>
       )}
+
+      {(status === "paused" || status === "pausing") && Object.entries(pendingApprovals).map(([agentId, approval]) => <section key={agentId} className="collab-v2-error-banner" role="status">
+        <div><strong>{agents.find((agent) => agent.agent_id === agentId)?.name || agentId} 的工具调用等待审批</strong>
+          {approval.task && <p>{String(approval.task)}</p>}<pre>{JSON.stringify(approval.tool_call || {}, null, 2)}</pre>
+          <p>{approval.resolution_state === "outcome_unknown" ? "审批执行结果不确定，请核对已有文件或外部操作；为避免重复执行，请停止会话后处理。" : approval.resolution_state === "resolving" ? "正在处理审批，请勿重复操作。" : "审批完成后会保持暂停，请核对结果再继续。"}</p></div>
+        <div>{!approval.resolution_state && (["approve", "reject"] as const).map((decision) => <button key={decision} className="collab-v2-toolbar-btn" disabled={status !== "paused" || !!approvalBusy} onClick={() => {
+          setApprovalBusy(agentId); void resolveApproval(agentId, decision).finally(() => setApprovalBusy(null));
+        }}>{decision === "approve" ? "批准" : "拒绝"}</button>)}</div>
+      </section>)}
 
       {/* 主体区域 */}
       <div className="collab-v2-main">

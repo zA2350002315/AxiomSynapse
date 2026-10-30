@@ -41,6 +41,7 @@ class MessageBus:
         sender_color: str = "",
         msg_type: str = MessageType.TEXT.value,
         metadata: Optional[Dict[str, Any]] = None,
+        notify: bool = True,
     ) -> CollabMessage:
         """发布消息
 
@@ -89,7 +90,7 @@ class MessageBus:
         )
 
         # 并行广播给所有订阅者
-        subscribers = list(self.subscribers)
+        subscribers = list(self.subscribers) if notify else []
         if subscribers:
             async def _safe_call(sub, msg):
                 try:
