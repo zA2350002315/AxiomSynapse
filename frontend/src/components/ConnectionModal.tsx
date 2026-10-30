@@ -254,7 +254,7 @@ export default function ConnectionModal({
           wire_api: wireApi,
           models: selected,
         });
-        toast(`已更新：${name}（${selected.length} 个模型）`);
+        toast(`已更新：${name}（${selected.length} 个模型）${selected.length > 1 ? "；仅第一个模型已测试" : ""}`);
       } else if (selected.length === 1) {
         // 新增单模型：走 saveQuickModel
         const host = baseUrl.trim().replace(/^https?:\/\//, "").split("/")[0];
@@ -287,7 +287,7 @@ export default function ConnectionModal({
           env_key: currentPreset?.env_key,
           models: selected,
         });
-        toast(`已保存：${name}（${selected.length} 个模型）`);
+        toast(`已保存：${name}（${selected.length} 个模型）${selected.length > 1 ? "；仅第一个模型已测试" : ""}`);
       }
       onClose();
     } catch (e) {
@@ -422,7 +422,7 @@ export default function ConnectionModal({
               <div className="cm-selected-chips">
                 {selected.map((m) => (
                   <span className="cm-chip" key={m}>
-                    {m}
+                    {m} <small>{testedOk && m === selected[0] ? "已测试" : "未测试"}</small>
                     <button className="cm-chip-remove" onClick={() => removeModel(m)} title="移除">
                       <XIcon size={11} />
                     </button>
@@ -491,7 +491,7 @@ export default function ConnectionModal({
               </span>
             )}
             <span className="foot-hint">
-              {testedOk ? "已验证通过，保存时不再重复测试" : "只验证不保存（保存时仍会自动实测）"}
+              {selected.length > 1 ? "仅测试第一个模型，其余模型保存后尚未测试" : testedOk ? "已验证通过，保存时不再重复测试" : "只验证不保存（保存时仍会自动实测）"}
             </span>
           </div>
         </div>

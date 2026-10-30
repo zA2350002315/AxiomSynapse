@@ -169,6 +169,12 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
                 error=(f"工具「{call['action']}」已被引擎锁定（失败重试/重复调用/语义循环），本次调用未执行。"
                        "请立即停止调用该工具：换用其它工具/策略，或直接向用户说明无法完成。"))
         else:
+            if _spec is None or _spec.read_only is not True:
+                from app import session_checkpoint
+                try:
+                    await asyncio.to_thread(session_checkpoint.get_store().mark_pending_effects, state.thread_id)
+                except Exception as exc:
+                    return reject("checkpoint_unavailable", f"无法记录工具副作用，未执行：{exc}")
             # 工具调用级超时护栏（2026-09-02 修复）：某工具（网络/子代理/阻塞后端）挂起时
             # 不再拖死整条图主循环；超时返回可读错误，交由引擎既有失败自愈/重规划路径兜底。
             # 使用 asyncio.timeout（定时器护栏，不额外 create_task，保持轻量）。
@@ -626,6 +632,8 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
             results = await asyncio.gather(*[_exec_isolated(c) for c in batch], return_exceptions=True)
             empties, progress = 0, False
             for call, result in zip(batch, results):
+                if isinstance(result, asyncio.CancelledError):
+                    raise result
                 if isinstance(result, BaseException):
                     name = type(result).__name__
                     sp.setdefault(state, ENGINE_WARNS_KEY, []).append(

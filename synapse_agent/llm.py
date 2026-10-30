@@ -424,6 +424,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         reasoning: Optional[bool] = None,
         top_p: Optional[float] = None,
         extra_body: Optional[Dict[str, Any]] = None,
+        wire_api: str = "chat",
     ) -> None:
         self.api_key = api_key
         self.model = model
@@ -434,6 +435,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         self._reasoning = reasoning
         self.top_p = top_p
         self._extra_body = extra_body
+        self.wire_api = wire_api
         _b = (self.base_url or '').lower()
         self._merge_system_to_head = "127.0.0.1" in _b or "localhost" in _b
 
@@ -451,6 +453,8 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         ``openai/`` 前缀 + api_base 透传（litellm 内置 OpenAI 兼容通道）。
         """
         m = str(model or self.model)
+        if self.wire_api == "responses":
+            return f"openai/responses/{m.removeprefix('openai/').removeprefix('responses/')}"
         if m.startswith(self._PROVIDER_PREFIXES):
             return m
         base = (self.base_url or "").lower()

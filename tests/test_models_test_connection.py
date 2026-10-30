@@ -25,7 +25,7 @@ def _http_error(code: int, body: dict):
 
 
 class _FakeResp:
-    def __init__(self, payload: bytes = b"{}"):
+    def __init__(self, payload: bytes = b'{"choices":[{"message":{"role":"assistant","content":"ok"}}]}'):
         self._p = payload
 
     def read(self):
@@ -49,7 +49,7 @@ def test_chat_2xx_ok():
     req = m.call_args[0][0]
     assert req.full_url == "https://api.x.com/v1/chat/completions"
     payload = json.loads(req.data.decode("utf-8"))
-    assert payload["max_tokens"] == 1
+    assert payload["max_tokens"] == 64
     assert payload["messages"][0]["content"] == "ping"
 
 
@@ -115,7 +115,7 @@ def test_wire_responses_payload():
     def _fake(req, timeout=None, **kw):
         seen["url"] = req.full_url
         seen["body"] = json.loads(req.data.decode("utf-8"))
-        return _FakeResp()
+        return _FakeResp(b'{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}')
 
     seen = {}
     with patch("urllib.request.urlopen", side_effect=_fake):
@@ -148,11 +148,30 @@ def test_chat_test_retries_only_explicit_output_token_parameter_error():
     with patch("urllib.request.urlopen", side_effect=fake):
         result = mc.test_connection("https://api.x.com/v1", api_key="k", model="gpt-5.6-luna")
     assert result["ok"] is True
-    assert calls[0]["max_tokens"] == 1
-    assert calls[1]["max_completion_tokens"] == 1 and "max_tokens" not in calls[1]
+    assert calls[0]["max_tokens"] == 64
+    assert calls[1]["max_completion_tokens"] == 64 and "max_tokens" not in calls[1]
 
 
 def test_other_bad_request_is_not_retried():
     with patch("urllib.request.urlopen", side_effect=_http_error(400, {"error": {"message": "Invalid model"}})) as mock:
         assert not mc.test_connection("https://api.x.com/v1", api_key="k", model="m")["ok"]
         assert mock.call_count == 1
+
+
+@pytest.mark.parametrize("wire,payload", [
+    ("chat", {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}),
+    ("responses", {"status": "completed", "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}]}),
+    ("anthropic", {"type": "message", "role": "assistant", "content": [{"type": "text", "text": "ok"}]})])
+def test_connection_requires_protocol_valid_model_output(wire, payload):
+    with patch("urllib.request.urlopen", return_value=_FakeResp(json.dumps(payload).encode())):
+        assert mc.test_connection("https://api.x.com/v1", api_key="k", model="m", wire_api=wire)["ok"] is True
+    for invalid in (b'{}', b'<html>ok</html>', b'{"error":{"message":"failed"}}'):
+        with patch("urllib.request.urlopen", return_value=_FakeResp(invalid)):
+            result = mc.test_connection("https://api.x.com/v1", api_key="k", model="m", wire_api=wire)
+        assert result["ok"] is False
+
+
+def test_connection_rejects_malformed_tool_calls():
+    invalid = {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [{}]}}]}
+    with patch("urllib.request.urlopen", return_value=_FakeResp(json.dumps(invalid).encode())):
+        assert mc.test_connection("https://api.x.com/v1", api_key="k", model="m")["ok"] is False

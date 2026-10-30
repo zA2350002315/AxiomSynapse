@@ -39,6 +39,9 @@ jobs:
       - name: Task lifecycle regression (offline)
         run: python scripts/run_golden.py --offline --extended --min-pass 1
 
+      - name: Production file tools regression (offline)
+        run: python scripts/run_golden.py --offline --extended --production-tools --min-pass 1
+
       - name: Upload lifecycle report
         if: always()
         uses: actions/upload-artifact@v4

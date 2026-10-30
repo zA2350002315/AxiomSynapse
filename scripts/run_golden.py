@@ -223,13 +223,19 @@ async def run_case(case, root, options, env):
         candidate = (root / path).resolve()
         if not candidate.is_relative_to(root):
             raise ValueError("评测工具仅访问当前用例目录")
+        if options.production_tools:
+            from app.tools_builtin.code import read_file as production_read_file
+            return production_read_file(str(candidate))
         return candidate.read_text(encoding="utf-8")
     engine.registry.register(read_file, read_only=True)
     @engine.registry.tool
-    def write_file(path: str, content: str) -> dict:
+    def write_file(path: str, content: str) -> str | dict:
         candidate = (root / path).resolve()
         if not candidate.is_relative_to(root):
             raise ValueError("评测工具仅访问当前用例目录")
+        if options.production_tools:
+            from app.tools_builtin.code import write_file as production_write_file
+            return production_write_file(str(candidate), content)
         candidate.write_text(content, encoding="utf-8")
         return {"path": str(candidate), "bytes": candidate.stat().st_size}
     async def no_distillation(*args, **kwargs):
@@ -289,6 +295,7 @@ async def run_case(case, root, options, env):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--extended", action="store_true", help="包含代码修复、Markdown 报告及真实模型临时故障恢复")
+    parser.add_argument("--production-tools", action="store_true", help="使用受限目录中的内建文件读写实现")
     parser.add_argument("--case", action="append", help="只运行指定用例，可重复指定")
     parser.add_argument("--offline", action="store_true", help="脚本模型自检；不作为真实模型质量结果")
     parser.add_argument("--model")
@@ -308,6 +315,8 @@ def main(argv=None):
     for key, value in load_dotenv_env().items():
         os.environ.setdefault(key, value)
     env = dict(os.environ)
+    if options.production_tools:
+        os.environ["SA_SNAPSHOT_ENABLED"] = "0"
     with tempfile.TemporaryDirectory(prefix="axiom-golden-") as directory:
         root = Path(directory).resolve()
         for name in ("TASK_DB", "ARTIFACTS_DB", "ARTIFACT_DB", "AUTOMATION_DB", "CHECKPOINT_DB", "LEDGER_DB",
@@ -331,6 +340,7 @@ def main(argv=None):
     metrics["model_transient_recovery_success_rate"] = (sum(bool(r.get("model_recovery_ok")) for r in fault_cases) / len(fault_cases)) if fault_cases and not options.offline else None
     metrics["model_transient_recovery_cases"] = len(fault_cases) if not options.offline else 0
     report = {"suite": "task-lifecycle-v1", "mode": "scripted" if options.offline else "live-model",
+              "tools": "production-file-tools-isolated" if options.production_tools else "fixture",
               "models": sorted({result["model"] for result in results}),
               "created_at": datetime.now(timezone.utc).isoformat(), "metrics": metrics, "results": results}
     passed = (metrics["success_rate"] >= options.min_pass and metrics["misroute_rate"] in (None, 0)

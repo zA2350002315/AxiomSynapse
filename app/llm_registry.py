@@ -81,7 +81,7 @@ def _adapter_for_entry(entry: Dict[str, Any], providers: Dict[str, Any]):
 
     走其 provider 块的 base_url + 从环境变量读取的 key（key 不落盘）。
     provider.wire_api 决定适配器类型：anthropic → ClaudeAdapter（端点 /v1/messages），
-    其余（chat/responses）→ OpenAICompatibleAdapter。
+    chat / responses 由 OpenAICompatibleAdapter 使用对应协议。
     max_tokens 优先级：条目显式 > 适配器默认(含 SA_MAX_TOKENS env) > 8192；
     temperature 可选透传。purpose(chat/image) 不影响适配器类型，仅作生图通道标记。
     """
@@ -117,6 +117,8 @@ def _adapter_for_entry(entry: Dict[str, Any], providers: Dict[str, Any]):
         kwargs["reasoning"] = bool(entry["reasoning"])
     # deepseek 走专用适配器：处理 reasoning_content 回传等 thinking 模式细节，
     # 不能套通用 OpenAI 兼容内核，否则 DeepSeek 会 403「reasoning_content 必须回传」。
+    if wire == "responses":
+        return OpenAICompatibleAdapter(**kwargs, wire_api="responses")
     if pid == "deepseek" or (model and str(model).startswith("deepseek")):
         return DeepSeekAdapter(**kwargs)
     if wire == "anthropic":

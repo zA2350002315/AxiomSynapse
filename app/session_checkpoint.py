@@ -151,10 +151,19 @@ class SessionCheckpointStore:
         cp.updated_at = time.time()
         with self._lock, self._get_conn() as conn:
             conn.execute("""
-                INSERT OR REPLACE INTO session_checkpoints
+                INSERT INTO session_checkpoints
                     (thread_id, status, last_tool_call_id, has_pending_effects,
                      summary, message_count, created_at, updated_at, metadata)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(thread_id) DO UPDATE SET
+                    status = excluded.status,
+                    last_tool_call_id = excluded.last_tool_call_id,
+                    has_pending_effects = CASE WHEN excluded.status = 'running'
+                        THEN MAX(session_checkpoints.has_pending_effects, excluded.has_pending_effects)
+                        ELSE excluded.has_pending_effects END,
+                    summary = excluded.summary, message_count = excluded.message_count,
+                    created_at = excluded.created_at, updated_at = excluded.updated_at,
+                    metadata = excluded.metadata
             """, (
                 cp.thread_id, cp.status, cp.last_tool_call_id,
                 1 if cp.has_pending_effects else 0,
@@ -163,6 +172,16 @@ class SessionCheckpointStore:
                 json.dumps(cp.metadata, ensure_ascii=False),
             ))
             conn.commit()
+
+    def mark_pending_effects(self, thread_id: str) -> None:
+        with self._lock, self._get_conn() as conn:
+            now = time.time()
+            conn.execute(
+                "INSERT INTO session_checkpoints (thread_id, status, has_pending_effects, created_at, updated_at) "
+                "VALUES (?, 'running', 1, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET "
+                "status = 'running', has_pending_effects = 1, updated_at = excluded.updated_at",
+                (thread_id, now, now),
+            )
 
     def get(self, thread_id: str) -> Optional[SessionCheckpoint]:
         with self._get_conn() as conn:

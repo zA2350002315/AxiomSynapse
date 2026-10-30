@@ -362,17 +362,17 @@ def test_connection(base_url: str, api_key: str = "", model: str = "",
         url = base + "/messages"
         headers = {"x-api-key": key, "anthropic-version": "2023-06-01",
                    "content-type": "application/json"}
-        payload = {"model": m, "max_tokens": 1,
+        payload = {"model": m, "max_tokens": 64,
                    "messages": [{"role": "user", "content": "ping"}]}
     elif wire == "responses":
         url = base + "/responses"
         headers = {"Authorization": "Bearer " + key, "content-type": "application/json"}
-        payload = {"model": m, "input": "ping", "max_output_tokens": 1}
+        payload = {"model": m, "input": "ping", "max_output_tokens": 64}
     else:  # chat
         url = base + "/chat/completions"
         headers = {"Authorization": "Bearer " + key, "content-type": "application/json"}
         payload = {"model": m, "messages": [{"role": "user", "content": "ping"}],
-                   "max_tokens": 1}
+                   "max_tokens": 64}
 
     def _err_detail(exc) -> str:
         """HTTPError 优先读响应体里的 error.message/error/message；其余取原因。"""
@@ -399,7 +399,34 @@ def test_connection(base_url: str, api_key: str = "", model: str = "",
             req = _req.Request(url, data=json.dumps(payload).encode("utf-8"),
                                headers=headers, method="POST")
             with _req.urlopen(req, timeout=timeout) as r:
-                r.read()  # 只需 2xx 即证明对话回路通
+                data = json.loads(r.read().decode("utf-8"))
+            if not isinstance(data, dict) or data.get("error"):
+                raise ValueError("服务返回无效的模型响应")
+            if wire == "chat":
+                choices = data.get("choices") or []
+                message = choices[0].get("message", {}) if choices and isinstance(choices[0], dict) else {}
+                content = message.get("content") if isinstance(message, dict) else None
+                valid = (bool(content.strip()) if isinstance(content, str) else
+                         any(isinstance(part, dict) and bool(str(part.get("text") or "").strip()) for part in content)
+                         if isinstance(content, list) else False)
+                calls = message.get("tool_calls") if isinstance(message, dict) else []
+                valid = valid or (isinstance(calls, list) and any(
+                    isinstance(call, dict) and call.get("id") and isinstance(call.get("function"), dict)
+                    and call["function"].get("name") for call in calls))
+            else:
+                if wire == "responses":
+                    items = data.get("output") or []
+                    if data.get("status") not in ("completed", None):
+                        raise ValueError("模型响应尚未完成")
+                    parts = [part for item in items if isinstance(item, dict) for part in (item.get("content") or [])]
+                    valid = any(isinstance(item, dict) and item.get("type") == "function_call"
+                                and item.get("call_id") and item.get("name") for item in items)
+                else:
+                    parts = data.get("content") or []
+                    valid = False
+                valid = valid or any(isinstance(part, dict) and ((part.get("type") in ("text", "output_text") and bool(str(part.get("text") or "").strip())) or (part.get("type") == "tool_use" and part.get("id") and part.get("name"))) for part in parts)
+            if not valid:
+                raise ValueError("服务未返回有效的模型内容，请检查接口类型和模型配置")
         try:
             request()
         except _err.HTTPError as exc:

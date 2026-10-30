@@ -40,7 +40,7 @@ jobs:
             echo "::error::ARK_API_KEY 未配置，真实模型评测未运行"
             exit 1
           fi
-          python scripts/run_golden.py --extended --min-pass "$GOLDEN_MIN_PASS" --model "$GOLDEN_MODEL" --base-url "$GOLDEN_BASE_URL"
+          python scripts/run_golden.py --extended --production-tools --min-pass "$GOLDEN_MIN_PASS" --model "$GOLDEN_MODEL" --base-url "$GOLDEN_BASE_URL"
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v4

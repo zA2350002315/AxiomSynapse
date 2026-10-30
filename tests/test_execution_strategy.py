@@ -282,3 +282,146 @@ def test_failed_write_keeps_evidence_for_inspection_without_replaying(tmp_path, 
     assert not entry["progress"]["changed"]
     assert entry["outputs_before"].get(str(path)) is None
     assert entry["outputs_after"].get(str(path)) is not None
+
+
+def test_interrupted_write_records_pending_effect_before_side_effect(tmp_path, monkeypatch):
+    from app import session_checkpoint as checkpoints
+    monkeypatch.setenv("SA_WORKDIR", str(tmp_path))
+    target = tmp_path / "sent.txt"
+    agent = make_agent(tmp_path, [tc("write_then_interrupt", {"path": str(target)})], hitl_mode="full")
+    async def scenario():
+        written = asyncio.Event()
+        async def write_then_interrupt(path: str) -> str:
+            cp = checkpoints.get_store().get("write-interrupted")
+            assert cp and cp.has_pending_effects
+            target.write_text("delivered", encoding="utf-8")
+            written.set()
+            await asyncio.Event().wait()
+            return "finished"
+        agent.registry.register(write_then_interrupt, read_only=False)
+        running = asyncio.create_task(agent.run("write-interrupted", "写入产物"))
+        await asyncio.wait_for(written.wait(), timeout=5)
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+        store = checkpoints.SessionCheckpointStore(str(tmp_path / "session_checkpoints.db"))
+        cp = store.get("write-interrupted")
+        assert target.read_text(encoding="utf-8") == "delivered"
+        assert cp.status == checkpoints.SessionStatus.INTERRUPTED
+        assert cp.has_pending_effects is True
+        checkpoints.mark_running("write-interrupted", agent.sessions["write-interrupted"])
+        assert store.get("write-interrupted").has_pending_effects is True
+    asyncio.run(scenario())
+
+
+def test_write_does_not_run_if_pending_effect_cannot_be_recorded(tmp_path, monkeypatch):
+    from app import session_checkpoint as checkpoints
+    agent = make_agent(tmp_path, [tc("write_guarded", {}), "未执行"], hitl_mode="full")
+    writes = []
+    def write_guarded() -> str:
+        writes.append("written")
+        return "done"
+    agent.registry.register(write_guarded, read_only=False)
+    monkeypatch.setattr(checkpoints.get_store(), "mark_pending_effects", lambda _tid: (_ for _ in ()).throw(OSError("database unavailable")))
+    asyncio.run(agent.run("guarded-write", "执行写入"))
+    assert writes == []
+    log = agent.sessions["guarded-write"].tool_calls_log
+    assert log[0]["ok"] is False and log[0]["error_code"] == "checkpoint_unavailable"
+
+
+def test_stale_running_checkpoint_cannot_clear_pending_write(tmp_path):
+    from app.session_checkpoint import SessionCheckpoint, SessionCheckpointStore
+    store = SessionCheckpointStore(str(tmp_path / "effects.db"))
+    stale = SessionCheckpoint(thread_id="race", summary="working")
+    store.upsert(stale)
+    store.mark_pending_effects("race")
+    store.upsert(stale)
+    assert store.get("race").has_pending_effects is True
+
+
+def test_process_killed_after_write_retains_recovery_warning(tmp_path):
+    import os
+    import subprocess
+    import sys
+    import site
+    import time
+    from pathlib import Path
+    from app.session_checkpoint import SessionCheckpointStore
+    marker = tmp_path / "crash-output.txt"
+    store = SessionCheckpointStore(str(tmp_path / "session_checkpoints.db"))
+    script = r'''
+import asyncio, json, sys, site
+from pathlib import Path
+site.addsitedir(sys.argv[1])
+from tests.test_memory import make_agent
+from tests.test_agent_engine import tc
+root = Path(sys.argv[2]); target = root / "crash-output.txt"
+agent = make_agent(root, [tc("write_then_wait", {"path": str(target)})], hitl_mode="full")
+async def write_then_wait(path: str) -> str:
+    target.write_text("written once", encoding="utf-8")
+    await asyncio.Event().wait()
+    return "done"
+agent.registry.register(write_then_wait, read_only=False)
+asyncio.run(agent.run("crashed-writer", "写入"))
+'''
+    env = dict(os.environ)
+    env["SA_WORKDIR"] = str(tmp_path)
+    env["SA_SESSION_CHECKPOINTS_DB"] = str(tmp_path / "session_checkpoints.db")
+    env["PYTHONIOENCODING"] = "utf-8"
+    site_packages = next(path for path in site.getsitepackages() if Path(path).name == "site-packages" and Path(path).is_relative_to(Path(sys.prefix)))
+    base_python = getattr(sys, "_base_executable", sys.executable)
+    stderr_file = (tmp_path / "child-error.log").open("w", encoding="utf-8")
+    proc = subprocess.Popen([base_python, "-c", script, site_packages, str(tmp_path)],
+                            cwd=str(Path(__file__).resolve().parents[1]), env=env,
+                            stdout=subprocess.DEVNULL, stderr=stderr_file,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        deadline = time.monotonic() + 25
+        while not marker.exists() and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        stderr_file.flush()
+        assert marker.exists(), f"子进程未写入产物，退出码 {proc.poll()}: {(tmp_path / 'child-error.log').read_text(encoding='utf-8', errors='replace')}"
+        proc.kill(); proc.wait(timeout=5)
+        assert store.get("crashed-writer").has_pending_effects is True
+        assert store.mark_interrupted_all_running() == 1
+        checkpoint = store.get("crashed-writer")
+        assert checkpoint.status == "interrupted" and checkpoint.has_pending_effects is True
+        assert marker.read_text(encoding="utf-8") == "written once"
+        from types import SimpleNamespace
+        from app.api_session_recovery import handle_recover_session
+        response = asyncio.run(handle_recover_session(None, "crashed-writer", SimpleNamespace(running={})))
+        assert json.loads(response.body)["data"]["needs_confirmation"] is True
+        assert marker.read_text(encoding="utf-8") == "written once"
+    finally:
+        if proc.poll() is None:
+            proc.kill(); proc.wait(timeout=5)
+        stderr_file.close()
+
+
+def test_tool_cancellation_does_not_become_normal_completion(tmp_path):
+    from app import session_checkpoint as checkpoints
+    agent = make_agent(tmp_path, [tc("cancel_mid_write", {})], hitl_mode="full")
+    async def cancel_mid_write() -> str:
+        raise asyncio.CancelledError()
+    agent.registry.register(cancel_mid_write, read_only=False)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(agent.run("tool-cancelled", "执行写入"))
+    cp = checkpoints.get_store().get("tool-cancelled")
+    assert cp.status == checkpoints.SessionStatus.INTERRUPTED and cp.has_pending_effects
+
+
+def test_pending_write_can_create_recovery_record_for_direct_graph(tmp_path):
+    from app.session_checkpoint import SessionCheckpointStore
+    store = SessionCheckpointStore(str(tmp_path / "direct.db"))
+    store.mark_pending_effects("direct-graph")
+    cp = store.get("direct-graph")
+    assert cp.status == "running" and cp.has_pending_effects
+
+
+def test_pending_write_reopens_completed_recovery_record(tmp_path):
+    from app.session_checkpoint import SessionCheckpoint, SessionCheckpointStore
+    store = SessionCheckpointStore(str(tmp_path / "direct.db"))
+    store.upsert(SessionCheckpoint(thread_id="direct-graph", status="completed"))
+    store.mark_pending_effects("direct-graph")
+    cp = store.get("direct-graph")
+    assert cp.status == "running" and cp.has_pending_effects
