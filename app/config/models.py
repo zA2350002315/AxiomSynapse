@@ -394,11 +394,21 @@ def test_connection(base_url: str, api_key: str = "", model: str = "",
         return str(getattr(exc, "reason", exc))[:160]
 
     t0 = _t.monotonic()
-    req = _req.Request(url, data=json.dumps(payload).encode("utf-8"),
-                       headers=headers, method="POST")
     try:
-        with _req.urlopen(req, timeout=timeout) as r:
-            r.read()  # 只需 2xx 即证明对话回路通
+        def request():
+            req = _req.Request(url, data=json.dumps(payload).encode("utf-8"),
+                               headers=headers, method="POST")
+            with _req.urlopen(req, timeout=timeout) as r:
+                r.read()  # 只需 2xx 即证明对话回路通
+        try:
+            request()
+        except _err.HTTPError as exc:
+            from synapse_agent.llm import _requires_completion_tokens
+            detail = _err_detail(exc)
+            if wire != "chat" or exc.code != 400 or not _requires_completion_tokens(detail):
+                raise ValueError(detail) from exc
+            payload["max_completion_tokens"] = payload.pop("max_tokens")
+            request()
     except Exception as exc:  # noqa: BLE001 - fail-closed：任何失败都如实回传
         return {"ok": False, "model": m, "latency_ms": int((_t.monotonic() - t0) * 1000),
                 "error": f"{_err_detail(exc)}（模型 {m}）"}

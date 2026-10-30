@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import os
 import json
+import itertools
 import logging
 import re
 import time
@@ -38,6 +39,13 @@ from pydantic import BaseModel, Field, ValidationError, create_model
 from .core import LLMError, NonRetryableError
 
 logger = logging.getLogger(__name__)
+
+
+def _requires_completion_tokens(message: str) -> bool:
+    text = message.lower()
+    return (bool(re.search(r"(?<![a-z_])max_tokens(?![a-z_])", text))
+            and "max_completion_tokens" in text
+            and ("not supported" in text or "unsupported" in text))
 
 # 推理模型思考+工具模式的发送边界兜底：工具调用轮 assistant 缺失 reasoning_content
 # 时补此占位，避免 DeepSeek / Kimi / GLM 等返回 400（真实 reasoning 优先，此仅为罕见兜底）。
@@ -505,6 +513,25 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
                 time.sleep(wait)
                 delay = min(delay * 2, 8.0)
 
+    def _completion_with_token_compat(self, litellm, params, *, stream=False):
+        def request(options):
+            response = litellm.completion(**options) if stream else self._complete_with_retry(litellm, options)
+            if not stream:
+                return response
+            iterator = iter(response)
+            first = next(iterator, None)
+            return itertools.chain(() if first is None else (first,), iterator)
+
+        try:
+            return request(params)
+        except Exception as exc:
+            if (getattr(exc, "status_code", None) != 400 or "max_tokens" not in params
+                    or not _requires_completion_tokens(str(exc))):
+                raise
+            updated = dict(params)
+            updated["max_completion_tokens"] = updated.pop("max_tokens")
+            return request(updated)
+
     def _post(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """litellm 内核：请求变换/响应归一/重试与怪癖兼容全部交其兼容矩阵。"""
         litellm = _litellm_mod()
@@ -524,7 +551,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         try:
             if payload.get("extra_body"):
                 params["extra_body"] = payload["extra_body"]
-            resp = self._complete_with_retry(litellm, params)
+            resp = self._completion_with_token_compat(litellm, params)
             return _resp_to_dict(resp)
         except Exception as exc:  # noqa: BLE001 - litellm 异常族统一转 LLMError
             status = getattr(exc, "status_code", None)
@@ -628,7 +655,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         try:
             if payload.get("extra_body"):
                 params["extra_body"] = payload["extra_body"]
-            for chunk in litellm.completion(**params):
+            for chunk in self._completion_with_token_compat(litellm, params, stream=True):
                 u = _objget(chunk, "usage")
                 if u:
                     usage = u if isinstance(u, dict) else _resp_to_dict(u)

@@ -135,3 +135,24 @@ def test_discover_reuses_key_only_for_matching_saved_endpoint():
         assert mc.discover_models("https://api.x.com/v1") == ["m1"]
         assert mc.discover_models("https://other.example/v1") == ["m1"]
     assert seen == ["Bearer saved-key", "Bearer "]
+
+
+def test_chat_test_retries_only_explicit_output_token_parameter_error():
+    calls = []
+    def fake(req, timeout=None):
+        payload = json.loads(req.data.decode("utf-8"))
+        calls.append(payload)
+        if len(calls) == 1:
+            raise _http_error(400, {"error": {"message": "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."}})
+        return _FakeResp()
+    with patch("urllib.request.urlopen", side_effect=fake):
+        result = mc.test_connection("https://api.x.com/v1", api_key="k", model="gpt-5.6-luna")
+    assert result["ok"] is True
+    assert calls[0]["max_tokens"] == 1
+    assert calls[1]["max_completion_tokens"] == 1 and "max_tokens" not in calls[1]
+
+
+def test_other_bad_request_is_not_retried():
+    with patch("urllib.request.urlopen", side_effect=_http_error(400, {"error": {"message": "Invalid model"}})) as mock:
+        assert not mc.test_connection("https://api.x.com/v1", api_key="k", model="m")["ok"]
+        assert mock.call_count == 1

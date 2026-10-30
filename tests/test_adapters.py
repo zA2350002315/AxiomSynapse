@@ -465,3 +465,66 @@ def test_build_payload_shared_by_chat_and_stream():
         assert p1[k] == p2[k], f"{k} 在两条路径上分叉"
     # 无 tools 时不带 tools 键（严格 provider 会拒空数组）
     assert "tools" not in ad._build_payload([{"role": "user", "content": "hi"}], {}, stream=False)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_openai_adapter_retries_token_parameter_error_before_output(monkeypatch, stream):
+    import synapse_agent.llm as llm
+    calls = []
+    class BadRequest(Exception):
+        status_code = 400
+    class FakeLiteLLM:
+        def completion(self, **params):
+            calls.append(params)
+            if len(calls) == 1:
+                raise BadRequest("Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.")
+            if stream:
+                return iter([{"choices": [{"delta": {"content": "ok"}}]}])
+            return {"choices": [{"message": {"content": "ok"}}]}
+    monkeypatch.setattr(llm, "_litellm_mod", lambda: FakeLiteLLM())
+    adapter = OpenAICompatibleAdapter(api_key="k", model="gpt-5.6-luna")
+    payload = adapter._build_payload([{"role": "user", "content": "hello"}], {}, stream=stream)
+    result = adapter._stream_post(payload, None) if stream else adapter._post(payload)
+    assert (result["content"] if stream else result["choices"][0]["message"]["content"]) == "ok"
+    assert calls[0]["max_tokens"] == calls[1]["max_completion_tokens"]
+    assert "max_tokens" not in calls[1]
+
+
+def test_stream_token_parameter_retry_handles_error_before_first_chunk(monkeypatch):
+    import synapse_agent.llm as llm
+    calls = []
+    class BadRequest(Exception):
+        status_code = 400
+    class FakeLiteLLM:
+        def completion(self, **params):
+            calls.append(params)
+            def response():
+                if len(calls) == 1:
+                    raise BadRequest("Unsupported parameter: max_tokens; use max_completion_tokens")
+                yield {"choices": [{"delta": {"content": "ok"}}]}
+            return response()
+    monkeypatch.setattr(llm, "_litellm_mod", lambda: FakeLiteLLM())
+    adapter = OpenAICompatibleAdapter(api_key="k", model="gpt-5.6-luna")
+    result = adapter._stream_post(adapter._build_payload([], {}, stream=True), None)
+    assert result["content"] == "ok" and len(calls) == 2
+    assert "max_tokens" not in calls[1]
+
+
+def test_stream_does_not_retry_after_first_chunk(monkeypatch):
+    import synapse_agent.llm as llm
+    from synapse_agent.core import LLMError
+    calls, tokens = [], []
+    class BadRequest(Exception):
+        status_code = 400
+    class FakeLiteLLM:
+        def completion(self, **params):
+            calls.append(params)
+            def response():
+                yield {"choices": [{"delta": {"content": "partial"}}]}
+                raise BadRequest("Unsupported parameter: max_tokens; use max_completion_tokens")
+            return response()
+    monkeypatch.setattr(llm, "_litellm_mod", lambda: FakeLiteLLM())
+    adapter = OpenAICompatibleAdapter(api_key="k", model="gpt-5.6-luna")
+    with pytest.raises(LLMError):
+        adapter._stream_post(adapter._build_payload([], {}, stream=True), tokens.append)
+    assert tokens == ["partial"] and len(calls) == 1
