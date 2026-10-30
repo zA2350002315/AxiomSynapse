@@ -480,7 +480,9 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
         latest = (sp.get(state, "_execution_strategy") or {}).get("latest") or []
         if _log[_anomaly_log_n:]:
             sp.set(state, LAST_TOOL_CALL_KEY, {**(sp.get(state, LAST_TOOL_CALL_KEY) or {}),
-                   "recovery": latest, "progress": _log[-1]["progress"]})
+                   "recovery": latest, "progress": _log[-1]["progress"],
+                   "calls": [{key: entry.get(key) for key in ("name", "args", "ok", "error", "result_preview")}
+                             for entry in _log[_anomaly_log_n:]]})
         # 锚点显式化（2026-09-06 审查）：逐条检测必须用"被检条目自身"做锚——
         # 并行 merge 后本轮可能新增多条，_check_anomaly 若取 _log[-1]（末条）做锚，
         # 非末条的同参/语义比对会错位到别的调用上。at=log 下标即当前条。

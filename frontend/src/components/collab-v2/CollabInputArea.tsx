@@ -12,7 +12,7 @@ import React, { useState, useRef, useEffect } from "react";
 import type { AgentStatus } from "../../lib/collabV2Api";
 
 interface CollabInputAreaProps {
-  onSend: (content: string, mentions?: string[]) => void;
+  onSend: (content: string, mentions?: string[], clientMessageId?: string) => Promise<boolean>;
   onInterrupt: () => void;
   isRunning: boolean;
   agents: AgentStatus[];
@@ -27,9 +27,11 @@ export const CollabInputArea: React.FC<CollabInputAreaProps> = ({
   disabled = false,
 }) => {
   const [content, setContent] = useState("");
+  const [sending, setSending] = useState(false);
   const [mentions, setMentions] = useState<string[]>([]);
   const [showMentionPicker, setShowMentionPicker] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const pending = useRef<{ content: string; mentions: string; id: string } | null>(null);
 
   // 自动调整高度
   useEffect(() => {
@@ -40,11 +42,18 @@ export const CollabInputArea: React.FC<CollabInputAreaProps> = ({
     }
   }, [content]);
 
-  const handleSend = () => {
-    if (!content.trim() || disabled) return;
-    onSend(content.trim(), mentions);
-    setContent("");
-    setMentions([]);
+  const handleSend = async () => {
+    if (!content.trim() || disabled || sending) return;
+    setSending(true);
+    try {
+      const text = content.trim();
+      const mentionsKey = JSON.stringify(mentions);
+      if (!pending.current || pending.current.content !== text || pending.current.mentions !== mentionsKey) {
+        const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+        pending.current = { content: text, mentions: mentionsKey, id };
+      }
+      if (await onSend(text, mentions, pending.current.id)) { setContent(""); setMentions([]); pending.current = null; }
+    } finally { setSending(false); }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -101,7 +110,7 @@ export const CollabInputArea: React.FC<CollabInputAreaProps> = ({
           value={content}
           onChange={(e) => setContent(e.target.value)}
           onKeyDown={handleKeyDown}
-          disabled={disabled}
+          disabled={disabled || sending}
           rows={1}
         />
 
@@ -127,9 +136,9 @@ export const CollabInputArea: React.FC<CollabInputAreaProps> = ({
           <button
             className="collab-v2-input-btn send-btn"
             onClick={handleSend}
-            disabled={!content.trim() || disabled}
+            disabled={!content.trim() || disabled || sending}
           >
-            发送 ⏎
+            {sending ? "发送中…" : "发送 ⏎"}
           </button>
         </div>
       </div>

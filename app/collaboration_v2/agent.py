@@ -355,8 +355,10 @@ class AgentInstance:
             if named else
             "如果没有任何新的增量（只是同意、附和、重复已有结论），只输出 [PASS] 三个字符。"
         )
+        from app.sandbox import _workdir
         tail = (
             f"\n\n# 现在轮到你「{self.name}」发言\n"
+            f"当前工作目录：{_workdir()}。除非用户指定其他位置，文件产物应保存在此目录。\n"
             f"你的职责：{self.role.description}。需要查资料/跑工具就直接调用。{duty}"
         )
         if self._turn == 1:
@@ -366,6 +368,23 @@ class AgentInstance:
                 + tail
             )
         return f"# 群聊新消息\n{self._format_transcript(new_msgs)}" + tail
+
+    async def _forward_tool_trace(self, records, seen) -> None:
+        for record in records:
+            if record.get("thread_id") != self.thread_id or not record.get("tool") or id(record) in seen:
+                continue
+            seen.add(id(record))
+            tool = record["tool"]
+            for call in tool.get("calls") or [tool]:
+                try:
+                    name = call.get("name") or "工具"
+                    if self.on_tool_call_start:
+                        await self.on_tool_call_start(self.agent_id, name, call.get("args") or {})
+                    if self.on_tool_call_end:
+                        await self.on_tool_call_end(self.agent_id, name,
+                            call.get("result_preview") or call.get("error") or "工具已完成，详细输出未记录。", call.get("ok") is True)
+                except Exception as exc:
+                    logger.warning("[collab-v2] 无法转发工具结果: %s", exc)
 
     async def _run_via_engine(self) -> str:
         """走普通模式的成熟主引擎链路，返回 reply 文本。
@@ -377,10 +396,11 @@ class AgentInstance:
         run_async 的同步阻塞卡住 uvicorn 循环。
         """
         import asyncio as _aio
-        from app.bootstrap import AGENT, ensure_agent, await_engine
+        from app.bootstrap import ensure_agent, await_engine
 
         # 懒启动主引擎（幂等 + 内部加锁；丢线程避免阻塞事件循环）
         await _aio.to_thread(ensure_agent)
+        from app.bootstrap import AGENT
 
         user_msg = self._build_engine_user_message()
         model = None if self.model == "default" else self.model
@@ -393,7 +413,18 @@ class AgentInstance:
             AGENT.set_thread_no_plan(self.thread_id, True)
             return await AGENT.run(self.thread_id, user_msg, model=model)
 
+        tracer = getattr(AGENT, "tracer", None)
+        seen = {id(record) for record in tracer.events()} if tracer else set()
         self._engine_task = _aio.create_task(await_engine(_drive()))
+        async def forward_trace():
+            while True:
+                if tracer:
+                    try:
+                        await self._forward_tool_trace(tracer.events(), seen)
+                    except RuntimeError:
+                        pass
+                await _aio.sleep(0.2)
+        trace_task = _aio.create_task(forward_trace())
         try:
             result = await _aio.wait_for(self._engine_task, 300.0)
         except _aio.CancelledError:
@@ -401,6 +432,13 @@ class AgentInstance:
                 return ""
             raise
         finally:
+            trace_task.cancel()
+            await _aio.gather(trace_task, return_exceptions=True)
+            if tracer:
+                try:
+                    await self._forward_tool_trace(tracer.events(), seen)
+                except RuntimeError:
+                    logger.warning("[collab-v2] 无法读取最终工具轨迹")
             self._engine_task = None
 
         if not isinstance(result, dict):

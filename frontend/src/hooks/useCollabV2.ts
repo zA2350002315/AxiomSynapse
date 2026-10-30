@@ -22,15 +22,19 @@ export interface UseCollabV2Return {
   isRunning: boolean;
   isLoading: boolean;
   error: string | null;
+  connected: boolean;
+  acceptance: string;
   messages: CollabMessage[];
   agents: AgentStatus[];
   userRequest: string;
   currentSpeaker: string | null;
   startSession: (userRequest: string, roles?: string[]) => Promise<void>;
+  openHistory: (sessionId: string) => Promise<void>;
+  newSession: () => void;
   stopSession: () => Promise<void>;
   pauseSession: () => Promise<void>;
   resumeSession: () => Promise<void>;
-  sendMessage: (content: string, mentions?: string[]) => void;
+  sendMessage: (content: string, mentions?: string[], clientMessageId?: string) => Promise<boolean>;
   interrupt: () => void;
   clearError: () => void;
 }
@@ -41,6 +45,7 @@ let heartbeat: ReturnType<typeof setInterval> | null = null;
 let listenersBound = false;
 
 function teardownWs() {
+  useCollabStore.getState().setConnected(false);
   if (heartbeat) {
     clearInterval(heartbeat);
     heartbeat = null;
@@ -59,6 +64,8 @@ function bindWsListeners() {
 
   wsClient.on("connected", () => {
   });
+
+  wsClient.on("connection", (data) => store().setConnected(data.connected === true));
 
   wsClient.on("message", (data) => {
     store().appendMessage(data as unknown as CollabMessage);
@@ -80,6 +87,7 @@ function bindWsListeners() {
     const d = data as unknown as SessionStatusData;
     const s = store();
     s.setStatus(d.status);
+    s.setAcceptance(d.task_acceptance?.status || "not_configured");
     if (d.agents?.length) s.setAgents(d.agents);
     s.setCurrentSpeaker(d.current_speaker);
     if (d.user_request) s.setUserRequest(d.user_request);
@@ -99,6 +107,8 @@ export function useCollabV2(): UseCollabV2Return {
   const currentSpeaker = useCollabStore((s) => s.currentSpeaker);
   const isLoading = useCollabStore((s) => s.isLoading);
   const error = useCollabStore((s) => s.error);
+  const connected = useCollabStore((s) => s.connected);
+  const acceptance = useCollabStore((s) => s.acceptance);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -120,19 +130,6 @@ export function useCollabV2(): UseCollabV2Return {
       bindWsListeners();
       wsClient.connect();
       heartbeat = setInterval(() => wsClient?.ping(), 30000);
-      collabV2Api.getMessages(sessionId).then((data) => {
-        if (data?.messages?.length) {
-          useCollabStore.getState().setMessages(data.messages);
-        }
-      }).catch(() => {});
-      collabV2Api.getSession(sessionId).then((data) => {
-        if (data) {
-          const s = useCollabStore.getState();
-          s.setStatus(data.status as SessionStatus);
-          if (data.agents) s.setAgents(data.agents);
-          s.setCurrentSpeaker(data.current_speaker);
-        }
-      }).catch(() => {});
     }
   }, [sessionId]);
 
@@ -141,12 +138,37 @@ export function useCollabV2(): UseCollabV2Return {
     return () => teardownWs();
   }, []);
 
+  const openHistory = useCallback(async (sid: string) => {
+    const s = useCollabStore.getState();
+    s.setIsLoading(true);
+    s.setError(null);
+    try {
+      let data: SessionStatusData;
+      try {
+        data = await collabV2Api.getSession(sid);
+        if (!data?.session_id) throw new Error("会话不在内存中");
+      } catch {
+        data = await collabV2Api.restoreHistory(sid);
+        if (!data?.session_id) throw new Error("无法恢复会话");
+      }
+      s.setMessages([]);
+      s.setSessionId(data.session_id);
+      s.setStatus(data.status);
+      s.setAcceptance(data.task_acceptance?.status || "not_configured");
+      s.setAgents(data.agents || []);
+      s.setUserRequest(data.user_request);
+    } catch (e) {
+      s.setError(e instanceof Error ? e.message : "无法打开会话");
+    } finally { s.setIsLoading(false); }
+  }, []);
+
   const startSession = useCallback(async (request: string, roles?: string[]) => {
     const s = useCollabStore.getState();
     s.setIsLoading(true);
     s.setError(null);
     s.setMessages([]);
     s.setAgents([]);
+    s.setAcceptance("not_configured");
 
     try {
       const result = await collabV2Api.createSession(request, roles);
@@ -200,8 +222,18 @@ export function useCollabV2(): UseCollabV2Return {
     }
   }, []);
 
-  const sendMessage = useCallback((content: string, mentions: string[] = []) => {
-    wsClient?.sendUserMessage(content, mentions);
+  const sendMessage = useCallback(async (content: string, mentions: string[] = [], clientMessageId?: string) => {
+    const sid = useCollabStore.getState().sessionId;
+    if (!sid) return false;
+    try {
+      const message = await collabV2Api.sendMessage(sid, content, mentions, clientMessageId);
+      if (!message?.msg_id) throw new Error("服务器未确认消息");
+      if (useCollabStore.getState().sessionId === sid) useCollabStore.getState().appendMessage(message);
+      return true;
+    } catch (e) {
+      useCollabStore.getState().setError(`消息未确认：${e instanceof Error ? e.message : "发送失败"}。内容已保留，请先检查消息列表再重试。`);
+      return false;
+    }
   }, []);
 
   const interrupt = useCallback(() => {
@@ -212,17 +244,26 @@ export function useCollabV2(): UseCollabV2Return {
     useCollabStore.getState().clearError();
   }, []);
 
+  const newSession = useCallback(() => {
+    teardownWs();
+    useCollabStore.getState().reset();
+  }, []);
+
   return {
     sessionId,
     status,
     isRunning: status === "running",
     isLoading,
     error,
+    connected,
+    acceptance,
     messages,
     agents,
     userRequest,
     currentSpeaker,
     startSession,
+    openHistory,
+    newSession,
     stopSession,
     pauseSession,
     resumeSession,

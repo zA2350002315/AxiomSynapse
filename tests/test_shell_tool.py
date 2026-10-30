@@ -19,6 +19,11 @@ _win = pytest.mark.skipif(sys.platform != "win32", reason="Windows-only: require
 
 class TestShellTool:
     @_win
+    def test_shell_uses_configured_working_directory(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("SA_WORKDIR", str(tmp_path))
+        assert str(tmp_path).lower() in powershell("(Get-Location).Path").lower()
+
+    @_win
     def test_echo(self):
         out = powershell("Write-Output hello-from-shell")
         assert "hello-from-shell" in out

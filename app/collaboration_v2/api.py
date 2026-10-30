@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisco
 from app.http_utils import get_auth_ctx, authenticate_websocket
 from app.security.context import execution_owner, execution_role
 from app.safe_paths import child_path
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .session import CollaborationSession
 from .types import SessionConfig, SessionStatus
@@ -46,6 +46,11 @@ class CreateSessionRequest(BaseModel):
 class SendMessageRequest(BaseModel):
     content: str
     mentions: Optional[List[str]] = None
+    client_message_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
+
+
+class AcceptSessionRequest(BaseModel):
+    artifacts: Dict[str, str] = Field(default_factory=dict)
 
 
 class ApiResponse(BaseModel):
@@ -111,6 +116,17 @@ async def _broadcast_to_ws(session_id: str, event_type: str, data: Any) -> None:
             _ws_connections[session_id].remove(ws)
 
 
+def _bind_session(session: CollaborationSession) -> None:
+    session.on_message = lambda msg: _broadcast_to_ws(session.session_id, "message", msg.to_dict())
+    session.on_agent_state = lambda agent_id, state, action: _broadcast_to_ws(
+        session.session_id, "agent_state", {"agent_id": agent_id, "state": state.value, "action": action})
+    session.on_tool_call_start = lambda agent_id, tool_name, tool_args: _broadcast_to_ws(
+        session.session_id, "tool_call_start", {"agent_id": agent_id, "tool_name": tool_name, "tool_args": tool_args})
+    session.on_tool_call_end = lambda agent_id, tool_name, result, success: _broadcast_to_ws(
+        session.session_id, "tool_call_end", {"agent_id": agent_id, "tool_name": tool_name, "result": str(result)[:500], "success": success})
+    session.on_session_state = lambda state: _broadcast_to_ws(session.session_id, "session_state", state)
+
+
 # ============================================================================
 # REST 接口
 # ============================================================================
@@ -127,25 +143,7 @@ async def create_session(req: CreateSessionRequest, ctx=Depends(get_auth_ctx)):
 
         session.owner_id = ctx.user_id
 
-        # 设置事件回调（用于 WebSocket 推送）
-        session.on_message = lambda msg: _broadcast_to_ws(
-            session.session_id, "message", msg.to_dict()
-        )
-        session.on_agent_state = lambda agent_id, state, action: _broadcast_to_ws(
-            session.session_id, "agent_state",
-            {"agent_id": agent_id, "state": state.value, "action": action}
-        )
-        session.on_tool_call_start = lambda agent_id, tool_name, tool_args: _broadcast_to_ws(
-            session.session_id, "tool_call_start",
-            {"agent_id": agent_id, "tool_name": tool_name, "tool_args": tool_args}
-        )
-        session.on_tool_call_end = lambda agent_id, tool_name, result, success: _broadcast_to_ws(
-            session.session_id, "tool_call_end",
-            {"agent_id": agent_id, "tool_name": tool_name, "result": str(result)[:500], "success": success}
-        )
-        session.on_session_state = lambda state: _broadcast_to_ws(
-            session.session_id, "session_state", state
-        )
+        _bind_session(session)
 
         _sessions[session.session_id] = session
 
@@ -243,7 +241,10 @@ async def send_message(session_id: str, req: SendMessageRequest, ctx=Depends(get
     if session.status not in (SessionStatus.RUNNING, SessionStatus.PAUSED):
         raise HTTPException(status_code=400, detail="Session is not active")
 
-    message = await session.send_user_message(req.content, req.mentions)
+    try:
+        message = await session.send_user_message(req.content, req.mentions, req.client_message_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return _make_response(message.to_dict())
 
 
@@ -273,6 +274,78 @@ async def get_agent(session_id: str, agent_id: str, ctx=Depends(get_auth_ctx)):
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
     agent = session.agents[agent_id]
     return _make_response(agent.to_dict())
+
+
+async def _session_artifacts(session: CollaborationSession) -> List[Dict[str, Any]]:
+    from app.bootstrap import ensure_agent, await_engine
+    await asyncio.to_thread(ensure_agent)
+    from app.bootstrap import AGENT
+    async def collect():
+        return [await AGENT.program_session(agent.thread_id) for agent in session.agents.values()]
+    views = await await_engine(collect())
+    artifacts = {}
+    for view in views:
+        for artifact in view.get("artifacts", []):
+            artifacts[artifact["path"]] = artifact
+    return list(artifacts.values())
+
+
+@router.get("/sessions/{session_id}/artifacts")
+async def get_session_artifacts(session_id: str, ctx=Depends(get_auth_ctx)):
+    session = _get_session(session_id)
+    return _make_response(await _session_artifacts(session))
+
+
+@router.get("/sessions/{session_id}/artifact")
+async def inspect_session_artifact(session_id: str, path: str, ctx=Depends(get_auth_ctx)):
+    from app.program.lifecycle import file_digest, workspace_file
+    from app.sandbox import _workdir
+    session = _get_session(session_id)
+    if path not in {item["path"] for item in await _session_artifacts(session)}:
+        raise HTTPException(404, "未找到本会话产物")
+    try:
+        file = workspace_file(path, _workdir())
+        def read_preview():
+            with file.open("rb") as stream:
+                return stream.read(128 * 1024 + 1)
+        before = await asyncio.to_thread(file_digest, file)
+        data = await asyncio.to_thread(read_preview)
+        digest = await asyncio.to_thread(file_digest, file)
+        if before != digest:
+            raise ValueError("文件读取期间发生变化，请重新检查")
+        try:
+            content, binary = data[:128 * 1024].decode("utf-8"), False
+        except UnicodeDecodeError:
+            content, binary = "", True
+        return _make_response({"path": str(file), "sha256": digest, "content": content,
+                               "binary": binary, "truncated": len(data) > 128 * 1024})
+    except (OSError, ValueError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/sessions/{session_id}/acceptance")
+async def accept_session(session_id: str, req: AcceptSessionRequest, ctx=Depends(get_auth_ctx)):
+    from app.program.lifecycle import file_digest, workspace_file
+    from app.sandbox import _workdir
+    session = _get_session(session_id)
+    if session.status != SessionStatus.COMPLETED or not req.artifacts:
+        raise HTTPException(400, "讨论结束后，请先检查至少一个产物")
+    available = {item["path"] for item in await _session_artifacts(session)}
+    try:
+        for path, expected in req.artifacts.items():
+            if path not in available or await asyncio.to_thread(file_digest, workspace_file(path, _workdir())) != expected:
+                raise ValueError("产物已变化或不属于本次协作，请重新检查")
+    except (OSError, ValueError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    previous = session.task_acceptance
+    session.task_acceptance = {"status": "user_confirmed", "artifacts": req.artifacts}
+    try:
+        await session._save_snapshot()
+    except Exception:
+        session.task_acceptance = previous
+        raise
+    await session._push_session_state()
+    return _make_response(session.get_status())
 
 
 @router.get("/history")
@@ -316,6 +389,24 @@ async def get_history(session_id: str, ctx=Depends(get_auth_ctx)):
     return _make_response(data)
 
 
+@router.post("/history/{session_id}/restore")
+async def restore_history(session_id: str, ctx=Depends(get_auth_ctx)):
+    filepath = child_path(_COLLAB_HISTORY_DIR, f"{session_id}.json")
+    if not filepath.exists():
+        raise HTTPException(404, "History not found")
+    data = json.loads(filepath.read_text(encoding="utf-8"))
+    if ctx.user_role != "admin" and data.get("owner_id", "local") != ctx.user_id:
+        raise HTTPException(403, "无权访问该会话")
+    if session_id in _sessions:
+        raise HTTPException(409, "会话仍在运行，请返回现有会话")
+    if data.get("status") not in (SessionStatus.RUNNING.value, SessionStatus.PAUSED.value):
+        raise HTTPException(400, "该会话无需恢复")
+    session = CollaborationSession.from_snapshot(data)
+    _bind_session(session)
+    _sessions[session_id] = session
+    return _make_response(session.get_status())
+
+
 # ============================================================================
 # WebSocket 接口
 # ============================================================================
@@ -353,7 +444,7 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
         })
 
         # 发送历史消息
-        messages = session.get_messages(limit=100)
+        messages = session.get_messages(limit=session.message_bus.MAX_MESSAGES)
         await websocket.send_json({
             "type": "message_history",
             "data": {"messages": messages},

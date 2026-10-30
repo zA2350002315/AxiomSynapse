@@ -172,5 +172,6 @@ class MessageBus:
         """从字典恢复"""
         bus = cls(session_id=data["session_id"])
         bus.messages = [CollabMessage(**m) for m in data.get("messages", [])]
+        bus._msg_index = {message.msg_id: message for message in bus.messages}
         bus._message_count = data.get("message_count", len(bus.messages))
         return bus

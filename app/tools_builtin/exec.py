@@ -80,7 +80,7 @@ def powershell(command: str, timeout: int = 60) -> str:
     import base64
     import shutil
 
-    from app.sandbox import _kill_tree  # 复用进程树强杀（psutil 递归，比裸 taskkill /T 更干净）
+    from app.sandbox import _kill_tree, _workdir  # 复用进程树强杀与当前工作目录
 
     # 2026-09-04 编码修复（社区方案落地时实测两轮调优，最终比方案更简）：
     #   - 传参：subprocess 走 CreateProcessW 宽字符 API，**中文命令文本天然安全**，
@@ -98,6 +98,7 @@ def powershell(command: str, timeout: int = 60) -> str:
     try:
         proc = subprocess.Popen(
             argv,
+            cwd=str(_workdir()),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,  # 防交互式命令等待输入挂起（采纳社区方案）

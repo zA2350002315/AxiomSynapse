@@ -17,6 +17,8 @@ interface CollabState {
   currentSpeaker: string | null;
   isLoading: boolean;
   error: string | null;
+  connected: boolean;
+  acceptance: string;
   roomOpen: boolean;
 
   // actions
@@ -30,6 +32,8 @@ interface CollabState {
   setCurrentSpeaker: (s: string | null) => void;
   setIsLoading: (v: boolean) => void;
   setError: (e: string | null) => void;
+  setConnected: (v: boolean) => void;
+  setAcceptance: (v: string) => void;
   clearError: () => void;
   setRoomOpen: (v: boolean) => void;
   reset: () => void;
@@ -44,6 +48,8 @@ export const useCollabStore = create<CollabState>((set) => ({
   currentSpeaker: null,
   isLoading: false,
   error: null,
+  connected: false,
+  acceptance: "not_configured",
   roomOpen: false,
 
   setSessionId: (id) => set({ sessionId: id }),
@@ -65,6 +71,8 @@ export const useCollabStore = create<CollabState>((set) => ({
   setCurrentSpeaker: (s) => set({ currentSpeaker: s }),
   setIsLoading: (v) => set({ isLoading: v }),
   setError: (e) => set({ error: e }),
+  setConnected: (connected) => set({ connected }),
+  setAcceptance: (acceptance) => set({ acceptance }),
   clearError: () => set({ error: null }),
   setRoomOpen: (v) => set({ roomOpen: v }),
   reset: () =>
@@ -77,5 +85,7 @@ export const useCollabStore = create<CollabState>((set) => ({
       currentSpeaker: null,
       isLoading: false,
       error: null,
+      connected: false,
+      acceptance: "not_configured",
     }),
 }));

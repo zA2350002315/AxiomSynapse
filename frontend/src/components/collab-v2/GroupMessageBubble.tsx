@@ -57,7 +57,7 @@ export const GroupMessageBubble: React.FC<GroupMessageBubbleProps> = ({ message 
       <div className={`collab-v2-tool-result-message ${resultInfo.success ? "success" : "error"}`}>
         <div className="collab-v2-tool-result-header">
           <span>{resultInfo.success ? "✅" : "❌"}</span>
-          <span>工具结果</span>
+          <span>{message.sender_name} · {resultInfo.tool_name || "工具"}</span>
           {resultInfo.duration && <span className="collab-v2-tool-result-duration">{resultInfo.duration.toFixed(1)}s</span>}
         </div>
         <div className="collab-v2-tool-result-content">

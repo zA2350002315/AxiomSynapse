@@ -8,6 +8,7 @@ import logging
 import os
 import time
 import uuid
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -75,7 +76,11 @@ class CollaborationSession:
         self.created_at: float = time.time()
         self.completed_at: Optional[float] = None
         self.user_request: str = ""
-        self._should_terminate: bool = False  # 终止关键词命中标志
+        self._message_lock = asyncio.Lock()
+        self._client_messages: Dict[str, CollabMessage] = {}
+        self._history_lock = asyncio.Lock()
+        self._restored = False
+        self.task_acceptance: Dict[str, Any] = {"status": "not_configured"}
 
         # 初始化 Agent
         self._init_agents(roles or self.config.default_roles)
@@ -218,6 +223,17 @@ class CollaborationSession:
         if self.status == SessionStatus.PAUSED:
             self.status = SessionStatus.RUNNING
             self._last_message_time = time.time()
+            if self._restored:
+                self._restored = False
+                self.message_bus.subscribe(self._on_message)
+                self._speech_task = asyncio.create_task(self._speech_loop())
+                self._silence_timer = asyncio.create_task(self._silence_watchdog())
+                for agent in self.agents.values():
+                    agent.speech_count = 0
+                await self.message_bus.publish(
+                    content="任务恢复：Leader 请先检查已有文件和外部操作的实际状态，再决定未完成的工作，避免重复产生副作用。",
+                    sender_type=SenderType.SYSTEM.value, sender_name="系统", msg_type=MessageType.SYSTEM.value,
+                )
             await self.message_bus.publish(
                 content="▶️ 协作会话已恢复",
                 sender_type=SenderType.SYSTEM.value,
@@ -235,6 +251,7 @@ class CollaborationSession:
         self,
         content: str,
         mentions: Optional[List[str]] = None,
+        client_message_id: Optional[str] = None,
     ) -> CollabMessage:
         """发送用户消息
 
@@ -245,6 +262,22 @@ class CollaborationSession:
         Returns:
             创建的消息
         """
+        async with self._message_lock:
+            previous = self._client_messages.get(client_message_id) if client_message_id else None
+            if previous:
+                if previous.content != content or previous.metadata.get("mentions", []) != (mentions or []):
+                    raise ValueError("消息标识已用于其他内容")
+                await self._save_snapshot()
+                return previous
+            message = await self._publish_user_message(content, mentions, client_message_id)
+            if client_message_id:
+                self._client_messages[client_message_id] = message
+                if len(self._client_messages) > self.message_bus.MAX_MESSAGES:
+                    self._client_messages.pop(next(iter(self._client_messages)))
+            await self._save_snapshot()
+            return message
+
+    async def _publish_user_message(self, content, mentions, client_message_id):
         message = await self.message_bus.publish(
             content=content,
             sender_type=SenderType.HUMAN.value,
@@ -253,7 +286,7 @@ class CollaborationSession:
             sender_avatar="👤",
             sender_color="#6b7280",
             msg_type=MessageType.TEXT.value,
-            metadata={"mentions": mentions or []},
+            metadata={"mentions": mentions or [], "client_message_id": client_message_id},
         )
 
         self._last_message_time = time.time()
@@ -282,6 +315,7 @@ class CollaborationSession:
 
     async def _on_message(self, message: CollabMessage) -> None:
         """收到新消息时的处理"""
+        await self._save_snapshot()
         # 推送到 WebSocket
         if self.on_message:
             try:
@@ -290,6 +324,9 @@ class CollaborationSession:
                     await result
             except Exception as e:
                 logger.error(f"[collab-v2] on_message callback error: {e}")
+
+        if message.msg_type in (MessageType.TOOL_CALL.value, MessageType.TOOL_RESULT.value):
+            return
 
         # 并行通知所有 Agent
         async def _safe_agent_msg(agent, msg):
@@ -307,7 +344,7 @@ class CollaborationSession:
 
     async def _on_agent_request_speech(self, agent_id: str, priority: int) -> None:
         """Agent 请求发言"""
-        if self.status != SessionStatus.RUNNING:
+        if self.status not in (SessionStatus.RUNNING, SessionStatus.PAUSED):
             return
 
         await self.speech_scheduler.request_speech(agent_id, priority)
@@ -363,11 +400,6 @@ class CollaborationSession:
                                 sender_color=agent.color,
                                 msg_type=MessageType.TEXT.value,
                             )
-                            # 终止关键词检测：任务完成/总结/最终结论/APPROVED
-                            _term = content.strip().lower()
-                            if any(kw in _term for kw in ("任务完成", "最终结论", "总结如下", "approved", "[done]", "协作完成")):
-                                logger.info(f"[collab-v2] Termination keyword hit by {agent.name}, completing")
-                                self._should_terminate = True
                             return 1
                     except Exception as e:
                         logger.error(f"[collab-v2] Agent {agent.name} speech error: {e}")
@@ -376,12 +408,6 @@ class CollaborationSession:
                 logger.info(f"[collab-v2] Parallel speech: {len(agents_to_speak)} agents -> {[a.name for a in agents_to_speak]}")
                 results = await asyncio.gather(*[_speak(a) for a in agents_to_speak])
                 published_count = sum(results)
-
-                # 终止关键词命中 -> 直接完成
-                if self._should_terminate:
-                    logger.info("[collab-v2] Termination keyword triggered, completing")
-                    await self._complete()
-                    return
 
                 # 收敛：整批都没有实质发言（全 PASS），且队列已空 -> 完成
                 if published_count == 0 and self.speech_scheduler.get_waiting_count() == 0:
@@ -449,7 +475,7 @@ class CollaborationSession:
 
         # 发布系统消息
         await self.message_bus.publish(
-            content="✅ 协作会话完成",
+            content="协作讨论已结束。任务结果及产物尚未配置验收，请检查后再确认。",
             sender_type=SenderType.SYSTEM.value,
             sender_name="系统",
             msg_type=MessageType.SYSTEM.value,
@@ -529,6 +555,14 @@ class CollaborationSession:
         self, agent_id: str, tool_name: str, tool_args: Dict[str, Any]
     ) -> None:
         """工具调用开始回调"""
+        agent = self.agents.get(agent_id)
+        if agent:
+            await self.message_bus.publish(
+                content=tool_name, sender_type=SenderType.AGENT.value,
+                sender_id=agent_id, sender_name=agent.name, sender_avatar=agent.avatar,
+                sender_color=agent.color, msg_type=MessageType.TOOL_CALL.value,
+                metadata={"tool_call": {"tool_name": tool_name, "tool_args": tool_args}},
+            )
         if self.on_tool_call_start:
             try:
                 result = self.on_tool_call_start(agent_id, tool_name, tool_args)
@@ -545,6 +579,14 @@ class CollaborationSession:
         success: bool,
     ) -> None:
         """工具调用结束回调"""
+        agent = self.agents.get(agent_id)
+        if agent:
+            await self.message_bus.publish(
+                content=str(result), sender_type=SenderType.AGENT.value,
+                sender_id=agent_id, sender_name=agent.name, sender_avatar=agent.avatar,
+                sender_color=agent.color, msg_type=MessageType.TOOL_RESULT.value,
+                metadata={"tool_result": {"tool_name": tool_name, "result": str(result), "success": success}},
+            )
         if self.on_tool_call_end:
             try:
                 result_coro = self.on_tool_call_end(agent_id, tool_name, result, success)
@@ -578,20 +620,58 @@ class CollaborationSession:
                 "owner_id": getattr(self, "owner_id", "local"),
                 "user_request": self.user_request,
                 "status": self.status.value,
+                "config": asdict(self.config),
+                "task_acceptance": self.task_acceptance,
                 "created_at": self.created_at,
                 "completed_at": self.completed_at,
                 "message_count": self.message_bus.get_message_count(),
                 "agents": [a.get_status() for a in self.agents.values()],
-                "messages": [m.to_dict() for m in self.message_bus.get_messages(limit=500)],
+                "messages": [m.to_dict() for m in self.message_bus.get_messages(limit=self.message_bus.MAX_MESSAGES)],
             }
 
             filepath = _COLLAB_HISTORY_DIR / f"{self.session_id}.json"
-            with open(filepath, "w", encoding="utf-8") as f:
+            temporary = filepath.with_name(f"{filepath.name}.{uuid.uuid4().hex}.tmp")
+            with open(temporary, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
+            os.replace(temporary, filepath)
 
             logger.info(f"[collab-v2] Session saved to history: {filepath}")
         except Exception as e:
             logger.error(f"[collab-v2] Save history error: {e}")
+            raise
+
+    async def _save_snapshot(self) -> None:
+        async with self._history_lock:
+            await asyncio.to_thread(self._save_to_history)
+
+    @classmethod
+    def from_snapshot(cls, data: Dict[str, Any]) -> "CollaborationSession":
+        roles = [agent["role"] for agent in data.get("agents", [])]
+        session = cls(session_id=data["session_id"], config=SessionConfig(**data.get("config", {})), roles=roles)
+        session.owner_id = data.get("owner_id", "local")
+        session.user_request = data.get("user_request", "")
+        session.created_at = data.get("created_at", time.time())
+        session.status = SessionStatus.PAUSED
+        session.task_acceptance = data.get("task_acceptance", {"status": "not_configured"})
+        session._restored = True
+        restored_agents = {}
+        for agent, saved in zip(session.agents.values(), data.get("agents", [])):
+            agent.agent_id = saved["agent_id"]
+            agent.thread_id = f"collab-{session.session_id}-{agent.agent_id}"
+            agent.memory.agent_id = agent.agent_id
+            agent.speech_count = saved.get("speech_count", 0)
+            restored_agents[agent.agent_id] = agent
+        session.agents = restored_agents
+        session.message_bus = MessageBus.from_dict({"session_id": session.session_id, "messages": data.get("messages", [])})
+        for message in session.message_bus.messages:
+            if message.sender_type == SenderType.HUMAN.value and message.metadata.get("client_message_id"):
+                session._client_messages[message.metadata["client_message_id"]] = message
+            if message.msg_type not in (MessageType.TOOL_CALL.value, MessageType.TOOL_RESULT.value):
+                for agent in session.agents.values():
+                    if message.sender_id != agent.agent_id:
+                        agent.memory.add_message(message)
+        session.message_bus.subscribe(session._on_message)
+        return session
 
     # ========================================================================
     # 查询方法
@@ -602,6 +682,7 @@ class CollaborationSession:
         return {
             "session_id": self.session_id,
             "status": self.status.value,
+            "task_acceptance": self.task_acceptance,
             "user_request": self.user_request,
             "created_at": self.created_at,
             "completed_at": self.completed_at,

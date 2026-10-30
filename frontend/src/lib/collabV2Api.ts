@@ -61,7 +61,11 @@ export interface SessionStatusData {
   current_speaker: string | null;
   waiting_count: number;
   agents: AgentStatus[];
+  task_acceptance?: { status: string };
 }
+
+export interface CollabArtifact { path: string; name: string; size: number; sha256: string }
+export interface CollabArtifactPreview { path: string; sha256: string; content: string; binary: boolean; truncated: boolean }
 
 export interface HistoryItem {
   session_id: string;
@@ -86,6 +90,7 @@ export type WSEventType =
   | "speech_end"
   | "session_state"
   | "message_history"
+  | "connection"
   | "pong"
   | "error";
 
@@ -126,8 +131,8 @@ export const collabV2Api = {
     postJson<{ interrupted: boolean }>(`${BASE}/sessions/${sessionId}/interrupt`, {}),
 
   // 消息
-  sendMessage: (sessionId: string, content: string, mentions?: string[]) =>
-    postJson<CollabMessage>(`${BASE}/sessions/${sessionId}/messages`, { content, mentions }),
+  sendMessage: (sessionId: string, content: string, mentions?: string[], clientMessageId?: string) =>
+    postJson<CollabMessage>(`${BASE}/sessions/${sessionId}/messages`, { content, mentions, client_message_id: clientMessageId }),
 
   getMessages: (sessionId: string, limit = 50, offset = 0) =>
     getJson<{ messages: CollabMessage[]; total: number }>(
@@ -147,6 +152,14 @@ export const collabV2Api = {
 
   getHistory: (sessionId: string) =>
     getJson<unknown>(`${BASE}/history/${sessionId}`),
+
+  restoreHistory: (sessionId: string) =>
+    postJson<SessionStatusData>(`${BASE}/history/${sessionId}/restore`, {}),
+
+  getArtifacts: (sessionId: string) => getJson<CollabArtifact[]>(`${BASE}/sessions/${sessionId}/artifacts`),
+  inspectArtifact: (sessionId: string, path: string) => getJson<CollabArtifactPreview>(`${BASE}/sessions/${sessionId}/artifact?path=${encodeURIComponent(path)}`),
+  acceptSession: (sessionId: string, artifacts: Record<string, string>) =>
+    postJson<SessionStatusData>(`${BASE}/sessions/${sessionId}/acceptance`, { artifacts }),
 };
 
 // ============================================================================
@@ -163,6 +176,7 @@ export class CollabV2WsClient {
   private manuallyClosed = false;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private pongWatchdog: ReturnType<typeof setTimeout> | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   sessionId: string;
 
   constructor(sessionId: string) {
@@ -177,6 +191,7 @@ export class CollabV2WsClient {
 
     this.ws.onopen = () => {
       this.reconnectAttempts = 0;
+      this.emit("connection", { connected: true });
       this.startHeartbeat();
     };
 
@@ -196,6 +211,7 @@ export class CollabV2WsClient {
     this.ws.onclose = () => {
       this.stopHeartbeat();
       this.clearPongWatchdog();
+      if (!this.manuallyClosed) this.emit("connection", { connected: false });
       if (!this.manuallyClosed) this.tryReconnect();
     };
 
@@ -243,7 +259,7 @@ export class CollabV2WsClient {
     }
     this.reconnectAttempts++;
     const delay = Math.min(1000 * Math.pow(2, this.reconnectAttempts), 10000);
-    setTimeout(() => this.connect(), delay);
+    this.reconnectTimer = setTimeout(() => { this.reconnectTimer = null; if (!this.manuallyClosed) this.connect(); }, delay);
   }
 
   on<T = CollabV2Data>(eventType: WSEventType, callback: (data: T) => void): () => void {
@@ -292,6 +308,8 @@ export class CollabV2WsClient {
 
   disconnect(): void {
     this.manuallyClosed = true;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
     this.stopHeartbeat();
     this.clearPongWatchdog();
     this.ws?.close();
