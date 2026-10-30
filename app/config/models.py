@@ -285,6 +285,18 @@ def list_service_keys() -> Dict[str, str]:
 
 # ---------- 「连接」范式（对齐 Open WebUI / Cursor）：Base URL + Key + 自动发现 ----------
 
+def _connection_key(base: str, api_key: str) -> str:
+    key = (api_key or "").strip()
+    if key:
+        return key
+    for provider in (load_models().get("providers") or {}).values():
+        if (provider.get("base_url") or "").rstrip("/") == base:
+            key = provider.get("api_key") or os.environ.get(provider.get("env_key") or "", "")
+            if key:
+                return key
+    return ""
+
+
 def discover_models(base_url: str, api_key: str = "", timeout: int = 15) -> list:
     """调 /v1/models 自动发现模型 id 列表；超时/异常/不支持时返回空列表（不抛错）。
 
@@ -299,7 +311,7 @@ def discover_models(base_url: str, api_key: str = "", timeout: int = 15) -> list
     if not base:
         return []
     url = base + "/models"
-    headers = {"Authorization": "Bearer " + (api_key or "").strip()}
+    headers = {"Authorization": "Bearer " + _connection_key(base, api_key)}
     req = _req.Request(url, headers=headers, method="GET")
     try:
         with _req.urlopen(req, timeout=timeout) as r:
@@ -337,15 +349,7 @@ def test_connection(base_url: str, api_key: str = "", model: str = "",
     base = (base_url or "").strip().rstrip("/")
     if not base:
         return {"ok": False, "error": "base_url 为空"}
-    key = (api_key or "").strip()
-    if not key:
-        for p in (load_models().get("providers") or {}).values():
-            if (p.get("base_url") or "").rstrip("/") == base:
-                key = p.get("api_key") or ""
-                if not key and p.get("env_key"):
-                    key = os.environ.get(p["env_key"], "") or ""
-                if key:
-                    break
+    key = _connection_key(base, api_key)
     m = (model or "").strip()
     if not m:
         # 无具体模型：退化为端点/凭据验证（能拉 /models 即认为连通）
@@ -457,7 +461,7 @@ def upsert_connection(entry: Dict[str, Any]) -> Dict[str, Any]:
         for mid in model_ids:
             data["models"].append({
                 **previous.get(mid, {}),
-                "id": f"{pid}/{mid}",
+                "id": previous.get(mid, {}).get("id") or f"{pid}/{mid}",
                 "label": previous.get(mid, {}).get("label") or mid,
                 "provider": pid,
                 "model": mid,
@@ -531,6 +535,10 @@ def upsert_model(entry: Dict[str, Any]) -> Dict[str, Any]:
             None,
         )
         if existing_by_url:
+            existing = get_provider(existing_by_url) or {}
+            if ((api_key and api_key != _connection_key(base_url, ""))
+                    or (entry.get("wire_api") and entry["wire_api"] != (existing.get("wire_api") or "chat"))):
+                raise ValueError("该地址已有连接，请先在连接管理中修改密钥或接口类型")
             provider = existing_by_url
     if not provider:
         host = re.sub(r"^https?://", "", base_url).split("/")[0]
@@ -538,6 +546,8 @@ def upsert_model(entry: Dict[str, Any]) -> Dict[str, Any]:
         if not _PROVIDER_ID_RE.match(provider):
             provider = "custom-" + provider if provider else "custom"
         existing = get_provider(provider)
+        if existing and (existing.get("base_url") or "").rstrip("/") != base_url:
+            raise ValueError("该域名已有不同地址的连接，请使用连接管理添加新连接")
         if existing is None:
             upsert_provider({
                 "id": provider,

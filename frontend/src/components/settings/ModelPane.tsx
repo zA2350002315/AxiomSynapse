@@ -15,6 +15,7 @@ import { LocalLlmStatusBar, LocalLlmManager } from "./LocalLlmPane";
 export default function ModelPane({ view = "models" }: { view?: "models" | "connections" }) {
   const [cfg, setCfg] = useState<ModelsConfig | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [connOpen, setConnOpen] = useState(false);
   const [connEditing, setConnEditing] = useState<ProviderDef | null>(null);
   const [localMgrOpen, setLocalMgrOpen] = useState(false);
@@ -26,8 +27,8 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
   const load = () => {
     setLoading(true);
     fetchModelsConfig()
-      .then(setCfg)
-      .catch(() => setCfg({ providers: {}, models: [] }))
+      .then((value) => { setCfg(value); setLoadError(""); })
+      .catch(() => setLoadError("模型配置读取失败，请检查连接后重试。"))
       .finally(() => setLoading(false));
   };
 
@@ -50,6 +51,7 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
       name: p.name || pid,
       base_url: p.base_url || "",
       env_key: p.env_key || "",
+      wire_api: p.wire_api,
     } as ProviderDef);
     setConnOpen(true);
   };
@@ -120,6 +122,7 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
 
   return (
     <div className="set-pane">
+      {loadError && <div role="alert" className="set-row">{loadError} <button type="button" onClick={load}>重试</button></div>}
       {view === "models" && (
         <>
           {/* 本地推理紧凑状态栏 */}
@@ -130,12 +133,12 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
 
           <Card
             title="已启用模型"
-            desc={`${cfg?.default_model ? `默认：${chatModels.find((m) => m.id === cfg.default_model)?.label || cfg.default_model}` : "未设置默认模型；聊天前请选择一个模型"} · 共 ${chatModels.length} 个对话模型${imageModels.length > 0 ? `，${imageModels.length} 个生图模型` : ""}`}
+            desc={!cfg && loadError ? "模型配置暂不可用" : `${cfg?.default_model ? `默认：${chatModels.find((m) => m.id === cfg.default_model)?.label || cfg.default_model}` : "未设置默认模型；聊天前请选择一个模型"} · 共 ${chatModels.length} 个对话模型${imageModels.length > 0 ? `，${imageModels.length} 个生图模型` : ""}`}
             actions={<button className="mini-btn primary" onClick={openNew}>＋ 新增模型</button>}
           >
             {loading ? (
               <Skeleton rows={3} />
-            ) : chatModels.length === 0 ? (
+            ) : !cfg && loadError ? null : chatModels.length === 0 ? (
               <Empty icon="🧠" text="还没有模型，点右上角「新增模型」开始接入" />
             ) : (
               chatModels.map((m) => {
@@ -190,12 +193,12 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
       {view === "connections" && (
         <Card
           title="连接管理"
-          desc={`共 ${providers.length} 个 API 连接`}
+          desc={!cfg && loadError ? "连接配置暂不可用" : `共 ${providers.length} 个 API 连接`}
           actions={<button className="mini-btn primary" onClick={openNew}>＋ 新增连接</button>}
         >
           {loading ? (
             <Skeleton rows={3} />
-          ) : providers.length === 0 ? (
+          ) : !cfg && loadError ? null : providers.length === 0 ? (
             <Empty icon="🔑" text="还没有连接，点右上角「新增连接」开始接入" />
           ) : (
             providers.map(([pid, p]) => {

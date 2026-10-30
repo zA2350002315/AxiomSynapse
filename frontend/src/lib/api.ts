@@ -319,6 +319,8 @@ export const saveQuickModel = (model: {
   api_key?: string;
   model: string;
   label?: string;
+  wire_api?: "chat" | "responses" | "anthropic";
+  env_key?: string;
 }) => postJson<ModelsConfig>("/api/models-config", { model }).then((r) => { invalidateCache("/api/models-config"); return r; });
 
 /** 删除一个「连接」（仅删 chat 模型，保留生图后端） */

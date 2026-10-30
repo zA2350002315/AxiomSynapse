@@ -123,3 +123,15 @@ def test_wire_responses_payload():
                            wire_api="responses")
     assert seen["url"].endswith("/responses")
     assert seen["body"]["input"] == "ping"
+
+
+def test_discover_reuses_key_only_for_matching_saved_endpoint():
+    mc.upsert_provider({"id": "x", "name": "X", "base_url": "https://api.x.com/v1", "api_key": "saved-key"})
+    seen = []
+    def fake(req, timeout=None):
+        seen.append(req.headers.get("Authorization"))
+        return _FakeResp(b'{"data":[{"id":"m1"}]}')
+    with patch("urllib.request.urlopen", side_effect=fake):
+        assert mc.discover_models("https://api.x.com/v1") == ["m1"]
+        assert mc.discover_models("https://other.example/v1") == ["m1"]
+    assert seen == ["Bearer saved-key", "Bearer "]

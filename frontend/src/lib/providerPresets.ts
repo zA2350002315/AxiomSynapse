@@ -14,6 +14,14 @@ export interface ProviderPreset {
 
 export const PROVIDER_PRESETS: ProviderPreset[] = [
   {
+    id: "volcengine-plan",
+    name: "火山方舟 Plan（豆包）",
+    base_url: "https://ark.cn-beijing.volces.com/api/plan/v3",
+    env_key: "ARK_API_KEY",
+    wire_api: "chat",
+    hint: "火山方舟控制台 → API Key",
+  },
+  {
     id: "openrouter",
     name: "OpenRouter",
     base_url: "https://openrouter.ai/api/v1",
@@ -78,3 +86,9 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
 
 export const findPreset = (id: string): ProviderPreset | undefined =>
   PROVIDER_PRESETS.find((p) => p.id === id);
+
+export const parseModelInput = (value: string): string[] =>
+  [...new Set(value.split(/[,，\s]+/).map((id) => id.trim()).filter(Boolean))];
+
+export const selectedModels = (manual: string[], discovered: string[], checked: Record<string, boolean>, pending: string): string[] =>
+  [...new Set([...manual, ...parseModelInput(pending), ...discovered.filter((model) => checked[model])])];

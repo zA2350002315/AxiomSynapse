@@ -144,3 +144,31 @@ def test_context_stats_use_requested_model(model_store, monkeypatch):
     model_store._active_model = lambda: "different-model"
     response = asyncio.run(handle_context_stats(request, ctx=SimpleNamespace(agent=model_store)))
     assert json.loads(response.body)["data"]["budget"] == 921600
+
+
+def test_connection_edit_preserves_existing_model_id_and_default(model_store):
+    data = models.upsert_connection({"id": "ark", "base_url": "https://ark.cn-beijing.volces.com/api/plan/v3",
+                                     "models": ["doubao-seed-2.1-pro"]})
+    assert data["models"][0]["id"] == "custom/seed"
+    assert data["default_model"] == "custom/seed"
+
+
+def test_new_model_cannot_silently_ignore_a_different_key_or_protocol(model_store):
+    data = models.load_models()
+    data["providers"]["ark"].update({"api_key": "original", "wire_api": "chat"})
+    models.save_models(data)
+    before = models.load_models()
+    base = "https://ark.cn-beijing.volces.com/api/plan/v3"
+    with pytest.raises(ValueError, match="已有连接"):
+        models.upsert_model({"id": "custom/new", "base_url": base, "model": "new", "api_key": "different"})
+    with pytest.raises(ValueError, match="已有连接"):
+        models.upsert_model({"id": "custom/new", "base_url": base, "model": "new", "wire_api": "responses"})
+    assert models.load_models() == before
+
+
+def test_same_host_different_base_url_never_reuses_wrong_connection(model_store):
+    models.upsert_provider({"id": "api-x-com", "name": "X", "base_url": "https://api.x.com/v1", "api_key": "old"})
+    before = models.load_models()
+    with pytest.raises(ValueError, match="不同地址"):
+        models.upsert_model({"id": "api-x-com/new", "base_url": "https://api.x.com/v2", "model": "new"})
+    assert models.load_models() == before

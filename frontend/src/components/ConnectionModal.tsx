@@ -9,7 +9,7 @@ import {
 } from "../lib/api";
 import { toast } from "../store/ui";
 import type { ModelsConfig } from "../types";
-import { PROVIDER_PRESETS, findPreset } from "../lib/providerPresets";
+import { PROVIDER_PRESETS, findPreset, parseModelInput, selectedModels } from "../lib/providerPresets";
 import { Button } from "./ui";
 import { Plug, X, Plus, RefreshCw, X as XIcon } from "../lib/icons";
 
@@ -36,8 +36,8 @@ export default function ConnectionModal({
   // ---- 表单状态 ----
   const initialPreset = isEdit ? "custom" : "openrouter";
   const [presetId, setPresetId] = useState(initialPreset);
-  const [name, setName] = useState("");
-  const [baseUrl, setBaseUrl] = useState("");
+  const [name, setName] = useState(() => isEdit ? "" : findPreset(initialPreset)?.name || "");
+  const [baseUrl, setBaseUrl] = useState(() => isEdit ? "" : findPreset(initialPreset)?.base_url || "");
   const [apiKey, setApiKey] = useState("");
   const [wireApi, setWireApi] = useState<"chat" | "responses" | "anthropic">("chat");
 
@@ -60,10 +60,11 @@ export default function ConnectionModal({
 
   // ---- 已有配置（编辑时回显模型列表） ----
   const [cfg, setCfg] = useState<ModelsConfig | null>(null);
+  const [cfgError, setCfgError] = useState("");
   const loadCfg = () =>
     fetchModelsConfig()
-      .then(setCfg)
-      .catch(() => setCfg({ providers: {}, models: [] }));
+      .then((value) => { setCfg(value); setCfgError(""); })
+      .catch(() => setCfgError("无法读取已保存的模型，请重试后继续。"));
 
   useEffect(() => {
     void loadCfg();
@@ -81,8 +82,11 @@ export default function ConnectionModal({
     );
     setPresetId(matched?.id || "custom");
 
+  }, [connection]);
+
+  useEffect(() => {
     // 回显已有模型为已选
-    if (cfg && connection.id) {
+    if (cfg && connection?.id) {
       const existing = cfg.models
         .filter((m) => m.provider === connection.id && (m.purpose || "chat") !== "image")
         .map((m) => m.model);
@@ -106,10 +110,7 @@ export default function ConnectionModal({
 
   // 手动添加模型（支持逗号分隔批量）
   const addManual = () => {
-    const parts = manualInput
-      .split(/[,，\s]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const parts = parseModelInput(manualInput);
     if (!parts.length) return;
     const newOnes = parts.filter((m) => !checked[m] && !manualModels.includes(m));
     if (newOnes.length) {
@@ -126,6 +127,7 @@ export default function ConnectionModal({
   // 移除一个模型（从手动列表 + checked）
   const removeModel = (m: string) => {
     setManualModels((prev) => prev.filter((x) => x !== m));
+    setManualInput((prev) => parseModelInput(prev).filter((x) => x !== m).join(", "));
     setChecked((prev) => {
       const n = { ...prev };
       delete n[m];
@@ -145,13 +147,8 @@ export default function ConnectionModal({
       // 合并已有（手动添加的 + 编辑回显的），不重复
       const merged = Array.from(new Set([...discovered, ...list]));
       setDiscovered(merged);
-      setChecked((prev) => {
-        const n = { ...prev };
-        list.forEach((m) => (n[m] = true));
-        return n;
-      });
       if (list.length === 0) toast("未发现模型（端点可能不支持 /models）");
-      else toast(`发现 ${list.length} 个模型（已全选）`);
+      else toast(`发现 ${list.length} 个模型，请选择需要使用的模型`);
     } catch (e) {
       toast("拉取失败：" + (e instanceof Error ? e.message : e));
     } finally {
@@ -160,14 +157,8 @@ export default function ConnectionModal({
   };
 
   // 所有已选模型（手动 + 拉取勾选）
-  const selected = useMemo(() => {
-    const all = new Set<string>();
-    manualModels.forEach((m) => all.add(m));
-    discovered.forEach((m) => {
-      if (checked[m]) all.add(m);
-    });
-    return Array.from(all);
-  }, [manualModels, discovered, checked]);
+  const selected = useMemo(() => selectedModels(manualModels, discovered, checked, manualInput),
+    [manualModels, discovered, checked, manualInput]);
 
   const filtered = useMemo(
     () => discovered.filter((m) => m.toLowerCase().includes(filter.trim().toLowerCase())),
@@ -178,7 +169,7 @@ export default function ConnectionModal({
     setChecked(Object.fromEntries(discovered.map((m) => [m, true])));
   const invert = () =>
     setChecked(Object.fromEntries(discovered.map((m) => [m, !checked[m]])));
-  const clearAll = () => setChecked({});
+  const clearAll = () => { setChecked({}); setManualModels([]); setManualInput(""); };
 
   const singleModel = selected.length === 1;
 
@@ -221,6 +212,10 @@ export default function ConnectionModal({
   }, [baseUrl, apiKey, wireApi, selected]);
 
   const save = async () => {
+    if (!cfg) {
+      toast("请先读取已保存的模型，避免覆盖现有配置");
+      return;
+    }
     if (!name.trim()) {
       toast("请填写连接名称");
       return;
@@ -234,10 +229,10 @@ export default function ConnectionModal({
       return;
     }
 
-    // 保存前最小 chat 实测（fail-closed）；刚测试通过则跳过
-    if (!testedOk) {
-      setLoading(true);
-      try {
+    setLoading(true);
+    try {
+      // 保存前最小 chat 实测（fail-closed）；刚测试通过则跳过
+      if (!testedOk) {
         const t = await testConnection({
           url: baseUrl.trim(),
           key: apiKey.trim(),
@@ -245,18 +240,10 @@ export default function ConnectionModal({
           wire_api: wireApi,
         });
         if (!t.ok) {
-          toast("❌ 连接不可用，已阻断保存：" + (t.error || "最小 chat 测试失败"));
+          setTestResult({ ok: false, text: "连接测试失败：" + (t.error || "最小对话测试失败") });
           return;
         }
-      } catch (e) {
-        toast("验证失败（未保存）：" + (e instanceof Error ? e.message : e));
-        return;
-      } finally {
-        setLoading(false);
       }
-    }
-
-    try {
       if (isEdit && editId) {
         // 编辑：走 saveConnection（更新已有连接的模型列表）
         await saveConnection({
@@ -272,30 +259,41 @@ export default function ConnectionModal({
         // 新增单模型：走 saveQuickModel
         const host = baseUrl.trim().replace(/^https?:\/\//, "").split("/")[0];
         const id = `${slug(host)}/${selected[0]}`;
+        if (cfg.models.some((model) => model.id === id)) {
+          setTestResult({ ok: false, text: "该模型已存在，请在模型列表中编辑其连接。" });
+          return;
+        }
         await saveQuickModel({
           id,
           base_url: baseUrl.trim(),
           api_key: apiKey.trim(),
           model: selected[0],
           label: label.trim() || selected[0],
+          wire_api: wireApi,
+          env_key: currentPreset?.env_key,
         });
         toast(`已添加：${label.trim() || selected[0]}`);
       } else {
         // 新增多模型：走 saveConnection
-        const id = slug(name);
+        const baseId = slug(name);
+        let id = baseId;
+        for (let suffix = 2; cfg.providers[id]; suffix++) id = `${baseId}-${suffix}`;
         await saveConnection({
           id,
           name: name.trim(),
           base_url: baseUrl.trim(),
           api_key: apiKey.trim(),
           wire_api: wireApi,
+          env_key: currentPreset?.env_key,
           models: selected,
         });
         toast(`已保存：${name}（${selected.length} 个模型）`);
       }
       onClose();
     } catch (e) {
-      toast("保存失败：" + (e instanceof Error ? e.message : e));
+      setTestResult({ ok: false, text: "验证或保存失败：" + (e instanceof Error ? e.message : e) });
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -312,9 +310,10 @@ export default function ConnectionModal({
         </div>
 
         <div className="set-pane">
+          {cfgError && <div role="alert" className="set-row">{cfgError} <button type="button" onClick={() => void loadCfg()}>重试</button></div>}
           {/* ---- 厂商预设 ---- */}
           <div className="set-row">
-            <label>厂商预设</label>
+            <label>模型服务商</label>
             <select
               className="inp"
               value={presetId}
@@ -336,7 +335,7 @@ export default function ConnectionModal({
 
           {/* ---- 连接名称 ---- */}
           <div className="set-row">
-            <label>连接名称</label>
+            <label>连接名称（自动填写，可修改）</label>
             <input
               className="inp"
               value={name}
@@ -348,7 +347,7 @@ export default function ConnectionModal({
 
           {/* ---- Base URL ---- */}
           <div className="set-row">
-            <label>Base URL（OpenAI 兼容，通常含 /v1）</label>
+            <label>接口地址</label>
             <input
               className="inp"
               value={baseUrl}
@@ -368,14 +367,14 @@ export default function ConnectionModal({
               type="password"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
-              placeholder="sk-…（同地址已填过可留空）"
+              placeholder="输入 API Key；本地服务可留空"
             />
           </div>
 
           {/* ---- 端点类型（高级折叠） ---- */}
           <details style={{ margin: "2px 0 4px" }}>
             <summary style={{ cursor: "pointer", fontSize: 12, opacity: 0.55, userSelect: "none" }}>
-              高级选项（端点类型）
+              高级选项（接口类型）
             </summary>
             <div className="set-row" style={{ marginTop: 6 }}>
               <label>端点类型</label>
@@ -393,7 +392,7 @@ export default function ConnectionModal({
 
           {/* ---- 模型配置区 ---- */}
           <div className="set-row">
-            <label>模型（手动添加或拉取列表勾选）</label>
+            <label>模型 ID</label>
             <div style={{ display: "flex", gap: 6 }}>
               <input
                 className="inp"
@@ -402,15 +401,16 @@ export default function ConnectionModal({
                 onKeyDown={(e) => {
                   if (e.key === "Enter") { e.preventDefault(); addManual(); }
                 }}
-                placeholder="deepseek-chat（支持逗号分隔多个）"
+                placeholder="输入模型 ID，多个用逗号分隔"
                 style={{ flex: 1 }}
               />
-              <Button variant="ghost" size="sm" icon={<Plus size={14} />} onClick={addManual}>添加</Button>
+              <Button variant="ghost" size="sm" icon={<Plus size={14} />} onClick={addManual}>添加更多</Button>
               <Button variant="ghost" size="sm" icon={<RefreshCw size={14} />}
                 onClick={() => void doDiscover()} disabled={loading || testing}>
                 {loading ? "拉取中…" : "拉取列表"}
               </Button>
             </div>
+            <div className="foot-hint">输入后可直接保存；也可拉取列表选择模型。</div>
           </div>
 
           {/* 已选模型 chips */}
@@ -498,11 +498,11 @@ export default function ConnectionModal({
 
         <div className="modal-foot">
           <span className="foot-hint">
-            {isEdit ? "编辑不会清空已存 Key" : "Key 可粘贴或留空走 env"}
+            {isEdit ? "密钥留空时沿用已保存的密钥" : "保存前会发送一次简短的对话测试"}
           </span>
           <button
             className="modal-close"
-            disabled={loading || testing}
+            disabled={loading || testing || !cfg}
             onClick={() => void save()}
           >
             {loading ? "验证中…" : isEdit ? "保存修改" : selected.length > 1 ? `保存（${selected.length} 个模型）` : "添加模型"}

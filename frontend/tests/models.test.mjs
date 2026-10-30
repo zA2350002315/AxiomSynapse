@@ -9,7 +9,7 @@ const bundle = await build({
   bundle: true, write: false, platform: "node", format: "esm",
   define: { "import.meta.env.VITE_API_BASE": '""' },
 });
-const { fetchModelsConfig, saveModelContext, getContextStats } = await import(
+const { fetchModelsConfig, saveModelContext, getContextStats, saveQuickModel } = await import(
   `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`);
 
 test("model failures remain errors and retry reads fresh configuration", async () => {
@@ -42,5 +42,18 @@ test("context settings update only the chosen model and can restore automatic se
     const query = new URL(requests[2].url, "http://localhost").searchParams;
     assert.equal(query.get("thread_id"), "thread/sample");
     assert.equal(query.get("model"), "ark/seed");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("quick model save carries the selected protocol", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    let request;
+    globalThis.fetch = async (_url, options) => {
+      request = JSON.parse(options.body);
+      return new Response(JSON.stringify({ ok: true, data: { providers: {}, models: [] } }));
+    };
+    await saveQuickModel({ id: "example/model", base_url: "https://example.invalid", model: "model", wire_api: "anthropic" });
+    assert.equal(request.model.wire_api, "anthropic");
   } finally { globalThis.fetch = originalFetch; }
 });
