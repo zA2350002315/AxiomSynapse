@@ -306,11 +306,12 @@ export default function ConnectionModal({
           <h2>
             <Plug size={18} /> {isEdit ? "编辑连接" : "添加模型"}
           </h2>
-          <Button variant="ghost" size="icon" icon={<X />} onClick={onClose} title="关闭" />
+          <Button variant="ghost" size="icon" icon={<X />} disabled={loading || testing} onClick={onClose} title="关闭" />
         </div>
 
         <div className="set-pane">
           {cfgError && <div role="alert" className="set-row">{cfgError} <button type="button" onClick={() => void loadCfg()}>重试</button></div>}
+          <fieldset disabled={loading || testing || !cfg} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
           {/* ---- 厂商预设 ---- */}
           <div className="set-row">
             <label>模型服务商</label>
@@ -494,6 +495,7 @@ export default function ConnectionModal({
               {selected.length > 1 ? "仅测试第一个模型，其余模型保存后尚未测试" : testedOk ? "已验证通过，保存时不再重复测试" : "只验证不保存（保存时仍会自动实测）"}
             </span>
           </div>
+          </fieldset>
         </div>
 
         <div className="modal-foot">

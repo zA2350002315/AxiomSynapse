@@ -83,7 +83,7 @@ export default memo(function ExecutionPanel() {
 
   const view = !busy && loaded.current === `${active}:${messageId}:${reload}`
     && data?.session.thread_id === active ? data.session : null;
-  const programs = data?.programs.filter((program) => program.source_thread === active) || [];
+  const programs = data?.session.thread_id === active ? data.programs.filter((program) => program.source_thread === active) : [];
   const refresh = () => setReload((value) => value + 1);
   const perform = async (key: string, action: () => Promise<unknown>, message?: string) => {
     const request = scope.current;
@@ -142,7 +142,7 @@ export default memo(function ExecutionPanel() {
     : error && !view ? "记录暂不可用"
     : view?.recovery ? "任务可恢复" : failed ? "需要处理" : stopped ? "任务已停止"
     : view?.program?.status === "invalidated" ? (view.program.fallback ? "已重新执行" : "程序已失效") : view?.program?.status === "verified" ? "产物已验收"
-    : checkedCount ? "产物已确认" : view?.artifacts.length ? "产物待检查" : "本轮执行记录";
+    : checkedCount ? `已确认 ${checkedCount}/${view?.artifacts.length || 0} 个产物` : view?.artifacts.length ? "产物待检查" : "本轮执行记录";
   const tone = pending || (!busy && (failed || view?.recovery || error)) ? "attention" : busy ? "active" : "idle";
   const returnToChat = () => {
     setOpen(false);
@@ -166,7 +166,7 @@ export default memo(function ExecutionPanel() {
         <div className="task-drawer-context"><span className={`task-state ${tone}`}><i />{status}</span><p title={task}>{task}</p></div>
         <Tabs value={tab} onChange={setTab} variant="line" options={[
           { id: "task-tools", label: "执行" },
-          { id: "task-files", label: `产物 ${view?.artifacts.length || 0}` }, { id: "task-programs", label: `程序 ${programs.length}` },
+          { id: "task-files", label: view ? `产物 ${view.artifacts.length}` : "产物" }, { id: "task-programs", label: view ? `程序 ${programs.length}` : "程序" },
         ]} />
         <div className="task-drawer-body" role="tabpanel" id={`tab-panel-${tab}`} aria-label={{
           "task-tools": "执行记录", "task-files": "产物检查", "task-programs": "可复用程序",
