@@ -8,12 +8,13 @@
  * - 底部输入框
  */
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useCollabV2 } from "../../hooks/useCollabV2";
 import { collabV2Api, type HistoryItem, type CollabArtifact, type CollabArtifactPreview } from "../../lib/collabV2Api";
 import { useCollabStore } from "../../store/collab";
 import { AgentRoster } from "./AgentRoster";
-import { GroupMessageBubble } from "./GroupMessageBubble";
+import { GroupMessageBubble, ToolMessageCard } from "./GroupMessageBubble";
+import { groupCollabMessages, nearBottom } from "../../lib/collabView";
 import { CollabInputArea } from "./CollabInputArea";
 import { TypingIndicator } from "./TypingIndicator";
 
@@ -31,6 +32,7 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
     error,
     connected,
     acceptance,
+    interrupted: wasInterrupted,
     messages,
     agents,
     userRequest,
@@ -46,7 +48,13 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
     clearError,
   } = useCollabV2();
 
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesRef = useRef<HTMLDivElement>(null);
+  const followRef = useRef(true);
+  const [hasNewMessages, setHasNewMessages] = useState(false);
+  const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
+  const [showResume, setShowResume] = useState(false);
+  const resumeRef = useRef<HTMLElement>(null);
+  const resumeTriggerRef = useRef<HTMLButtonElement>(null);
   const [interrupted, setInterrupted] = useState<HistoryItem[]>([]);
   const [historyError, setHistoryError] = useState("");
   const [artifacts, setArtifacts] = useState<CollabArtifact[] | null>(null);
@@ -76,11 +84,11 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
     } catch (e) { setArtifactError(e instanceof Error ? e.message : "无法读取产物"); }
     finally { setReviewBusy(false); }
   };
-  const acceptArtifacts = async () => {
+  const acceptArtifacts = async (messageId?: string) => {
     if (!sessionId) return;
     setReviewBusy(true); setArtifactError("");
     try {
-      const result = await collabV2Api.acceptSession(sessionId, checked);
+      const result = await collabV2Api.acceptSession(sessionId, messageId ? {} : checked, messageId);
       if (result?.task_acceptance?.status !== "user_confirmed") throw new Error("验收未完成，产物可能已变化，请重新检查");
       if (useCollabStore.getState().sessionId === sessionId) useCollabStore.getState().setAcceptance("user_confirmed");
     } catch (e) { setArtifactError(e instanceof Error ? e.message : "验收未完成"); }
@@ -96,10 +104,20 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
     return () => { active = false; };
   }, [sessionId]);
 
-  // 自动滚动到底部
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const list = messagesRef.current;
+    if (!list) return;
+    if (followRef.current) { list.scrollTop = list.scrollHeight; setHasNewMessages(false); }
+    else setHasNewMessages(true);
   }, [messages, currentSpeaker]);
+  useEffect(() => { followRef.current = true; setHasNewMessages(false); setSelectedAgent(null); }, [sessionId]);
+  useEffect(() => { followRef.current = true; setHasNewMessages(false); const el = messagesRef.current; if (el) el.scrollTop = el.scrollHeight; }, [selectedAgent]);
+  useEffect(() => { if (showResume) resumeRef.current?.querySelector<HTMLButtonElement>("button")?.focus(); }, [showResume]);
+
+  const visibleMessages = useMemo(() => selectedAgent ? messages.filter((message) => message.sender_id === selectedAgent) : messages, [messages, selectedAgent]);
+  const items = useMemo(() => groupCollabMessages(visibleMessages), [visibleMessages]);
+  const latestResult = useMemo(() => [...messages].reverse().find((message) => message.sender_type === "agent" && message.msg_type === "text" && message.content.trim()), [messages]);
+  const latestTool = useMemo(() => [...messages].reverse().find((message) => message.msg_type === "tool_result"), [messages]);
 
   // 如果有初始请求，自动启动
   useEffect(() => {
@@ -183,8 +201,8 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
           <span className="collab-v2-toolbar-title">多智能体协作</span>
           <span className={`collab-v2-toolbar-status status-${status}`}>
             {status === "running" && "🟢 运行中"}
-            {status === "paused" && "🟡 已暂停"}
-            {status === "completed" && (acceptance === "user_confirmed" ? "讨论结束 · 已人工确认产物" : "讨论结束 · 待验收")}
+            {status === "paused" && (wasInterrupted ? "中断 · 待恢复" : "已暂停")}
+            {status === "completed" && (acceptance === "user_confirmed" ? "已人工确认所选内容" : "讨论结束 · 待检查")}
             {status === "stopped" && "⏹ 已停止"}
             {status === "failed" && "❌ 失败"}
           </span>
@@ -203,9 +221,7 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
             </>
           )}
           {status === "paused" && (
-            <button className="collab-v2-toolbar-btn primary" onClick={() => {
-              if (window.confirm("继续前请检查已有文件和外部操作。恢复后智能体可能再次调用工具，是否继续？")) void resumeSession();
-            }}>
+            <button ref={resumeTriggerRef} className="collab-v2-toolbar-btn primary" onClick={() => setShowResume(true)}>
               ▶ 继续
             </button>
           )}
@@ -227,23 +243,8 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
         </div>
       )}
 
-      {status === "completed" && <section className="collab-v2-user-request" aria-label="检查协作产物">
-        <strong>检查协作产物</strong>
-        <p>查看实际文件并确认是否符合任务要求。确认时会重新检查文件是否变化。</p>
-        {artifactError && <p role="alert">{artifactError}</p>}
-        {artifacts === null && !artifactError && <p>正在读取产物…</p>}
-        {artifacts?.length === 0 && <p>没有发现可检查的文件；讨论结果尚未通过产物验收。</p>}
-        {artifacts?.map((item) => <button key={item.path} className="collab-v2-toolbar-btn" disabled={reviewBusy} onClick={() => void inspectArtifact(item.path)}>{checked[item.path] ? "✓ " : ""}{item.name || item.path}</button>)}
-        {preview && <div><p>{preview.path}</p>{preview.binary ? <p>无法预览此文件，请在工作目录打开检查。</p> : <pre style={{ maxHeight: 180, overflow: "auto", whiteSpace: "pre-wrap" }}>{preview.content || "（空文件）"}</pre>}
-          {preview.truncated && <p>仅显示部分内容，请打开文件检查完整内容。</p>}
-          <button className="collab-v2-toolbar-btn" onClick={() => { setChecked((items) => ({ ...items, [preview.path]: preview.sha256 })); setPreview(null); }}>确认已检查此文件</button>
-          <button className="collab-v2-toolbar-btn" onClick={() => setPreview(null)}>关闭预览</button>
-        </div>}
-        {Object.keys(checked).length > 0 && <button className="collab-v2-toolbar-btn primary" disabled={reviewBusy} onClick={() => void acceptArtifacts()}>确认所选产物符合任务要求</button>}
-      </section>}
-
       {/* 错误提示 */}
-      {error && (
+      {error && !error.startsWith("消息未确认") && (
         <div className="collab-v2-error-banner">
           <span>❌ {error}</span>
           <button onClick={clearError}>✕</button>
@@ -254,25 +255,46 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
       <div className="collab-v2-main">
         {/* 左侧 Agent 列表 */}
         <div className="collab-v2-sidebar">
-          <AgentRoster agents={agents} currentSpeaker={currentSpeaker} />
+          <AgentRoster agents={agents} currentSpeaker={currentSpeaker} messages={messages} selected={selectedAgent} onSelect={setSelectedAgent} />
         </div>
 
         {/* 中间消息区 */}
-        <div className="collab-v2-messages">
-          {messages.length === 0 ? (
+        <div className="collab-messages-wrap">
+        <div className="collab-v2-messages" ref={messagesRef} onScroll={(event) => {
+          const el = event.currentTarget; followRef.current = nearBottom(el.scrollHeight, el.clientHeight, el.scrollTop);
+          if (followRef.current) setHasNewMessages(false);
+        }}>
+          {visibleMessages.length === 0 ? (
             <div className="collab-v2-empty-messages">
               <div className="collab-v2-empty-icon">💬</div>
               <p>等待团队发言...</p>
             </div>
           ) : (
-            messages.map((msg) => (
-              <GroupMessageBubble key={msg.msg_id} message={msg} />
-            ))
+            items.map((item) => item.kind === "message" ? <GroupMessageBubble key={item.message.msg_id} message={item.message} /> : <ToolMessageCard key={item.id} start={item.start} result={item.result} />)
           )}
 
-          <TypingIndicator agents={agents} currentSpeaker={currentSpeaker} />
-          <div ref={messagesEndRef} />
+          <TypingIndicator agents={selectedAgent ? agents.filter((agent) => agent.agent_id === selectedAgent) : agents} currentSpeaker={currentSpeaker} />
         </div>
+        {hasNewMessages && <button className="collab-jump" onClick={() => { const el = messagesRef.current; if (el) el.scrollTop = el.scrollHeight; followRef.current = true; setHasNewMessages(false); }}>有新消息 · 回到底部</button>}
+        </div>
+        <aside className="collab-results" aria-label="任务结果与产物">
+          <h3>任务结果</h3>
+          {latestTool && <p>最近工具：{latestTool.sender_name} · {latestTool.metadata?.tool_result?.tool_name || "工具"} · {latestTool.metadata?.tool_result?.success === true ? "成功" : latestTool.metadata?.tool_result?.success === false ? "失败" : "结果待确认"}</p>}
+          {status === "completed" && latestResult && <div className="collab-result-card"><strong>最后一条成员回复 · {latestResult.sender_name}</strong><p>{latestResult.content}</p>
+            {!latestResult.content.trimStart().startsWith("[出错]") && <button className="collab-v2-toolbar-btn" disabled={reviewBusy} onClick={() => void acceptArtifacts(latestResult.msg_id)}>确认此回复符合任务要求</button>}</div>}
+          <h3>文件产物</h3>
+          {!!artifacts?.length && <p>已检查 {Object.keys(checked).length} / {artifacts.length} 个文件</p>}
+          {status !== "completed" && <p>讨论结束后可检查文件产物。</p>}
+          {status === "completed" && artifacts === null && !artifactError && <p>正在读取产物…</p>}
+          {artifactError && <p role="alert">{artifactError}；请重新打开并检查文件。</p>}
+          {artifacts?.length === 0 && <p>没有发现文件产物，可检查上方成员回复。</p>}
+          {artifacts?.map((item) => <button key={item.path} className="collab-artifact-item" disabled={reviewBusy} onClick={() => void inspectArtifact(item.path)}><strong>{checked[item.path] ? "✓ " : ""}{item.name || item.path}</strong><small>{item.sources?.join("、") || "协作产物"} · {checked[item.path] ? "已检查" : "待检查"}</small></button>)}
+          {preview && <section className="collab-result-card"><strong>{preview.path}</strong>{preview.binary ? <p>无法预览此文件，请在工作目录打开检查。</p> : <pre>{preview.content || "（空文件）"}</pre>}
+            {preview.truncated && <p>仅显示部分内容，请打开文件检查完整内容。</p>}
+            <button className="collab-v2-toolbar-btn" onClick={() => { setChecked((value) => ({ ...value, [preview.path]: preview.sha256 })); setPreview(null); }}>确认已检查</button>
+            <button className="collab-v2-toolbar-btn" onClick={() => setPreview(null)}>关闭</button></section>}
+          {Object.keys(checked).length > 0 && <button className="collab-v2-toolbar-btn primary" disabled={reviewBusy} onClick={() => void acceptArtifacts()}>确认所选文件符合任务要求</button>}
+        </aside>
       </div>
 
       {/* 底部输入框 */}
@@ -283,8 +305,19 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
           isRunning={isRunning}
           agents={agents}
           disabled={status === "completed" || status === "stopped" || status === "failed"}
+          error={error?.startsWith("消息未确认") ? error : null}
         />
       </div>
+      {showResume && <div className="collab-resume-overlay" role="presentation"><section ref={resumeRef} role="dialog" aria-modal="true" aria-labelledby="collab-resume-title" className="collab-resume-dialog" onKeyDown={(event) => {
+        if (event.key === "Escape") { event.stopPropagation(); setShowResume(false); requestAnimationFrame(() => resumeTriggerRef.current?.focus()); }
+        if (event.key === "Tab") { const controls = event.currentTarget.querySelectorAll<HTMLElement>("summary, button"); if (controls.length && ((event.shiftKey && document.activeElement === controls[0]) || (!event.shiftKey && document.activeElement === controls[controls.length - 1]))) { event.preventDefault(); controls[event.shiftKey ? controls.length - 1 : 0].focus(); } }
+      }}>
+        <h3 id="collab-resume-title">继续协作</h3><p>已有 {messages.length} 条记录。{latestTool ? `最近工具：${latestTool.sender_name} · ${latestTool.metadata?.tool_result?.tool_name || "工具"}。` : "尚无工具结果记录。"}</p>
+        <details><summary>查看最近记录</summary>{messages.filter((message) => message.msg_type === "text").slice(-3).map((message) => <p key={message.msg_id}>{message.sender_name}：{message.content.slice(0, 180)}</p>)}</details>
+        <p>恢复前请检查已有文件和外部操作；智能体可能再次调用工具并产生副作用。</p>
+        <button className="collab-v2-toolbar-btn" onClick={() => { setShowResume(false); requestAnimationFrame(() => resumeTriggerRef.current?.focus()); }}>取消</button>
+        <button className="collab-v2-toolbar-btn primary" onClick={() => { setShowResume(false); void resumeSession(); }}>确认并继续</button>
+      </section></div>}
     </div>
   );
 };

@@ -51,6 +51,7 @@ class SendMessageRequest(BaseModel):
 
 class AcceptSessionRequest(BaseModel):
     artifacts: Dict[str, str] = Field(default_factory=dict)
+    message_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
 
 
 class ApiResponse(BaseModel):
@@ -120,10 +121,10 @@ def _bind_session(session: CollaborationSession) -> None:
     session.on_message = lambda msg: _broadcast_to_ws(session.session_id, "message", msg.to_dict())
     session.on_agent_state = lambda agent_id, state, action: _broadcast_to_ws(
         session.session_id, "agent_state", {"agent_id": agent_id, "state": state.value, "action": action})
-    session.on_tool_call_start = lambda agent_id, tool_name, tool_args: _broadcast_to_ws(
-        session.session_id, "tool_call_start", {"agent_id": agent_id, "tool_name": tool_name, "tool_args": tool_args})
-    session.on_tool_call_end = lambda agent_id, tool_name, result, success: _broadcast_to_ws(
-        session.session_id, "tool_call_end", {"agent_id": agent_id, "tool_name": tool_name, "result": str(result)[:500], "success": success})
+    session.on_tool_call_start = lambda agent_id, tool_name, tool_args, call_id: _broadcast_to_ws(
+        session.session_id, "tool_call_start", {"agent_id": agent_id, "tool_name": tool_name, "tool_args": tool_args, "tool_call_id": call_id})
+    session.on_tool_call_end = lambda agent_id, tool_name, result, success, call_id: _broadcast_to_ws(
+        session.session_id, "tool_call_end", {"agent_id": agent_id, "tool_name": tool_name, "result": str(result)[:500], "success": success, "tool_call_id": call_id})
     session.on_session_state = lambda state: _broadcast_to_ws(session.session_id, "session_state", state)
 
 
@@ -284,9 +285,11 @@ async def _session_artifacts(session: CollaborationSession) -> List[Dict[str, An
         return [await AGENT.program_session(agent.thread_id) for agent in session.agents.values()]
     views = await await_engine(collect())
     artifacts = {}
-    for view in views:
+    for agent, view in zip(session.agents.values(), views):
         for artifact in view.get("artifacts", []):
-            artifacts[artifact["path"]] = artifact
+            item = artifacts.setdefault(artifact["path"], {**artifact, "sources": []})
+            if agent.name not in item["sources"]:
+                item["sources"].append(agent.name)
     return list(artifacts.values())
 
 
@@ -328,9 +331,12 @@ async def accept_session(session_id: str, req: AcceptSessionRequest, ctx=Depends
     from app.program.lifecycle import file_digest, workspace_file
     from app.sandbox import _workdir
     session = _get_session(session_id)
-    if session.status != SessionStatus.COMPLETED or not req.artifacts:
-        raise HTTPException(400, "讨论结束后，请先检查至少一个产物")
-    available = {item["path"] for item in await _session_artifacts(session)}
+    if session.status != SessionStatus.COMPLETED or not (req.artifacts or req.message_id):
+        raise HTTPException(400, "讨论结束后，请先检查产物或回复")
+    message = session.message_bus.get_message_by_id(req.message_id) if req.message_id else None
+    if req.message_id and (not message or message.sender_type != "agent" or message.msg_type != "text" or not message.content.strip() or message.content.lstrip().startswith("[出错]")):
+        raise HTTPException(400, "无法确认该回复")
+    available = {item["path"] for item in await _session_artifacts(session)} if req.artifacts else set()
     try:
         for path, expected in req.artifacts.items():
             if path not in available or await asyncio.to_thread(file_digest, workspace_file(path, _workdir())) != expected:
@@ -338,7 +344,7 @@ async def accept_session(session_id: str, req: AcceptSessionRequest, ctx=Depends
     except (OSError, ValueError) as exc:
         raise HTTPException(409, str(exc)) from exc
     previous = session.task_acceptance
-    session.task_acceptance = {"status": "user_confirmed", "artifacts": req.artifacts}
+    session.task_acceptance = {"status": "user_confirmed", "artifacts": req.artifacts, "message_id": req.message_id}
     try:
         await session._save_snapshot()
     except Exception:

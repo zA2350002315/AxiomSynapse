@@ -552,7 +552,7 @@ class CollaborationSession:
                 logger.error(f"[collab-v2] on_agent_state callback error: {e}")
 
     async def _on_tool_call_start(
-        self, agent_id: str, tool_name: str, tool_args: Dict[str, Any]
+        self, agent_id: str, tool_name: str, tool_args: Dict[str, Any], call_id: str = ""
     ) -> None:
         """工具调用开始回调"""
         agent = self.agents.get(agent_id)
@@ -561,11 +561,11 @@ class CollaborationSession:
                 content=tool_name, sender_type=SenderType.AGENT.value,
                 sender_id=agent_id, sender_name=agent.name, sender_avatar=agent.avatar,
                 sender_color=agent.color, msg_type=MessageType.TOOL_CALL.value,
-                metadata={"tool_call": {"tool_name": tool_name, "tool_args": tool_args}},
+                metadata={"tool_call": {"tool_name": tool_name, "tool_args": tool_args, "tool_call_id": call_id}},
             )
         if self.on_tool_call_start:
             try:
-                result = self.on_tool_call_start(agent_id, tool_name, tool_args)
+                result = self.on_tool_call_start(agent_id, tool_name, tool_args, call_id)
                 if asyncio.iscoroutine(result):
                     await result
             except Exception as e:
@@ -577,6 +577,7 @@ class CollaborationSession:
         tool_name: str,
         result: Any,
         success: bool,
+        call_id: str = "",
     ) -> None:
         """工具调用结束回调"""
         agent = self.agents.get(agent_id)
@@ -585,11 +586,11 @@ class CollaborationSession:
                 content=str(result), sender_type=SenderType.AGENT.value,
                 sender_id=agent_id, sender_name=agent.name, sender_avatar=agent.avatar,
                 sender_color=agent.color, msg_type=MessageType.TOOL_RESULT.value,
-                metadata={"tool_result": {"tool_name": tool_name, "result": str(result), "success": success}},
+                metadata={"tool_result": {"tool_name": tool_name, "result": str(result), "success": success, "tool_call_id": call_id}},
             )
         if self.on_tool_call_end:
             try:
-                result_coro = self.on_tool_call_end(agent_id, tool_name, result, success)
+                result_coro = self.on_tool_call_end(agent_id, tool_name, result, success, call_id)
                 if asyncio.iscoroutine(result_coro):
                     await result_coro
             except Exception as e:
@@ -683,6 +684,7 @@ class CollaborationSession:
             "session_id": self.session_id,
             "status": self.status.value,
             "task_acceptance": self.task_acceptance,
+            "interrupted": self._restored,
             "user_request": self.user_request,
             "created_at": self.created_at,
             "completed_at": self.completed_at,

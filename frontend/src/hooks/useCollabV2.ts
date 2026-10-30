@@ -24,6 +24,7 @@ export interface UseCollabV2Return {
   error: string | null;
   connected: boolean;
   acceptance: string;
+  interrupted: boolean;
   messages: CollabMessage[];
   agents: AgentStatus[];
   userRequest: string;
@@ -88,6 +89,7 @@ function bindWsListeners() {
     const s = store();
     s.setStatus(d.status);
     s.setAcceptance(d.task_acceptance?.status || "not_configured");
+    s.setInterrupted(!!d.interrupted);
     if (d.agents?.length) s.setAgents(d.agents);
     s.setCurrentSpeaker(d.current_speaker);
     if (d.user_request) s.setUserRequest(d.user_request);
@@ -109,6 +111,7 @@ export function useCollabV2(): UseCollabV2Return {
   const error = useCollabStore((s) => s.error);
   const connected = useCollabStore((s) => s.connected);
   const acceptance = useCollabStore((s) => s.acceptance);
+  const interrupted = useCollabStore((s) => s.interrupted);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -155,6 +158,7 @@ export function useCollabV2(): UseCollabV2Return {
       s.setSessionId(data.session_id);
       s.setStatus(data.status);
       s.setAcceptance(data.task_acceptance?.status || "not_configured");
+      s.setInterrupted(!!data.interrupted);
       s.setAgents(data.agents || []);
       s.setUserRequest(data.user_request);
     } catch (e) {
@@ -169,6 +173,7 @@ export function useCollabV2(): UseCollabV2Return {
     s.setMessages([]);
     s.setAgents([]);
     s.setAcceptance("not_configured");
+    s.setInterrupted(false);
 
     try {
       const result = await collabV2Api.createSession(request, roles);
@@ -228,7 +233,7 @@ export function useCollabV2(): UseCollabV2Return {
     try {
       const message = await collabV2Api.sendMessage(sid, content, mentions, clientMessageId);
       if (!message?.msg_id) throw new Error("服务器未确认消息");
-      if (useCollabStore.getState().sessionId === sid) useCollabStore.getState().appendMessage(message);
+      if (useCollabStore.getState().sessionId === sid) { useCollabStore.getState().appendMessage(message); useCollabStore.getState().clearError(); }
       return true;
     } catch (e) {
       useCollabStore.getState().setError(`消息未确认：${e instanceof Error ? e.message : "发送失败"}。内容已保留，请先检查消息列表再重试。`);
@@ -257,6 +262,7 @@ export function useCollabV2(): UseCollabV2Return {
     error,
     connected,
     acceptance,
+    interrupted,
     messages,
     agents,
     userRequest,

@@ -29,12 +29,11 @@ export const TypingIndicator: React.FC<TypingIndicatorProps> = ({ agents, curren
         <div className="collab-v2-typing-item">
           <div
             className="collab-v2-typing-avatar"
-            style={{ backgroundColor: speakingAgent.color }}
           >
             {speakingAgent.avatar}
           </div>
           <div className="collab-v2-typing-content">
-            <div className="collab-v2-typing-name" style={{ color: speakingAgent.color }}>
+            <div className="collab-v2-typing-name">
               {speakingAgent.name} 正在发言
             </div>
             <div className="collab-v2-typing-dots">
@@ -50,12 +49,11 @@ export const TypingIndicator: React.FC<TypingIndicatorProps> = ({ agents, curren
         <div key={agent.agent_id} className="collab-v2-typing-item thinking">
           <div
             className="collab-v2-typing-avatar"
-            style={{ backgroundColor: agent.color, opacity: 0.7 }}
           >
             {agent.avatar}
           </div>
           <div className="collab-v2-typing-content">
-            <div className="collab-v2-typing-name" style={{ color: agent.color, opacity: 0.7 }}>
+            <div className="collab-v2-typing-name">
               {agent.name} 正在思考
             </div>
             <div className="collab-v2-typing-dots subtle">

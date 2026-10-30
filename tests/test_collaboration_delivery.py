@@ -10,7 +10,7 @@ def test_tool_trace_is_forwarded_once_for_the_matching_agent():
         agent = AgentInstance("agent-a", PRESET_ROLES["leader"], "session")
         seen = set()
         forwarded = []
-        async def on_end(agent_id, name, result, success):
+        async def on_end(agent_id, name, result, success, _call_id):
             forwarded.append((agent_id, name, result, success))
         agent.on_tool_call_end = on_end
         records = [
@@ -27,9 +27,9 @@ def test_parallel_tool_trace_forwards_each_call_and_result():
     async def scenario():
         agent = AgentInstance("agent-a", PRESET_ROLES["leader"], "session")
         events = []
-        async def start(_agent, name, args):
+        async def start(_agent, name, args, _call_id):
             events.append(("start", name, args))
-        async def end(_agent, name, result, success):
+        async def end(_agent, name, result, success, _call_id):
             events.append(("end", name, result, success))
         agent.on_tool_call_start, agent.on_tool_call_end = start, end
         await agent._forward_tool_trace([{"thread_id": agent.thread_id, "tool": {"calls": [
@@ -38,6 +38,55 @@ def test_parallel_tool_trace_forwards_each_call_and_result():
         ]}}], set())
         assert events == [("start", "read_file", {"path": "a"}), ("end", "read_file", "contents", True),
                           ("start", "search", {}), ("end", "search", "failed", False)]
+    asyncio.run(scenario())
+
+
+def test_tool_events_share_unique_call_ids_for_parallel_calls(tmp_path, monkeypatch):
+    import app.collaboration_v2.session as module
+    monkeypatch.setattr(module, "_COLLAB_HISTORY_DIR", tmp_path)
+    async def scenario():
+        session = CollaborationSession(roles=["leader"])
+        agent = next(iter(session.agents.values()))
+        session.message_bus.subscribe(session._on_message)
+        broadcast = []
+        async def start(_agent, _name, _args, call_id):
+            broadcast.append(call_id)
+        async def end(_agent, _name, _result, _success, call_id):
+            broadcast.append(call_id)
+        session.on_tool_call_start, session.on_tool_call_end = start, end
+        await agent._forward_tool_trace([{"thread_id": agent.thread_id, "tool": {"calls": [
+            {"name": "read", "ok": True}, {"name": "read", "ok": True}
+        ]}}], set())
+        messages = session.get_messages()
+        ids = [m["metadata"]["tool_call" if m["msg_type"] == "tool_call" else "tool_result"]["tool_call_id"] for m in messages]
+        assert ids[0] == ids[1] and ids[2] == ids[3] and ids[0] != ids[2]
+        assert broadcast == ids
+    asyncio.run(scenario())
+
+
+def test_text_only_task_can_be_manually_accepted(tmp_path, monkeypatch):
+    import app.collaboration_v2.api as api
+    import app.collaboration_v2.session as module
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    import pytest
+    monkeypatch.setattr(module, "_COLLAB_HISTORY_DIR", tmp_path)
+    async def scenario():
+        session = CollaborationSession(roles=["leader"])
+        session.owner_id = "local"
+        session.status = module.SessionStatus.COMPLETED
+        monkeypatch.setattr(api, "_sessions", {session.session_id: session})
+        human = await session.message_bus.publish(content="我的问题", sender_type="human", sender_name="用户")
+        with pytest.raises(HTTPException):
+            await api.accept_session(session.session_id, api.AcceptSessionRequest(message_id=human.msg_id), SimpleNamespace(user_role="admin", user_id="local"))
+        with pytest.raises(HTTPException):
+            await api.accept_session(session.session_id, api.AcceptSessionRequest(message_id="missing"), SimpleNamespace(user_role="admin", user_id="local"))
+        failure = await session.message_bus.publish(content="[出错] 模型连接失败", sender_type="agent", sender_name="Leader")
+        with pytest.raises(HTTPException):
+            await api.accept_session(session.session_id, api.AcceptSessionRequest(message_id=failure.msg_id), SimpleNamespace(user_role="admin", user_id="local"))
+        message = await session.message_bus.publish(content="结果：144", sender_type="agent", sender_name="Leader")
+        result = await api.accept_session(session.session_id, api.AcceptSessionRequest(message_id=message.msg_id), SimpleNamespace(user_role="admin", user_id="local"))
+        assert result["data"]["task_acceptance"]["message_id"] == message.msg_id
     asyncio.run(scenario())
 
 

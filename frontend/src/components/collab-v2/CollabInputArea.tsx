@@ -1,15 +1,6 @@
-/**
- * 完整体多智能体协作 v2 - 输入框组件
- *
- * 支持：
- * - 多行输入
- * - @提及 Agent
- * - 发送/打断按钮
- * - 会话状态指示
- */
-
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useId } from "react";
 import type { AgentStatus } from "../../lib/collabV2Api";
+import { mentionAtCursor } from "../../lib/collabView";
 
 interface CollabInputAreaProps {
   onSend: (content: string, mentions?: string[], clientMessageId?: string) => Promise<boolean>;
@@ -17,29 +8,22 @@ interface CollabInputAreaProps {
   isRunning: boolean;
   agents: AgentStatus[];
   disabled?: boolean;
+  error?: string | null;
 }
 
-export const CollabInputArea: React.FC<CollabInputAreaProps> = ({
-  onSend,
-  onInterrupt,
-  isRunning,
-  agents,
-  disabled = false,
-}) => {
+export const CollabInputArea: React.FC<CollabInputAreaProps> = ({ onSend, onInterrupt, isRunning, agents, disabled = false, error }) => {
   const [content, setContent] = useState("");
   const [sending, setSending] = useState(false);
-  const [mentions, setMentions] = useState<string[]>([]);
-  const [showMentionPicker, setShowMentionPicker] = useState(false);
+  const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
+  const [active, setActive] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const pickerId = useId();
   const pending = useRef<{ content: string; mentions: string; id: string } | null>(null);
+  const choices = mention ? agents.filter((agent) => `${agent.name} ${agent.role}`.toLowerCase().includes(mention.query.toLowerCase())) : [];
 
-  // 自动调整高度
   useEffect(() => {
     const textarea = textareaRef.current;
-    if (textarea) {
-      textarea.style.height = "auto";
-      textarea.style.height = `${Math.min(textarea.scrollHeight, 120)}px`;
-    }
+    if (textarea) { textarea.style.height = "auto"; textarea.style.height = `${Math.min(textarea.scrollHeight, 120)}px`; }
   }, [content]);
 
   const handleSend = async () => {
@@ -47,105 +31,60 @@ export const CollabInputArea: React.FC<CollabInputAreaProps> = ({
     setSending(true);
     try {
       const text = content.trim();
+      const mentions = agents.filter((agent) => text.includes(`@${agent.name}`)).map((agent) => agent.agent_id);
       const mentionsKey = JSON.stringify(mentions);
       if (!pending.current || pending.current.content !== text || pending.current.mentions !== mentionsKey) {
         const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
         pending.current = { content: text, mentions: mentionsKey, id };
       }
-      if (await onSend(text, mentions, pending.current.id)) { setContent(""); setMentions([]); pending.current = null; }
+      if (await onSend(text, mentions, pending.current.id)) { setContent(""); setMention(null); pending.current = null; }
     } finally { setSending(false); }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    // Enter 发送，Shift+Enter 换行
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      handleSend();
-    }
-
-    // @ 触发提及选择器
-    if (e.key === "@") {
-      setShowMentionPicker(true);
-    }
-
-    // Escape 关闭提及选择器
-    if (e.key === "Escape") {
-      setShowMentionPicker(false);
-    }
+  const selectMention = (agent: AgentStatus) => {
+    const textarea = textareaRef.current;
+    if (!textarea || !mention) return;
+    const end = textarea.selectionStart;
+    const insertion = `@${agent.name} `;
+    setContent(content.slice(0, mention.start) + insertion + content.slice(end));
+    setMention(null);
+    requestAnimationFrame(() => { textarea.focus(); textarea.setSelectionRange(mention.start + insertion.length, mention.start + insertion.length); });
   };
 
-  const handleMentionSelect = (agent: AgentStatus) => {
-    setContent((prev) => `${prev}@${agent.name} `);
-    setMentions((prev) => [...prev, agent.agent_id]);
-    setShowMentionPicker(false);
-    textareaRef.current?.focus();
-  };
-
-  return (
-    <div className="collab-v2-input-area">
-      {/* @提及选择器 */}
-      {showMentionPicker && (
-        <div className="collab-v2-mention-picker">
-          <div className="collab-v2-mention-picker-title">选择要 @ 的成员</div>
-          {agents.map((agent) => (
-            <div
-              key={agent.agent_id}
-              className="collab-v2-mention-picker-item"
-              onClick={() => handleMentionSelect(agent)}
-            >
-              <span className="collab-v2-mention-avatar" style={{ backgroundColor: agent.color }}>
-                {agent.avatar}
-              </span>
-              <span className="collab-v2-mention-name">{agent.name}</span>
-            </div>
-          ))}
-        </div>
-      )}
-
-      <div className="collab-v2-input-wrapper">
-        <textarea
-          ref={textareaRef}
-          className="collab-v2-input"
-          placeholder={isRunning ? "插话或 @ 某个成员..." : "输入消息，启动协作..."}
-          value={content}
-          onChange={(e) => setContent(e.target.value)}
-          onKeyDown={handleKeyDown}
-          disabled={disabled || sending}
-          rows={1}
-        />
-
-        <div className="collab-v2-input-actions">
-          <button
-            className="collab-v2-input-btn mention-btn"
-            onClick={() => setShowMentionPicker(!showMentionPicker)}
-            title="@提及成员"
-          >
-            @
-          </button>
-
-          {isRunning ? (
-            <button
-              className="collab-v2-input-btn interrupt-btn"
-              onClick={onInterrupt}
-              title="打断当前发言"
-            >
-              ⏹ 打断
-            </button>
-          ) : null}
-
-          <button
-            className="collab-v2-input-btn send-btn"
-            onClick={handleSend}
-            disabled={!content.trim() || disabled || sending}
-          >
-            {sending ? "发送中…" : "发送 ⏎"}
-          </button>
-        </div>
-      </div>
-
-      <div className="collab-v2-input-hint">
-        <span>Enter 发送 · Shift+Enter 换行 · @ 提及成员</span>
+  return <div className="collab-v2-input-area">
+    {mention && <div id={pickerId} className="collab-v2-mention-picker" role="listbox" aria-label="选择成员">
+      <div className="collab-v2-mention-picker-title">选择成员</div>
+      {choices.length ? choices.map((agent, index) => <button type="button" role="option" id={`${pickerId}-${index}`} aria-selected={index === active} key={agent.agent_id}
+        className="collab-v2-mention-picker-item" onMouseDown={(event) => event.preventDefault()} onClick={() => selectMention(agent)}>{agent.name} · {agent.role}</button>) : <div className="collab-v2-mention-picker-title">没有匹配的成员</div>}
+    </div>}
+    <div className="collab-v2-input-wrapper">
+      <textarea ref={textareaRef} className="collab-v2-input" placeholder={isRunning ? "补充要求或 @ 成员…" : "输入消息，继续讨论…"}
+        value={content} disabled={disabled || sending} rows={1}
+        aria-label="协作消息" aria-haspopup="listbox" aria-expanded={!!mention} aria-controls={mention ? pickerId : undefined} aria-activedescendant={mention && choices.length ? `${pickerId}-${Math.min(active, choices.length - 1)}` : undefined}
+        onChange={(event) => { setContent(event.target.value); setMention(mentionAtCursor(event.target.value, event.target.selectionStart)); setActive(0); }}
+        onClick={(event) => { setMention(mentionAtCursor(content, event.currentTarget.selectionStart)); setActive(0); }}
+        onKeyUp={(event) => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) { setMention(mentionAtCursor(content, event.currentTarget.selectionStart)); setActive(0); } }}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
+          if (mention && event.key === "Escape") { event.preventDefault(); setMention(null); return; }
+          if (mention && choices.length && ["ArrowDown", "ArrowUp"].includes(event.key)) { event.preventDefault(); setActive((value) => (value + (event.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length); return; }
+          if (mention && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (choices.length) selectMention(choices[Math.min(active, choices.length - 1)]); return; }
+          if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void handleSend(); }
+        }} />
+      <div className="collab-v2-input-actions">
+        <button type="button" className="collab-v2-input-btn mention-btn" disabled={disabled || sending} title="提及成员" onClick={() => {
+          const textarea = textareaRef.current; if (!textarea) return;
+          const start = textarea.selectionStart, end = textarea.selectionEnd;
+          const prefix = start && !/\s/.test(content[start - 1]) ? " @" : "@";
+          const next = content.slice(0, start) + prefix + content.slice(end);
+          setContent(next); setMention({ start: start + prefix.length - 1, query: "" }); setActive(0);
+          requestAnimationFrame(() => { textarea.focus(); textarea.setSelectionRange(start + prefix.length, start + prefix.length); });
+        }}>@</button>
+        {isRunning && <button type="button" className="collab-v2-input-btn interrupt-btn" onClick={onInterrupt}>打断</button>}
+        <button type="button" className="collab-v2-input-btn send-btn" onClick={() => void handleSend()} disabled={!content.trim() || disabled || sending}>{sending ? "发送中…" : "发送"}</button>
       </div>
     </div>
-  );
+    {error && <p className="collab-input-error" role="alert">{error}</p>}
+    <div className="collab-v2-input-hint">Enter 发送 · Shift+Enter 换行 · @ 提及成员</div>
+  </div>;
 };

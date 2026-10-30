@@ -19,6 +19,7 @@ interface CollabState {
   error: string | null;
   connected: boolean;
   acceptance: string;
+  interrupted: boolean;
   roomOpen: boolean;
 
   // actions
@@ -34,6 +35,7 @@ interface CollabState {
   setError: (e: string | null) => void;
   setConnected: (v: boolean) => void;
   setAcceptance: (v: string) => void;
+  setInterrupted: (v: boolean) => void;
   clearError: () => void;
   setRoomOpen: (v: boolean) => void;
   reset: () => void;
@@ -50,6 +52,7 @@ export const useCollabStore = create<CollabState>((set) => ({
   error: null,
   connected: false,
   acceptance: "not_configured",
+  interrupted: false,
   roomOpen: false,
 
   setSessionId: (id) => set({ sessionId: id }),
@@ -73,6 +76,7 @@ export const useCollabStore = create<CollabState>((set) => ({
   setError: (e) => set({ error: e }),
   setConnected: (connected) => set({ connected }),
   setAcceptance: (acceptance) => set({ acceptance }),
+  setInterrupted: (interrupted) => set({ interrupted }),
   clearError: () => set({ error: null }),
   setRoomOpen: (v) => set({ roomOpen: v }),
   reset: () =>
@@ -87,5 +91,6 @@ export const useCollabStore = create<CollabState>((set) => ({
       error: null,
       connected: false,
       acceptance: "not_configured",
+      interrupted: false,
     }),
 }));

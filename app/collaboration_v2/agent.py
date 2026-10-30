@@ -378,11 +378,12 @@ class AgentInstance:
             for call in tool.get("calls") or [tool]:
                 try:
                     name = call.get("name") or "工具"
+                    call_id = uuid.uuid4().hex
                     if self.on_tool_call_start:
-                        await self.on_tool_call_start(self.agent_id, name, call.get("args") or {})
+                        await self.on_tool_call_start(self.agent_id, name, call.get("args") or {}, call_id)
                     if self.on_tool_call_end:
                         await self.on_tool_call_end(self.agent_id, name,
-                            call.get("result_preview") or call.get("error") or "工具已完成，详细输出未记录。", call.get("ok") is True)
+                            call.get("result_preview") or call.get("error") or "工具已完成，详细输出未记录。", call.get("ok") is True, call_id)
                 except Exception as exc:
                     logger.warning("[collab-v2] 无法转发工具结果: %s", exc)
 

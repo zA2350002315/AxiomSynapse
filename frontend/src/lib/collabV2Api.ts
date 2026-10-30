@@ -62,9 +62,10 @@ export interface SessionStatusData {
   waiting_count: number;
   agents: AgentStatus[];
   task_acceptance?: { status: string };
+  interrupted?: boolean;
 }
 
-export interface CollabArtifact { path: string; name: string; size: number; sha256: string }
+export interface CollabArtifact { path: string; name: string; size: number; sha256: string; sources?: string[] }
 export interface CollabArtifactPreview { path: string; sha256: string; content: string; binary: boolean; truncated: boolean }
 
 export interface HistoryItem {
@@ -158,8 +159,8 @@ export const collabV2Api = {
 
   getArtifacts: (sessionId: string) => getJson<CollabArtifact[]>(`${BASE}/sessions/${sessionId}/artifacts`),
   inspectArtifact: (sessionId: string, path: string) => getJson<CollabArtifactPreview>(`${BASE}/sessions/${sessionId}/artifact?path=${encodeURIComponent(path)}`),
-  acceptSession: (sessionId: string, artifacts: Record<string, string>) =>
-    postJson<SessionStatusData>(`${BASE}/sessions/${sessionId}/acceptance`, { artifacts }),
+  acceptSession: (sessionId: string, artifacts: Record<string, string>, messageId?: string) =>
+    postJson<SessionStatusData>(`${BASE}/sessions/${sessionId}/acceptance`, { artifacts, message_id: messageId }),
 };
 
 // ============================================================================
