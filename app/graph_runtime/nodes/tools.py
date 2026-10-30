@@ -118,7 +118,7 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
         args.update(note)
     from app.program.lifecycle import file_digest, input_paths, output_paths
     from app.sandbox import _workdir
-    _planned_outputs = output_paths(call["action"], args, "", _workdir())
+    _planned_outputs = output_paths(call["action"], args, "", _workdir(), include_missing=True)
     _before_outputs = await asyncio.to_thread(snapshot_outputs, _planned_outputs)
     _inputs = {}
     _read_paths = input_paths(call["action"], args, _workdir())

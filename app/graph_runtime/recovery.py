@@ -23,9 +23,12 @@ def snapshot_outputs(paths) -> dict:
     for raw in paths:
         path = Path(raw)
         try:
-            snapshots[str(path)] = input_digest(path) if path.exists() else None
-        except OSError:
+            path.stat()
+            snapshots[str(path)] = input_digest(path)
+        except FileNotFoundError:
             snapshots[str(path)] = None
+        except OSError:
+            snapshots[str(path)] = "unavailable"
     return snapshots
 
 

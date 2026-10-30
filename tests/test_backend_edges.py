@@ -307,3 +307,110 @@ def test_store_context_rolls_back_and_closes_on_exception(tmp_path, factory):
         connection.execute("SELECT 1")
     with connect() as connection:
         assert connection.execute("SELECT COUNT(*) FROM rollback_check").fetchone()[0] == 0
+
+
+def test_generated_output_read_after_write_is_not_external_input(tmp_path):
+    source, output = tmp_path / "source.txt", tmp_path / "generated.txt"
+    source.write_text("original", encoding="utf-8")
+    output.write_text("generated", encoding="utf-8")
+    registry = ToolRegistry()
+    registry.register(lambda path: path, name="read_file")
+    registry.register(lambda path: path, name="write_file")
+    calls = [
+        {"name": "read_file", "args": {"path": str(source)}, "inputs": {str(source): file_digest(source)}},
+        {"name": "write_file", "args": {"path": str(output)}, "ok": True, "outputs": [str(output)], "outputs_before": {str(output): None}},
+        {"name": "read_file", "args": {"path": str(output)}, "inputs": {str(output): file_digest(output)}},
+    ]
+    environment = capture_environment(registry, calls, tmp_path, [str(output)])
+    assert str(output) not in environment["inputs"]
+    output.unlink()
+    artifact = ProgramArtifact(id="generated", nodes=[], provenance={"environment": environment})
+    assert environment_change(artifact, registry, tmp_path) is None
+    source.write_text("changed", encoding="utf-8")
+    assert "输入已变化" in environment_change(artifact, registry, tmp_path)
+
+
+def test_existing_output_read_before_or_after_overwrite_remains_input(tmp_path):
+    path = tmp_path / "existing.txt"
+    path.write_text("final", encoding="utf-8")
+    registry = ToolRegistry()
+    registry.register(lambda path: path, name="read_file")
+    registry.register(lambda path: path, name="write_file")
+    write = {"name": "write_file", "args": {"path": str(path)}, "ok": True,
+             "outputs": [str(path)], "outputs_before": {str(path): "old-digest"}}
+    read = {"name": "read_file", "args": {"path": str(path)}, "inputs": {str(path): file_digest(path)}}
+    for calls in ([read, write, read], [write, read]):
+        environment = capture_environment(registry, calls, tmp_path, [str(path)])
+        assert str(path) in environment["inputs"]
+        artifact = ProgramArtifact(id="existing", nodes=[], provenance={"environment": environment})
+        path.write_text("changed", encoding="utf-8")
+        assert "输入已变化" in environment_change(artifact, registry, tmp_path)
+        path.write_text("final", encoding="utf-8")
+
+
+def test_generated_output_inspection_allows_real_program_reuse(tmp_path, monkeypatch):
+    from synapse_agent import LLMResult
+    engine, adapter, writes, source, output = build_task_engine(tmp_path, monkeypatch)
+    task = "统计 input.txt 的行数并生成 report.json"
+    script = [
+        ("read_file", {"path": str(source)}),
+        ("write_report", {"source": str(source), "output_path": str(output)}),
+        ("read_file", {"path": str(output)}),
+    ]
+    async def chat(messages, **kwargs):
+        if not script:
+            return LLMResult(content="报告已完成", model="fixture")
+        name, args = script.pop(0)
+        return LLMResult(content="", model="fixture", tool_calls=[{"id": name, "type": "function",
+            "function": {"name": name, "arguments": json.dumps(args)}}])
+    adapter.chat = chat
+    async def scenario():
+        try:
+            first = await engine.run("original", task)
+            assert not first.get("error"), first
+            await engine.save_session_program("original", [str(output)])
+            output.unlink()
+            result = await engine.run("reused", task)
+            assert result["program"]["status"] == "verified", result
+            assert json.loads(output.read_text()) == {"count": 2}
+            assert len(writes) == 2
+            source.write_text("alpha\nbeta\ngamma\n", encoding="utf-8")
+            changed = await engine.run("changed", task)
+            assert changed["program"]["status"] == "invalidated"
+        finally:
+            await finish(engine)
+    asyncio.run(scenario())
+
+
+def test_unproven_legacy_write_keeps_output_as_input(tmp_path):
+    path = tmp_path / "output.txt"
+    path.write_text("result", encoding="utf-8")
+    registry = ToolRegistry()
+    registry.register(lambda path: path, name="read_file")
+    registry.register(lambda path: path, name="write_file")
+    calls = [{"name": "write_file", "args": {"path": str(path)}, "ok": True, "outputs": [str(path)]},
+             {"name": "read_file", "args": {"path": str(path)}}]
+    environment = capture_environment(registry, calls, tmp_path, [str(path)])
+    assert str(path) in environment["inputs"]
+
+
+def test_write_output_snapshot_distinguishes_missing_from_empty(tmp_path):
+    from app.program.lifecycle import output_paths
+    from app.graph_runtime.recovery import snapshot_outputs
+    path = tmp_path / "report.txt"
+    missing = output_paths("write_file", {"path": str(path)}, "", tmp_path, include_missing=True)
+    assert snapshot_outputs(missing) == {str(path): None}
+    path.write_text("", encoding="utf-8")
+    existing = output_paths("write_file", {"path": str(path)}, "", tmp_path, include_missing=True)
+    assert snapshot_outputs(existing)[str(path)] == file_digest(path)
+
+
+def test_unavailable_output_snapshot_does_not_prove_new_file(tmp_path, monkeypatch):
+    from app.graph_runtime.recovery import snapshot_outputs
+    import app.program.lifecycle as lifecycle
+    path = tmp_path / "output.txt"
+    path.write_text("result", encoding="utf-8")
+    def inaccessible(_path):
+        raise PermissionError("denied")
+    monkeypatch.setattr(lifecycle, "input_digest", inaccessible)
+    assert snapshot_outputs([str(path)]) == {str(path): "unavailable"}

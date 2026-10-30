@@ -41,7 +41,7 @@ def check_artifacts(checks) -> list[dict]:
     return details
 
 
-def output_paths(name, args, result, root) -> list[str]:
+def output_paths(name, args, result, root, *, include_missing=False) -> list[str]:
     from app.graph_runtime.artifacts import PATH_RE, WRITE_ACTIONS
     from app.write_ops import is_write_action
     if not (name in WRITE_ACTIONS or is_write_action(name)
@@ -53,7 +53,13 @@ def output_paths(name, args, result, root) -> list[str]:
     for value in candidates:
         if isinstance(value, str):
             try:
-                paths.add(str(workspace_file(value, root)))
+                if include_missing:
+                    base = Path(root).resolve()
+                    target = (base / value).resolve()
+                    if target.is_relative_to(base) and not target.is_dir():
+                        paths.add(str(target))
+                else:
+                    paths.add(str(workspace_file(value, root)))
             except (OSError, ValueError):
                 continue
     return sorted(paths)
@@ -131,16 +137,28 @@ def input_digest(path, outputs=(), recursive=False) -> str:
 
 def capture_environment(registry, calls, root, outputs) -> dict:
     tools, inputs, recursive_inputs = {}, {}, set()
+    checked_outputs = {str(Path(path).resolve()) for path in outputs}
+    generated = set()
     for call in calls:
         tools[call["name"]] = tool_signature(registry.get(call["name"]))
         for path in input_paths(call["name"], call["args"], root):
+            if str(path) in generated and str(path) not in inputs:
+                continue
             # In-place edits depend on the checked output too; later user edits must invalidate replay.
             if path.is_dir() and any(term in call["name"].lower() for term in ("grep", "search_files", "directory_tree", "glob_files", "find_files")):
                 recursive_inputs.add(str(path))
             inputs[str(path)] = input_digest(path, outputs, recursive=str(path) in recursive_inputs)
         for path, digest in call.get("inputs", {}).items():
-            if path not in outputs and file_digest(path) != digest:
+            if path not in checked_outputs and file_digest(path) != digest:
                 raise ValueError(f"首次执行后输入已经变化，请先重新完成任务：{path}")
+        if call.get("ok") and isinstance(call.get("outputs_before"), dict):
+            for key in ("path", "file_path", "output_path", "destination"):
+                raw = call["args"].get(key)
+                if isinstance(raw, str):
+                    path = str((Path(root) / raw).resolve())
+                    if (path in checked_outputs and path in call.get("outputs", [])
+                            and path in call["outputs_before"] and call["outputs_before"][path] is None):
+                        generated.add(path)
     return {"workdir": str(Path(root).resolve()), "tools": tools, "inputs": inputs,
             "recursive_inputs": sorted(recursive_inputs)}
 
