@@ -297,7 +297,7 @@ def _connection_key(base: str, api_key: str) -> str:
     return ""
 
 
-def discover_models(base_url: str, api_key: str = "", timeout: int = 15) -> list:
+def discover_models(base_url: str, api_key: str = "", timeout: int = 15, *, strict: bool = False) -> list:
     """调 /v1/models 自动发现模型 id 列表；超时/异常/不支持时返回空列表（不抛错）。
 
     用于「连接」界面「拉取模型列表」按钮：连上后自动列出可用模型，用户勾选启用，
@@ -316,7 +316,19 @@ def discover_models(base_url: str, api_key: str = "", timeout: int = 15) -> list
     try:
         with _req.urlopen(req, timeout=timeout) as r:
             data = _json.loads(r.read().decode("utf-8"))
-    except Exception:  # noqa: BLE001 - 发现失败不应击穿调用方
+    except _err.HTTPError as exc:
+        if strict:
+            from urllib.parse import urlsplit
+            endpoint = urlsplit(base)
+            if exc.code == 404 and endpoint.hostname == "ark.cn-beijing.volces.com" and endpoint.path.rstrip("/") == "/api/plan/v3":
+                raise ValueError("方舟 Plan 的 /models 接口不支持自动发现。请手动填写套餐支持的模型 ID，例如 doubao-seed-2.1-pro 或 glm-5.3-flash；保存时会实际验证。") from None
+            if exc.code in (401, 403):
+                raise ValueError("拉取模型列表被拒绝，请检查 API Key、接口地址和账号权限。") from None
+            raise ValueError(f"模型列表接口返回 HTTP {exc.code}；该服务可能不支持自动发现，请手动填写模型 ID。") from None
+        return []
+    except Exception:  # noqa: BLE001
+        if strict:
+            raise ValueError("无法获取模型列表，请检查网络、代理和接口地址，或手动填写模型 ID。") from None
         return []
     items = data.get("data") if isinstance(data, dict) else None
     if not isinstance(items, list):

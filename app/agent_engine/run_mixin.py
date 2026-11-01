@@ -389,7 +389,7 @@ class RunMixin:
 
             # 2. 程序路由判断（命中程序则直接走编译路径返回）
             self._apply_run_params(state, mode, program)
-            program_result = None if mode == "ask" else await self._check_program_routing(
+            program_result = None if mode in ("ask","inspect") else await self._check_program_routing(
                 user_message, thread_id, model, program, baseline_pid
             )
             if program_result is not None:

@@ -163,7 +163,7 @@ async def handle_models_discover(request: Request, ctx=Depends(get_admin_ctx)):
         url = (body.get("url") or "").strip()
         if not url:
             return fail(400, "缺少 url 参数", "INVALID_PARAM")
-        return ok({"models": discover_models(url, (body.get("key") or "").strip())})
+        return ok({"models": discover_models(url, (body.get("key") or "").strip(), strict=True)})
     except ValueError as exc:
         return fail(400, str(exc), "INVALID_PARAM")
     except Exception as exc:  # noqa: BLE001

@@ -1,0 +1,33 @@
+.task-message-stream { width:min(800px,calc(100% - 48px)); margin:0 auto 24px; color:var(--txt); font:13px/1.9 var(--font-ui); }
+.task-message { padding:20px 0 8px; min-width:0; }
+.task-message-byline { display:block; color:var(--txt3); font-size:10px; margin-bottom:10px; }
+.task-message p { margin:8px 0 12px; overflow-wrap:anywhere; }
+.task-message-invitation,.task-message-muted { color:var(--txt3); font-size:11px; }
+.task-message-invitation { margin:24px 0; }
+.task-message-progress { display:flex; align-items:center; flex-wrap:wrap; gap:8px; font-size:11px; color:var(--txt3); }
+.task-message-progress details { margin:0 0 0 8px; }
+.task-message details { margin:12px 0; font-size:12px; }
+.task-message summary { cursor:pointer; color:var(--txt3); font-size:11px; }
+.task-message details[open] > summary { margin-bottom:12px; }
+.task-message-progress details[open] { flex-basis:100%; margin-left:0; }
+.task-message ol { margin:10px 0; padding-left:20px; }
+.task-message li { padding:3px 0; }
+.task-message li small { margin-left:12px; font-size:10px; color:var(--txt3); }
+.task-message-actions { display:flex; flex-wrap:wrap; align-items:center; gap:4px; margin:10px 0; }
+.task-message-actions .ui-btn { font-size:11px; }
+.task-message-result { margin:16px 0; }
+.task-message-route { padding:12px 0; }
+.task-message-route strong { font-weight:500; }
+.task-message-files { display:flex; flex-wrap:wrap; gap:12px; margin:12px 0; }
+.task-message button:not(.ui-btn),.task-message-files button { cursor:pointer; }
+.task-message-files button { display:flex; align-items:center; gap:6px; background:transparent; border:0; color:var(--txt2); padding:4px 0; font:11px var(--font-ui); }
+.task-message pre { overflow:auto; max-height:360px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:11px; }
+.task-message-revision { padding:8px 0; }
+.task-message-error { color:var(--red); font-size:12px; }
+.task-message textarea { display:block; width:100%; min-height:70px; box-sizing:border-box; padding:10px; margin:10px 0; border:1px solid var(--line); border-radius:7px; background:var(--surface); color:var(--txt); font:12px/1.8 var(--font-ui); }
+.task-message select { padding:7px; margin-right:10px; border:1px solid var(--line); border-radius:6px; background:var(--surface); color:var(--txt); }
+.task-message-source { display:block; background:transparent; border:0; color:var(--txt3); padding:6px 0; font-size:11px; }
+.task-message-spinner { animation:task-message-spin 1.4s linear infinite; }
+@keyframes task-message-spin { to { transform:rotate(360deg); } }
+@media(prefers-reduced-motion:reduce) { .task-message-spinner { animation:none; } }
+@media(max-width:600px) { .task-message-stream { width:calc(100% - 28px); } }

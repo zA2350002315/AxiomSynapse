@@ -80,6 +80,7 @@ function SessionItem({
   const cost = sessionCost(id);
 
   const handleKeyDown = (e: KeyboardEvent) => {
+    if (e.target !== e.currentTarget) return;
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       selectMode ? onSelect() : onSwitch();
@@ -112,6 +113,7 @@ function SessionItem({
               onChange={(e) => onEditTextChange(e.target.value)}
               onBlur={onCommitRename}
               onKeyDown={(e) => {
+                e.stopPropagation();
                 if (e.key === "Enter") onCommitRename();
                 else if (e.key === "Escape") {
                   e.preventDefault();

@@ -66,6 +66,13 @@ interface UiState {
 
   /* 产物库（独立全屏视图） */
   artifactsOpen: boolean;
+  tasksOpen: boolean;
+  taskFocusId: string | null;
+  taskDraft: import("../lib/taskWorkspace").SteeringDraft | null;
+  taskGoal: string;
+  stageTaskGoal: (goal:string) => void;
+  openTasks: (id?: string,draft?: import("../lib/taskWorkspace").SteeringDraft) => void;
+  closeTasks: () => void;
   openArtifacts: () => void;
   closeArtifacts: () => void;
 
@@ -194,6 +201,13 @@ export const useUi = create<UiState>((set, get) => ({
   closeLightbox: () => set({ lightboxSrc: null }),
 
   artifactsOpen: false,
+  tasksOpen: false,
+  taskFocusId: null,
+  taskDraft: null,
+  taskGoal: "",
+  stageTaskGoal: goal => set({tasksOpen:true,taskFocusId:null,taskDraft:null,taskGoal:goal}),
+  openTasks: (id,draft) => set({ tasksOpen: true,taskFocusId:id || null,taskDraft:draft || null }),
+  closeTasks: () => set({ tasksOpen: false,taskFocusId:null,taskDraft:null,taskGoal:"" }),
   openArtifacts: () => set({ artifactsOpen: true }),
   closeArtifacts: () => set({ artifactsOpen: false }),
   executionOpen: false,

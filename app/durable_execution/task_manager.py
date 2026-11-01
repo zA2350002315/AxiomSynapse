@@ -97,6 +97,7 @@ class TaskManager:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_thread ON tasks(thread_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_checkpoints_task ON checkpoints(task_id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_checkpoints_branch ON checkpoints(task_id, thread_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_events_task ON execution_events(task_id)")
             conn.commit()
 
@@ -226,73 +227,86 @@ class TaskManager:
             conn.execute(f"UPDATE tasks SET {set_clause} WHERE task_id = ?", values)
             conn.commit()
 
+    def update_details(self, task_id: str, fields: dict):
+        """Patch editable metadata without overwriting concurrent step progress."""
+        fields = dict(fields)
+        with self._get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT metadata FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+            if row is None:
+                raise KeyError(task_id)
+            if "metadata" in fields:
+                metadata = json.loads(row["metadata"] or "{}")
+                metadata.update(fields["metadata"])
+                fields["metadata"] = json.dumps(metadata, ensure_ascii=False)
+            fields["updated_at"] = time.time()
+            columns = ",".join(f"{key}=?" for key in fields)
+            conn.execute(f"UPDATE tasks SET {columns} WHERE task_id=?", [*fields.values(), task_id])
+
     # ========================================================================
     # 状态流转
     # ========================================================================
 
     def start_task(self, task_id: str) -> Optional[Task]:
         """标记任务开始执行。"""
-        task = self.get_task(task_id)
-        if task is None or task.status not in (TaskStatus.PENDING, TaskStatus.PAUSED):
-            return None
-        self._update_task(
-            task_id,
-            status=TaskStatus.RUNNING.value,
-            started_at=task.started_at or time.time(),
-            pause_reason=None,
-        )
-        return self.get_task(task_id)
+        return self._transition(task_id, (TaskStatus.PENDING, TaskStatus.PAUSED),
+                                start_clock=True, status=TaskStatus.RUNNING.value,
+                                pause_reason=None, error=None)
+
+    def _transition(self, task_id, allowed, *, start_clock=False, **fields):
+        """Check and change status in one write, so cancellation cannot be overwritten."""
+        now = time.time()
+        fields["updated_at"] = now
+        columns = [f"{key}=?" for key in fields]
+        values = list(fields.values())
+        if start_clock:
+            columns.append("started_at=COALESCE(started_at, ?)")
+            values.append(now)
+        statuses = [status.value for status in allowed]
+        with self._get_conn() as conn:
+            changed = conn.execute(
+                f"UPDATE tasks SET {','.join(columns)} WHERE task_id=? AND status IN ({','.join('?' for _ in statuses)})",
+                [*values, task_id, *statuses])
+            if not changed.rowcount:
+                return None
+            row = conn.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+            return self._row_to_task(row)
 
     def pause_task(self, task_id: str, reason: str = "") -> Optional[Task]:
         """暂停任务。"""
-        task = self.get_task(task_id)
-        if task is None or task.status != TaskStatus.RUNNING:
-            return None
-        self._update_task(
-            task_id,
+        return self._transition(
+            task_id, (TaskStatus.RUNNING,),
             status=TaskStatus.PAUSED.value,
             pause_reason=reason,
         )
-        return self.get_task(task_id)
 
     def complete_task(self, task_id: str, output: Dict[str, Any]) -> Optional[Task]:
         """标记任务完成。"""
-        task = self.get_task(task_id)
-        if task is None or task.status != TaskStatus.RUNNING:
-            return None
-        self._update_task(
-            task_id,
+        return self._transition(
+            task_id, (TaskStatus.RUNNING,),
             status=TaskStatus.COMPLETED.value,
             output=json.dumps(output, ensure_ascii=False),
+            error=None,
             completed_at=time.time(),
             progress=1.0,
         )
-        return self.get_task(task_id)
 
     def fail_task(self, task_id: str, error: str) -> Optional[Task]:
         """标记任务失败。"""
-        task = self.get_task(task_id)
-        if task is None or task.status in (TaskStatus.CANCELLED, TaskStatus.COMPLETED):
-            return None
-        self._update_task(
-            task_id,
+        return self._transition(
+            task_id, (TaskStatus.PENDING, TaskStatus.RUNNING, TaskStatus.PAUSED, TaskStatus.FAILED),
             status=TaskStatus.FAILED.value,
             error=error,
             completed_at=time.time(),
         )
-        return self.get_task(task_id)
 
     def cancel_task(self, task_id: str) -> Optional[Task]:
         """取消任务。"""
-        task = self.get_task(task_id)
-        if task is None or task.status.is_terminal:
-            return None
-        self._update_task(
-            task_id,
+        return self._transition(
+            task_id, (TaskStatus.PENDING, TaskStatus.RUNNING, TaskStatus.PAUSED),
             status=TaskStatus.CANCELLED.value,
             completed_at=time.time(),
         )
-        return self.get_task(task_id)
 
     def update_progress(self, task_id: str, step: int, progress: float, total_steps: int = 0):
         """更新任务进度。"""
@@ -336,10 +350,23 @@ class TaskManager:
                     ckpt.created_at, json.dumps(ckpt.metadata, ensure_ascii=False),
                 ),
             )
-            conn.execute(
-                "UPDATE tasks SET last_checkpoint_id = ?, current_step = ?, updated_at = ? WHERE task_id = ?",
-                (ckpt.checkpoint_id, ckpt.step, time.time(), task_id),
-            )
+            if ckpt.metadata.get("workspace_step"):
+                if isinstance(ckpt.metadata.get("resources"),dict):
+                    row = conn.execute("SELECT metadata FROM tasks WHERE task_id=?",(task_id,)).fetchone()
+                    meta = json.loads(row["metadata"] or "{}") if row else {}
+                    workspace = meta.get("workspace",{})
+                    run = workspace.get("runs",{}).get(ckpt.metadata["workspace_step"])
+                    if run is not None and workspace.get("revision") == ckpt.metadata.get("workspace_revision"):
+                        run["resources"] = ckpt.metadata["resources"]
+                        workspace["live_elapsed_seconds"] = max(workspace.get("live_elapsed_seconds",0),ckpt.metadata.get("runtime_elapsed_seconds") or 0)
+                        conn.execute("UPDATE tasks SET metadata=? WHERE task_id=?",(json.dumps(meta,ensure_ascii=False),task_id))
+                conn.execute("UPDATE tasks SET last_checkpoint_id=?, updated_at=? WHERE task_id=?",
+                             (ckpt.checkpoint_id, time.time(), task_id))
+            else:
+                conn.execute(
+                    "UPDATE tasks SET last_checkpoint_id = ?, current_step = ?, updated_at = ? WHERE task_id = ?",
+                    (ckpt.checkpoint_id, ckpt.step, time.time(), task_id),
+                )
             conn.commit()
         return ckpt
 
@@ -351,12 +378,12 @@ class TaskManager:
                 return None
             return self._row_to_checkpoint(row)
 
-    def get_latest_checkpoint(self, task_id: str) -> Optional[Checkpoint]:
+    def get_latest_checkpoint(self, task_id: str, thread_id: str | None = None) -> Optional[Checkpoint]:
         """获取任务的最新检查点。"""
         with self._get_conn() as conn:
             row = conn.execute(
-                "SELECT * FROM checkpoints WHERE task_id = ? ORDER BY rowid DESC LIMIT 1",
-                (task_id,),
+                "SELECT * FROM checkpoints WHERE task_id = ?" + (" AND thread_id = ?" if thread_id else "") + " ORDER BY rowid DESC LIMIT 1",
+                (task_id,thread_id) if thread_id else (task_id,),
             ).fetchone()
             if row is None:
                 return None

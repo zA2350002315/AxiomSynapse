@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import traceback
 import uuid
 from dataclasses import dataclass, field
@@ -384,11 +385,26 @@ def friendly_error_message(exc) -> str:
                                 "contextoverflow", "context overflow")):
         return "上下文过长，建议开启摘要压缩或删除早期消息后重试"
     # 限流 / 429
-    if any(k in _low for k in ("rate limit", "ratelimit", "429", "too many requests",
-                                "quota exceeded", "insufficient quota")):
+    # Match explicit HTTP statuses; request IDs are not status codes.
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        match = re.search(r"\b(?:http(?:/\d(?:\.\d)?)?\s+|status(?:_code)?\s*[=:]\s*)([45]\d{2})\b", _low)
+        if match:
+            status = int(match.group(1))
+    if status is not None:
+        try:
+            status = int(status)
+        except (TypeError, ValueError):
+            status = None
+    if "does not support the agent plan" in _low:
+        return "当前模型不支持方舟 Plan，请在模型配置中选择套餐支持的模型"
+    if any(k in _low for k in ("quota exceeded", "insufficient quota", "insufficient_quota")):
+        return "模型服务额度不足，请检查套餐用量或账户余额"
+    if status == 429 or (status is None and (re.fullmatch(r"429", _low.strip()) or
+            any(k in _low for k in ("rate limit", "ratelimit", "too many requests")))):
         return "模型限流中，请稍后重试"
     # 认证失败 / 401
-    if any(k in _low for k in ("authentication", "unauthorized", "401", "invalid api key",
+    if status == 401 or any(k in _low for k in ("authentication", "unauthorized", "invalid api key",
                                 "incorrect api key", "no api key")):
         return "API Key 无效，请检查模型配置"
     # 超时
@@ -400,10 +416,10 @@ def friendly_error_message(exc) -> str:
                                 "api connection error", "proxy error")):
         return "无法连接模型服务，请检查网络和 base_url 配置"
     # 权限/禁止
-    if any(k in _low for k in ("forbidden", "403", "permission denied", "access denied")):
+    if status == 403 or any(k in _low for k in ("forbidden", "permission denied", "access denied")):
         return "模型服务拒绝访问，请检查账号权限或 API Key 额度"
     # 模型不存在
-    if any(k in _low for k in ("model not found", "no such model", "model does not exist")):
+    if status == 404 or any(k in _low for k in ("model not found", "no such model", "model does not exist")):
         return "模型不存在，请在模型配置中选择可用的模型"
     # 兜底
     return "模型调用失败，请查看日志详情"

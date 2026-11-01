@@ -23,6 +23,15 @@ logger = logging.getLogger("synapse_agent.graph_runtime.nodes")
 
 async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext, deps: dict) -> SynapseState:
     """执行单个工具调用（并行批次与串行路径共用）。"""
+    if sp.get(state, "_chat_only"):
+        state.messages.append({"role":"tool", "tool_call_id":call.get("id"),
+            "content":"当前为纯文字模式，不执行工具。请根据已有上下文回答。"})
+        return state
+    from app.durable_execution.runtime import task_runtime,read_tool_allowed
+    _read_meter=task_runtime.get()
+    if _read_meter and _read_meter.read_only and not read_tool_allowed(call["action"],ctx.registry):
+        state.messages.append({"role":"tool","tool_call_id":call.get("id"),"content":"当前为只读检查阶段，此工具未执行。请使用只读文件工具，不执行命令或写入。"})
+        return state
     _normalize_path_args = deps["_normalize_path_args"]
     ToolResult = deps["ToolResult"]
     APPROVAL_NOTE_KEY = deps["APPROVAL_NOTE_KEY"]
@@ -169,6 +178,10 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
                 error=(f"工具「{call['action']}」已被引擎锁定（失败重试/重复调用/语义循环），本次调用未执行。"
                        "请立即停止调用该工具：换用其它工具/策略，或直接向用户说明无法完成。"))
         else:
+            from app.durable_execution.runtime import task_runtime
+            _meter = task_runtime.get()
+            if _meter and _meter.claim("tools"):
+                return reject("task_budget", "任务执行预算已用完，本次工具未执行。请调整预算后继续。")
             if _spec is None or _spec.read_only is not True:
                 from app import session_checkpoint
                 try:
@@ -626,13 +639,21 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
                 else:
                     sp.set(state, _k, _v)
 
+        capacity = max(1, int(get_config().server.io_workers))
+
         async def _run_batch(batch):
             if not batch:
                 return
             streak_base = sp.get(state, _STREAK_KEY, 0)
             fail_streak = sp.get(state, "_tool_fail_streak", 0)
-            results = await asyncio.gather(*[_exec_isolated(c) for c in batch], return_exceptions=True)
-            empties, progress = 0, False
+            slots = asyncio.Semaphore(capacity)
+            async def execute(call):
+                async with slots:
+                    return await _exec_isolated(call)
+            # Fill each released slot immediately. Merge in declaration order
+            # after the read segment finishes, before crossing a write barrier.
+            results = await asyncio.gather(*(execute(c) for c in batch), return_exceptions=True)
+            new_streak = streak_base
             for call, result in zip(batch, results):
                 if isinstance(result, asyncio.CancelledError):
                     raise result
@@ -650,17 +671,17 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
                 for entry in result["scratch"].get("tool_calls_log", []):
                     fail_streak = 0 if entry.get("ok") else fail_streak + 1
                 branch_streak = result["empty_streak"]
-                progress = progress or branch_streak == 0
-                empties += int(branch_streak > streak_base)
+                if branch_streak == 0:
+                    new_streak = 0
+                else:
+                    new_streak += max(0, branch_streak - streak_base)
             sp.set(state, "_tool_fail_streak", fail_streak)
-            new_streak = 0 if progress else streak_base + empties
             sp.set(state, _STREAK_KEY, new_streak)
             if ctx.max_empty_yields > 0 and new_streak >= ctx.max_empty_yields:
                 state.done = True
                 sp.set(state, "_forced_wrapup", True)
                 logger.info(f"[yield:{state.thread_id[-8:]}] 连续 {new_streak} 次无产出，强制收尾")
 
-        capacity = max(1, int(get_config().server.io_workers))
         batch = []
         for call in calls:
             try:
@@ -669,9 +690,6 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
                 read_only = False
             if read_only:
                 batch.append(call)
-                if len(batch) >= capacity:
-                    await _run_batch(batch)
-                    batch = []
             else:
                 # shortcut: 缺少可靠资源读写集，写入及未知副作用按序执行；有资源契约后再放开独立写入。
                 await _run_batch(batch)

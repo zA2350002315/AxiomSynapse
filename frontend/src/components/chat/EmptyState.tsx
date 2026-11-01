@@ -8,6 +8,7 @@ import { fetchModelsConfig, fetchSettings, saveDefaultModel } from "../../lib/ap
 import type { ModelsConfig } from "../../types";
 import { ArrowUp, Brain, Code, FolderOpen, Layers, MessageSquare, Sparkles } from "../../lib/icons";
 import { useConnectionStatus } from "../../hooks/useConnectionStatus";
+import { stageTaskRequest } from "../../lib/taskConversation";
 
 const QUICK_STARTS = [
   { icon: Code, title: "分析项目", description: "读懂结构，发现改进空间", mode: "code" as const,
@@ -22,6 +23,7 @@ const QUICK_STARTS = [
 export function EmptyState() {
   const [text, setText] = useState("");
   const [mode, setMode] = useState<"ask" | "code">("code");
+  const taskMode=useUi(s=>s.tasksOpen);
   const workdir = useUi((s) => s.workdir);
   const [mOpen, setMOpen] = useState(false);
   const [mCfg, setMCfg] = useState<ModelsConfig | null>(null);
@@ -80,6 +82,7 @@ export function EmptyState() {
     const t = text.trim();
     if (!t) return;
     if (!isConnected) { toast("工作空间尚未连接，任务内容已保留"); return; }
+    if(taskMode){stageTaskRequest(t);setText('');return;}
     if (!settingsModel) { useUi.getState().openSettings(); toast("先配置并选择聊天模型，任务内容已保留"); return; }
     setText("");
     if (taRef.current) taRef.current.style.height = "auto";
@@ -131,8 +134,9 @@ export function EmptyState() {
           </button>
           <span className="task-spacer" />
           <span className="task-seg">
-            <button aria-pressed={mode === "ask"} className={mode === "ask" ? "on" : ""} onClick={() => setMode("ask")}>对话</button>
-            <button aria-pressed={mode === "code"} className={mode === "code" ? "on" : ""} onClick={() => setMode("code")}>执行</button>
+            <button aria-pressed={!taskMode && mode === "ask"} className={!taskMode && mode === "ask" ? "on" : ""} onClick={() => {setMode("ask");useUi.setState({tasksOpen:false});}}>对话</button>
+            <button aria-pressed={!taskMode && mode === "code"} className={!taskMode && mode === "code" ? "on" : ""} onClick={() => {setMode("code");useUi.setState({tasksOpen:false});}}>执行</button>
+            <button aria-pressed={taskMode} className={taskMode?'on':''} title="任务模式" onClick={()=>useUi.setState({tasksOpen:!taskMode})}>任务</button>
           </span>
           <button className="task-send" aria-label={mode === "ask" ? "发送对话" : "开始执行任务"} disabled={!text.trim()} onClick={() => void submit()}>
             <ArrowUp size={18} />

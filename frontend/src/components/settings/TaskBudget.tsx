@@ -1,0 +1,20 @@
+import { useEffect,useState } from "react";
+import { Button } from "../ui";
+import { workspaceAction,type BudgetLimits,type WorkspaceTask } from "../../lib/taskWorkspace";
+
+const fields = [{key:"boundary_budget_s",label:"运行时间（秒）",min:1},{key:"max_graph_nodes",label:"图节点启动上限",min:1},{key:"max_tool_requests",label:"工具执行请求上限",min:1},{key:"max_total_tokens",label:"执行记录 token 上限",min:100}] as const;
+export function BudgetFields({ value,onChange,disabled=false }: { value:BudgetLimits;onChange:(value:BudgetLimits)=>void;disabled?:boolean }) {
+  return <div className="budget-fields">{fields.map(field => <label key={field.key}>{field.label}<input type="number" disabled={disabled} min={field.min} value={value[field.key] ?? ""} placeholder="不设置" onChange={event => onChange({...value,[field.key]:event.target.value === "" ? null : Number(event.target.value)})} /></label>)}</div>;
+}
+
+export function TaskBudget({ task,onUpdated }: { task:WorkspaceTask;onUpdated:()=>Promise<void> }) {
+  const workspace=task.metadata.workspace!,policy=workspace.plan.policy;
+  const [limits,setLimits]=useState<BudgetLimits>({}),[open,setOpen]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
+  useEffect(()=>{setLimits({boundary_budget_s:policy?.boundary_budget_s,max_graph_nodes:policy?.max_graph_nodes,max_tool_requests:policy?.max_tool_requests,max_total_tokens:policy?.max_total_tokens});},[workspace.revision,policy?.boundary_budget_s,policy?.max_graph_nodes,policy?.max_tool_requests,policy?.max_total_tokens]);
+  useEffect(()=>{if(task.pause_reason === "resource_limit" || task.pause_reason === "budget_limit")setOpen(true);},[task.pause_reason]);
+  const usage=Object.values(workspace.runs).filter(run=>run.revision === workspace.revision).reduce((sum,run)=>({nodes:sum.nodes+(run.resources?.nodes || 0),tools:sum.tools+(run.resources?.tools || 0),tokens:sum.tokens+(run.resources?.tokens || 0)}),{nodes:0,tools:0,tokens:0});
+  const idle=task.status === "paused" && !workspace.intents?.some(item=>item.status === "pending");
+  const update=async()=>{setBusy(true);setError("");try{const clean=Object.fromEntries(fields.map(field=>[field.key,limits[field.key] ?? null]));await workspaceAction(task.task_id,"budget",{revision:workspace.revision,limits:clean});await workspaceAction(task.task_id,"resume");await onUpdated();}catch(reason){setError(reason instanceof Error?reason.message:String(reason));}finally{setBusy(false);}};
+  const rows=[{label:"运行时间",value:workspace.live_elapsed_seconds ?? workspace.elapsed_seconds ?? 0,limit:policy?.boundary_budget_s,suffix:"秒"},{label:"图节点",value:usage.nodes,limit:policy?.max_graph_nodes,suffix:""},{label:"工具请求",value:usage.tools,limit:policy?.max_tool_requests,suffix:""},{label:"记录 tokens",value:usage.tokens,limit:policy?.max_total_tokens,suffix:""}];
+  return <section className="task-budget"><button className="direction-toggle" aria-expanded={open} onClick={()=>setOpen(!open)}>执行预算<span>{usage.nodes} 节点 · {usage.tools} 工具请求 · {usage.tokens.toLocaleString()} tokens</span></button>{open && <div className="budget-body"><div className="budget-meters">{rows.map(row=><div key={row.label}><span>{row.label}</span><b>{row.value.toFixed(row.suffix?1:0)}{row.suffix} / {row.limit ?? "未设置"}</b><i><em style={{width:row.limit?`${Math.min(100,row.value/row.limit*100)}%`:"0%"}} /></i></div>)}</div><p>在安全图节点与工具执行前检查，不中断正在执行的工具。Token 根据返回用量记录，单次模型请求可能超过上限；这不是计费账单。</p><form onSubmit={event=>{event.preventDefault();void update();}}><BudgetFields value={limits} onChange={setLimits} disabled={busy || !idle} /><Button type="submit" size="sm" disabled={busy || !idle}>更新预算并从检查点继续</Button></form>{!idle && <small>先暂停任务并处理待调整指令，再修改预算。</small>}{error && <p role="alert" className="task-center-error">{error}</p>}{!!workspace.budget_history?.length && <details><summary>额度调整记录 · {workspace.budget_history.length}</summary>{workspace.budget_history.map((item,index)=><p key={index}>修订 {item.revision} · {new Date(item.at*1000).toLocaleString()} · {item.author}</p>)}</details>}</div>}</section>;
+}

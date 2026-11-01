@@ -174,10 +174,7 @@ def test_durable_resume_supplies_checkpoint(tmp_path):
             return {"reply": "done"}
         executor.set_exec_handler(handler)
         await executor.resume_task(task.task_id)
-        for _ in range(20):
-            await asyncio.sleep(0)
-            if manager.get_task(task.task_id).status.is_terminal:
-                break
+        await asyncio.wait_for(asyncio.gather(*list(executor._running_tasks.values())), 2)
         assert seen == [{"completed": 1}]
         assert manager.get_task(task.task_id).status == TaskStatus.COMPLETED
     asyncio.run(scenario())

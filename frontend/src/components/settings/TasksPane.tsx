@@ -1,5 +1,7 @@
 ﻿import { useEffect, useState } from "react";
-import { Skeleton, EmptyGuide, ErrorState } from "../ui";
+import { Skeleton, EmptyGuide, ErrorState, Tabs, Button } from "../ui";
+import { ListTodo } from "../../lib/icons";
+import { useUi } from "../../store/ui";
 import { deleteTask, fetchTasks } from "../../lib/api";
 import type { LongTask } from "../../types";
 import { toast, askConfirm } from "../../store/ui";
@@ -14,11 +16,10 @@ const STATUS_LABEL: Record<string, string> = {
   cancelled: "已取消",
   queued: "排队中",
 };
-export default function TasksPane() {
+function LegacyTasksPane() {
   const [data, setData] = useState<{ tasks: LongTask[] } | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"tasks" | "automations">("tasks");
 
   const load = () => {
     setError(null);
@@ -41,21 +42,6 @@ export default function TasksPane() {
 
   return (
     <div className="set-pane">
-      {/* 内部 tab 切换 */}
-      <div style={{ display: "flex", gap: 4, marginBottom: 12, borderBottom: "1px solid var(--border, #e5e7eb)", paddingBottom: 8 }}>
-        <button onClick={() => setTab("tasks")} style={{
-          padding: "6px 14px", borderRadius: 6, border: "none", cursor: "pointer", fontSize: 13, fontWeight: tab === "tasks" ? 700 : 500,
-          background: tab === "tasks" ? "var(--accent-bg, rgba(16,163,127,0.1))" : "transparent",
-          color: tab === "tasks" ? "var(--accent, #10a37f)" : "var(--txt-dim)",
-        }}>📋 长程任务</button>
-        <button onClick={() => setTab("automations")} style={{
-          padding: "6px 14px", borderRadius: 6, border: "none", cursor: "pointer", fontSize: 13, fontWeight: tab === "automations" ? 700 : 500,
-          background: tab === "automations" ? "var(--accent-bg, rgba(16,163,127,0.1))" : "transparent",
-          color: tab === "automations" ? "var(--accent, #10a37f)" : "var(--txt-dim)",
-        }}>⏰ 定时任务</button>
-      </div>
-      {tab === "automations" ? <AutomationPane /> : (
-      <>
       {data.tasks.length === 0 && (
         <EmptyGuide
           icon="📋"
@@ -97,8 +83,13 @@ export default function TasksPane() {
           </div>
         );
       })}
-      </>
-      )}
     </div>
   );
+}
+
+export default function TasksPane() {
+  const [tab, setTab] = useState<"workspace" | "legacy" | "automations">("workspace");
+  return <div className="set-pane"><Tabs value={tab} onChange={setTab} options={[{id:"workspace",label:"任务工作台"},{id:"legacy",label:"会话计划"},{id:"automations",label:"定时任务"}]} />
+    {tab === "workspace" ? <div className="grp-card plain" style={{ padding:24, marginTop:20 }}><ListTodo size={24} /><h3>在工作区推进任务</h3><p className="set-hint">查看执行路径、检查交付物，或从已有进度继续。</p><Button onClick={() => { useUi.getState().closeSettings(); useUi.getState().openTasks(); }}>打开任务工作台</Button></div> : tab === "automations" ? <AutomationPane /> : <LegacyTasksPane />}
+  </div>;
 }

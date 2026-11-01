@@ -367,7 +367,7 @@ def init_durable_execution(agent_getter: Optional[Any] = None) -> Dict[str, Any]
     tm = get_task_manager()
 
     # 设置执行处理器：将任务输入转发给 agent 执行
-    async def exec_handler(task, checkpoint):
+    async def execute_agent(task, checkpoint, meter=None):
         if agent_getter is None:
             return {"reply": "agent 未配置", "error": "no_agent"}
         agent = agent_getter()
@@ -386,30 +386,56 @@ def init_durable_execution(agent_getter: Optional[Any] = None) -> Dict[str, Any]
         from app.graph_runtime import build_graph
 
         async def drive():
+            from pathlib import Path
+            from app.sandbox import _TASK_WORKDIR
             role = execution_role.set(task.metadata.get("auth_role", "restricted"))
             owner = execution_owner.set(task.metadata.get("owner_id", "local"))
+            directory = task.metadata.get("workspace", {}).get("workdir")
+            workdir_token = _TASK_WORKDIR.set(Path(directory) if directory else None)
+            from app.durable_execution.runtime import task_runtime
+            runtime_token = task_runtime.set(meter)
             async def snapshot(graph, state, phase):
                 if state.thread_id != thread_id:
                     return
+                pause_reason = None
+                if meter:
+                    meter.observe(state)
+                    if phase == "before_node":
+                        from app.durable_execution.steering import pending_intents
+                        from app.durable_execution.workspace import TaskWorkspace
+                        _, live = await asyncio.to_thread(TaskWorkspace(tm).get,task.task_id)
+                        pause_reason = "intent_change" if pending_intents(live) else "user_pause" if live.get("pause_requested") else meter.claim("nodes")
+                        if pause_reason:
+                            sp.set(state,"_interrupt",{"task":"durable_boundary","payload":{"pause_reason":pause_reason},"node":state.next_node})
                 write = asyncio.create_task(asyncio.to_thread(
                     tm.save_checkpoint, task.task_id, thread_id=thread_id,
                     step=state.step_count, node_name=state.next_node or "",
                     state={"graph_state": state.model_dump(mode="json"),
                            "graph_spec": getattr(graph, "execution_spec", None)},
-                    metadata={"phase": phase}))
+                    metadata={"phase": "boundary_pause" if pause_reason else phase,
+                              "resources":meter.resources() if meter else None,
+                              "runtime_elapsed_seconds":meter.pool.elapsed_now() if meter else None,
+                              "workspace_step": task.metadata.get("workspace_step"),
+                              "workspace_revision": task.metadata.get("workspace_revision")}))
                 try:
                     await asyncio.shield(write)
                 except asyncio.CancelledError:
                     await asyncio.gather(write, return_exceptions=True)
                     raise
+                if pause_reason:
+                    return False
             token = checkpoint_observer.set(snapshot)
             try:
                 if checkpoint and "graph_state" in checkpoint.state:
                     if checkpoint.metadata.get("phase") == "before_node":
                         raise RuntimeError("节点执行结果不确定，已停止自动恢复以避免重复外部副作用；请核对后新建任务。")
                     state = SynapseState.model_validate(checkpoint.state["graph_state"])
+                    if meter:
+                        meter.bind_checkpoint(state,checkpoint.metadata.get("resources"))
                     sp.set(state, "_api_key_role", execution_role.get())
                     state.deadline_ts = None
+                    if (sp.get(state,"_interrupt") or {}).get("task") == "durable_boundary":
+                        sp.pop(state,"_interrupt",None)
                     spec = checkpoint.state.get("graph_spec")
                     graph = build_graph(agent, spec=spec, assign_global=False) if spec else agent.app
                     async with agent._lock_for(thread_id):
@@ -436,7 +462,95 @@ def init_durable_execution(agent_getter: Optional[Any] = None) -> Dict[str, Any]
                 checkpoint_observer.reset(token)
                 execution_role.reset(role)
                 execution_owner.reset(owner)
-        return await await_engine(drive())
+                _TASK_WORKDIR.reset(workdir_token)
+                task_runtime.reset(runtime_token)
+        result = await await_engine(drive())
+        if meter:
+            state = agent.sessions.get(thread_id)
+            if state is not None:
+                meter.observe(state)
+                interruption = sp.get(state,"_interrupt") or {}
+                if interruption.get("task") == "durable_boundary":
+                    result = {**result,"pending":True,"pause_reason":interruption["payload"]["pause_reason"]}
+            result = {**result,"resources":meter.resources()}
+        return result
+
+    async def exec_handler(task, checkpoint):
+        if "workspace" not in task.metadata:
+            return await execute_agent(task, checkpoint)
+        from dataclasses import replace
+        from pathlib import Path
+        from app.durable_execution.workspace import TaskWorkspace
+        from app.program.lifecycle import file_digest
+        workspace = task.metadata["workspace"]
+        from app.durable_execution.runtime import ResourcePool
+        pool = ResourcePool(workspace)
+        async def execute_step(step, dependencies, run):
+            estimate_sources={}
+            prompt = (f"总目标：{workspace['plan']['goal']}\n当前步骤：{step.goal}\n"
+                      f"补充执行要求：{step.instructions}\n"
+                      f"上游结果：{__import__('json').dumps(dependencies, ensure_ascii=False)}\n"
+                      f"本步必须交付的文件：{__import__('json').dumps(step.outputs, ensure_ascii=False)}\n"
+                      f"验收清单：{__import__('json').dumps(workspace['plan'].get('acceptance', []), ensure_ascii=False)}\n"
+                      "仅完成当前步骤，复用已有上游结果，不重复执行其他步骤。结果必须如实说明验证情况。")
+            policy = workspace["plan"].get("policy", {})
+            prompt += f"\n执行深度：{policy.get('selected','direct')}。当前步骤输出保持简洁，不重复叙述上游结果。"
+            comparison = workspace["plan"].get("comparison")
+            if comparison and step.id in comparison["route_ids"] + [comparison["summary_id"]]:
+                prompt += f"\n比较标准：{comparison['criteria']}。当前只做候选方案评估，不实施、不调用工具。区分事实、估计和待验证项；不得把估计当成实测收益。"
+                if step.id in comparison["route_ids"]:
+                    _, live_sources = await asyncio.to_thread(TaskWorkspace(tm).get,task.task_id)
+                    for parent in step.depends_on:
+                        for path,digest in live_sources["runs"].get(parent,{}).get("inputs",{}).items():
+                            estimate_sources[path]={"step_id":parent,"sha256":digest}
+                    prompt += "\n请只返回方案评估 JSON：{\"summary\":\"方案摘要\",\"scores\":{\"维度ID\":1到5或null},\"reasoning\":{\"维度ID\":\"依据与限制\"},\"references\":[\"实际引用的来源路径\"],\"risks\":[\"风险\"]}。"
+                    prompt += "分数越高越符合目标，成本/风险按有利程度评分；未知填null，评分只是估计，不是实测。\n维度："+__import__('json').dumps(comparison.get("dimensions",[]),ensure_ascii=False)+"\n可引用的已读来源："+__import__('json').dumps(list(estimate_sources),ensure_ascii=False)
+            from app.durable_execution.experiment import ExperimentSpec, experiment_prompt, evaluate_experiment
+            experiment = workspace["plan"].get("experiment")
+            spec = ExperimentSpec.model_validate(experiment) if experiment and experiment["step_id"] == step.id else None
+            if spec:
+                prompt += "\n" + experiment_prompt(spec)
+            child = replace(task, thread_id=run["thread_id"], input={**task.input, "query": prompt, "mode":step.mode},
+                            metadata={**task.metadata, "workspace_step": step.id, "workspace_revision": workspace["revision"]})
+            saved = await asyncio.to_thread(tm.get_latest_checkpoint, task.task_id, child.thread_id)
+            if saved and saved.thread_id != child.thread_id:
+                saved = None
+            meter=pool.meter(step.id)
+            meter.read_only=step.mode == "inspect"
+            result = await execute_agent(child, saved, meter)
+            if result.get("error"):
+                return result
+            agent = agent_getter()
+            state = agent.sessions.get(child.thread_id)
+            from app.state_schema import sp
+            if state is not None and (state.error or sp.get(state, "_truncated")):
+                return {"error": state.error or "步骤执行尚未通过验证或已被截断"}
+            root = Path(workspace["workdir"]).resolve()
+            def evidence():
+                artifacts, inputs = {}, {}
+                for entry in getattr(state, "tool_calls_log", []):
+                    for raw, digest in entry.get("inputs", {}).items():
+                        path = Path(raw).resolve()
+                        if path.is_relative_to(root):
+                            inputs[str(path.relative_to(root))] = digest
+                    for raw in entry.get("outputs", []):
+                        path = Path(raw).resolve()
+                        if entry.get("ok") and path.is_relative_to(root) and path.is_file():
+                            artifacts[str(path.relative_to(root))] = file_digest(path)
+                for raw in ([] if result.get("pending") else step.outputs):
+                    path = (root / raw).resolve()
+                    if not path.is_relative_to(root) or not path.is_file() or path.stat().st_size == 0:
+                        raise ValueError(f"步骤缺少可验收产物：{raw}")
+                    artifacts[str(path.relative_to(root))] = file_digest(path)
+                return artifacts, {path: digest for path, digest in inputs.items() if path not in artifacts}
+            artifacts, inputs = await asyncio.to_thread(evidence)
+            measurement = await asyncio.to_thread(evaluate_experiment, spec, root / spec.evidence_path) if spec and not result.get("pending") else None
+            assessment=None
+            if comparison and step.id in comparison["route_ids"] and not result.get("pending"):
+                from app.durable_execution.assessment import Dimension,parse_estimate
+                assessment=parse_estimate(result.get("reply", ""),[Dimension.model_validate(item) for item in comparison.get("dimensions",[])],estimate_sources)
+            return {**result, "artifacts": artifacts, "inputs": inputs, "experiment": measurement,"assessment":assessment}
+        return await TaskWorkspace(tm).run(task, execute_step)
 
     executor.set_exec_handler(exec_handler)
     executor.set_resume_handler(exec_handler)  # 恢复时使用相同处理器

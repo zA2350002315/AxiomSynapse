@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import operator
 from typing import Any, Dict, List, Optional
 
@@ -87,7 +88,7 @@ async def knowledge_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
         if rag is None:
             note = "未配置知识库（集成态无 RAGPipeline）"
         else:
-            res = rag.search(q, top_k=top_k)
+            res = await asyncio.to_thread(rag.search, q, top_k=top_k)
             contexts = list(res.contexts or [])
     except Exception as e:  # noqa: BLE001
         note = f"知识检索异常：{type(e).__name__}: {e}"

@@ -94,6 +94,7 @@ export {
   Zap as ZapIcon,
   UserRound,
   CircleDot,
+  Circle,
   Handshake,
   Reply,
   CircleCheck,
@@ -105,6 +106,7 @@ export {
   Coins,
   Network,
   GitBranch,
+  Target,
 } from "lucide-react";
 
 /** 图标默认尺寸（跟随 currentColor） */

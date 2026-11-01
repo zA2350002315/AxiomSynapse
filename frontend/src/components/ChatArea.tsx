@@ -9,6 +9,8 @@ import InputArea from "./InputArea";
 import { useXiaoEState } from "./XiaoE";
 import { ArrowDown, ICON_SIZE } from "../lib/icons";
 import { ChatTop } from "./chat/ChatTop";
+import { ExecutionGraph } from "./chat/ExecutionGraph";
+import { TaskChatBridge } from "./chat/TaskChatBridge";
 import { getContextStats, type ContextStats } from "../lib/api";
 import { useConnectionStatus, onReconnected } from "../hooks/useConnectionStatus";
 import { toast } from "../store/ui";
@@ -19,6 +21,8 @@ import { applyTheme } from "../lib/theme";
    顶栏（小E 状态 + 会话标题 + 当前模型 + 清空）、消息流（自动滚到底）、底部输入区。 */
 export default function ChatArea() {
   const active = useConsole((s) => s.active);
+  const taskThread=useRef(active);
+  useEffect(()=>{if(taskThread.current!==active){taskThread.current=active;useUi.getState().closeTasks();}},[active]);
   const selectedModel = useConsole((s) => s.settings.model);
   // 「其他正在生成」的会话 id：用于切走后顶栏指示器跳回（当前会话生成中不显示）
   const otherBusyId = useConsole((s) => {
@@ -344,6 +348,7 @@ export default function ChatArea() {
         onJumpToBusy={jumpToBusy}
         onToggleLog={() => useUi.getState().toggleBottomLog()}
       />
+      <ExecutionGraph />
 
       {!isConnected && (
         <div className="conn-banner">
@@ -425,6 +430,7 @@ export default function ChatArea() {
             })}
           </div>
         )}
+        <TaskChatBridge key={active || "new"} />
       </div>
 
       {allMsgs.length > 0 && <InputArea />}

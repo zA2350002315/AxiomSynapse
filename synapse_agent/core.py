@@ -365,7 +365,8 @@ class SynapseGraph:
             state.next_node = current
             observer = checkpoint_observer.get()
             if observer is not None:
-                await observer(self, state, "before_node")
+                if await observer(self, state, "before_node") is False:
+                    return state
             for hook in self._start_hooks:
                 try:
                     await self._maybe_await(hook(current, state))

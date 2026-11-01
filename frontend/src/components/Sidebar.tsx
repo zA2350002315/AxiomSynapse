@@ -9,6 +9,7 @@ import { SessionItemMemo as SessionItem } from "./sidebar/SessionItem";
 import { collabV2Api } from "../lib/collabV2Api";
 import { useCollabStore } from "../store/collab";
 import { SearchBar } from "./sidebar/SearchBar";
+import { SidebarResizer } from "./sidebar/SidebarResizer";
 
 /* ================= 左侧会话栏 =================
    顶部 Logo + 新建会话；搜索框；中部会话列表（置顶 + 今天/昨天/本周/更早分组、
@@ -72,7 +73,6 @@ export default function Sidebar() {
   const [editText, setEditText] = useState("");
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [showEmpties, setShowEmpties] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const RECENT_LIMIT = 8;
   const [collabHistory, setCollabHistory] = useState<any[]>([]);
@@ -87,8 +87,11 @@ export default function Sidebar() {
 
   const entries = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return Object.entries(sessions);
-    return Object.entries(sessions).filter(([, s]) => {
+    const visible = Object.entries(sessions)
+      .filter(([, session]) => session.messages.length > 0)
+      .sort((a, b) => b[1].ts - a[1].ts);
+    if (!q) return visible;
+    return visible.filter(([, s]) => {
       // 搜标题
       if ((s.title || "新会话").toLowerCase().includes(q)) return true;
       // 搜消息内容（最多搜最近 20 条，避免长会话卡顿）
@@ -103,9 +106,7 @@ export default function Sidebar() {
   }, [sessions, query]);
 
   const groups = useMemo(() => {
-    const q = query.trim().toLowerCase();
     const pinned: [string, Session][] = [];
-    const empties: [string, Session][] = [];
     const byBucket: Record<string, [string, Session][]> = {
       today: [],
       yesterday: [],
@@ -116,22 +117,20 @@ export default function Sidebar() {
     let hiddenCount = 0;
     for (const [id, s] of entries) {
       if (s.pinned) { pinned.push([id, s]); continue; }
-      if (!q && (s.messages ?? []).length === 0 && id !== active) { empties.push([id, s]); continue; }
       nonPinnedCount++;
       if (!showAll && nonPinnedCount > RECENT_LIMIT) { hiddenCount++; continue; }
       byBucket[bucketOf(s.ts)].push([id, s]);
     }
     const sortDesc = (a: [string, Session], b: [string, Session]) => b[1].ts - a[1].ts;
     pinned.sort(sortDesc);
-    empties.sort(sortDesc);
     (Object.keys(byBucket) as string[]).forEach((k) => byBucket[k].sort(sortDesc));
     const out: [Bucket, [string, Session][]][] = [];
     if (pinned.length) out.push(["pinned", pinned]);
     (["today", "yesterday", "week", "older"] as const).forEach((k) => {
       if (byBucket[k].length) out.push([k, byBucket[k]]);
     });
-    return { groups: out, empties, hiddenCount };
-  }, [entries, active, query, showAll]);
+    return { groups: out, hiddenCount };
+  }, [entries, showAll]);
 
   const startRename = (id: string, title: string) => {
     setRenaming(id);
@@ -172,12 +171,14 @@ export default function Sidebar() {
   const sbOpen = useUi((s) => s.sbOpen);
   // 抽屉交互收口：任何"进入某处"的动作都顺手关抽屉（桌面端该状态无副作用）
   const tap = (fn: () => void) => () => {
+    useUi.getState().closeTasks();
     fn();
     closeSb();
   };
 
   return (
     <aside id="sidebar" className={"panel" + (sbOpen ? " open" : "")} aria-label="会话列表">
+      <SidebarResizer />
       <div className="sb-head">
         <div className="logo xe-logo">
           <XiaoE state={xeState} size={34} />
@@ -201,6 +202,7 @@ export default function Sidebar() {
         onToggleSelectMode={() => { setSelectMode((m) => !m); setSelected(new Set()); }}
       />
 
+      <div className="sidebar-history">
       <div className="session-list">
         {!hasSessions && (
           <Empty text={query.trim() ? `没找到「${query.trim()}」相关的会话` : "还没有会话，点上方「新会话」开始吧～"} />
@@ -237,42 +239,7 @@ export default function Sidebar() {
           </div>
         ))}
 
-        {groups.empties.length > 0 && (
-          <div className="sb-group-wrap">
-            <button
-              type="button"
-              className="sb-group sb-empty-toggle"
-              aria-expanded={showEmpties}
-              onClick={() => setShowEmpties((v) => !v)}
-              title={showEmpties ? "收起空会话" : "展开空会话"}
-            >
-              {showEmpties ? "▾" : "▸"} 空会话 · {groups.empties.length}
-            </button>
-            {showEmpties && groups.empties.map(([id, s]) => (
-              <SessionItem
-                key={id}
-                id={id}
-                session={s}
-                active={id === active}
-                selectMode={selectMode}
-                selected={selected.has(id)}
-                renaming={renaming === id}
-                editText={editText}
-                modelLabel={modelLabel}
-                model={model}
-                onSelect={() => toggleSelect(id)}
-                onSwitch={tap(() => switchSession(id))}
-                onStartRename={startRename}
-                onCommitRename={commitRename}
-                onEditTextChange={setEditText}
-                onCancelRename={cancelRename}
-                onTogglePin={togglePin}
-                onDelete={onDelete}
-                onSetTag={setSessionTag}
-              />
-            ))}
-          </div>
-        )}
+
       </div>
 
       {!showAll && (groups.hiddenCount ?? 0) > 0 && (
@@ -315,6 +282,13 @@ export default function Sidebar() {
             <div
               key={item.session_id}
               className="session"
+              role="button"
+              tabIndex={0}
+              aria-label={`打开协作：${item.user_request || "协作会话"}`}
+              onKeyDown={event => {
+                if (event.target !== event.currentTarget) return;
+                if (event.key === "Enter" || event.key === " ") { event.preventDefault(); event.currentTarget.click(); }
+              }}
               onClick={tap(() => {
                 useCollabStore.getState().setSessionId(item.session_id);
                 useCollabStore.getState().setUserRequest(item.user_request || "");
@@ -353,6 +327,7 @@ export default function Sidebar() {
             </div>
           ))}
         </div>
+      </div>
       <div className="sb-foot">
         <Button variant="ghost" icon={<Archive />} onClick={tap(openArtifacts)}>产物库</Button>
         <Button variant="ghost" icon={<Settings />} onClick={tap(openSettings)}>设置</Button>

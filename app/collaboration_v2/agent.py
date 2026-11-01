@@ -177,12 +177,11 @@ class AgentInstance:
         Returns:
             0 = 不需要响应，>0 = 需要响应（数字越大优先级越高）
         """
-        # 系统消息不响应（除非是任务分配，同时匹配显示名和角色ID，支持中英文关键词）
+        # System notices can quote the user task and list every member. Only
+        # explicit assignments should schedule a model call.
         if message.sender_type == SenderType.SYSTEM.value:
-            content_lower = message.content.lower()
-            is_task_msg = any(kw in content_lower for kw in ("任务", "task", "分配", "assign", "分工"))
-            is_named = (self.name in message.content) or (self.role.role_id in message.content)
-            if is_task_msg and is_named:
+            if (self.agent_id in message.metadata.get("mentions", [])
+                    or f"@{self.name}" in message.content):
                 return SpeechPriority.DIRECTLY_RELATED
             return 0
 
@@ -195,16 +194,19 @@ class AgentInstance:
             # Leader 总是响应人类消息
             if self.role.role_id == "leader":
                 return SpeechPriority.DIRECTLY_RELATED
-            # 其他 Agent 根据角色判断
+            # A leader coordinates the initial request; specialists start when assigned.
+            if getattr(self, "dispatch_via_leader", False):
+                return 0
             return self._role_relevance(message.content)
 
         # Agent 消息
         if message.sender_type == SenderType.AGENT.value:
+            if message.msg_type != MessageType.TEXT.value:
+                return 0
             # 被点名：@名字、元数据 mentions、或正文直接出现本角色名（如 "研究员："）
             mentions = message.metadata.get("mentions", [])
             if (self.agent_id in mentions
-                    or f"@{self.name}" in message.content
-                    or self.name in message.content):
+                    or f"@{self.name}" in message.content):
                 return SpeechPriority.MENTIONED
 
             # 被回复了
@@ -219,13 +221,11 @@ class AgentInstance:
                 if last_my_msg and last_my_msg.msg_id == reply_to:
                     return SpeechPriority.REPLIED
 
-            # Leader 的消息：其他 Agent 应该考虑响应
-            if message.sender_id and message.sender_id.startswith("agent_leader_"):
-                if self.role.role_id != "leader":
-                    return self._role_relevance(message.content)
-
-            # 其他 Agent 的消息：根据相关性判断
-            return self._role_relevance(message.content) * 0.5  # 降低优先级
+            # Specialists do not re-enter merely because a report contains keywords.
+            # The coordinator still reviews member output and decides the next step.
+            if self.role.role_id == "leader":
+                return SpeechPriority.DIRECTLY_RELATED
+            return 0
 
         return 0
 
@@ -351,18 +351,34 @@ class AgentInstance:
         all_msgs = self.memory.short_term_memory
         new_msgs = [m for m in all_msgs if m.msg_id not in self._seen_msg_ids]
         # 是否在新消息里被点名/分工
-        named = any(self.name in m.content for m in new_msgs)
+        named = any(
+            self.agent_id in m.metadata.get("mentions", [])
+            or f"@{self.name}" in m.content
+            or (m.sender_type == SenderType.HUMAN.value and self.name in m.content)
+            for m in new_msgs
+        )
         duty = (
             "上面的消息里明确点名/分工给你了，你必须站在「{}」角色独立完成你负责的部分，"
             "给出实质内容，不要推给别人、不要只说同意。".format(self.name)
             if named else
             "如果没有任何新的增量（只是同意、附和、重复已有结论），只输出 [PASS] 三个字符。"
         )
+        guidance = {
+            "leader": "先用一条短消息明确目标和分工，用 @成员名 派发；研究由研究员完成，不重复检索。收到结果后只检查关键缺口，没有缺口就直接汇总结论，不再逐一征求同意。",
+            "researcher": "复用群聊已有来源，只对缺失事实补查。交付关键事实、来源和未确认项，不重述完整任务或替写手撰写报告。",
+            "writer": "等到明确分工和资料到位再成文。不重复研究，不在每次成员发言后改写整份文档；完整长报告写入产物文件，聊天只给结论、文件路径与未决项。",
+            "analyst": "只给新增判断和关键依据，不复制已有数据表；缺少关键证据时明确指出缺口。",
+        }.get(self.role.role_id, "只交付分工内的新增内容。")
+        brevity = (
+            "协作效率要求：中间发言通常不超过 200 字，优先列 3—5 条；不要逐段转述其他成员。"
+            "用户明确要求详细内容时按要求交付，必要证据与验收不能省略；长篇正文优先作为文件产物。"
+            "没有新结论、明确分工或实质风险时只输出 [PASS]。" + guidance
+        )
         from app.sandbox import _workdir
         tail = (
             f"\n\n# 现在轮到你「{self.name}」发言\n"
             f"当前工作目录：{_workdir()}。除非用户指定其他位置，文件产物应保存在此目录。\n"
-            f"你的职责：{self.role.description}。需要查资料/跑工具就直接调用。{duty}"
+            f"你的职责：{self.role.description}。需要查资料/跑工具就直接调用。{duty}\n{brevity}"
         )
         if self._turn == 0:
             return (

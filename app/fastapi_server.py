@@ -475,6 +475,7 @@ app.add_api_route("/api/orchestration/history/{record_id}",
 # ============================================================================
 
 from app import api_durable  # noqa: E402
+app.add_api_route("/api/durable/plan", api_durable.durable_preview_plan, methods=["POST"])
 
 app.add_api_route("/api/durable/tasks", api_durable.durable_list_tasks,
                   methods=["GET"])

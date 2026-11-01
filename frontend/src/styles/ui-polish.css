@@ -1,4 +1,16 @@
 /* Workspace surfaces and interaction layer. */
+.sidebar-history { flex:1; min-height:0; overflow-y:auto; overflow-x:hidden; scrollbar-width:thin; overscroll-behavior:contain; }
+#sidebar .sidebar-history .session-list { flex:none; overflow:visible; }
+#sidebar > .sb-foot { flex-shrink:0; }
+.session:focus-within :is(.s-del,.s-pin-btn,.s-ren-btn,.s-tag-btn) { opacity:1; }
+.sidebar-resizer { display:none; }
+@media(min-width:761px) {
+  #sidebar { position:relative; overflow:visible; min-width:0; }
+  .sidebar-resizer { position:absolute; display:block; right:-6px; top:20px; bottom:20px; width:12px; z-index:50; cursor:ew-resize; touch-action:none; outline:none; }
+  .sidebar-resizer span { position:absolute; top:50%; left:50%; width:2px; height:32px; transform:translate(-50%,-50%); border-radius:2px; background:var(--txt3); opacity:0; transition:opacity .15s; }
+  .sidebar-resizer:hover span,.sidebar-resizer:focus-visible span,.sidebar-resizing .sidebar-resizer span { opacity:.7; }
+}
+.sidebar-resizing,.sidebar-resizing * { cursor:ew-resize !important; user-select:none !important; }
 :root[data-theme] body { background: var(--bg1); color: var(--txt); font-family: var(--font-ui); }
 ::selection { background: rgba(var(--accent-rgb), .24); color: var(--txt); }
 button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
@@ -7,6 +19,9 @@ button, a, input, textarea, select, .session, .quick-start {
     box-shadow .25s var(--ease), transform .25s var(--ease), opacity .2s var(--ease);
 }
 :where(button, a, input, textarea, select, [tabindex]):focus-visible { outline: 2px solid var(--pink); outline-offset: 4px; }
+/* The separator has a narrow local focus cue, never a full-height focus ring. */
+.sidebar-resizer:focus, .sidebar-resizer:focus-visible { outline:none; outline-offset:0; box-shadow:none; border:0; border-radius:0; background:transparent; }
+.sidebar-resizer:focus-visible span { opacity:1; background:var(--txt); }
 button:disabled { cursor: not-allowed; }
 button:active:not(:disabled) { transform: translateY(1px); }
 input::placeholder, textarea::placeholder { color: var(--txt3); opacity: 1; }
@@ -19,7 +34,7 @@ input:focus-visible, select:focus-visible { outline-offset: 2px; }
 .ambient-glow-one { top: -28%; left: 20%; background: var(--ambient-one); }
 .ambient-glow-two { right: -28%; bottom: -25%; background: var(--ambient-two); animation-delay: -11s; }
 .ambient-grid { position: absolute; inset: 0; opacity: .07; background-image: radial-gradient(var(--txt3) .6px, transparent .6px); background-size: 28px 28px; mask-image: linear-gradient(transparent 20%, #000); }
-#app { grid-template-columns: 250px minmax(0, 1fr); gap: 14px; padding: 14px; background: transparent; }
+#app { grid-template-columns: var(--nav-width,250px) minmax(0, 1fr); gap: 14px; padding: 14px; background: transparent; }
 #sidebar, #chat { border: 1px solid var(--line); border-radius: 20px; box-shadow: var(--shadow); }
 #sidebar { width: auto; background: var(--sidebar-bg); backdrop-filter: none; }
 #chat { background: var(--chat-bg); backdrop-filter: none; }
@@ -266,7 +281,7 @@ kbd { font: 9px var(--font-mono); border: 1px solid var(--line); border-radius: 
   body.sb-hidden #app { grid-template-columns: minmax(0, 1fr); padding: 14px; gap: 0; }
 }
 @media (min-width: 761px) and (max-width: 1100px) {
-  #app { grid-template-columns: 220px minmax(0, 1fr); gap: 10px; padding: 10px; }
+  #app { grid-template-columns: var(--nav-width,220px) minmax(0, 1fr); gap: 10px; padding: 10px; }
   #sidebar { width: auto; }
   .hello { padding-inline: 12px; }
   .chat-top { padding: 14px 16px; }

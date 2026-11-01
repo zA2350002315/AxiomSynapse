@@ -38,6 +38,7 @@ def build_worker_graph(worker: Any) -> SynapseGraph:
     @app.node("llm_node", max_retries=1)
     async def llm_node(state: SynapseState) -> SynapseState:
         sp.pop(state, TOOL_CALL_KEY, None)
+        state.tool_calls = None
         system_msg = {"role": "system", "content": worker.system_prompt}
         result = await worker.router.chat(
             [system_msg, *state.messages], model=worker.model, tools=worker._build_tools()
@@ -66,24 +67,20 @@ def build_worker_graph(worker: Any) -> SynapseGraph:
                 assistant_msg["reasoning_content"] = (
                     "".join(thoughts) if thoughts else _REASONING_FALLBACK
                 )
-            tc = result.tool_calls[0]
-            fn = tc["function"]
-            # 防御式解析：模型 arguments 可能截断/非法，失败回退空参数 + 告警，
-            # 保留调用让工具执行报错、模型下一轮自愈
-            _args, _warn = parse_tool_args(fn["arguments"], fn["name"])
-            if _warn:
-                sp.setdefault(state, ENGINE_WARNS_KEY, []).append(_warn)
-            sp.set(state, TOOL_CALL_KEY, {
-                "action": fn["name"],
-                "args": _args,
-                "id": tc["id"],
-            })
-            assistant_msg["tool_calls"] = [tc]
+            calls = []
+            for tc in result.tool_calls:
+                fn = tc["function"]
+                _args, _warn = parse_tool_args(fn["arguments"], fn["name"])
+                if _warn:
+                    sp.setdefault(state, ENGINE_WARNS_KEY, []).append(_warn)
+                calls.append({"action": fn["name"], "args": _args, "id": tc["id"]})
+            state.tool_calls = calls
+            assistant_msg["tool_calls"] = result.tool_calls
             # 可视化：详情抽屉「LLM 决策输出」（回复摘要 + 调用的工具）
             _out = []
             if cleaned:
                 _out.append(cleaned[:700])
-            _out.append("🔧 调用: " + fn["name"])
+            _out.append("🔧 调用: " + ", ".join(call["action"] for call in calls))
             sp.set(state, LAST_OUTPUT_KEY, "\n".join(_out))
         else:
             state.done = True
@@ -94,33 +91,33 @@ def build_worker_graph(worker: Any) -> SynapseGraph:
     @app.router("llm_node")
     async def route_llm(state: SynapseState) -> str:
         call = sp.get(state, TOOL_CALL_KEY)
-        if call:
+        if state.tool_calls or call:
             return "tool_node"
         return "final_node" if state.done else "__END__"
 
     @app.node("tool_node")
     async def tool_node(state: SynapseState) -> SynapseState:
         call = sp.pop(state, TOOL_CALL_KEY, None)
-        if not call:
-            return state
-        args = dict(call.get("args", {}))
-        result = await worker.registry.acall_with(call["action"], args)
-        if result.ok:
-            state.generated_images.extend(
-                extract_image_urls(str(result.result)))
-        sp.set(state, LAST_TOOL_CALL_KEY, {
-            "name": result.name, "args": args, "ok": result.ok,
-            "error": result.error if not result.ok else None,
-        })
-        text = str(result.result) if result.ok else f"[工具 {result.name} 报错] {result.error}"
-        if len(text) > 4000:
-            text = text[:4000] + "…"
-        state.tools_used.append(result.name)
-        state.messages.append({
-            "role": "tool",
-            "tool_call_id": call.get("id"),
-            "content": text,
-        })
+        calls = state.tool_calls or ([call] if call else [])
+        state.tool_calls = None
+        # Consume every call in the model's batch. Preserve ordering for custom
+        # tools whose side effects are not explicitly declared read-only.
+        for call in calls:
+            args = dict(call.get("args", {}))
+            result = await worker.registry.acall_with(call["action"], args)
+            if result.ok:
+                state.generated_images.extend(extract_image_urls(str(result.result)))
+            sp.set(state, LAST_TOOL_CALL_KEY, {
+                "name": result.name, "args": args, "ok": result.ok,
+                "error": result.error if not result.ok else None,
+            })
+            text = str(result.result) if result.ok else f"[工具 {result.name} 报错] {result.error}"
+            if len(text) > 4000:
+                text = text[:4000] + "…"
+            state.tools_used.append(result.name)
+            state.messages.append({
+                "role": "tool", "tool_call_id": call.get("id"), "content": text,
+            })
         return state
 
     @app.router("tool_node")

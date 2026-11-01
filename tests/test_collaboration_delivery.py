@@ -96,7 +96,9 @@ def test_agent_receives_actual_workspace_path(tmp_path, monkeypatch):
     assert str(tmp_path) in agent._build_engine_user_message()
 
 
-def test_tool_result_is_visible_but_not_sent_to_agent_memory():
+def test_tool_result_is_visible_but_not_sent_to_agent_memory(tmp_path, monkeypatch):
+    import app.collaboration_v2.session as module
+    monkeypatch.setattr(module, "_COLLAB_HISTORY_DIR", tmp_path)
     async def scenario():
         session = CollaborationSession(roles=["leader"])
         agent = next(iter(session.agents.values()))

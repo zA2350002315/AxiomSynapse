@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {build} from 'esbuild';
+import {fileURLToPath} from 'node:url';
+const result=await build({entryPoints:[fileURLToPath(new URL('../src/lib/taskComparison.ts',import.meta.url))],bundle:true,write:false,platform:'node',format:'esm'});
+const {weightedEstimate}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
+const dimensions=[{id:'benefit',weight:3},{id:'cost',weight:1}];
+test('weights affect estimates without rounding away differences',()=>assert.equal(weightedEstimate(dimensions,{benefit:5,cost:1}),4));
+test('unknown or invalid scores cannot produce a total',()=>{for(const value of [null,undefined,NaN,Infinity,0,6,'4'])assert.equal(weightedEstimate(dimensions,{benefit:5,cost:value}),null);});
+test('empty or invalid weights never divide by zero',()=>{assert.equal(weightedEstimate([],{}),null);for(const weight of [0,-1,NaN,Infinity])assert.equal(weightedEstimate([{id:'x',weight}],{x:4}),null);});

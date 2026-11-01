@@ -69,6 +69,11 @@ class TaskExecutor:
         """
         from app.security.context import execution_role, execution_owner
         metadata = {k: v for k, v in (metadata or {}).items() if k not in ("approval_decision", "approval_note")}
+        metadata.pop("workspace", None)
+        if "workspace_plan" in input_data:
+            from .workspace import TaskPlan, initial_workspace
+            from app.sandbox import _workdir
+            metadata["workspace"] = initial_workspace(TaskPlan.model_validate(input_data["workspace_plan"]), str(_workdir()))
         metadata.update(auth_role=execution_role.get(), owner_id=execution_owner.get())
         task = self.tm.create_task(
             name=name,
@@ -77,6 +82,9 @@ class TaskExecutor:
             description=description,
             metadata=metadata,
         )
+        if "workspace" in metadata:
+            task.total_steps = len(metadata["workspace"]["plan"]["steps"])
+            self.tm.update_progress(task.task_id, 0, 0, task.total_steps)
         # 启动后台执行
         self._schedule(task.task_id)
         return task
@@ -96,33 +104,23 @@ class TaskExecutor:
         """在后台执行任务。"""
 
         async with self._semaphore:
-            task = self.tm.get_task(task_id)
-            if task is None:
-                return
-
-            # 检查是否被取消
-            if task_id in self._cancelled_tasks:
-                self.tm.cancel_task(task_id)
-                self._cancelled_tasks.discard(task_id)
-                return
-
-            # 标记开始
-            task = self.tm.start_task(task_id)
-            if task is None:
-                return
-
-            # 记录事件
-            self.tm.record_event(task_id, "task_start", data={"input": task.input})
-
             try:
+                if task_id in self._cancelled_tasks:
+                    await asyncio.to_thread(self.tm.cancel_task, task_id)
+                    return
+                # SQLite can wait for another writer; keep that wait off the graph loop.
+                task = await asyncio.to_thread(self.tm.start_task, task_id)
+                if task is None:
+                    return
+                await asyncio.to_thread(self.tm.record_event, task_id, "task_start", data={"input": task.input})
                 if self._exec_handler is None:
                     raise RuntimeError("未设置任务执行处理器 (set_exec_handler)")
 
                 # 检查是否有可恢复的检查点
-                checkpoint = self.tm.get_latest_checkpoint(task_id)
+                checkpoint = await asyncio.to_thread(self.tm.get_latest_checkpoint, task_id)
                 if checkpoint:
                     # 从检查点恢复
-                    self.tm.record_event(task_id, "resume_from_checkpoint", data={"checkpoint_id": checkpoint.checkpoint_id})
+                    await asyncio.to_thread(self.tm.record_event, task_id, "resume_from_checkpoint", data={"checkpoint_id": checkpoint.checkpoint_id})
                     if self._resume_handler:
                         output = await self._resume_handler(task, checkpoint)
                     else:
@@ -133,21 +131,22 @@ class TaskExecutor:
 
                 # 标记完成
                 if isinstance(output, dict) and output.get("pending"):
-                    self.tm.pause_task(task_id, "human_approval")
+                    await asyncio.to_thread(self.tm.pause_task, task_id, output.get("pause_reason", "human_approval"))
                     return
                 if isinstance(output, dict) and output.get("error"):
                     raise RuntimeError(str(output["error"]))
-                self.tm.complete_task(task_id, output)
-                self.tm.record_event(task_id, "task_complete", data={"output_keys": list(output.keys()) if isinstance(output, dict) else []})
+                completed = await asyncio.to_thread(self.tm.complete_task, task_id, output)
+                if completed:
+                    await asyncio.to_thread(self.tm.record_event, task_id, "task_complete", data={"output_keys": list(output.keys()) if isinstance(output, dict) else []})
 
             except asyncio.CancelledError:
-                self.tm.cancel_task(task_id)
-                self.tm.record_event(task_id, "task_cancelled")
+                await asyncio.to_thread(self.tm.cancel_task, task_id)
+                await asyncio.to_thread(self.tm.record_event, task_id, "task_cancelled")
                 raise
             except Exception as exc:
                 error_msg = f"{type(exc).__name__}: {exc}"
-                self.tm.fail_task(task_id, error_msg)
-                self.tm.record_event(
+                await asyncio.to_thread(self.tm.fail_task, task_id, error_msg)
+                await asyncio.to_thread(self.tm.record_event,
                     task_id, "task_error",
                     data={"error": error_msg, "traceback": traceback.format_exc()},
                 )
@@ -166,27 +165,37 @@ class TaskExecutor:
         if decision is not None and decision not in ("approve", "reject"):
             raise ValueError("decision 必须是 approve 或 reject")
         metadata = {**task.metadata, "approval_decision": decision, "approval_note": note}
-        self.tm._update_task(task_id, status=TaskStatus.PENDING.value, error=None, metadata=metadata)
+        if "workspace" in metadata:
+            from .steering import pending_intents
+            from .workspace import TaskWorkspace
+            def resume(current, workspace):
+                if not current.status.can_resume or pending_intents(workspace):
+                    return False, {}
+                if current.pause_reason == "human_approval" and decision is None:
+                    return False, {}
+                current.metadata.update(approval_decision=decision, approval_note=note)
+                workspace["pause_requested"] = False
+                workspace["manual_pause_requested"] = False
+                return True, {"status":TaskStatus.PENDING.value,"error":None}
+            if not TaskWorkspace(self.tm).mutate(task_id,resume):
+                return None
+        else:
+            self.tm._update_task(task_id, status=TaskStatus.PENDING.value, error=None, metadata=metadata)
         self._schedule(task_id)
         return self.tm.get_task(task_id)
 
     def cancel_task(self, task_id: str) -> bool:
         """取消正在运行的任务。"""
-        task = self.tm.get_task(task_id)
-        if task is None:
+        if self.tm.cancel_task(task_id) is None:
             return False
-
-        if not task.status.is_terminal:
-            self.tm.cancel_task(task_id)
-            self._cancelled_tasks.add(task_id)
-            # 尝试取消 asyncio task
-            async_task = self._running_tasks.get(task_id)
-            if async_task:
-                async_task.cancel()
-            else:
-                self._cancelled_tasks.discard(task_id)
-            return True
-        return False
+        self._cancelled_tasks.add(task_id)
+        # Only cancel the coroutine after the durable transition actually won.
+        async_task = self._running_tasks.get(task_id)
+        if async_task:
+            async_task.cancel()
+        else:
+            self._cancelled_tasks.discard(task_id)
+        return True
 
     async def recover_on_startup(self) -> int:
         """启动时恢复未完成的任务。
@@ -197,15 +206,15 @@ class TaskExecutor:
         Returns:
             恢复的任务数量
         """
-        tasks = self.tm.list_recoverable_tasks()
+        tasks = await asyncio.to_thread(self.tm.list_recoverable_tasks)
         recovered = 0
         for task in tasks:
             if task.task_id in self._running_tasks:
                 continue
             if task.status == TaskStatus.RUNNING:
                 # 进程重启后，RUNNING 任务实际上已经中断，重置为 PENDING
-                self.tm._update_task(task.task_id, status=TaskStatus.PENDING.value)
-                self.tm.record_event(task.task_id, "recover_on_startup", data={"reason": "process_restart"})
+                await asyncio.to_thread(self.tm._update_task, task.task_id, status=TaskStatus.PENDING.value)
+                await asyncio.to_thread(self.tm.record_event, task.task_id, "recover_on_startup", data={"reason": "process_restart"})
                 self._schedule(task.task_id)
                 recovered += 1
             elif task.status == TaskStatus.PENDING:

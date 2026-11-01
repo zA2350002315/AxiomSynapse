@@ -6,6 +6,7 @@ import logging
 from typing import Any, Dict
 
 from synapse_agent import SynapseState
+from synapse_agent.core import NonRetryableError
 from app.graph_runtime.context import NodeContext
 from app.state_schema import sp
 from app.config import get_config
@@ -280,6 +281,11 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
                 sp.set(state, "_chat_only_hinted", True)
                 msgs.append({"role": "system", "content":
                     "当前为纯对话模式：不要调用任何工具、不要读写文件，直接用自然语言简洁回答。"})
+        from app.durable_execution.runtime import task_runtime,read_tool_allowed
+        _read_meter=task_runtime.get()
+        if _read_meter and _read_meter.read_only:
+            _tools_for_round=[tool for tool in (_tools_for_round or []) if read_tool_allowed(tool.get("function",{}).get("name",""),ctx.registry)]
+            msgs.append({"role":"system","content":"当前是只读检查：可以读取项目文件，不执行命令、不修改文件。记录来源，区分事实与估计。"})
         # 检索收敛（第 2 档）：检索累计达上限 → 摘除全部检索工具，从机制层
         # 阻断“换词反复查询”；并注入一次收敛提示引导直接执行/结题。
         if _tools_for_round and _RETRIEVAL_MAX > 0 and sp.get(state, _RETRIEVAL_COUNT, 0) >= _RETRIEVAL_MAX:
@@ -328,6 +334,9 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         except Exception as exc:  # noqa: BLE001 - API 错误/上下文超限等必须捕获，否则整图崩溃前端转圈
             err_msg = f"{type(exc).__name__}: {exc}"
             logger.info(f"[llm:{state.thread_id[-8:]}] 调用异常: {err_msg}")
+            if isinstance(exc, NonRetryableError):
+                sp.set(state, "_llm_error", err_msg)
+                break
             # 上下文超限：不再重试（重试也会超限），标记后跳出循环由后续降级处理
             if "context" in err_msg.lower() and ("length" in err_msg.lower() or "exceed" in err_msg.lower() or "window" in err_msg.lower()):
                 sp.set(state, "_context_overflow", True)

@@ -201,6 +201,25 @@ def test_parallel_capacity_reuses_io_workers_without_dropping_calls(monkeypatch)
     asyncio.run(scenario())
 
 
+def test_read_queue_fills_free_slot_before_slow_peer_finishes(monkeypatch):
+    monkeypatch.setattr(tool_nodes, "get_config", lambda: SimpleNamespace(server=SimpleNamespace(io_workers=2)))
+    async def scenario():
+        third_started = asyncio.Event()
+        async def execute(local, call):
+            if call["id"] == "0":
+                # The third read can start when the second completes; it must
+                # not wait for this unrelated slow first read.
+                await asyncio.wait_for(third_started.wait(), 1)
+            if call["id"] == "2":
+                third_started.set()
+            local.messages.append({"role": "tool", "tool_call_id": call["id"], "content": call["id"]})
+        state = batch_state()
+        state.tool_calls = [{"id": str(i), "action": "a", "args": {}} for i in range(3)]
+        await run_batch(state, execute)
+        assert [m["content"] for m in state.messages] == ["0", "1", "2"]
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("outcomes,expected", [([False, False], 4), ([False, True], 0), ([True, False], 1)])
 def test_parallel_failure_streak_follows_ordered_results(outcomes, expected):
     state = batch_state(scratchpad={"_tool_fail_streak": 2})
@@ -210,6 +229,15 @@ def test_parallel_failure_streak_follows_ordered_results(outcomes, expected):
         local.tool_calls_log.append({"id": call["id"], "name": call["action"], "ok": ok})
     asyncio.run(run_batch(state, execute))
     assert state.scratchpad["_tool_fail_streak"] == expected
+
+
+def test_read_queue_counts_trailing_empty_results_in_call_order():
+    state = batch_state(scratchpad={"_empty_yield_streak": 2})
+    state.tool_calls = [{"id": str(i), "action": "a", "args": {}} for i in range(3)]
+    async def execute(local, call):
+        local.scratchpad["_empty_yield_streak"] = 0 if call["id"] == "0" else 3
+    asyncio.run(run_batch(state, execute))
+    assert state.scratchpad["_empty_yield_streak"] == 2
 
 
 def test_cancelled_read_batch_does_not_start_later_write(monkeypatch):

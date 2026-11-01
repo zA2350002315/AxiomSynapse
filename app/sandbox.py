@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import ast
+from contextvars import ContextVar
 import os
 import shlex
 import subprocess
@@ -95,8 +96,14 @@ class SandboxError(Exception):
     """静态检查拒绝执行。"""
 
 
+_TASK_WORKDIR: ContextVar[Optional[Path]] = ContextVar("task_workdir", default=None)
+
+
 def _workdir() -> Path:
     """当前工作目录：SA_WORKDIR（设置面板/.env 可配，任意磁盘路径）；默认 <项目>/workspace。"""
+    task_dir = _TASK_WORKDIR.get()
+    if task_dir is not None:
+        return task_dir
     wd = (os.environ.get("SA_WORKDIR") or "").strip()
     if not wd:
         wd = str(Path(__file__).resolve().parents[1] / "workspace")

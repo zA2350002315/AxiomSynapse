@@ -106,6 +106,7 @@ class CollaborationSession:
                 working_memory_limit=self.config.working_memory_limit,
             )
             agent.max_speeches = self.config.max_agent_speeches
+            agent.dispatch_via_leader = "leader" in role_ids
 
             # 设置回调
             agent.on_state_change = self._on_agent_state_change
@@ -153,6 +154,9 @@ class CollaborationSession:
         if leader_agent:
             await self.speech_scheduler.request_speech(leader_agent.agent_id, priority=10)
             logger.info(f'[collab-v2] Leader triggered to speak first')
+        else:
+            for agent in self.agents.values():
+                await self.speech_scheduler.request_speech(agent.agent_id, priority=10)
 
         # 推送会话状态
         await self._push_session_state()
@@ -300,9 +304,11 @@ class CollaborationSession:
                 self._silence_timer = asyncio.create_task(self._silence_watchdog())
                 for agent in self.agents.values():
                     agent.speech_count = 0
+                coordinators = [a.agent_id for a in self.agents.values() if a.role.role_id == "leader"]
                 await self.message_bus.publish(
-                    content="任务恢复：Leader 请先检查已有文件和外部操作的实际状态，再决定未完成的工作，避免重复产生副作用。",
+                    content="任务恢复：请先检查已有文件和外部操作的实际状态，再决定未完成的工作，避免重复产生副作用。",
                     sender_type=SenderType.SYSTEM.value, sender_name="系统", msg_type=MessageType.SYSTEM.value,
+                    metadata={"mentions": coordinators or list(self.agents)},
                 )
             await self.message_bus.publish(
                 content="▶️ 协作会话已恢复",
@@ -441,99 +447,91 @@ class CollaborationSession:
         await self.speech_scheduler.request_speech(agent_id, priority)
 
     async def _speech_loop(self) -> None:
-        """发言调度循环 - 并行分工模式
+        """按就绪任务推进协作，成员交回结果后立即启动后续角色。"""
+        active: Dict[str, asyncio.Task] = {}
+        published_count = 0
 
-        队列中所有等待的 Agent 同时调用 LLM，各自完成后立即推送消息。
-        不再使用发言锁（群聊串行），改为真正的并行协作。
-        """
-        while self.status in (SessionStatus.RUNNING, SessionStatus.PAUSING, SessionStatus.PAUSED):
+        async def speak(agent):
             try:
-                if self.status == SessionStatus.PAUSING:
+                content = await agent.generate_speech()
+                if content and content.strip():
+                    await self.message_bus.publish(
+                        content=content, sender_type=SenderType.AGENT.value,
+                        sender_id=agent.agent_id, sender_name=agent.name,
+                        sender_avatar=agent.avatar, sender_color=agent.color,
+                        msg_type=MessageType.TEXT.value,
+                    )
+                    return 1
+            except Exception:
+                logger.exception("[collab-v2] Agent %s speech error", agent.name)
+            return 0
+
+        def at_limit():
+            return (self.config.max_speech_rounds > 0
+                    and self.speech_scheduler.get_total_speeches() >= self.config.max_speech_rounds)
+
+        try:
+            while self.status in (SessionStatus.RUNNING, SessionStatus.PAUSING, SessionStatus.PAUSED):
+                finished = [agent_id for agent_id, task in active.items() if task.done()]
+                for agent_id in finished:
+                    task = active.pop(agent_id)
+                    if not task.cancelled():
+                        published_count += task.result()
+
+                if self.status == SessionStatus.PAUSING and not active:
                     await self._finish_pause()
-                    continue
                 if self.status == SessionStatus.PAUSED:
                     await asyncio.sleep(0.1)
                     continue
-                queue = self.speech_scheduler.get_waiting_queue()
-                if not queue:
+
+                if self.status == SessionStatus.RUNNING and not at_limit():
+                    for req in self.speech_scheduler.get_waiting_queue():
+                        agent = self.agents.get(req.agent_id)
+                        if not agent or (agent.max_speeches > 0 and agent.speech_count >= agent.max_speeches):
+                            self.speech_scheduler.cancel_request(req.agent_id)
+                            continue
+                        if req.agent_id in active or agent.is_busy():
+                            continue
+                        self.speech_scheduler.cancel_request(req.agent_id)
+                        self.speech_scheduler.increment_total_speeches()
+                        active[req.agent_id] = asyncio.create_task(speak(agent))
+                        if at_limit():
+                            break
+
+                if not active:
+                    if self.status != SessionStatus.RUNNING:
+                        continue
+                    if self._inflight_user_messages:
+                        await asyncio.sleep(0.05)
+                        continue
+                    if at_limit():
+                        await self._final_synthesis()
+                        if self.status == SessionStatus.RUNNING:
+                            await self._complete()
+                            return
+                        continue
+                    if finished and published_count == 0 and self.speech_scheduler.get_waiting_count() == 0:
+                        await self._complete()
+                        return
+                    published_count = 0
                     await self.speech_scheduler.wait_for_speech_opportunity(timeout=1.0)
                     continue
 
-                # 收集所有可发言的 Agent（跳过已在处理中/超限/不存在的）
-                agents_to_speak = []
-                for req in queue:
-                    agent = self.agents.get(req.agent_id)
-                    if not agent:
-                        self.speech_scheduler.cancel_request(req.agent_id)
-                        continue
-                    if agent.max_speeches > 0 and agent.speech_count >= agent.max_speeches:
-                        logger.info(f"[collab-v2] Agent {agent.name} reached max speeches")
-                        self.speech_scheduler.cancel_request(agent.agent_id)
-                        continue
-                    if getattr(agent, "_is_processing", False):
-                        continue  # 已在并行执行中，跳过
-                    agents_to_speak.append(agent)
-
-                if not agents_to_speak:
-                    await asyncio.sleep(0.5)
-                    continue
-
-                # 并行执行所有 Agent 的发言（每个协程返回是否发布成功，避免 nonlocal 竞态）
-                async def _speak(agent):
-                    self.speech_scheduler.cancel_request(agent.agent_id)
-                    self.speech_scheduler.increment_total_speeches()
-                    try:
-                        content = await agent.generate_speech()
-                        if content and content.strip():
-                            await self.message_bus.publish(
-                                content=content,
-                                sender_type=SenderType.AGENT.value,
-                                sender_id=agent.agent_id,
-                                sender_name=agent.name,
-                                sender_avatar=agent.avatar,
-                                sender_color=agent.color,
-                                msg_type=MessageType.TEXT.value,
-                            )
-                            return 1
-                    except Exception as e:
-                        logger.error(f"[collab-v2] Agent {agent.name} speech error: {e}")
-                    return 0
-
-                logger.info(f"[collab-v2] Parallel speech: {len(agents_to_speak)} agents -> {[a.name for a in agents_to_speak]}")
-                results = await asyncio.gather(*[_speak(a) for a in agents_to_speak])
-                published_count = sum(results)
-                if self.status == SessionStatus.PAUSING:
-                    await self._finish_pause()
-                    continue
-                if self.status != SessionStatus.RUNNING:
-                    continue
-                if self._inflight_user_messages:
-                    await asyncio.sleep(0.05)
-                    continue
-
-                # 收敛：整批都没有实质发言（全 PASS），且队列已空 -> 完成
-                if published_count == 0 and self.speech_scheduler.get_waiting_count() == 0:
-                    logger.info("[collab-v2] Whole batch PASSed, converging -> complete")
-                    await self._complete()
-                    return
-
-                # 检查总发言轮次
-                if self.config.max_speech_rounds > 0 and self.speech_scheduler.get_total_speeches() >= self.config.max_speech_rounds:
-                    logger.info("[collab-v2] Reached max speech rounds, final synthesis then completing")
-                    await self._final_synthesis()
-                    if self.status == SessionStatus.PAUSING:
-                        await self._finish_pause()
-                        continue
-                    if self.status != SessionStatus.RUNNING:
-                        continue
-                    await self._complete()
-                    return
-
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                logger.error(f"[collab-v2] Speech loop error: {e}")
-                await asyncio.sleep(1)
+                # Wake on either a new assignment or a finished member. Do not
+                # wait for unrelated long-running work before advancing the queue.
+                wake = asyncio.create_task(self.speech_scheduler.wait_for_speech_opportunity(timeout=1.0))
+                try:
+                    await asyncio.wait([*active.values(), wake], return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    wake.cancel()
+                    await asyncio.gather(wake, return_exceptions=True)
+        except asyncio.CancelledError:
+            pass
+        finally:
+            # A stopped session owns and drains every in-flight speech task.
+            for task in active.values():
+                task.cancel()
+            await asyncio.gather(*active.values(), return_exceptions=True)
 
     # ========================================================================
     # 静默超时检测
