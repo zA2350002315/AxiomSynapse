@@ -8,7 +8,7 @@ import { fetchModelsConfig, fetchSettings, saveDefaultModel } from "../../lib/ap
 import type { ModelsConfig } from "../../types";
 import { ArrowUp, Brain, Code, FolderOpen, Layers, MessageSquare, Sparkles } from "../../lib/icons";
 import { useConnectionStatus } from "../../hooks/useConnectionStatus";
-import { stageTaskRequest } from "../../lib/taskConversation";
+import { stageTaskRequest,startTaskRequest } from "../../lib/taskConversation";
 
 const QUICK_STARTS = [
   { icon: Code, title: "分析项目", description: "读懂结构，发现改进空间", mode: "code" as const,
@@ -24,6 +24,9 @@ export function EmptyState() {
   const [text, setText] = useState("");
   const [mode, setMode] = useState<"ask" | "code">("code");
   const taskMode=useUi(s=>s.tasksOpen);
+  const taskAdvanced=useUi(s=>s.taskAdvanced);
+  const [taskSending,setTaskSending]=useState(false);
+  const taskSendingRef=useRef(false);
   const workdir = useUi((s) => s.workdir);
   const [mOpen, setMOpen] = useState(false);
   const [mCfg, setMCfg] = useState<ModelsConfig | null>(null);
@@ -82,8 +85,15 @@ export function EmptyState() {
     const t = text.trim();
     if (!t) return;
     if (!isConnected) { toast("工作空间尚未连接，任务内容已保留"); return; }
-    if(taskMode){stageTaskRequest(t);setText('');return;}
     if (!settingsModel) { useUi.getState().openSettings(); toast("先配置并选择聊天模型，任务内容已保留"); return; }
+    if(taskMode){
+      if(taskSendingRef.current)return;
+      taskSendingRef.current=true;setTaskSending(true);
+      try{if(taskAdvanced)stageTaskRequest(t);else await startTaskRequest(t);setText('');}
+      catch(reason){toast(reason instanceof Error?reason.message:String(reason));}
+      finally{taskSendingRef.current=false;setTaskSending(false);}
+      return;
+    }
     setText("");
     if (taRef.current) taRef.current.style.height = "auto";
     await send(t, mode);
@@ -104,6 +114,7 @@ export function EmptyState() {
         <div className="composer-caption"><span><Sparkles size={13} /> 开始创造</span><span>YOUR SPACE TO BUILD</span></div>
         <textarea
           ref={taRef}
+          disabled={taskSending}
           className="task-input"
           aria-label="描述你的任务"
           placeholder="有什么想一起完成的？"
@@ -137,8 +148,9 @@ export function EmptyState() {
             <button aria-pressed={!taskMode && mode === "ask"} className={!taskMode && mode === "ask" ? "on" : ""} onClick={() => {setMode("ask");useUi.setState({tasksOpen:false});}}>对话</button>
             <button aria-pressed={!taskMode && mode === "code"} className={!taskMode && mode === "code" ? "on" : ""} onClick={() => {setMode("code");useUi.setState({tasksOpen:false});}}>执行</button>
             <button aria-pressed={taskMode} className={taskMode?'on':''} title="任务模式" onClick={()=>useUi.setState({tasksOpen:!taskMode})}>任务</button>
+            {taskMode && <button aria-pressed={taskAdvanced} className={taskAdvanced?'on':''} disabled={taskSending} onClick={()=>useUi.setState({taskAdvanced:!taskAdvanced})}>高级设置</button>}
           </span>
-          <button className="task-send" aria-label={mode === "ask" ? "发送对话" : "开始执行任务"} disabled={!text.trim()} onClick={() => void submit()}>
+          <button className="task-send" aria-label={mode === "ask" ? "发送对话" : "开始执行任务"} disabled={!text.trim() || taskSending} onClick={() => void submit()}>
             <ArrowUp size={18} />
           </button>
         </div>
