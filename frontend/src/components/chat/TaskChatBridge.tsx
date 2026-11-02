@@ -1,17 +1,14 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useState} from 'react';
 import {useConsole} from '../../store/console';
 import {useUi} from '../../store/ui';
 import Markdown from '../Markdown';
 import {Button} from '../ui';
-import {Check,Loader2,Play,Pause,FileText} from '../../lib/icons';
-import {TaskPlanningOptions,defaultPlanning} from '../settings/TaskPlanningOptions';
+import {Check,Loader2,Pause,FileText} from '../../lib/icons';
 import {TaskPlanEditor} from '../settings/TaskPlanEditor';
-import {ExperimentFields} from '../settings/TaskExperiment';
-import {withExperiment} from '../../lib/taskPlan';
 import {BudgetFields} from '../settings/TaskBudget';
-import {listWorkspaceTasks,createWorkspaceTask,previewWorkspacePlan,previewTaskIntents,previewTaskRoute,refreshTaskRoutes,
+import {listWorkspaceTasks,previewTaskIntents,previewTaskRoute,refreshTaskRoutes,
   workspaceAction,previewRevision,inspectTaskArtifact,inspectTaskSource,submitDeliveryReview,previewDeliveryFeedback,
-  type TaskPlan,type WorkspaceTask,type SteeringDraft,type BudgetLimits,type TaskArtifactPreview,type IntentInterpretation} from '../../lib/taskWorkspace';
+  type WorkspaceTask,type SteeringDraft,type BudgetLimits,type TaskArtifactPreview,type IntentInterpretation} from '../../lib/taskWorkspace';
 import {taskInsight} from '../../lib/taskMap';
 import {taskResultSteps} from '../../lib/taskMessages';
 import '../../styles/task-messages.css';
@@ -19,11 +16,8 @@ import '../../styles/task-center.css';
 
 // Tasks share the message stream and composer. There is no workspace shell or task panel.
 export function TaskChatBridge(){
-  const thread=useConsole(s=>s.active),goal=useUi(s=>s.taskGoal);
+  const thread=useConsole(s=>s.active);
   const [tasks,setTasks]=useState<WorkspaceTask[]>([]),[error,setError]=useState('');
-  const [plan,setPlan]=useState<TaskPlan|null>(null),[planning,setPlanning]=useState(defaultPlanning),[busy,setBusy]=useState(false);
-  const [experimentEnabled,setExperimentEnabled]=useState(false),[experiment,setExperiment]=useState({hypothesis:'',scope:'',metric:'',direction:'lower' as 'lower'|'higher',minimum_improvement:5});
-  const request=useRef(0);
   const refresh=async()=>{if(thread){const result=await listWorkspaceTasks(thread);if(useConsole.getState().active===thread)setTasks(result.tasks.filter(task=>task.metadata.workspace));}};
   useEffect(()=>{
     if(!thread)return;
@@ -32,30 +26,9 @@ export function TaskChatBridge(){
     void poll();const timer=setInterval(()=>void poll(),2000);
     return()=>{live=false;clearInterval(timer);};
   },[thread]);
-  useEffect(()=>{request.current++;setPlan(null);setError('');},[goal,planning,experimentEnabled,experiment]);
-  const build=async()=>{
-    const result=await previewWorkspacePlan({goal,steps:[],acceptance:[],depth:planning.depth,smart:planning.smart,budget:planning.budget,
-      route_a:planning.compare?planning.route_a:'',route_b:planning.compare?planning.route_b:'',criteria:planning.criteria,dimensions:planning.dimensions});
-    return experimentEnabled?withExperiment(result.plan,experiment,`probe-${crypto.randomUUID()}`):result.plan;
-  };
-  const prepare=async()=>{const version=request.current;setBusy(true);setError('');try{const value=await build();if(version===request.current)setPlan(value);}catch(reason){setError(reason instanceof Error?reason.message:String(reason));}finally{setBusy(false);}};
-  const start=async()=>{
-    const version=request.current;setBusy(true);setError('');
-    try{const value=plan || await build();if(version!==request.current)return;
-      const result=await createWorkspaceTask(value,thread || undefined);
-      if(useConsole.getState().active===thread){useUi.setState({taskGoal:'',taskFocusId:result.task.task_id});setPlan(null);await refresh();}
-    }catch(reason){setError(reason instanceof Error?reason.message:String(reason));}finally{setBusy(false);}
-  };
-  if(!goal && !tasks.length)return null;
+  if(!tasks.length && !error)return null;
   return <div className="task-message-stream" aria-label="任务消息">
     {tasks.slice().reverse().map(task=><TaskMessages key={task.task_id} task={task} refresh={refresh}/>)}
-    {goal && <article className="task-message" aria-label="任务执行安排"><span className="task-message-byline">小 E · 执行安排</span>
-      <p>我会围绕「{goal}」推进，执行结果会接在这段对话里。</p>
-      {plan && <><ol className="task-message-plan">{plan.steps.map(step=><li key={step.id}>{step.goal}<small>{step.mode==='inspect'?'只读检查':step.mode==='ask'?'文字方案':'执行与验证'}</small></li>)}</ol><p className="task-message-muted">{plan.policy?.reason}</p></>}
-      <details><summary>调整执行方式</summary><TaskPlanningOptions value={planning} onChange={setPlanning} disabled={busy} manual={false} preview={null}/><label><input type="checkbox" disabled={busy} checked={experimentEnabled} onChange={event=>setExperimentEnabled(event.target.checked)}/>先验证关键假设</label>{experimentEnabled && <ExperimentFields value={experiment} onChange={setExperiment} disabled={busy}/>}</details>
-      {plan && <details><summary>微调步骤与验收要求</summary><TaskPlanEditor plan={plan} disabled={busy} onChange={setPlan}/></details>}
-      <div className="task-message-actions"><Button size="sm" variant="primary" disabled={busy} icon={<Play/>} onClick={()=>void start()}>{busy?'正在准备…':'开始执行'}</Button><Button size="sm" variant="ghost" disabled={busy} onClick={()=>void prepare()}>先看计划</Button><Button size="sm" variant="ghost" disabled={busy} onClick={()=>useUi.setState({taskGoal:''})}>取消</Button></div>
-    </article>}
     {error && <p className="task-message-error" role="alert">{error}</p>}
   </div>;
 }

@@ -11,7 +11,7 @@ import { AttachmentBar } from "./input/AttachmentBar";
 import { SlashMenu, type SlashCmd } from "./input/SlashMenu";
 import { useConnectionStatus } from "../hooks/useConnectionStatus";
 import { submitTaskIntent,getWorkspaceTask } from "../lib/taskWorkspace";
-import { recordTaskRequest,stageTaskRequest,startTaskRequest } from "../lib/taskConversation";
+import { recordTaskRequest,startTaskRequest } from "../lib/taskConversation";
 
 /* ================= 底部输入区 =================
    文本框（Enter 发送 / Shift+Enter 换行）+ 附件 + 工作目录按钮 + 发送/停止 + 拖拽上传。
@@ -19,8 +19,6 @@ import { recordTaskRequest,stageTaskRequest,startTaskRequest } from "../lib/task
 export default function InputArea() {
   const busy = useConsole((s) => (s.active ? s.busyThreads.has(s.active) : false));
   const taskMode=useUi(s=>s.tasksOpen);
-  const taskAdvanced=useUi(s=>s.taskAdvanced);
-  const taskFocusId=useUi(s=>s.taskFocusId);
   const [taskSending,setTaskSending]=useState(false);
   const taskSendingRef=useRef(false);
   const attachments = useConsole((s) => s.attachments);
@@ -282,7 +280,7 @@ export default function InputArea() {
           await submitTaskIntent(target,task.metadata.workspace!.revision,text.trim());
           if(active)recordTaskRequest(active,text.trim());
           toast("新要求已保存，在对话中预览调整后继续");
-        }else if(taskAdvanced){stageTaskRequest(text.trim());}else{await startTaskRequest(text.trim());}
+        }else{await startTaskRequest(text.trim());}
         ta.value="";autoSize();setSlashDraft("");
         try{localStorage.removeItem(draftKey());}catch{}
       }catch(reason){toast(reason instanceof Error?reason.message:String(reason));}
@@ -515,7 +513,6 @@ export default function InputArea() {
         />
         <ContextSettings key={model} model={model} />
         <button type="button" className="composer-task-mode" aria-pressed={taskMode} disabled={taskSending} onClick={()=>useUi.setState({tasksOpen:!taskMode})} title="任务模式">任务</button>
-        {taskMode && !taskFocusId && <button type="button" className="composer-task-mode" aria-pressed={taskAdvanced} disabled={taskSending} onClick={()=>useUi.setState({taskAdvanced:!taskAdvanced})}>高级设置</button>}
         <Button variant="ghost" size="sm" icon={<FolderOpen />} onClick={openDirPicker} className="composer-directory" title={`选择工作目录：${workdir || "默认 workspace"}`}>
           {workdir ? workdir.split(/[\\/]/).filter(Boolean).pop() || workdir : "工作目录"}
         </Button>

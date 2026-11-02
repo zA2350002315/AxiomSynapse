@@ -69,9 +69,6 @@ interface UiState {
   tasksOpen: boolean;
   taskFocusId: string | null;
   taskDraft: import("../lib/taskWorkspace").SteeringDraft | null;
-  taskGoal: string;
-  taskAdvanced: boolean;
-  stageTaskGoal: (goal:string) => void;
   openTasks: (id?: string,draft?: import("../lib/taskWorkspace").SteeringDraft) => void;
   closeTasks: () => void;
   openArtifacts: () => void;
@@ -205,11 +202,8 @@ export const useUi = create<UiState>((set, get) => ({
   tasksOpen: false,
   taskFocusId: null,
   taskDraft: null,
-  taskGoal: "",
-  taskAdvanced: false,
-  stageTaskGoal: goal => set({tasksOpen:true,taskFocusId:null,taskDraft:null,taskGoal:goal}),
   openTasks: (id,draft) => set({ tasksOpen: true,taskFocusId:id || null,taskDraft:draft || null }),
-  closeTasks: () => set({ tasksOpen: false,taskFocusId:null,taskDraft:null,taskGoal:"" }),
+  closeTasks: () => set({ tasksOpen: false,taskFocusId:null,taskDraft:null }),
   openArtifacts: () => set({ artifactsOpen: true }),
   closeArtifacts: () => set({ artifactsOpen: false }),
   executionOpen: false,

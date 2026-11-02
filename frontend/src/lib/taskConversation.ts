@@ -7,12 +7,6 @@ function taskThread() {
   return useConsole.getState().active;
 }
 
-export function stageTaskRequest(text:string){
-  const thread=taskThread();
-  useUi.getState().stageTaskGoal(text);
-  if(thread)recordTaskRequest(thread,text);
-}
-
 export async function startTaskRequest(text:string) {
   const thread=taskThread();
   if (!thread) throw new Error('无法创建会话，任务未启动');
