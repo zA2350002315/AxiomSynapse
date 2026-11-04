@@ -104,6 +104,32 @@ function bindWsListeners() {
   });
 }
 
+export async function openCollabHistory(sid: string): Promise<void> {
+  const s = useCollabStore.getState();
+  s.setIsLoading(true);
+  s.setError(null);
+  try {
+    let data: SessionStatusData;
+    try {
+      data = await collabV2Api.getSession(sid);
+      if (!data?.session_id) throw new Error("会话不在内存中");
+    } catch {
+      data = await collabV2Api.restoreHistory(sid);
+      if (!data?.session_id) throw new Error("无法恢复会话");
+    }
+    s.setMessages([]);
+    s.setSessionId(data.session_id);
+    s.setStatus(data.status);
+    s.setAcceptance(data.task_acceptance?.status || "not_configured");
+    s.setInterrupted(!!data.interrupted);
+    s.setPendingApprovals(data.pending_approvals || {});
+    s.setAgents(data.agents || []);
+    s.setUserRequest(data.user_request);
+  } catch (e) {
+    s.setError(e instanceof Error ? e.message : "无法打开会话");
+  } finally { s.setIsLoading(false); }
+}
+
 export function useCollabV2(): UseCollabV2Return {
   const sessionId = useCollabStore((s) => s.sessionId);
   const status = useCollabStore((s) => s.status);
@@ -146,31 +172,7 @@ export function useCollabV2(): UseCollabV2Return {
     return () => teardownWs();
   }, []);
 
-  const openHistory = useCallback(async (sid: string) => {
-    const s = useCollabStore.getState();
-    s.setIsLoading(true);
-    s.setError(null);
-    try {
-      let data: SessionStatusData;
-      try {
-        data = await collabV2Api.getSession(sid);
-        if (!data?.session_id) throw new Error("会话不在内存中");
-      } catch {
-        data = await collabV2Api.restoreHistory(sid);
-        if (!data?.session_id) throw new Error("无法恢复会话");
-      }
-      s.setMessages([]);
-      s.setSessionId(data.session_id);
-      s.setStatus(data.status);
-      s.setAcceptance(data.task_acceptance?.status || "not_configured");
-      s.setInterrupted(!!data.interrupted);
-      s.setPendingApprovals(data.pending_approvals || {});
-      s.setAgents(data.agents || []);
-      s.setUserRequest(data.user_request);
-    } catch (e) {
-      s.setError(e instanceof Error ? e.message : "无法打开会话");
-    } finally { s.setIsLoading(false); }
-  }, []);
+  const openHistory = useCallback(openCollabHistory, []);
 
   const startSession = useCallback(async (request: string, roles?: string[]) => {
     const s = useCollabStore.getState();

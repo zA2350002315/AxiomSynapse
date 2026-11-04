@@ -8,6 +8,7 @@ import type { Session } from "../types";
 import { SessionItemMemo as SessionItem } from "./sidebar/SessionItem";
 import { collabV2Api } from "../lib/collabV2Api";
 import { useCollabStore } from "../store/collab";
+import { openCollabHistory } from "../hooks/useCollabV2";
 import { SearchBar } from "./sidebar/SearchBar";
 import { SidebarResizer } from "./sidebar/SidebarResizer";
 
@@ -77,13 +78,16 @@ export default function Sidebar() {
   const RECENT_LIMIT = 8;
   const [collabHistory, setCollabHistory] = useState<any[]>([]);
   const openCollabRoom = useCollabStore((s) => s.setRoomOpen);
+  const collabRoomOpen = useCollabStore((s) => s.roomOpen);
 
   // 加载协作历史
   useEffect(() => {
+    let active = true;
     collabV2Api.listHistory().then((data: any) => {
-      if (Array.isArray(data)) setCollabHistory(data.slice(0, 10));
+      if (active && Array.isArray(data)) setCollabHistory(data.slice(0, 10));
     }).catch(() => {});
-  }, []);
+    return () => { active = false; };
+  }, [collabRoomOpen]);
 
   const entries = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -290,9 +294,9 @@ export default function Sidebar() {
                 if (event.key === "Enter" || event.key === " ") { event.preventDefault(); event.currentTarget.click(); }
               }}
               onClick={tap(() => {
-                useCollabStore.getState().setSessionId(item.session_id);
-                useCollabStore.getState().setUserRequest(item.user_request || "");
+                useCollabStore.getState().reset();
                 openCollabRoom(true);
+                void openCollabHistory(item.session_id);
               })}
             >
               <span className="s-dot" style={{ background: "var(--pink)" }} />
