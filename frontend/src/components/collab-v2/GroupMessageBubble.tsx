@@ -93,7 +93,7 @@ export const GroupMessageBubble: React.FC<GroupMessageBubbleProps> = ({ message 
             <span className="collab-v2-message-time">{formatTime(message.timestamp)}</span>
           </div>
         </div>
-        <div className="collab-v2-message-avatar human-avatar">👤</div>
+        <div className="collab-v2-message-avatar human-avatar">我</div>
       </div>
     );
   }
@@ -102,7 +102,7 @@ export const GroupMessageBubble: React.FC<GroupMessageBubbleProps> = ({ message 
   return (
     <div className="collab-v2-message agent">
       <div className="collab-v2-message-avatar agent-avatar">
-        {message.sender_avatar}
+        {message.sender_name.slice(0, 1).toUpperCase()}
       </div>
       <div className="collab-v2-message-content">
         <div className="collab-v2-message-sender">

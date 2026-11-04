@@ -100,17 +100,17 @@ export function EmptyState() {
 
   return (
     <div className="hello">
-      <div className="workspace-kicker"><span className="workspace-status-dot" />YOUR NEXT WORKSPACE</div>
+      <div className="workspace-kicker"><span className="workspace-status-dot" />工作空间</div>
       <div className="hello-mascot">
         <span className="mascot-orbit" aria-hidden="true" />
         <span className="mascot-orbit mascot-orbit-secondary" aria-hidden="true" />
         <XiaoE state="idle" size={72} />
         <span className="mascot-spark" aria-hidden="true"><Sparkles size={14} /></span>
       </div>
-      <h1 className="hello-title">每个想法，<span>都有下一步。</span></h1>
-      <p className="hello-description">从一个问题开始，让小 E 帮你把想法变成现实。</p>
+      <h1 className="hello-title">今天想完成什么？</h1>
+      <p className="hello-description">描述你的目标，小 E 会和你一起推进。</p>
       <div className="task-composer">
-        <div className="composer-caption"><span><Sparkles size={13} /> 开始创造</span><span>YOUR SPACE TO BUILD</span></div>
+        <div className="composer-caption"><span><Sparkles size={13} /> 开始新对话</span></div>
         <textarea
           ref={taRef}
           disabled={taskSending}
@@ -120,7 +120,7 @@ export function EmptyState() {
           value={text}
           onChange={(e) => { setText(e.target.value); autoSize(); }}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               void submit();
             }
@@ -148,7 +148,7 @@ export function EmptyState() {
             <button aria-pressed={!taskMode && mode === "code"} className={!taskMode && mode === "code" ? "on" : ""} onClick={() => {setMode("code");useUi.setState({tasksOpen:false});}}>执行</button>
             <button aria-pressed={taskMode} className={taskMode?'on':''} title="任务模式" onClick={()=>useUi.setState({tasksOpen:!taskMode})}>任务</button>
           </span>
-          <button className="task-send" aria-label={mode === "ask" ? "发送对话" : "开始执行任务"} disabled={!text.trim() || taskSending} onClick={() => void submit()}>
+          <button className="task-send" aria-label={taskMode ? "开始任务" : mode === "ask" ? "发送对话" : "开始执行"} disabled={!text.trim() || taskSending} onClick={() => void submit()}>
             <ArrowUp size={18} />
           </button>
         </div>
@@ -160,6 +160,7 @@ export function EmptyState() {
           <button className="quick-start" key={title} onClick={() => {
             setText(prompt);
             setMode(nextMode);
+            useUi.setState({tasksOpen:false});
             requestAnimationFrame(() => { autoSize(); taRef.current?.focus(); });
           }}>
             <span className="quick-start-icon"><Icon size={18} /></span>
@@ -167,7 +168,6 @@ export function EmptyState() {
           </button>
         ))}
       </div>
-      <div className="workspace-footnote">一点灵感，无限可能。<span>POWERED BY AXIOM SYNAPSE</span></div>
     </div>
   );
 }

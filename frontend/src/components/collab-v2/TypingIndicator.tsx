@@ -30,7 +30,7 @@ export const TypingIndicator: React.FC<TypingIndicatorProps> = ({ agents, curren
           <div
             className="collab-v2-typing-avatar"
           >
-            {speakingAgent.avatar}
+            {speakingAgent.name.slice(0, 1).toUpperCase()}
           </div>
           <div className="collab-v2-typing-content">
             <div className="collab-v2-typing-name">
@@ -50,7 +50,7 @@ export const TypingIndicator: React.FC<TypingIndicatorProps> = ({ agents, curren
           <div
             className="collab-v2-typing-avatar"
           >
-            {agent.avatar}
+            {agent.name.slice(0, 1).toUpperCase()}
           </div>
           <div className="collab-v2-typing-content">
             <div className="collab-v2-typing-name">

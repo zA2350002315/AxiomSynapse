@@ -15,19 +15,18 @@ interface AgentRosterProps {
   messages: CollabMessage[];
 }
 
-const stateConfig: Record<string, { label: string; icon: string }> = {
-  idle: { label: "空闲", icon: "●" },
-  thinking: { label: "思考中", icon: "💭" },
-  typing: { label: "发言中", icon: "💬" },
-  working: { label: "调用工具", icon: "🔧" },
-  waiting: { label: "等待中", icon: "⏳" },
+const stateConfig: Record<string, { label: string }> = {
+  idle: { label: "空闲" },
+  thinking: { label: "思考中" },
+  typing: { label: "发言中" },
+  working: { label: "调用工具" },
+  waiting: { label: "等待中" },
 };
 
 export const AgentRoster: React.FC<AgentRosterProps> = ({ agents, currentSpeaker, selected, onSelect, messages }) => {
   return (
     <div className="collab-v2-roster">
       <div className="collab-v2-roster-title">
-        <span>👥</span>
         <span>参与成员</span>
         <span className="collab-v2-roster-count">{agents.length}</span>
       </div>
@@ -46,7 +45,7 @@ export const AgentRoster: React.FC<AgentRosterProps> = ({ agents, currentSpeaker
               aria-pressed={selected === agent.agent_id} onClick={() => onSelect(selected === agent.agent_id ? null : agent.agent_id)}
             >
               <div className="collab-v2-roster-avatar">
-                {agent.avatar}
+                {agent.name.slice(0, 1).toUpperCase()}
               </div>
 
               <div className="collab-v2-roster-info">
@@ -56,7 +55,7 @@ export const AgentRoster: React.FC<AgentRosterProps> = ({ agents, currentSpeaker
                 </div>
                 <small>{agent.role}</small>
                 <div className="collab-v2-roster-state">
-                  <span className="collab-v2-roster-state-icon">{state.icon}</span>
+                  <span className={`collab-v2-roster-state-icon state-${agent.state}`} aria-hidden="true" />
                   <span>{state.label}</span>
                   {agent.current_action && (
                     <span className="collab-v2-roster-action">: {agent.current_action}</span>

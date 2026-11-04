@@ -17,6 +17,7 @@ import { GroupMessageBubble, ToolMessageCard } from "./GroupMessageBubble";
 import { groupCollabMessages, nearBottom } from "../../lib/collabView";
 import { CollabInputArea } from "./CollabInputArea";
 import { TypingIndicator } from "./TypingIndicator";
+import { ArrowUp, Handshake, Pause, Play, Square, X, FileText, MessageSquare } from "../../lib/icons";
 
 interface CollabRoomProps {
   initialRequest?: string;
@@ -66,6 +67,7 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
   const [reviewBusy, setReviewBusy] = useState(false);
   const [approvalBusy, setApprovalBusy] = useState<string | null>(null);
   const [acceptanceUnavailable, setAcceptanceUnavailable] = useState(false);
+  const [startRequest, setStartRequest] = useState("");
 
   useEffect(() => {
     setArtifacts(null); setPreview(null); setChecked({}); setArtifactError("");
@@ -162,44 +164,46 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
   if (!sessionId) {
     return (
       <div className="collab-v2-room collab-v2-start-screen">
+        {onClose && <button type="button" className="collab-start-close" aria-label="关闭协作" onClick={onClose}><X size={18} /></button>}
         <div className="collab-v2-start-content">
-          <div className="collab-v2-start-icon">🤝</div>
-          <h2 className="collab-v2-start-title">多智能体协作</h2>
+          <div className="collab-v2-start-icon"><Handshake size={25} strokeWidth={1.5} /></div>
+          <p className="collab-start-eyebrow">COLLABORATION</p>
+          <h2 className="collab-v2-start-title">让团队一起完成任务</h2>
           <p className="collab-v2-start-desc">
-            每个 Agent 都是独立完整体，自主决策、自主发言。
-            <br />
-            输入任务，让团队开始协作。
+            描述你想完成的事。团队会分工协作，你可以随时查看过程并补充要求。
           </p>
           {(error || historyError) && <div className="collab-v2-error-banner" role="alert">{error || historyError}</div>}
 
           <div className="collab-v2-start-input-wrapper">
             <textarea
               className="collab-v2-start-input"
+              aria-label="协作任务"
               placeholder="例如：帮我分析 Python 和 Go 的优缺点，给出选型建议"
               rows={3}
+              value={startRequest}
+              disabled={isLoading}
+              onChange={(e) => setStartRequest(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
-                  handleStart((e.target as HTMLTextAreaElement).value);
+                  if (!isLoading) handleStart(startRequest);
                 }
               }}
             />
             <button
               className="collab-v2-start-btn"
-              onClick={(e) => {
-                const textarea = e.currentTarget.previousElementSibling as HTMLTextAreaElement;
-                handleStart(textarea.value);
-              }}
+              disabled={isLoading || !startRequest.trim()}
+              onClick={() => handleStart(startRequest)}
             >
-              开始协作 🚀
+              开始协作 <ArrowUp size={16} />
             </button>
           </div>
 
           <div className="collab-v2-start-roles">
-            <span className="collab-v2-start-roles-title">团队成员：</span>
-            <span className="collab-v2-role-tag" style={{ color: "#e07aa0" }}>👑 Leader</span>
-            <span className="collab-v2-role-tag" style={{ color: "#7c9eff" }}>🔍 研究员</span>
-            <span className="collab-v2-role-tag" style={{ color: "#faad14" }}>✍️ 写手</span>
+            <span className="collab-v2-start-roles-title">默认团队</span>
+            <span className="collab-v2-role-tag">协调</span>
+            <span className="collab-v2-role-tag">研究</span>
+            <span className="collab-v2-role-tag">写作</span>
           </div>
           {interrupted.length > 0 && <div className="collab-v2-start-roles">
             <span>未结束的协作：</span>
@@ -223,15 +227,15 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
       {/* 顶部工具栏 */}
       <div className="collab-v2-toolbar">
         <div className="collab-v2-toolbar-left">
-          <span className="collab-v2-toolbar-icon">🤝</span>
+          <span className="collab-v2-toolbar-icon"><Handshake size={17} /></span>
           <span className="collab-v2-toolbar-title">多智能体协作</span>
           <span className={`collab-v2-toolbar-status status-${status}`}>
-            {status === "running" && "🟢 运行中"}
+            {status === "running" && "运行中"}
             {status === "pausing" && "正在暂停 · 等待当前执行结束"}
             {status === "paused" && (Object.keys(pendingApprovals).length ? "已暂停 · 等待审批" : wasInterrupted ? "中断 · 待恢复" : "已暂停")}
             {status === "completed" && (acceptance === "user_confirmed" ? (acceptanceUnavailable ? "已人工确认 · 暂无法复核" : "已人工确认所选内容") : acceptance === "invalidated" ? "产物已变化 · 请重新检查" : "讨论结束 · 待检查")}
-            {status === "stopped" && "⏹ 已停止"}
-            {status === "failed" && "❌ 失败"}
+            {status === "stopped" && "已停止"}
+            {status === "failed" && "执行失败"}
           </span>
           {!connected && <span role="status">实时连接未建立，请检查网络或重新打开面板</span>}
         </div>
@@ -240,24 +244,24 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
           {isRunning && (
             <>
               <button className="collab-v2-toolbar-btn" onClick={pauseSession}>
-                ⏸ 暂停
+                <Pause size={14} /> 暂停
               </button>
               <button className="collab-v2-toolbar-btn danger" onClick={stopSession}>
-                ⏹ 停止
+                <Square size={13} /> 停止
               </button>
             </>
           )}
-          {(status === "pausing" || status === "paused") && <button className="collab-v2-toolbar-btn danger" onClick={stopSession}>⏹ 停止</button>}
+          {(status === "pausing" || status === "paused") && <button className="collab-v2-toolbar-btn danger" onClick={stopSession}><Square size={13} /> 停止</button>}
           {status === "paused" && (
             <button ref={resumeTriggerRef} className="collab-v2-toolbar-btn primary" disabled={Object.keys(pendingApprovals).length > 0} onClick={() => setShowResume(true)}>
-              ▶ 继续
+              <Play size={14} /> 继续
             </button>
           )}
           {(status === "completed" || status === "stopped" || status === "failed") &&
             <button className="collab-v2-toolbar-btn" onClick={newSession}>新协作</button>}
           {onClose && (
             <button className="collab-v2-toolbar-btn" onClick={onClose}>
-              ✕ 关闭
+              <X size={15} /> 关闭
             </button>
           )}
         </div>
@@ -266,7 +270,7 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
       {/* 用户请求 */}
       {userRequest && (
         <div className="collab-v2-user-request">
-          <span className="collab-v2-user-request-label">📋 任务：</span>
+          <span className="collab-v2-user-request-label">当前任务</span>
           <span className="collab-v2-user-request-text">{userRequest}</span>
         </div>
       )}
@@ -297,14 +301,15 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
 
         {/* 中间消息区 */}
         <div className="collab-messages-wrap">
+        <div className="collab-conversation-heading"><div><strong>{selectedAgent ? `${agents.find((agent) => agent.agent_id === selectedAgent)?.name || "成员"}的动态` : "协作动态"}</strong><span>讨论与工具记录</span></div>{selectedAgent && <button onClick={() => setSelectedAgent(null)}>查看全部</button>}</div>
         <div className="collab-v2-messages" ref={messagesRef} onScroll={(event) => {
           const el = event.currentTarget; followRef.current = nearBottom(el.scrollHeight, el.clientHeight, el.scrollTop);
           if (followRef.current) setHasNewMessages(false);
         }}>
           {visibleMessages.length === 0 ? (
             <div className="collab-v2-empty-messages">
-              <div className="collab-v2-empty-icon">💬</div>
-              <p>等待团队发言...</p>
+              <div className="collab-v2-empty-icon"><MessageSquare size={24} /></div>
+              <p>团队正在准备，讨论会显示在这里。</p>
             </div>
           ) : (
             items.map((item) => item.kind === "message" ? <GroupMessageBubble key={item.message.msg_id} message={item.message} /> : <ToolMessageCard key={item.id} start={item.start} result={item.result} />)
@@ -319,7 +324,7 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
           {latestTool && <p>最近工具：{latestTool.sender_name} · {latestTool.metadata?.tool_result?.tool_name || "工具"} · {latestTool.metadata?.tool_result?.success === true ? "成功" : latestTool.metadata?.tool_result?.success === false ? "失败" : "结果待确认"}</p>}
           {status === "completed" && latestResult && <div className="collab-result-card"><strong>最后一条成员回复 · {latestResult.sender_name}</strong><p>{latestResult.content}</p>
             {!latestResult.content.trimStart().startsWith("[出错]") && <button className="collab-v2-toolbar-btn" disabled={reviewBusy} onClick={() => void acceptArtifacts(latestResult.msg_id)}>确认此回复符合任务要求</button>}</div>}
-          <h3>文件产物</h3>
+          <h3><FileText size={14} /> 文件产物</h3>
           {!!artifacts?.length && <p>已检查 {Object.keys(checked).length} / {artifacts.length} 个文件</p>}
           {status !== "completed" && <p>讨论结束后可检查文件产物。</p>}
           {status === "completed" && artifacts === null && !artifactError && <p>正在读取产物…</p>}
