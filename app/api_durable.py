@@ -90,10 +90,12 @@ async def durable_create_task(request: Request, ctx: AppContext = Depends(get_au
 
 async def durable_preview_plan(request: Request, ctx: AppContext = Depends(get_auth_ctx)):
     from app.durable_execution.steering import PlanRequest, build_plan
-    from app.durable_execution.semantic import plan_with_model
+    from app.durable_execution.semantic import plan_with_model, PlanClarification
     try:
         plan = await plan_with_model(PlanRequest.model_validate(await _body_json(request)),getattr(ctx,"agent",None))
         return _ok({"plan":plan.model_dump()})
+    except PlanClarification as exc:
+        return _ok({"question":str(exc)})
     except ValueError as exc:
         return _fail(400,str(exc),"INVALID_PLAN")
 

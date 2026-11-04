@@ -22,7 +22,11 @@ import { applyTheme } from "../lib/theme";
 export default function ChatArea() {
   const active = useConsole((s) => s.active);
   const taskThread=useRef(active);
-  useEffect(()=>{if(taskThread.current!==active){taskThread.current=active;useUi.getState().closeTasks();}},[active]);
+  useEffect(()=>{
+    if(taskThread.current!==active){taskThread.current=active;useUi.getState().closeTasks();}
+    const messages=active ? useConsole.getState().sessions[active]?.messages : [];
+    if(messages?.[messages.length-1]?.taskClarification) useUi.setState({tasksOpen:true,taskFocusId:null});
+  },[active]);
   const selectedModel = useConsole((s) => s.settings.model);
   // 「其他正在生成」的会话 id：用于切走后顶栏指示器跳回（当前会话生成中不显示）
   const otherBusyId = useConsole((s) => {

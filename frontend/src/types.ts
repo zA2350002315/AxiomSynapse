@@ -59,6 +59,7 @@ export interface ChatMessage {
   /** 消息创建时间戳（前端生成，用于显示相对时间；不进 wire 消息） */
   ts?: number;
   pending?: boolean;
+  taskClarification?: string;
   /** 审批已提交、正在续跑 */
   waiting?: boolean;
   /** token 流式写入中 */

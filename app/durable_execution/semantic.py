@@ -7,6 +7,10 @@ from typing import Literal
 from pydantic import BaseModel,ConfigDict,Field
 
 
+class PlanClarification(ValueError):
+    pass
+
+
 class Stage(BaseModel):
     model_config = ConfigDict(extra="forbid")
     goal: str = Field(min_length=1,max_length=500)
@@ -70,7 +74,7 @@ async def plan_with_model(request,agent):
         plan.policy.reason += "。"+source["reason"]
         return plan
     if decision.question:
-        raise ValueError(decision.question)
+        raise PlanClarification(decision.question)
     selected = decision.depth if request.depth == "auto" else request.depth
     maximum = {"direct":1,"balanced":5,"thorough":8}[selected]
     if len(decision.stages) > maximum:

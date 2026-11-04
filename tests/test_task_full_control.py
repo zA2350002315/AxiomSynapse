@@ -106,6 +106,25 @@ def test_semantic_planning_fallback_and_explicit_depth(tmp_path,monkeypatch):
     assert fallback.policy.interpretation_source=='rules'
 
 
+def test_planning_question_is_distinct_from_invalid_plan(monkeypatch):
+    from app import bootstrap
+    from app.durable_execution.semantic import PlanClarification
+    monkeypatch.setattr(bootstrap,'_LOOP',None)
+    decision={'depth':'direct','reason':'clarify','stages':[{'goal':'research'}],'question':'Which scope?'}
+    with pytest.raises(PlanClarification, match='Which scope'):
+        asyncio.run(plan_with_model(PlanRequest(goal='research'),fake_agent(json.dumps(decision))))
+
+
+def test_planning_api_returns_question_as_dialogue(monkeypatch):
+    from app import api_durable, bootstrap
+    monkeypatch.setattr(bootstrap,'_LOOP',None)
+    async def body(_request): return {'goal':'research'}
+    monkeypatch.setattr(api_durable,'_body_json',body)
+    decision={'depth':'direct','reason':'clarify','stages':[{'goal':'research'}],'question':'Which scope?'}
+    response=asyncio.run(api_durable.durable_preview_plan(None,SimpleNamespace(agent=fake_agent(json.dumps(decision)))))
+    assert json.loads(response.body)['data']=={'question':'Which scope?'}
+
+
 def test_intent_clarification_manual_override_and_cache(tmp_path,monkeypatch):
     from app import bootstrap
     monkeypatch.setattr(bootstrap,'_LOOP',None)
