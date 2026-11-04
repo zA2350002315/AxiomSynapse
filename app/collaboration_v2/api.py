@@ -394,6 +394,7 @@ async def list_history(ctx=Depends(get_auth_ctx)):
             except Exception as e:
                 logger.error(f"[collab-v2] Read history error: {e}")
 
+    history.sort(key=lambda item: item.get("created_at") or 0, reverse=True)
     return _make_response(history[:50])
 
 
@@ -421,8 +422,8 @@ async def restore_history(session_id: str, ctx=Depends(get_auth_ctx)):
         raise HTTPException(403, "无权访问该会话")
     if session_id in _sessions:
         raise HTTPException(409, "会话仍在运行，请返回现有会话")
-    if data.get("status") not in (SessionStatus.RUNNING.value, SessionStatus.PAUSING.value, SessionStatus.PAUSED.value):
-        raise HTTPException(400, "该会话无需恢复")
+    if data.get("status") not in {status.value for status in SessionStatus}:
+        raise HTTPException(400, "会话状态无效，无法打开历史")
     session = CollaborationSession.from_snapshot(data)
     _bind_session(session)
     _sessions[session_id] = session

@@ -1020,6 +1020,12 @@
 .collab-v2-start-btn:disabled { opacity:.45; cursor:not-allowed; }
 .collab-v2-start-roles { color:var(--txt3); }
 .collab-v2-role-tag { padding:5px 10px; background:var(--surface); color:var(--txt2); font-size:12px; font-weight:500; }
+.collab-history-list { margin-top:26px; text-align:left; }
+.collab-history-list h3 { margin:0 0 10px; color:var(--txt2); font-size:12px; font-weight:600; }
+.collab-history-entry { display:flex; align-items:center; justify-content:space-between; gap:12px; width:100%; margin-top:6px; padding:11px 12px; border:1px solid var(--line); border-radius:10px; background:var(--surface); color:var(--txt); text-align:left; cursor:pointer; }
+.collab-history-entry:hover { background:var(--surface-hover); border-color:var(--border-strong); }
+.collab-history-entry span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.collab-history-entry small { flex-shrink:0; color:var(--txt3); }
 .collab-v2-toolbar { min-height:64px; padding:12px 20px; background:var(--chat-bg); }
 .collab-v2-toolbar-left, .collab-v2-toolbar-right { gap:8px; }
 .collab-v2-toolbar-icon { display:grid; place-items:center; width:33px; height:33px; border:1px solid var(--line); border-radius:10px; background:var(--surface); }

@@ -58,7 +58,7 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
   const [showResume, setShowResume] = useState(false);
   const resumeRef = useRef<HTMLElement>(null);
   const resumeTriggerRef = useRef<HTMLButtonElement>(null);
-  const [interrupted, setInterrupted] = useState<HistoryItem[]>([]);
+  const [history, setHistory] = useState<HistoryItem[]>([]);
   const [historyError, setHistoryError] = useState("");
   const [artifacts, setArtifacts] = useState<CollabArtifact[] | null>(null);
   const [preview, setPreview] = useState<CollabArtifactPreview | null>(null);
@@ -127,8 +127,8 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
     if (sessionId) return;
     let active = true;
     collabV2Api.listHistory().then((items) => {
-      if (active) setInterrupted(items.filter((item) => item.status === "running" || item.status === "pausing" || item.status === "paused"));
-    }).catch(() => { if (active) setHistoryError("无法读取可恢复的协作会话"); });
+      if (active) { setHistory(items); setHistoryError(""); }
+    }).catch(() => { if (active) setHistoryError("无法读取协作历史"); });
     return () => { active = false; };
   }, [sessionId]);
 
@@ -205,10 +205,12 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
             <span className="collab-v2-role-tag">研究</span>
             <span className="collab-v2-role-tag">写作</span>
           </div>
-          {interrupted.length > 0 && <div className="collab-v2-start-roles">
-            <span>未结束的协作：</span>
-            {interrupted.map((item) => <button key={item.session_id} className="collab-v2-toolbar-btn" onClick={() => void openHistory(item.session_id)}>{item.user_request || item.session_id}</button>)}
-          </div>}
+          {history.length > 0 && <section className="collab-history-list" aria-label="协作历史">
+            <h3>最近的协作</h3>
+            {history.map((item) => <button key={item.session_id} className="collab-history-entry" disabled={isLoading} onClick={() => void openHistory(item.session_id)}>
+              <span>{item.user_request || item.session_id}</span><small>{item.status === "completed" ? "已结束" : item.status === "stopped" ? "已停止" : item.status === "failed" ? "失败" : "待恢复"} · {item.message_count} 条记录</small>
+            </button>)}
+          </section>}
         </div>
 
         {isLoading && (
@@ -241,6 +243,7 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
         </div>
 
         <div className="collab-v2-toolbar-right">
+          <button className="collab-v2-toolbar-btn" onClick={newSession}>协作历史</button>
           {isRunning && (
             <>
               <button className="collab-v2-toolbar-btn" onClick={pauseSession}>

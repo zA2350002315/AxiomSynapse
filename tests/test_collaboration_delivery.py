@@ -265,6 +265,41 @@ def test_restore_enforces_owner_and_does_not_replace_live_session(tmp_path, monk
     asyncio.run(scenario())
 
 
+def test_completed_history_opens_after_restart_without_restarting_or_changing_record(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    import pytest
+    from fastapi import HTTPException
+    import app.collaboration_v2.session as session_module
+    import app.collaboration_v2.api as api
+    monkeypatch.setattr(session_module, "_COLLAB_HISTORY_DIR", tmp_path)
+    monkeypatch.setattr(api, "_COLLAB_HISTORY_DIR", tmp_path)
+    monkeypatch.setattr(api, "_sessions", {})
+    async def scenario():
+        session = CollaborationSession(roles=["leader"])
+        session.owner_id = "alice"
+        session.message_bus.subscribe(session._on_message)
+        await session.send_user_message("已保存的讨论")
+        session.status = session_module.SessionStatus.COMPLETED
+        session.completed_at = 12345.0
+        session.task_acceptance = {"status":"user_confirmed", "artifacts":{}, "message_id":"m1"}
+        session._save_to_history()
+        path = tmp_path / f"{session.session_id}.json"
+        original = path.read_bytes()
+        with pytest.raises(HTTPException) as denied:
+            await api.restore_history(session.session_id, SimpleNamespace(user_role="restricted", user_id="bob"))
+        assert denied.value.status_code == 403
+        result = await api.restore_history(session.session_id, SimpleNamespace(user_role="restricted", user_id="alice"))
+        restored = api._sessions[session.session_id]
+        assert result["data"]["status"] == "completed"
+        assert result["data"]["completed_at"] == 12345.0
+        assert result["data"]["task_acceptance"]["status"] == "user_confirmed"
+        assert restored.get_messages()[0]["content"] == "已保存的讨论"
+        assert restored._speech_task is None and not restored._restored
+        assert path.read_bytes() == original
+    asyncio.run(scenario())
+
+
 def test_acceptance_rechecks_actual_artifact_before_user_confirmation(tmp_path, monkeypatch):
     import hashlib
     from types import SimpleNamespace

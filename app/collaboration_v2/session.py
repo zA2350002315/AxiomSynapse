@@ -784,13 +784,16 @@ class CollaborationSession:
         session.owner_id = data.get("owner_id", "local")
         session.user_request = data.get("user_request", "")
         session.created_at = data.get("created_at", time.time())
-        session.status = SessionStatus.PAUSED
+        status = SessionStatus(data.get("status", SessionStatus.RUNNING.value))
+        terminal = status in (SessionStatus.COMPLETED, SessionStatus.STOPPED, SessionStatus.FAILED)
+        session.status = status if terminal else SessionStatus.PAUSED
+        session.completed_at = data.get("completed_at") if terminal else None
         session.task_acceptance = data.get("task_acceptance", {"status": "not_configured"})
         session.pending_approvals = {
             key: ({**value, "resolution_state": "outcome_unknown"} if value.get("resolution_state") == "resolving" else value)
             for key, value in data.get("pending_approvals", {}).items()
         }
-        session._restored = True
+        session._restored = not terminal
         restored_agents = {}
         for agent, saved in zip(session.agents.values(), data.get("agents", [])):
             agent.agent_id = saved["agent_id"]
