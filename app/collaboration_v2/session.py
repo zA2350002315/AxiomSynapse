@@ -449,7 +449,7 @@ class CollaborationSession:
     async def _speech_loop(self) -> None:
         """按就绪任务推进协作，成员交回结果后立即启动后续角色。"""
         active: Dict[str, asyncio.Task] = {}
-        published_count = 0
+        completed_turn = False
 
         async def speak(agent):
             try:
@@ -473,10 +473,12 @@ class CollaborationSession:
         try:
             while self.status in (SessionStatus.RUNNING, SessionStatus.PAUSING, SessionStatus.PAUSED):
                 finished = [agent_id for agent_id, task in active.items() if task.done()]
+                if finished:
+                    completed_turn = True
                 for agent_id in finished:
                     task = active.pop(agent_id)
                     if not task.cancelled():
-                        published_count += task.result()
+                        task.result()
 
                 if self.status == SessionStatus.PAUSING and not active:
                     await self._finish_pause()
@@ -495,6 +497,7 @@ class CollaborationSession:
                         self.speech_scheduler.cancel_request(req.agent_id)
                         self.speech_scheduler.increment_total_speeches()
                         active[req.agent_id] = asyncio.create_task(speak(agent))
+                        completed_turn = False
                         if at_limit():
                             break
 
@@ -510,10 +513,9 @@ class CollaborationSession:
                             await self._complete()
                             return
                         continue
-                    if finished and published_count == 0 and self.speech_scheduler.get_waiting_count() == 0:
+                    if completed_turn and self.speech_scheduler.get_waiting_count() == 0:
                         await self._complete()
                         return
-                    published_count = 0
                     await self.speech_scheduler.wait_for_speech_opportunity(timeout=1.0)
                     continue
 

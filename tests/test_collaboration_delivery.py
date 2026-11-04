@@ -154,20 +154,33 @@ def test_agent_claiming_final_conclusion_does_not_end_session(tmp_path, monkeypa
     import app.collaboration_v2.session as module
     monkeypatch.setattr(module, "_COLLAB_HISTORY_DIR", tmp_path)
     async def scenario():
-        session = CollaborationSession(roles=["leader"])
-        agent = next(iter(session.agents.values()))
+        session = CollaborationSession(roles=["leader", "researcher"])
+        agent, researcher = session.agents.values()
+        started, release, final = asyncio.Event(), asyncio.Event(), asyncio.Event()
         async def speech():
+            await started.wait()
             return "最终结论：还有产物需要检查。"
+        async def research():
+            started.set()
+            await release.wait()
+            return ""
+        async def on_message(message):
+            if message.sender_id == agent.agent_id: final.set()
         agent.generate_speech = speech
+        researcher.generate_speech = research
+        session.message_bus.subscribe(on_message)
         await session.start("生成报告")
-        for _ in range(50):
-            if session.speech_scheduler.get_total_speeches():
-                break
-            await asyncio.sleep(0.01)
-        await asyncio.sleep(0.05)
-        assert session.status.value == "running"
-        assert session.get_status()["task_acceptance"]["status"] == "not_configured"
-        await session.stop()
+        await session.speech_scheduler.request_speech(researcher.agent_id, 10)
+        try:
+            await asyncio.wait_for(final.wait(), 2)
+            assert session.status.value == "running"
+            assert session.get_status()["task_acceptance"]["status"] == "not_configured"
+            release.set()
+            await asyncio.wait_for(asyncio.shield(session._speech_task), 2)
+            assert session.status.value == "completed"
+            assert session.get_status()["task_acceptance"]["status"] == "not_configured"
+        finally:
+            if session.status.value != "completed": await session.stop()
     asyncio.run(scenario())
 
 
