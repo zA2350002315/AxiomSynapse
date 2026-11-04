@@ -78,6 +78,8 @@
 .task-save-card > div { flex: 1; min-width: 160px; }
 .task-save-card h3 { font-size: 13px; }
 .task-save-card p { font-size: 11px; color: var(--txt3); line-height: 1.8; margin: 6px 0 0; }
+.task-save-card pre { max-height:240px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; padding:12px; border:1px solid var(--line); border-radius:8px; background:var(--pre-bg); color:var(--pre-text); font:11px/1.6 var(--font-mono); }
+.task-save-card summary { color:var(--txt2); cursor:pointer; font-size:12px; }
 .task-save-card > .ui-btn { width: 100%; min-height: 38px; justify-content: center; }
 .task-text-button { display: inline-flex; align-items: center; justify-content: center; gap: 4px; width: 100%; font-size: 11px; }
 .task-program { padding: 4px 0 18px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }

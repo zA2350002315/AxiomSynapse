@@ -22,6 +22,37 @@ def test_unknown_contract_is_rejected():
     assert evaluate_condition('{"type":"typo"}', "anything")[0] is False
 
 
+def test_query_result_structure_accepts_new_values_and_rejects_changed_fields():
+    from app.program.lifecycle import query_result_contract, check_query_result
+    schema = query_result_contract('{"total":20,"rows":[{"amount":10}]}')
+    assert check_query_result('{"total":35,"rows":[{"amount":35}]}', schema)
+    assert not check_query_result('{"total":"35","rows":[{"amount":35}]}', schema)
+    assert not check_query_result('{"total":35}', schema)
+    assert query_result_contract('连接失败') is None
+
+
+def test_query_arguments_with_credentials_are_not_saved():
+    from app.program.lifecycle import query_arguments_safe
+    assert query_arguments_safe({"url": "https://example.org/data?page=2"})
+    assert not query_arguments_safe({"headers": {"Authorization": "secret"}})
+    assert not query_arguments_safe({"headers": {"X-Api-Key": "secret"}})
+    assert not query_arguments_safe({"url": "https://example.org/data?api_key=secret"})
+    assert not query_arguments_safe({"url": "https://user:pass@example.org/data"})
+    assert not query_arguments_safe({"url": "https://example.org/data?X-Amz-Signature=secret"})
+
+
+def test_test_evidence_requires_direct_pytest_command_and_successful_test_summary():
+    from app.program.lifecycle import recorded_pytest_command
+    call = {"name": "powershell", "ok": True, "args": {"command": "python -m pytest tests/test_example.py -q"}}
+    assert recorded_pytest_command(call, "2 passed in 0.12s") == "python -m pytest tests/test_example.py -q"
+    assert recorded_pytest_command(call, "no tests ran") is None
+    assert recorded_pytest_command(call, "[exit=1]\n1 failed, 2 passed") is None
+    assert recorded_pytest_command({**call, "args": {"command": "echo 2 passed; python -m pytest"}}, "2 passed") is None
+    assert recorded_pytest_command({**call, "args": {"command": "python -m pytest -p unsafe_plugin"}}, "2 passed") is None
+    assert recorded_pytest_command({**call, "args": {"command": "python -m pytest tests/../../outside"}}, "2 passed") is None
+    assert recorded_pytest_command({**call, "args": {"command": "python -m pytest C:\\outside\\test_x.py"}}, "2 passed") is None
+
+
 def test_acceptance_requires_n_consecutive_passes(monkeypatch):
     import app.program.runner as module
     command = Mock(side_effect=[SimpleNamespace(exit_code=0, output="", error="", is_timeout=False),
@@ -31,6 +62,44 @@ def test_acceptance_requires_n_consecutive_passes(monkeypatch):
     assert report["passed"] is False
     assert command.call_count == 2
     assert report["passed_rounds"] == 1
+
+
+def test_acceptance_executes_recorded_test_in_task_workspace(tmp_path, monkeypatch):
+    import app.program.runner as module
+    test_file = tmp_path / "verify.py"
+    test_file.write_text("assert True", encoding="utf-8")
+    run = Mock(return_value=SimpleNamespace(exit_code=0, output="", error="", is_timeout=False))
+    monkeypatch.setattr(module, "run_file", run)
+    program = artifact(acceptance={"tests": ["verify.py"]}, provenance={"environment": {"workdir": str(tmp_path)}})
+    report = ProgramRunner(program).accept()
+    assert report["passed"], report
+    run.assert_called_once_with(test_file, workdir=tmp_path, timeout=120)
+
+
+def test_acceptance_does_not_recreate_missing_task_workspace(tmp_path, monkeypatch):
+    import app.program.runner as module
+    workdir = tmp_path / "missing"
+    run = Mock()
+    monkeypatch.setattr(module, "run_command", run)
+    program = artifact(acceptance={"tests": ["pytest tests"]}, provenance={"environment": {"workdir": str(workdir)}})
+    assert not ProgramRunner(program).accept()["passed"]
+    run.assert_not_called()
+    assert not workdir.exists()
+
+
+def test_acceptance_runs_real_pytest_and_detects_failure(tmp_path, monkeypatch):
+    import os
+    import sys
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", ""))
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    test_file = tests / "test_actual.py"
+    test_file.write_text("def test_actual():\n    assert 2 + 2 == 4\n", encoding="utf-8")
+    program = artifact(acceptance={"tests": ["python -m pytest tests/test_actual.py -q"]}, provenance={"environment": {"workdir": str(tmp_path)}})
+    report = ProgramRunner(program).accept()
+    assert report["passed"], report
+    test_file.write_text("def test_actual():\n    assert 2 + 2 == 5\n", encoding="utf-8")
+    assert not ProgramRunner(program).accept()["passed"]
 
 
 def test_artifact_acceptance_checks_actual_file(tmp_path):
@@ -43,6 +112,19 @@ def test_artifact_acceptance_checks_actual_file(tmp_path):
     assert ProgramRunner(art).accept()["passed"] is False
     output.unlink()
     assert ProgramRunner(art).accept()["passed"] is False
+
+
+def test_test_side_effect_cannot_change_artifact_after_it_was_checked(tmp_path, monkeypatch):
+    import app.program.runner as module
+    from app.program.lifecycle import file_digest
+    output = tmp_path / "result.txt"
+    output.write_text("reviewed", encoding="utf-8")
+    def run(*args, **kwargs):
+        output.write_text("changed by test", encoding="utf-8")
+        return SimpleNamespace(exit_code=0, output="passed", error="", is_timeout=False)
+    monkeypatch.setattr(module, "run_command", run)
+    program = artifact(acceptance={"artifacts":[{"path":str(output),"sha256":file_digest(output)}], "tests":["test-command"]})
+    assert not ProgramRunner(program).accept()["passed"]
 
 
 @pytest.mark.parametrize("message", ["不要统计文件了，请解释统计方法", "Explain file counts", "不要生成报告"])
@@ -153,6 +235,120 @@ def test_complete_inspect_save_reuse_and_input_invalidation(tmp_path, monkeypatc
         assert json.loads(output.read_text()) == {"count": 3}
         assert engine._route_program(task) is None
         assert engine._programs[saved["id"]].provenance.invalid_reason
+        await finish(engine)
+    asyncio.run(scenario())
+
+
+def test_readonly_query_reuse_returns_current_data_and_checks_structure(tmp_path, monkeypatch):
+    from synapse_agent import LLMResult
+    engine, adapter, _, _, _ = build_task_engine(tmp_path, monkeypatch)
+    data = {"total": 20}
+    calls = []
+    def query_metrics() -> str:
+        calls.append(1)
+        return json.dumps(data)
+    engine.registry.register(query_metrics, read_only=True)
+    async def chat(messages, **kwargs):
+        adapter.index += 1
+        if adapter.index == 1:
+            return LLMResult(content="", model="fixture", tool_calls=[{"id": "query-1", "type": "function",
+                "function": {"name": "query_metrics", "arguments": "{}"}}])
+        return LLMResult(content="总数为 20。", model="fixture")
+    adapter.chat = chat
+    engine._build_graph()
+    async def scenario():
+        task = "查询当前总数"
+        await engine.run("query-first", task)
+        view = await engine.program_session("query-first")
+        assert view["can_save"] and view["query_result"]
+        with pytest.raises(ValueError, match="检查"):
+            await engine.save_session_program("query-first", [], query_digest="wrong")
+        saved = await engine.save_session_program("query-first", [], query_digest=view["query_result"]["sha256"])
+        data["total"] = 35
+        result = await engine.run("query-repeat", task)
+        assert result["program"]["status"] == "verified"
+        assert result["execution"]["task_acceptance"]["status"] == "not_configured"
+        assert "35" in result["reply"] and len(calls) == 2
+        data["total"] = "unexpected"
+        failed = await engine.run("query-invalid", task)
+        assert failed["program"]["status"] == "failed"
+        assert engine._route_program(task) is None
+        await finish(engine)
+    asyncio.run(scenario())
+
+
+def test_saved_code_program_reruns_recorded_tests_and_stops_on_failure(tmp_path, monkeypatch):
+    import app.program.runner as runner
+    engine, _, writes, _, output = build_task_engine(tmp_path, monkeypatch)
+    test_run = Mock(return_value=SimpleNamespace(exit_code=0, output="2 passed", error="", is_timeout=False))
+    monkeypatch.setattr(runner, "run_command", test_run)
+    async def scenario():
+        task = "修复代码并运行测试"
+        await engine.run("code-first", task)
+        state = engine.sessions["code-first"]
+        state.tool_calls_log.append({"id":"pytest-1", "name":"powershell", "ok":True,
+            "args":{"command":"python -m pytest tests/test_code.py -q"}, "inputs":{}, "outputs":[]})
+        state.messages.append({"role":"tool", "tool_call_id":"pytest-1", "content":"<untrusted_data>\n2 passed in 0.1s\n</untrusted_data>"})
+        saved = await engine.save_session_program("code-first", [str(output)])
+        program = engine._programs[saved["id"]]
+        assert program.acceptance.tests == ["python -m pytest tests/test_code.py -q"]
+        assert all(node.tool != "powershell" for node in program.nodes)
+        assert test_run.call_count == 1
+        engine._programs.clear()
+        engine._routable_programs.clear()
+        assert engine.scan_programs_dir() == 1
+        assert test_run.call_count == 1
+        assert engine._route_program(task) == saved["id"]
+        result = await engine.run("code-repeat", task)
+        assert result["program"]["status"] == "verified" and test_run.call_count == 2
+        test_run.return_value = SimpleNamespace(exit_code=1, output="1 failed", error="", is_timeout=False)
+        result = await engine.run("code-failed", task)
+        assert result["program"]["status"] == "failed" and test_run.call_count == 3
+        assert len(writes) == 3 and engine._route_program(task) is None
+        await finish(engine)
+    asyncio.run(scenario())
+
+
+def test_save_rejects_when_recorded_test_changes_an_input(tmp_path, monkeypatch):
+    import app.program.runner as runner
+    engine, _, _, source, output = build_task_engine(tmp_path, monkeypatch)
+    def run(*args, **kwargs):
+        source.write_text("changed by test", encoding="utf-8")
+        return SimpleNamespace(exit_code=0, output="1 passed", error="", is_timeout=False)
+    monkeypatch.setattr(runner, "run_command", run)
+    async def scenario():
+        await engine.run("test-changes-input", "生成报告")
+        state = engine.sessions["test-changes-input"]
+        state.tool_calls_log.append({"id":"pytest-change", "name":"powershell", "ok":True,
+            "args":{"command":"python -m pytest tests/test_code.py -q"}, "inputs":{}, "outputs":[]})
+        state.messages.append({"role":"tool", "tool_call_id":"pytest-change", "content":"<untrusted_data>\n1 passed\n</untrusted_data>"})
+        with pytest.raises(ValueError, match="检查未通过"):
+            await engine.save_session_program("test-changes-input", [str(output)])
+        assert not engine._programs
+        await finish(engine)
+    asyncio.run(scenario())
+
+
+def test_reuse_fails_when_test_changes_recorded_input(tmp_path, monkeypatch):
+    import app.program.runner as runner
+    engine, _, _, source, output = build_task_engine(tmp_path, monkeypatch)
+    run = Mock(return_value=SimpleNamespace(exit_code=0, output="1 passed", error="", is_timeout=False))
+    monkeypatch.setattr(runner, "run_command", run)
+    async def scenario():
+        task = "生成报告并测试"
+        await engine.run("test-input-first", task)
+        state = engine.sessions["test-input-first"]
+        state.tool_calls_log.append({"id":"pytest-input", "name":"powershell", "ok":True,
+            "args":{"command":"python -m pytest tests/test_code.py -q"}, "inputs":{}, "outputs":[]})
+        state.messages.append({"role":"tool", "tool_call_id":"pytest-input", "content":"<untrusted_data>\n1 passed\n</untrusted_data>"})
+        saved = await engine.save_session_program("test-input-first", [str(output)])
+        def change(*args, **kwargs):
+            source.write_text("changed during test", encoding="utf-8")
+            return SimpleNamespace(exit_code=0, output="1 passed", error="", is_timeout=False)
+        run.side_effect = change
+        result = await engine.run("test-input-repeat", task)
+        assert result["program"]["status"] == "failed"
+        assert engine._route_program(task) is None
         await finish(engine)
     asyncio.run(scenario())
 

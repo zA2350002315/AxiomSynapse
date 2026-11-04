@@ -161,6 +161,12 @@ def wrap_program_node(h, node_cfg: Dict[str, Any]):
             try:
                 _no = sp.setdefault(state, "_node_out", {})
                 _no[nid] = (state.messages[-1].get("content", "") if state.messages else "")
+                if node_cfg.get("handler") == "tool_node" and state.tool_calls_log:
+                    from app.program.lifecycle import query_tool_output
+                    from app.graph_runtime import variables
+                    value = query_tool_output(state, state.tool_calls_log[-1])
+                    if value is not None:
+                        variables.set_outputs(state, nid, {"output": value})
             except Exception:  # noqa: BLE001
                 pass
         if pb and pb.get("max_tokens"):

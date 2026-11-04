@@ -18,7 +18,9 @@ from __future__ import annotations
 import asyncio
 import os
 import shlex
+import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -96,21 +98,39 @@ class ProgramRunner:
                     "passed_rounds": 0, "reason": "artifact 未声明 acceptance 验收测试或产物"}
         details: List[Dict[str, Any]] = []
         passed_rounds = 0
+        recorded_workdir = self.artifact.provenance.environment.get("workdir")
+        workdir = Path(recorded_workdir) if recorded_workdir else None
+        if workdir and not workdir.is_dir():
+            return {"passed": False, "details": [], "met": False,
+                    "passed_rounds": 0, "reason": "任务工作目录不可用"}
         for round_index in range(acceptance.pass_n):
             current = check_artifacts(acceptance.artifacts)
             for test in acceptance.tests:
                 try:
                     path = Path(test.strip())
                     if not path.is_absolute():
-                        path = _REPO_ROOT / path
-                    result = (run_file(path, timeout=timeout_s) if path.exists()
-                              else run_command(shlex.split(test), timeout=timeout_s))
+                        path = (workdir or _REPO_ROOT) / path
+                    argv = test.split() if self.artifact.provenance.recorded_tests else shlex.split(test)
+                    if argv:
+                        argv[0] = shutil.which(argv[0]) or argv[0]
+                    if workdir:
+                        if not path.exists() and len(argv) >= 3 and Path(argv[0]).name.lower() in ("python", "python.exe") and argv[1:3] == ["-m", "pytest"]:
+                            with tempfile.TemporaryDirectory(prefix="axiom-pytest-cache-") as cache:
+                                result = run_command([argv[0], "-X", f"pycache_prefix={cache}", *argv[1:]], workdir=workdir, timeout=timeout_s)
+                        else:
+                            result = (run_file(path, workdir=workdir, timeout=timeout_s) if path.exists()
+                                      else run_command(argv, workdir=workdir, timeout=timeout_s))
+                    else:
+                        result = (run_file(path, timeout=timeout_s) if path.exists()
+                                  else run_command(argv, timeout=timeout_s))
                     rc = -1 if result.is_timeout else result.exit_code
                     output = (result.output or "") + (result.error or "")
                 except Exception as exc:  # noqa: BLE001
                     rc, output = -1, f"验收执行失败：{exc}"
                 current.append({"test": test, "returncode": rc, "ok": rc == 0,
                                 "output": output[:500], "kind": "test"})
+            if acceptance.tests and acceptance.artifacts:
+                current.extend(check_artifacts(acceptance.artifacts))
             details.extend({**detail, "round": round_index + 1} for detail in current)
             if not all(detail["ok"] for detail in current):
                 break

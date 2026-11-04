@@ -139,7 +139,10 @@ def execution_summary(state) -> dict:
     program = sp.get(state, "_program_result") or {}
     acceptance = program.get("acceptance")
     task_acceptance = {"status": "not_configured"}
-    if acceptance is not None or program.get("status") == "failed":
+    if (acceptance or {}).get("scope") == "query_structure" and program.get("status") == "verified":
+        task_acceptance = {"status": "not_configured", "reason": "查询结构通过，业务结果仍需检查",
+                           "checks": acceptance.get("details", [])}
+    elif acceptance is not None or program.get("status") == "failed":
         task_acceptance = {"status": "passed" if program.get("status") == "verified" else "failed",
                            "source": "program_contract", "reason": program.get("reason"),
                            "checks": (acceptance or {}).get("details", [])}

@@ -34,7 +34,7 @@ class ProgramMixin:
         return self.enable_program_routing
 
     def register_program(self, source, *, verified_ok: bool = False,
-                         persist: bool = True) -> str:
+                         persist: bool = True, acceptance_passed: Optional[bool] = None) -> str:
         """注册一个程序（供路由匹配）。source 可为：
         - dict：工件 JSON
         - str/Path：工件 JSON 文件路径
@@ -62,6 +62,7 @@ class ProgramMixin:
             raise TypeError(f"不支持的 program source 类型：{type(source)}")
         from app.safe_paths import child_path
         child_path(Path.cwd(), art.id)
+        local_snapshot = _from_file and Path(source).resolve() == (self._programs_dir() / f"{art.id}.json").resolve()
         errors = ProgramRunner(art).validate()
         if errors:
             raise ValueError("程序拓扑无效：" + "; ".join(errors))
@@ -77,7 +78,7 @@ class ProgramMixin:
         # 与否，不是模型自述（与已砍的 distill 回流相反）。显式 @program <id> 直呼
         # 不受限（用户明确意图，且运行失败有 recompile 自愈兜底）。
         if self._require_program_acceptance:
-            _ok = self._program_accepted(art)
+            _ok = self._program_accepted(art, run_recorded_tests=not local_snapshot) if acceptance_passed is None else acceptance_passed
             if _ok:
                 self._routable_programs.add(art.id)
             else:
@@ -275,7 +276,7 @@ class ProgramMixin:
                 "id": art.id, "version": art.version, "nodes": len(art.nodes),
                 "match_keywords": (m.keywords if m else []),
                 "match_regex": (m.regex if m else None),
-                "has_acceptance": bool(art.acceptance.tests or art.acceptance.artifacts),
+                "has_acceptance": bool(art.acceptance.tests or art.acceptance.artifacts or art.acceptance.query_result),
                 "invalid_reason": art.provenance.invalid_reason,
                 "match_exact": m.exact if m else None,
                 "source_thread": art.provenance.source_thread,
@@ -292,7 +293,7 @@ class ProgramMixin:
             })
         return out
 
-    def _program_accepted(self, art) -> bool:
+    def _program_accepted(self, art, *, run_recorded_tests: bool = True) -> bool:
         from app.program.runner import ProgramRunner
         from app.program.lifecycle import environment_change
         from app.sandbox import _workdir
@@ -301,14 +302,37 @@ class ProgramMixin:
                 return False
             if art.provenance.environment and environment_change(art, self.registry, _workdir()):
                 return False
-            return bool(ProgramRunner(art).accept().get("passed"))
+            if art.provenance.recorded_tests and not run_recorded_tests:
+                from app.program.lifecycle import check_artifacts
+                return bool(art.provenance.source_thread and art.provenance.run_verified
+                            and art.provenance.environment and art.acceptance.tests and art.acceptance.artifacts
+                            and all(item["ok"] for item in check_artifacts(art.acceptance.artifacts)))
+            query = art.acceptance.query_result
+            if query:
+                from app.durable_execution.runtime import read_tool_allowed
+                from app.program.lifecycle import query_arguments_safe
+                tools = [node for node in art.nodes if node.kind == "tool"]
+                return bool(not art.acceptance.tests and not art.acceptance.artifacts
+                            and art.provenance.source_thread and art.provenance.run_verified
+                            and len(art.nodes) == 2 and art.nodes[0].kind == "tool"
+                            and art.nodes[1].kind == "answer"
+                            and art.nodes[1].template == "本次查询结果：\n{{step_0.output}}"
+                            and art.nodes[0].id == "step_0" and art.edges == [["step_0", "done"]]
+                            and len(tools) == 1 and tools[0].tool == query.tool
+                            and read_tool_allowed(query.tool, self.registry) and query_arguments_safe(tools[0].args)
+                            and query.structure.get("type") in ("object", "array"))
+            passed = bool(ProgramRunner(art).accept().get("passed"))
+            return bool(passed and (not art.acceptance.tests or not art.provenance.environment
+                                    or not environment_change(art, self.registry, _workdir())))
         except Exception as exc:  # noqa: BLE001
             logger.warning("[program] %s 验收失败: %s", art.id, exc)
             return False
 
     async def program_session(self, thread_id: str) -> Dict[str, Any]:
         """当前任务的执行、文件证据与恢复信息；不扫描其他会话或弹窗。"""
-        from app.program.lifecycle import file_digest, workspace_file
+        from app.program.lifecycle import file_digest, workspace_file, query_tool_output, query_result_contract, recorded_pytest_command, recorded_tool_output, query_arguments_safe
+        from app.durable_execution.runtime import read_tool_allowed
+        import hashlib
         from app.sandbox import _workdir
         from app.state_schema import sp
         from app import session_checkpoint
@@ -335,6 +359,15 @@ class ProgramMixin:
                               "sha256": await asyncio.to_thread(file_digest, path)})
             except (OSError, ValueError):
                 continue
+        query_result = None
+        if state and len(calls) == 1 and calls[0].get("ok"):
+            try:
+                raw = query_tool_output(state, calls[0]) if read_tool_allowed(calls[0]["name"], self.registry) and query_arguments_safe(calls[0].get("args", {})) else None
+                if raw is not None:
+                    query_result = {"content": raw, "sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+                                    "structure": query_result_contract(raw)}
+            except (KeyError, ValueError):
+                pass
         reason = ""
         if not state or not state.final_output:
             reason = "先完成一次包含文件产物的任务"
@@ -344,10 +377,12 @@ class ProgramMixin:
             reason = "本轮为普通对话，没有可复用的工具步骤"
         elif any(not call.get("ok") or "args" not in call for call in calls):
             reason = "本轮缺少完整、成功的工具执行记录，请重新执行任务"
-        elif not files:
+        elif not files and not query_result:
             reason = "尚未发现工作目录内可检查的文件产物"
-        return {"thread_id": thread_id, "can_save": not reason, "reason": reason,
-                "workdir": str(root), "artifacts": files,
+        tests = [command for call in calls if state
+                 and (command := recorded_pytest_command(call, recorded_tool_output(state, call)))]
+        return {"thread_id": thread_id, "can_save": not reason, "reason": reason, "detected_tests": tests,
+                "workdir": str(root), "artifacts": files, "query_result": query_result,
                 "tools": [{"name": c["name"], "ok": c.get("ok"), "error": c.get("error"),
                            "result": c.get("result_preview", "")} for c in calls],
                 "program": sp.get(state, "_program_result") if state else None,
@@ -356,12 +391,13 @@ class ProgramMixin:
                              if checkpoint and checkpoint.status == session_checkpoint.SessionStatus.INTERRUPTED else None)}
 
     async def save_session_program(self, thread_id: str, paths: List[str],
-                                   expected: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+                                   expected: Optional[Dict[str, str]] = None,
+                                   query_digest: Optional[str] = None) -> Dict[str, Any]:
         """将实际成功调用及用户检查过的文件保存为固定任务程序；不再执行工具。"""
         import copy
         import uuid
         from app.program.schema import ProgramArtifact
-        from app.program.lifecycle import capture_environment, file_digest, workspace_file
+        from app.program.lifecycle import capture_environment, file_digest, workspace_file, recorded_pytest_command, recorded_tool_output
         from app.program.runner import ProgramRegistry
         from app.sandbox import _workdir
         lock = self._lock_for(thread_id)
@@ -371,7 +407,10 @@ class ProgramMixin:
             view = await self.program_session(thread_id)
             if not view["can_save"]:
                 raise ValueError(view["reason"])
-            if not paths:
+            query = view.get("query_result") if not paths else None
+            if query and query_digest != query["sha256"]:
+                raise ValueError("请先检查当前查询结果，结果变化后需重新检查")
+            if not paths and not query:
                 raise ValueError("请至少选择一个已经检查的文件产物")
             available = {item["path"] for item in view["artifacts"]}
             root = _workdir().resolve()
@@ -387,24 +426,28 @@ class ProgramMixin:
             state = self.sessions.get(thread_id) or await self.saver.load(thread_id)
             task = next(str(m.get("content", "")) for m in reversed(state.messages) if m.get("role") == "user")
             calls = state.tool_calls_log
+            test_commands = [(index, recorded_pytest_command(call, recorded_tool_output(state, call)))
+                             for index, call in enumerate(calls)] if checks else []
+            test_commands = [(index, command) for index, command in test_commands if command]
+            test_indices = {index for index, _ in test_commands}
             old = next((a for a in self._programs.values()
                         if a.provenance.source_thread == thread_id and a.provenance.source_task == task), None)
-            nodes = [{"id": f"step-{i}", "kind": "tool", "tool": c["name"],
-                      "args": copy.deepcopy(c["args"])} for i, c in enumerate(calls)]
-            nodes.append({"id": "done", "kind": "answer", "template": "已复用经过检查的步骤。产物：\n" + "\n".join(paths)})
+            nodes = [{"id": f"step_{i}", "kind": "tool", "tool": c["name"],
+                      "args": copy.deepcopy(c["args"])} for i, c in enumerate(calls) if i not in test_indices]
+            nodes.append({"id": "done", "kind": "answer", "template": "本次查询结果：\n{{step_0.output}}" if query else "已复用经过检查的步骤。产物：\n" + "\n".join(paths)})
             environment = await asyncio.to_thread(capture_environment, self.registry, calls, root, [c["path"] for c in checks])
             art = ProgramArtifact.model_validate({
                 "id": old.id if old else "task-" + uuid.uuid4().hex[:12],
                 "version": old.version + 1 if old else 1, "task": {"description": task},
                 "nodes": nodes, "edges": [[a["id"], b["id"]] for a, b in zip(nodes, nodes[1:])],
-                "acceptance": {"artifacts": checks}, "match": {"exact": task},
+                "acceptance": {"artifacts": checks, "tests": [command for _, command in test_commands], "query_result": {"tool": calls[0]["name"], "structure": query["structure"]} if query else None}, "match": {"exact": task},
                 "provenance": {"compiled_by": "manual", "source_task": task, "source_thread": thread_id,
-                               "run_verified": True, "environment": environment}})
+                               "run_verified": True, "recorded_tests": bool(test_commands), "environment": environment}})
             if not await asyncio.to_thread(self._program_accepted, art):
-                raise ValueError("产物验收未通过，程序未保存")
+                raise ValueError("结果或测试检查未通过，程序未保存")
             # Publish the file before exposing this version in the in-memory routing pool.
             self._persist_artifact(art)
-            self.register_program(art, persist=False)
+            self.register_program(art, persist=False, acceptance_passed=True)
             ProgramRegistry().promote(art.id, art.version)
             self.enable_program_routing = True
             return {"id": art.id, "version": art.version, "routed": True,
@@ -427,7 +470,7 @@ class ProgramMixin:
                 session_checkpoint.mark_interrupted(thread_id, state)
             elif info.get("status") == "verified":
                 session_checkpoint.mark_completed(thread_id, state)
-            if (info.get("status") in ("verified", "failed") and sp.get(state, "_program_artifact")
+            if (info.get("status") in ("verified", "failed") and (info.get("acceptance") or {}).get("scope") != "query_structure" and sp.get(state, "_program_artifact")
                     and not sp.get(state, "_acceptance_feedback_done")):
                 passed = info["status"] == "verified"
                 for memory_id in state.used_memories or []:
@@ -463,6 +506,16 @@ class ProgramMixin:
         report = None
         if art is None:
             failure = "程序定义已不存在，无法验收恢复后的结果"
+        elif not failure and art.acceptance.query_result:
+            from app.program.lifecycle import check_query_result, query_tool_output
+            calls = getattr(state, "tool_calls_log", [])
+            query = art.acceptance.query_result
+            raw = query_tool_output(state, calls[0]) if state and len(calls) == 1 and calls[0].get("ok") and calls[0].get("name") == query.tool else None
+            passed = raw is not None and check_query_result(raw, query.structure)
+            report = {"passed": passed, "details": [{"kind": "query_structure", "ok": passed}],
+                      "scope": "query_structure"}
+            if not passed:
+                failure = "本次查询结果不可用或结构与已检查结果不符"
         elif not failure and (art.acceptance.tests or art.acceptance.artifacts):
             report = await asyncio.to_thread(ProgramRunner(art).accept)
             calls = getattr(state, "tool_calls_log", [])
@@ -471,7 +524,13 @@ class ProgramMixin:
             if not executed:
                 failure = "工具未完整成功执行，无法确认产物为本次生成"
             elif not report["passed"]:
-                failure = "产物验收未通过"
+                failure = "产物或测试检查未通过"
+            elif art.acceptance.tests and art.provenance.environment:
+                from app.program.lifecycle import environment_change
+                from app.sandbox import _workdir
+                changed = await asyncio.to_thread(environment_change, art, self.registry, _workdir())
+                if changed:
+                    failure = f"测试期间执行环境发生变化：{changed}"
         if failure:
             if art is not None:
                 self._invalidate_program(art, failure)

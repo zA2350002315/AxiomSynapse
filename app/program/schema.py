@@ -126,9 +126,15 @@ class ArtifactCheck(BaseModel):
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
+class QueryResultCheck(BaseModel):
+    tool: str = Field(min_length=1)
+    structure: Dict[str, Any]
+
+
 class Acceptance(BaseModel):
     tests: List[str] = Field(default_factory=list)  # 测试路径或命令
     artifacts: List[ArtifactCheck] = Field(default_factory=list)
+    query_result: Optional[QueryResultCheck] = None
     pass_n: int = Field(default=1, ge=1)                # 连续通过次数门槛
 
 
@@ -138,6 +144,7 @@ class Provenance(BaseModel):
     source_task: Optional[str] = None
     # 执行事实与业务验收分离；该标记不能独立授予自动路由资格。
     run_verified: bool = False
+    recorded_tests: bool = False
     source_thread: Optional[str] = None
     environment: Dict[str, Any] = Field(default_factory=dict)
     invalid_reason: Optional[str] = None

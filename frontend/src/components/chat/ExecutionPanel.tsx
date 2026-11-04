@@ -36,6 +36,7 @@ export default memo(function ExecutionPanel() {
   const [error, setError] = useState("");
   const [working, setWorking] = useState<string | null>(null);
   const [checked, setChecked] = useState<Record<string, string>>({});
+  const [checkedQuery, setCheckedQuery] = useState("");
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof inspectTaskArtifact>> | null>(null);
   const [reload, setReload] = useState(0);
   const scope = useRef(0);
@@ -56,7 +57,7 @@ export default memo(function ExecutionPanel() {
   useEffect(() => {
     scope.current += 1;
     loaded.current = ""; inflight.current = "";
-    setChecked({}); setPreview(null);
+    setChecked({}); setCheckedQuery(""); setPreview(null);
     setWorking(null); setError("");
     setData((current) => current?.session.thread_id === active ? current : null);
     setLoading(false);
@@ -75,6 +76,7 @@ export default memo(function ExecutionPanel() {
       if (request !== scope.current) return;
       loaded.current = key;
       setData(value);
+      setCheckedQuery((current) => current === value.session.query_result?.sha256 ? current : "");
       setChecked((current) => Object.fromEntries(Object.entries(current).filter(([path, hash]) =>
         value.session.artifacts.some((file) => file.path === path && file.sha256 === hash))));
     }).catch((reason) => { if (request === scope.current) setError(reason.message || "执行记录暂时无法读取"); })
@@ -141,7 +143,7 @@ export default memo(function ExecutionPanel() {
   const status = pending ? "等待你的审批" : busy ? "任务执行中" : loading ? "正在读取执行记录"
     : error && !view ? "记录暂不可用"
     : view?.recovery ? "任务可恢复" : failed ? "需要处理" : stopped ? "任务已停止"
-    : view?.program?.status === "invalidated" ? (view.program.fallback ? "已重新执行" : "程序已失效") : view?.program?.status === "verified" ? "产物已验收"
+    : view?.program?.status === "invalidated" ? (view.program.fallback ? "已重新执行" : "程序已失效") : view?.program?.status === "verified" ? "结果检查通过"
     : checkedCount ? `已确认 ${checkedCount}/${view?.artifacts.length || 0} 个产物` : view?.artifacts.length ? "产物待检查" : "本轮执行记录";
   const tone = pending || (!busy && (failed || view?.recovery || error)) ? "attention" : busy ? "active" : "idle";
   const returnToChat = () => {
@@ -192,6 +194,9 @@ export default memo(function ExecutionPanel() {
                 <summary><span className="task-tool-index">{String(index + 1).padStart(2, "0")}</span><Wrench size={14} /><code>{tool.name}</code><span className="task-tool-status">{tool.ok === true ? "成功" : tool.ok === false ? "失败" : "待确认"}</span><ChevronRight size={14} /></summary>
                 <pre>{tool.error || tool.result || "工具已返回，详细结果请查看对话。"}</pre>
               </details>)}</div>
+              {view?.query_result && <div className="task-save-card"><div><h3>检查查询结果</h3><p>再次执行时会重新查询，并检查 JSON 结构；数据内容仍需根据任务判断。</p><pre>{view.query_result.content}</pre><details><summary>查看结构检查规则</summary><pre>{JSON.stringify(view.query_result.structure, null, 2)}</pre></details></div>
+                <Button size="sm" icon={<Check size={14} />} disabled={!!working} onClick={() => setCheckedQuery(view.query_result!.sha256)}>{checkedQuery === view.query_result.sha256 ? "已检查结果" : "确认已检查结果"}</Button>
+                <Button variant="primary" size="sm" icon={<Save size={14} />} loading={working === "save"} disabled={busy || !!working || !view.can_save || checkedQuery !== view.query_result.sha256} onClick={() => void perform("save", () => saveTaskProgram(active, {}, checkedQuery), "查询流程已保存，可在「程序」中再次执行。")} >保存查询流程</Button></div>}
             </>}
             {tab === "task-files" && <>
               <div className="task-section-heading"><div><h3>检查实际产物</h3><p>打开预览或下载文件，确认后再保存执行步骤。</p></div><span className="task-count">{checkedCount} 已确认</span></div>
@@ -208,7 +213,7 @@ export default memo(function ExecutionPanel() {
                 {preview.truncated && <p>预览显示部分内容，请下载查看完整文件。</p>}
                 <Button variant="primary" size="sm" icon={<Check size={14} />} onClick={() => { setChecked((value) => ({ ...value, [preview.path]: preview.sha256 })); setPreview(null); }}>确认产物符合预期</Button>
               </section>}
-              {!!view?.artifacts.length && <div className="task-save-card"><div><h3>保存本次执行</h3><p>{view.reason || (checkedCount ? `已确认 ${checkedCount} 个产物，后续按此检查结果。` : "先检查至少一个文件，确认后即可保存。")}</p></div>
+              {!!view?.artifacts.length && <div className="task-save-card"><div><h3>保存本次执行</h3><p>{view.reason || (checkedCount ? `已确认 ${checkedCount} 个产物，后续按此检查结果。` : "先检查至少一个文件，确认后即可保存。")}</p>{!!view.detected_tests?.length && <p>已识别测试：{view.detected_tests.join("；")}。保存、再次执行和重新启用时会运行这些测试，请确认其副作用。</p>}</div>
                 <Button variant="primary" size="md" icon={<Save size={15} />} loading={working === "save"} disabled={busy || !!working || !view.can_save || !checkedCount}
                   onClick={() => void perform("save", () => saveTaskProgram(active, checked), "程序已保存，可在「程序」中再次执行。")}>保存为可复用程序</Button>
                 {programs.length > 0 && <button className="task-text-button" onClick={() => setTab("task-programs")}>查看本会话的程序 <ChevronRight size={13} /></button>}

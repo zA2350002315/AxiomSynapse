@@ -5,9 +5,118 @@ import hashlib
 import inspect
 import json
 import marshal
+import ntpath
 import os
+import re
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 from synapse_agent import SynapseError
+
+
+def query_arguments_safe(value):
+    """Avoid persisting credentials embedded in saved query arguments."""
+    def sensitive(key):
+        name = str(key).lower().replace("-", "_")
+        return name == "key" or bool(re.search(r"(?:^|_)(?:api_?key|authorization|cookie|token|password|secret|credential|signature)(?:$|_)", name))
+    if isinstance(value, dict):
+        return all(not sensitive(key) and query_arguments_safe(item) for key, item in value.items())
+    if isinstance(value, list):
+        return all(query_arguments_safe(item) for item in value)
+    if isinstance(value, str) and value.lower().startswith(("http://", "https://")):
+        parsed = urlsplit(value)
+        return not (parsed.username or parsed.password or parsed.fragment or any(sensitive(key) for key, _ in parse_qsl(parsed.query, keep_blank_values=True)))
+    if isinstance(value, str) and value.lower().startswith("bearer "):
+        return False
+    return True
+
+
+def query_result_contract(result):
+    """Build a value-independent contract for a complete JSON query result."""
+    try:
+        value = json.loads(result) if isinstance(result, str) else result
+        def shape(item, depth=0):
+            if depth > 12:
+                raise ValueError("结果嵌套过深")
+            if isinstance(item, dict):
+                if not item:
+                    raise ValueError("空对象无法确定结构")
+                return {"type": "object", "properties": {key: shape(val, depth + 1) for key, val in item.items()}}
+            if isinstance(item, list):
+                if not item:
+                    raise ValueError("空列表无法确定结构")
+                first = shape(item[0], depth + 1)
+                if any(shape(val, depth + 1) != first for val in item[1:]):
+                    raise ValueError("列表结构不一致")
+                return {"type": "array", "items": first}
+            if item is None: return {"type": "null"}
+            if isinstance(item, bool): return {"type": "boolean"}
+            if isinstance(item, (int, float)): return {"type": "number"}
+            if isinstance(item, str): return {"type": "string"}
+            raise ValueError("不支持的结果类型")
+        return shape(value) if isinstance(value, (dict, list)) else None
+    except (ValueError, TypeError, RecursionError):
+        return None
+
+
+def check_query_result(result, contract):
+    try:
+        value = json.loads(result) if isinstance(result, str) else result
+        def matches(item, spec):
+            kind = spec.get("type")
+            if kind == "object":
+                return isinstance(item, dict) and bool(spec.get("properties")) and all(
+                    key in item and matches(item[key], sub) for key, sub in spec["properties"].items())
+            if kind == "array":
+                return isinstance(item, list) and all(matches(v, spec["items"]) for v in item)
+            return ((kind == "null" and item is None) or (kind == "boolean" and isinstance(item, bool))
+                    or (kind == "number" and isinstance(item, (int, float)) and not isinstance(item, bool))
+                    or (kind == "string" and isinstance(item, str)))
+        return bool(contract) and matches(value, contract)
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return False
+
+
+def recorded_tool_output(state, call):
+    """Find a complete, non-offloaded output for the recorded tool call."""
+    call_id = call.get("id")
+    if not call_id:
+        return None
+    for message in reversed(state.messages):
+        if message.get("role") != "tool" or message.get("tool_call_id") != call_id:
+            continue
+        value = message.get("content")
+        if not isinstance(value, str):
+            return None
+        prefix, suffix = "<untrusted_data>\n", "\n</untrusted_data>"
+        if value.startswith(prefix) and value.endswith(suffix):
+            value = value[len(prefix):-len(suffix)]
+        if len(value) > 12000 or "[完整输出 " in value or "[输出截断" in value:
+            return None
+        return value
+    return None
+
+
+def query_tool_output(state, call):
+    value = recorded_tool_output(state, call)
+    return value if value is not None and query_result_contract(value) else None
+
+
+def recorded_pytest_command(call, output):
+    """Recognize a direct pytest run with at least one passing test."""
+    command = call.get("args", {}).get("command", "")
+    if call.get("name") != "powershell" or call.get("ok") is not True or not isinstance(command, str):
+        return None
+    if not re.fullmatch(r"python(?:\.exe)?\s+-m\s+pytest(?:\s+(?:-[qvx]+|[\w][\w./\\:-]*))*\s*", command, re.IGNORECASE):
+        return None
+    if any(part == ".." for token in command.split() for part in token.replace("\\", "/").split("/")):
+        return None
+    if any(ntpath.splitdrive(token.split("::", 1)[0])[0] for token in command.split()[3:] if not token.startswith("-")):
+        return None
+    if not isinstance(output, str) or re.search(r"\[exit=-?\d+\]|\b(?:failed|error|errors)\b", output, re.IGNORECASE):
+        return None
+    if not re.search(r"\b[1-9]\d*\s+passed\b", output, re.IGNORECASE):
+        return None
+    return command.strip()
 
 
 def file_digest(path) -> str:

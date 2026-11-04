@@ -644,8 +644,10 @@ export interface TaskExecution {
   reason: string;
   workdir: string;
   artifacts: TaskArtifact[];
+  query_result?: { content: string; sha256: string; structure: Record<string, unknown> } | null;
+  detected_tests?: string[];
   tools: { name: string; ok: boolean; error?: string; result: string }[];
-  program: { id: string; version: number; status: string; reason?: string; reused: boolean; fallback?: boolean } | null;
+  program: { id: string; version: number; status: string; reason?: string; reused: boolean; fallback?: boolean; acceptance?: { scope?: string } } | null;
   recovery: { status: string; summary: string; has_pending_effects: boolean } | null;
 }
 
@@ -657,10 +659,10 @@ export const inspectTaskArtifact = (threadId: string, path: string) =>
   postJson<{ path: string; sha256: string; size: number; content: string; binary: boolean; truncated: boolean }>(
     "/api/program", { action: "inspect_artifact", thread_id: threadId, path });
 
-export const saveTaskProgram = (threadId: string, expected: Record<string, string>) =>
+export const saveTaskProgram = (threadId: string, expected: Record<string, string>, querySha256?: string) =>
   postJson<{ id: string; version: number; note: string }>("/api/program", {
     action: "save_session", thread_id: threadId,
-    artifact_paths: Object.keys(expected), expected_sha256: expected,
+    artifact_paths: Object.keys(expected), expected_sha256: expected, query_sha256: querySha256,
   });
 
 /** 画布试运行：传入当前 artifact + 输入，返回逐节点产出/顺序/最终输出 */

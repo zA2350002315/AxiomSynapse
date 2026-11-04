@@ -13,6 +13,12 @@ const bundle = await build({
 const { currentExecution, executionContext, programOutcome, taskNoticeAction } = await import(
   `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`);
 
+test("query structure checks do not claim business acceptance", () => {
+  const outcome = programOutcome({ status: "verified", acceptance: { scope: "query_structure" } });
+  assert.match(outcome.title, /结构/);
+  assert.match(outcome.description, /仍需/);
+});
+
 test("execution progress uses only the current conversation and latest run", () => {
   const event = (thread_id, event, node, step) => ({ thread_id, event, node, step, ts: "now" });
   const summary = currentExecution([
