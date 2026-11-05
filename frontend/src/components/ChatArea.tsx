@@ -9,7 +9,6 @@ import InputArea from "./InputArea";
 import { useXiaoEState } from "./XiaoE";
 import { ArrowDown, ICON_SIZE } from "../lib/icons";
 import { ChatTop } from "./chat/ChatTop";
-import { ExecutionGraph } from "./chat/ExecutionGraph";
 import { TaskChatBridge } from "./chat/TaskChatBridge";
 import { getContextStats, type ContextStats } from "../lib/api";
 import { useConnectionStatus, onReconnected } from "../hooks/useConnectionStatus";
@@ -352,8 +351,6 @@ export default function ChatArea() {
         onJumpToBusy={jumpToBusy}
         onToggleLog={() => useUi.getState().toggleBottomLog()}
       />
-      <ExecutionGraph />
-
       {!isConnected && (
         <div className="conn-banner">
           <span className="conn-dot" />

@@ -39,6 +39,16 @@ def isolated_history(tmp_path, monkeypatch):
     monkeypatch.setattr(chat_history, "_migrated", False)
 
 
+def test_message_execution_trace_survives_history_storage():
+    from app import chat_history
+    messages = [{"id": "a1", "role": "assistant", "content": "完成", "execution_trace": [
+        {"event": "node_end", "thread_id": "thread", "node": "tool_node", "step": 1,
+         "tool": {"name": "read_file", "ok": True, "calls": [{"name": "read_file", "result_preview": "结果"}]}},
+    ]}]
+    chat_history.save_thread("thread", "test", 1, messages)
+    assert chat_history.get_thread("thread")["messages"] == messages
+
+
 async def frames(ctx, request_id="same", message="test"):
     return [json.loads(frame[6:]) async for frame in api_chat._chat_sse(
         None, ctx, "thread", message, "fake", request_id, "ask") if frame.startswith(b"data: ")]

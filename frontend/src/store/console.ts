@@ -19,6 +19,7 @@ import { notify, requestNotifyPermission } from "../lib/notify";
 import { ws } from "../lib/ws";
 import { toast } from "./ui";
 import { useTrace } from "./trace";
+import { compactTurnTrace } from "../lib/executionGraph";
 import { useUsage } from "../store/usage";
 
 const STORE_KEY = "synapse_console_v2";
@@ -332,6 +333,7 @@ export const useConsole = create<ConsoleState>()(
         // P2-2：本轮事件就地缓冲——切会话后 trace.events 会被清空重灌，
         // 不能再用「全局 events.length」当切片起点，否则本轮用量静默丢失。
         const turnEvents: TraceEvent[] = [];
+        const turnTrace: TraceEvent[] = [];
         const turnStart = Date.now();
         const controller = new AbortController();
         set((st) => ({
@@ -398,7 +400,12 @@ export const useConsole = create<ConsoleState>()(
             },
             // 轨迹真·实时：SSE 推送的事件直接进 trace store（轮询降为兜底）；
             // 同时并入本轮本地缓冲（与 activeThread 解耦，切会话后用量仍可聚合）
-            onTrace: (evs) => { turnEvents.push(...evs); useTrace.getState().ingestTrace(evs); },
+            onTrace: (evs) => {
+              turnEvents.push(...evs);
+              useTrace.getState().ingestTrace(evs);
+              turnTrace.push(...compactTurnTrace(evs, threadId));
+              patchLast(threadId, { execution_trace: [...turnTrace] });
+            },
           }, controller.signal);
           cancelFlush();
           cancelThinking();
@@ -498,6 +505,7 @@ export const useConsole = create<ConsoleState>()(
           }
         }
 
+        if (turnTrace.length) patchLast(threadId, { execution_trace: turnTrace });
         updateSession(threadId, (s) => ({ ...s, ts: Date.now() }));
         // 落盘成功后广播：其他标签页打开同一会话时 hydrate 拉到最终消息
         // （token 流式期间不广播，避免每帧 hydrate 风暴）。同时覆盖

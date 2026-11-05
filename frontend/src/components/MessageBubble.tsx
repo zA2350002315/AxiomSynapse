@@ -6,6 +6,7 @@ import Markdown from "./Markdown";
 import { Clock, Wrench, BookOpen, AlertTriangle, XCircle, Zap, Database } from "../lib/icons";
 import { MsgActions } from "./message/MsgActions";
 import { ExecutionTimeline } from "./message/ExecutionTimeline";
+import { ExecutionGraph } from "./chat/ExecutionGraph";
 import { ApprovalCard } from "./message/ApprovalCard";
 import { PlanCard } from "./message/PlanCard";
 import { A2aDelegationBlock } from "./message/A2aDelegationBlock";
@@ -139,6 +140,7 @@ export default memo(function MessageBubble({
       <div className={"msg bot" + (highlight ? " search-highlight" : "")}>
         <div className="avatar">🌸</div>
         <div className="bubble">
+          <ExecutionGraph events={msg.execution_trace} />
           <ApprovalCard toolCall={msg.tool_call as Record<string, unknown>} />
         </div>
       </div>
@@ -156,6 +158,7 @@ export default memo(function MessageBubble({
       <div className="msg-col">
         <div className="bubble">
           <PlanCard plan={Array.isArray(msg.plan) ? msg.plan : []} />
+          <ExecutionGraph events={msg.execution_trace} streaming={!!msg.streaming} onOpenArtifacts={() => useUi.getState().openArtifacts()} />
           <ExecutionTimeline
             thinking={Array.isArray(msg.thinking) ? msg.thinking : []}
             tools={msg.tools as { name: string; ok?: boolean; dur?: number }[]}

@@ -1,31 +1,44 @@
-.execution-graph { flex-shrink:0; margin:0 20px 10px; border:1px solid var(--line); border-radius:12px; background:color-mix(in srgb,var(--surface) 50%,transparent); overflow:hidden; }
-.execution-graph-toggle { display:flex; align-items:center; width:100%; gap:9px; padding:11px 14px; background:transparent; border:0; color:var(--txt2); font:12px var(--font-ui); cursor:pointer; }
-.execution-graph-toggle > svg:first-child { color:var(--pink); }
-.execution-graph-toggle small { font-size:10px; color:var(--txt3); }
-.execution-graph-count { margin-left:auto; font-size:10px; color:var(--txt3); }
-.execution-graph-toggle .turned { transform:rotate(180deg); }
-.execution-graph-toggle > svg { transition:transform .2s ease; flex-shrink:0; }
-.execution-graph-body { border-top:1px solid var(--line); animation:graph-reveal .2s ease-out; }
-.execution-graph-scroll { overflow-x:auto; scrollbar-width:thin; padding:18px 14px 12px; overscroll-behavior-inline:contain; }
-.execution-graph-track { display:flex; align-items:center; min-width:max-content; }
-.execution-graph-item { display:flex; align-items:center; animation:graph-arrive .3s ease-out both; }
-.execution-graph-node { display:grid; grid-template-columns:22px 1fr; column-gap:7px; row-gap:5px; min-width:130px; padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--surface); text-align:left; color:var(--txt2); cursor:pointer; transition:background .2s,border-color .2s,box-shadow .2s; }
-.execution-graph-node strong { font-size:11px; font-weight:500; }
-.execution-graph-node small { grid-column:2; font-size:10px; color:var(--txt3); }
-.execution-graph-icon { grid-row:1 / 3; color:var(--txt3); padding-top:2px; }
-.execution-graph-node.running { border-color:var(--pink); background:var(--accent-soft); box-shadow:0 0 0 3px rgba(var(--accent-rgb),.05); }
-.execution-graph-node.running .execution-graph-icon { color:var(--pink); }
-.execution-graph-node.failed { border-color:var(--red); }
-.execution-graph-node.selected { outline:1px solid var(--pink); outline-offset:2px; }
-.execution-graph-edge { width:26px; height:1px; position:relative; background:var(--border-strong); }
-.execution-graph-edge.flowing::after { content:""; position:absolute; width:5px; height:5px; border-radius:50%; top:-2px; background:var(--pink); animation:graph-flow 1.2s linear infinite; }
-.graph-spin { animation:graph-spin 1.4s linear infinite; }
-.execution-graph-detail { display:flex; flex-wrap:wrap; gap:9px 16px; margin:0 14px 10px; padding:10px 12px; border-radius:8px; background:var(--surface-2); font-size:10px; color:var(--txt2); }
-.execution-graph-note { margin:0 14px 12px; color:var(--txt3); font-size:9px; }
-.execution-graph-empty { font-size:11px; color:var(--txt3); }
-@keyframes graph-spin { to { transform:rotate(360deg); } }
-@keyframes graph-flow { from { transform:translateX(0); opacity:0; } 25% { opacity:1; } to { transform:translateX(22px); opacity:0; } }
-@keyframes graph-arrive { from { opacity:0; transform:translateY(5px); } to { opacity:1; transform:translateY(0); } }
-@keyframes graph-reveal { from { opacity:0; } to { opacity:1; } }
-@media(max-width:760px) { .execution-graph { margin:0 16px 8px; } .execution-graph-toggle { gap:7px; } .execution-graph-node { min-width:116px; } }
-@media(prefers-reduced-motion:reduce) { .execution-graph *,.execution-graph *::after { animation:none !important; transition:none !important; } }
+.execution-graph { margin: 2px 0 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); overflow: hidden; }
+.execution-graph-toggle { display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px 14px; border: 0; background: transparent; color: var(--txt2); text-align: left; cursor: pointer; }
+.execution-graph-toggle:hover { background: var(--surface-hover); }
+.execution-graph-mark { display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid var(--line); border-radius: 10px; color: var(--txt); background: var(--surface-2); }
+.execution-graph-heading { display: grid; gap: 3px; min-width: 0; }
+.execution-graph-heading strong { color: var(--txt); font-size: 12px; font-weight: 600; }
+.execution-graph-heading small, .execution-graph-count { color: var(--txt3); font-size: 10px; }
+.execution-graph-count { margin-left: auto; font-variant-numeric: tabular-nums; }
+.execution-graph-toggle > svg:last-child { margin-left: auto; transition: transform .2s ease; }
+.execution-graph-count + svg { margin-left: 0 !important; }
+.execution-graph-toggle .turned { transform: rotate(180deg); }
+.execution-graph-body { border-top: 1px solid var(--line); animation: graph-reveal .2s ease-out; }
+.execution-graph-scroll { overflow-x: auto; scrollbar-width: thin; padding: 16px 14px; overscroll-behavior-inline: contain; }
+.execution-graph-track { display: flex; align-items: center; min-width: max-content; }
+.execution-graph-item { display: flex; align-items: center; animation: graph-arrive .3s ease-out both; }
+.execution-graph-node { display: grid; gap: 7px; width: 112px; min-height: 98px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); color: var(--txt); text-align: left; cursor: pointer; transition: border-color .2s, background .2s, transform .2s; }
+.execution-graph-node:hover { transform: translateY(-2px); border-color: var(--border-strong); }
+.execution-graph-node.selected { outline: 1px solid var(--txt2); outline-offset: 2px; }
+.execution-graph-node.running { border-color: var(--txt2); background: var(--surface-hover); }
+.execution-graph-node.failed { border-color: var(--red); }
+.execution-graph-node-top { display: flex; align-items: center; justify-content: space-between; }
+.execution-graph-index { color: var(--txt3); font-size: 10px; font-variant-numeric: tabular-nums; }
+.execution-graph-icon { color: var(--txt2); line-height: 0; }
+.execution-graph-node.failed .execution-graph-icon { color: var(--red); }
+.execution-graph-node strong { overflow: hidden; font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.execution-graph-node small { color: var(--txt3); font-size: 10px; }
+.execution-graph-edge { position: relative; width: 23px; height: 1px; background: var(--border-strong); }
+.execution-graph-edge.flowing::after { content: ""; position: absolute; top: -2px; width: 5px; height: 5px; border-radius: 50%; background: var(--txt); animation: graph-flow 1.2s linear infinite; }
+.graph-spin { animation: graph-spin 1.4s linear infinite; }
+.execution-graph-detail { margin: 0 14px 14px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2); font-size: 11px; color: var(--txt2); }
+.execution-graph-detail-title, .execution-graph-call > div { display: flex; justify-content: space-between; gap: 12px; }
+.execution-graph-detail-title strong, .execution-graph-call strong { color: var(--txt); font-weight: 600; }
+.execution-graph-detail-title span, .execution-graph-call span { color: var(--txt3); }
+.execution-graph-detail p { margin: 8px 0 0; color: var(--txt3); }
+.execution-graph-call { margin-top: 10px; }
+.execution-graph-call pre { max-height: 150px; overflow: auto; margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.6 var(--font-ui); color: var(--txt2); }
+.execution-graph-artifacts { display: flex; align-items: center; gap: 6px; margin: 0 14px 13px; padding: 0; border: 0; background: transparent; color: var(--txt2); font-size: 11px; cursor: pointer; }
+.execution-graph-artifacts:hover { color: var(--txt); }
+.execution-graph-empty { margin: 8px 0; font-size: 11px; color: var(--txt3); }
+@keyframes graph-spin { to { transform: rotate(360deg); } }
+@keyframes graph-flow { from { transform: translateX(0); opacity: 0; } 25% { opacity: 1; } to { transform: translateX(19px); opacity: 0; } }
+@keyframes graph-arrive { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes graph-reveal { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .execution-graph *, .execution-graph *::after { animation: none !important; transition: none !important; } }

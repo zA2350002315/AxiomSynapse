@@ -66,6 +66,7 @@ export interface ChatMessage {
   streaming?: boolean;
   tool_call?: PendingToolCall;
   tools?: ToolCallSummary[];
+  execution_trace?: TraceEvent[];
   step_count?: number;
   degraded?: boolean;
   memories_used?: number;
@@ -159,6 +160,7 @@ export interface TraceTool {
   args?: unknown;
   ok?: boolean;
   error?: string;
+  calls?: { name?: string; ok?: boolean; error?: string | null; result_preview?: string | null }[];
 }
 
 export interface TraceEvent {
