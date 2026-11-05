@@ -135,6 +135,14 @@
 .context-model-name { margin: 4px 0 14px; color: var(--txt3); font-size: 11px; overflow-wrap: anywhere; }
 .context-budget { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 14px; padding: 10px; border-radius: 8px; background: var(--surface-2); color: var(--txt2); font-size: 11px; }
 .context-budget strong { color: var(--txt); font-weight: 500; }
+.context-presets { display: grid; gap: 6px; }
+.context-preset { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); color: var(--txt); text-align: left; cursor: pointer; }
+.context-preset:hover:not(:disabled), .context-preset[aria-pressed="true"] { border-color: var(--border-strong); background: var(--surface-hover); }
+.context-preset[aria-pressed="true"] strong::after { content: " · 当前"; color: var(--txt3); font-weight: 400; }
+.context-preset span { color: var(--txt3); font-size: 11px; }
+.context-preset:disabled { cursor: default; opacity: .6; }
+.context-advanced summary { color: var(--txt2); font-size: 12px; cursor: pointer; }
+.context-advanced label, .context-advanced .context-description, .context-advanced .context-actions { margin-top: 12px; }
 .context-form fieldset { display: grid; gap: 12px; min-width: 0; border: 0; margin: 0; padding: 0; }
 .context-form label { display: block; font-size: 12px; }
 .context-form .inp { display: block; width: 100%; margin-top: 6px; }

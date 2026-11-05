@@ -45,3 +45,36 @@ test("manual context roundtrips its values and respects read-only configuration"
   assert.match(html, /<fieldset disabled=""/);
   assert.match(html, /当前配置为只读/);
 });
+
+test("context offers three presets and preserves a custom window", () => {
+  const html = render(ModelContextForm, { model: { id: "m", context_window: 500000, context_ratio: 0.95 }, disabled: false, onSaved: () => {} });
+  for (const label of ["精简", "标准", "充分"]) assert.match(html, new RegExp(label));
+  assert.match(html, /aria-pressed="true"[^>]*>\s*<strong>充分/);
+  assert.match(html, /高级设置/);
+  const custom = render(ModelContextForm, { model: { id: "m", context_window: 500000, context_ratio: 0.82 }, disabled: false, onSaved: () => {} });
+  assert.match(custom, /当前为自定义/);
+});
+
+test("selecting a preset saves its ratio without changing the model window", async () => {
+  const nodeRequire = createRequire(import.meta.url);
+  const hooks = { ...nodeRequire("react"), useState: (value) => [value, () => {}] };
+  const testModule = { exports: {} };
+  new Function("require", "module", "exports", bundle.outputFiles[0].text)(
+    (name) => name === "react" ? hooks : nodeRequire(name), testModule, testModule.exports);
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  let saved = false;
+  try {
+    globalThis.fetch = async (_url, options) => {
+      requests.push(JSON.parse(options.body));
+      return new Response(JSON.stringify({ ok: true, data: { models: [] } }));
+    };
+    const form = testModule.exports.ModelContextForm({ model: { id: "m", context_window: 500000 },
+      disabled: false, onSaved: () => { saved = true; } });
+    const presets = form.props.children[0].props.children[0].props.children;
+    presets[2].props.onClick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(requests[0], { model: { id: "m", context_window: 500000, context_ratio: 0.95 } });
+    assert.equal(saved, true);
+  } finally { globalThis.fetch = originalFetch; }
+});

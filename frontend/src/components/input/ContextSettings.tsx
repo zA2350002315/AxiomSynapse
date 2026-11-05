@@ -4,6 +4,12 @@ import { Settings, X } from "../../lib/icons";
 import { toast } from "../../store/ui";
 import type { CustomModelDef, ModelsConfig } from "../../types";
 
+const CONTEXT_PRESETS = [
+  { label: "精简", ratio: 0.7, description: "更早整理，节省上下文" },
+  { label: "标准", ratio: 0.9, description: "平衡上下文与余量" },
+  { label: "充分", ratio: 0.95, description: "保留更多对话内容" },
+] as const;
+
 export function ContextSettings({ model }: { model: string }) {
   const [open, setOpen] = useState(false);
   const [cfg, setCfg] = useState<ModelsConfig | null>(null);
@@ -47,7 +53,7 @@ export function ContextSettings({ model }: { model: string }) {
       title={model ? "配置当前模型的上下文窗口与整理比例" : "请先选择模型"}
       onClick={() => { if (!open) setRefresh((value) => value + 1); setOpen(!open); }}>
       <Settings size={13} /><span>上下文</span>
-      {entry && <small>{entry.context_window != null || (entry.context_ratio ?? 0.9) !== 0.9 ? "自定义" : "自动"}</small>}
+      {entry && <small>{CONTEXT_PRESETS.find((item) => item.ratio === (entry.context_ratio ?? 0.9))?.label ?? "自定义"}</small>}
     </button>
     {open && <div className="context-popover" id={titleId + "-panel"} role="dialog" aria-modal="false" aria-labelledby={titleId}>
       <div className="context-popover-head"><strong id={titleId}>上下文设置</strong>
@@ -71,6 +77,19 @@ export function ModelContextForm({ model, onSaved, disabled }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
+  const selectPreset = async (fraction: number) => {
+    setSaving(true);
+    setError("");
+    try {
+      onSaved(await saveModelContext(model.id, model.context_window ?? null, fraction));
+      toast(`已更新「${model.label || model.model || model.id}」的上下文，下次模型调用生效`);
+    } catch (e) {
+      setError((e as Error)?.message || "保存失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const save = async (reset = false) => {
     const tokens = window.trim() ? Number(window) : null;
     const fraction = Number(ratio) / 100;
@@ -93,8 +112,18 @@ export function ModelContextForm({ model, onSaved, disabled }: {
 
   return <form className="context-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
     <fieldset disabled={saving || disabled}>
+      <div className="context-presets" aria-label="上下文挡位">
+        {CONTEXT_PRESETS.map((preset) => <button className="context-preset" type="button" key={preset.label}
+          aria-pressed={(model.context_ratio ?? 0.9) === preset.ratio} onClick={() => void selectPreset(preset.ratio)}>
+          <strong>{preset.label}</strong><span>{preset.description}</span>
+        </button>)}
+      </div>
+      {!CONTEXT_PRESETS.some((preset) => preset.ratio === (model.context_ratio ?? 0.9)) &&
+        <p className="context-description">当前为自定义整理比例（{Number(((model.context_ratio ?? 0.9) * 100).toFixed(2))}%）</p>}
+      <p className="context-description">按模型窗口的 70%、90%、95% 分别触发历史整理，所选挡位在下次调用生效。</p>
+      <details className="context-advanced"><summary>高级设置</summary>
       <label>上下文窗口（token）
-        <input className="inp" type="number" min={1} step={1} value={window} autoFocus
+        <input className="inp" type="number" min={1} step={1} value={window}
           placeholder={model.detected_context_window ? `自动：${model.detected_context_window.toLocaleString()}` : "留空使用兜底预算"}
           onChange={(event) => setWindow(event.target.value)} />
       </label>
@@ -103,11 +132,12 @@ export function ModelContextForm({ model, onSaved, disabled }: {
           onChange={(event) => setRatio(event.target.value)} />
       </label>
       <p className="context-description">留空跟随模型窗口，默认达到 90% 时整理历史。按模型分别保存；请为输出和工具开销留余量，本地模型受实际启动窗口限制。</p>
-      {disabled && <p className="context-description">当前配置为只读。</p>}
       <div className="context-actions">
         <button className="mini-btn primary" type="submit">{saving ? "保存中…" : "保存"}</button>
         <button className="mini-btn" type="button" onClick={() => void save(true)}>恢复自动</button>
       </div>
+      </details>
+      {disabled && <p className="context-description">当前配置为只读。</p>}
     </fieldset>
     {error && <p role="alert" className="context-error">{error}</p>}
   </form>;
