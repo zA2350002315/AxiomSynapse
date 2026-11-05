@@ -51,6 +51,7 @@ test("context offers 256K, 512K and the model maximum", () => {
   for (const label of ["短", "中", "长", "256,000", "512,000", "922,000"]) assert.match(html, new RegExp(label));
   assert.match(html, /aria-pressed="true"[^>]*>\s*<strong>中/);
   assert.match(html, /高级设置/);
+  assert.doesNotMatch(html, /短为 256K|实际整理阈值|按模型分别保存/);
   const unknown = render(ModelContextForm, { model: { id: "m", context_window: 500000, context_ratio: 0.82 }, disabled: false, onSaved: () => {} });
   assert.match(unknown, /无法识别模型窗口/);
   assert.match(unknown, /class="context-preset"[^>]*disabled/);
