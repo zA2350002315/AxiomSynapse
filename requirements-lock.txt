@@ -21,6 +21,7 @@ click==8.5.0
 cloudpickle==3.1.2
 colorama==0.4.6
 cryptography==50.0.1
+ddgs==9.16.1
 defusedxml==0.7.1
 distro==1.9.0
 duckduckgo_search==8.1.1

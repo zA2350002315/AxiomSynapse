@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = [
-    "pydantic>=2.0", "pydantic-settings>=2.0", "mcp>=2", "httpx2>=2.11",
+    "pydantic>=2.0", "pydantic-settings>=2.0", "mcp>=2", "httpx2>=2.11", "ddgs>=9.16.1",
     "fastapi>=0.115", "uvicorn>=0.30", "bcrypt>=4", "PyJWT>=2.8",
     "cryptography>=42", "python-multipart>=0.0.18", "PyYAML>=6.0",
     "pypdf>=6", "fpdf2>=2.8", "litellm>=1.100.1", "prometheus_client>=0.20"
