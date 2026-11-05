@@ -23,6 +23,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
+class UnsupportedCodeValidation(ValueError):
+    pass
+
+
 def summarize(results):
     executions = [run for result in results for run in result.get("runs", [])]
     negatives = [route for result in results for route in result.get("routes", []) if not route["expected"]]
@@ -33,6 +37,7 @@ def summarize(results):
     return {
         "success_rate": rate([run["passed"] for run in executions]),
         "executions": len(executions),
+        "unverified_executions": sum(run.get("verification_status") == "unsupported" for run in executions),
         "misroute_rate": rate([bool(route["actual"]) for route in negatives]),
         "negative_route_cases": len(negatives),
         "recovery_success_rate": rate(recoveries), "recovery_cases": len(recoveries),
@@ -60,11 +65,14 @@ def fixtures():
 def extended_fixtures():
     """Additional business tasks; assertions evaluate generated artifacts independently."""
     def validate_code(text, _source):
+        def unsupported():
+            raise UnsupportedCodeValidation("评测器不支持该语法，无法验证代码")
         try:
             tree = ast.parse(text)
             allowed = (ast.Module, ast.FunctionDef, ast.arguments, ast.arg, ast.Return, ast.If,
                        ast.Compare, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Eq, ast.NotEq, ast.BinOp,
-                       ast.Add, ast.Sub, ast.Mult, ast.Div, ast.UnaryOp, ast.USub, ast.Name, ast.Load,
+                       ast.Add, ast.Sub, ast.Mult, ast.Div, ast.UnaryOp, ast.USub, ast.Not, ast.Name, ast.Load,
+                       ast.Raise, ast.Call,
                        ast.Constant, ast.Expr, ast.Pass)
             functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "discount"]
             if len(functions) != 1:
@@ -73,24 +81,39 @@ def extended_fixtures():
             for node in tree.body:
                 if node is function:
                     continue
+                if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                    continue
                 if not (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
                         and isinstance(node.test.left, ast.Name) and node.test.left.id == "__name__"
                         and len(node.test.ops) == 1 and isinstance(node.test.ops[0], ast.Eq)
                         and len(node.test.comparators) == 1 and isinstance(node.test.comparators[0], ast.Constant)
                         and node.test.comparators[0].value == "__main__" and not node.orelse):
-                    return False
+                    unsupported()
+            if (function.body and isinstance(function.body[0], ast.Expr)
+                    and isinstance(function.body[0].value, ast.Constant)
+                    and isinstance(function.body[0].value.value, str)):
+                function.body.pop(0)
             if any(not isinstance(node, allowed) for node in ast.walk(function)):
-                return False
+                unsupported()
             if function.decorator_list or function.args.defaults or function.args.kw_defaults:
-                return False
-            if any(isinstance(node, ast.Constant) and (type(node.value) not in (int, float) or abs(node.value) > 1000000)
-                   for node in ast.walk(function)):
-                return False
-            scope = {"__builtins__": {}}
+                unsupported()
+            allowed_messages = {id(node.args[0]) for node in ast.walk(function)
+                                if isinstance(node, ast.Call) and len(node.args) == 1}
+            for node in ast.walk(function):
+                if isinstance(node, ast.Call) and not (isinstance(node.func, ast.Name) and node.func.id == "ValueError"
+                        and len(node.args) == 1 and isinstance(node.args[0], ast.Constant)
+                        and isinstance(node.args[0].value, str) and len(node.args[0].value) <= 500 and not node.keywords):
+                    unsupported()
+                if isinstance(node, ast.Name) and node.id not in ("price", "rate", "ValueError"):
+                    unsupported()
+                if isinstance(node, ast.Constant) and not (id(node) in allowed_messages and isinstance(node.value, str) and len(node.value) <= 500):
+                    if type(node.value) not in (int, float) or abs(node.value) > 1000000:
+                        unsupported()
+            scope = {"__builtins__": {"ValueError": ValueError}}
             exec(compile(ast.Module(body=[function], type_ignores=[]), "<evaluation>", "exec"), scope)
             return all(abs(scope["discount"](price, rate) - expected) < 1e-9 for price, rate, expected in
                        [(100, 0.2, 80), (50, 0, 50), (20, 1, 0), (99, 0.5, 49.5)])
-        except Exception:
+        except (SyntaxError, TypeError, ArithmeticError):
             return False
     def validate_markdown(text, source):
         rows = list(csv.DictReader(source.splitlines()))
@@ -247,14 +270,19 @@ async def run_case(case, root, options, env):
     async def execute(stage, thread_id):
         started = time.monotonic()
         response = await engine.run(thread_id, task)
+        validation_error = None
         try:
             actual = output.read_text(encoding="utf-8")
             source_text = source.read_text(encoding="utf-8")
             correct = case["validate"](actual, source_text) if "validate" in case else json.loads(actual) == case["expected"](source_text)
+        except UnsupportedCodeValidation as exc:
+            correct = False
+            validation_error = str(exc)
         except (OSError, ValueError):
             correct = False
         result["runs"].append({"stage": stage, "passed": correct and not response.get("error"),
-            "error": response.get("error"), "elapsed_s": round(time.monotonic() - started, 3),
+            "error": response.get("error") or validation_error, "elapsed_s": round(time.monotonic() - started, 3),
+            "verification_status": "unsupported" if validation_error else ("passed" if correct else "failed"),
             "total_tokens": response.get("total_tokens", 0), "input_tokens": response.get("input_tokens", 0),
             "steps": response.get("step_count", 0), "program": response.get("program"),
             "failed_artifact": actual[:4000] if not correct and 'actual' in locals() else None})
@@ -264,7 +292,7 @@ async def run_case(case, root, options, env):
         if case.get("fail_first_read"):
             result["model_recovery_ok"] = result["runs"][-1]["passed"] and read_attempts >= 2
         if not result["runs"][-1]["passed"]:
-            raise ValueError("首次任务的实际产物未通过业务断言")
+            raise ValueError(result["runs"][-1]["error"] or "首次任务的实际产物未通过业务断言")
         if case.get("fail_first_read"):
             return result
         saved = await engine.save_session_program(case["id"], [str(output)])

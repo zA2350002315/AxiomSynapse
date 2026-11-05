@@ -133,6 +133,29 @@ def test_retry_after_respected(monkeypatch):
     assert sleeps == [7.0]  # 尊重 Retry-After
 
 
+def test_retry_after_header_survives_adapter_wrapping(monkeypatch):
+    sleeps = []
+    async def fake_sleep(s):
+        sleeps.append(s)
+    monkeypatch.setattr("synapse_agent.llm.asyncio.sleep", fake_sleep)
+    class RateLimitError(Exception):
+        status_code = 429
+        headers = {"Retry-After": "12"}
+    class HeaderAdapter(FakeAdapter):
+        async def chat(self, messages, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                try:
+                    raise RateLimitError("limited")
+                except RateLimitError as exc:
+                    raise LLMError("LLM HTTP 429: limited") from exc
+            return LLMResult(content="ok", model="fake")
+    router = LLMRouter()
+    router.register("fake", HeaderAdapter())
+    asyncio.run(router.chat([]))
+    assert sleeps == [12.0]
+
+
 def test_stream_chat_retry():
     r = LLMRouter()
     a = FakeAdapter(stream_failures=["LLM HTTP 503: unavailable"])

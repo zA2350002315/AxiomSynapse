@@ -92,6 +92,8 @@ GitHub 普通 CI 跑离线流程回归；手动 Golden Set 工作流使用真实
 
 `python scripts/run_golden.py --extended` 增加折扣函数修复、CSV 到 Markdown 汇总，以及只读工具首次返回临时故障后的模型恢复。代码用例仅将受限 AST 中的目标函数隔离执行，并用多组数值断言验收；主程序示例不执行、不做安全审计。Markdown 按团队与总计逐行检查；输入修改后仍检查程序失效与重新执行。所有文件和数据库位于临时目录，评测使用仅允许访问当前用例目录的两个人工隔离读写工具，并不覆盖生产工具注册表或 MCP。
 
+代码验收支持文档字符串和简单的 `ValueError` 参数检查；遇到其他不支持的语法时标记 `verification_status: unsupported`，并计入 `unverified_executions`。无法验证不算通过，也不等同于业务结果错误。
+
 `model_transient_recovery_success_rate` 单独记录真实模型面对一次只读工具故障是否重试并交付正确产物；`recovery_success_rate` 仍是脚本化检查点恢复，不代表模型恢复。临时故障用例不计入程序复用或失效分母。离线运行的模型恢复指标为 null，不能当作真实模型结果。扩展集依然是少量合成任务，网络检索、真实外部副作用和人工交互未覆盖；真实运行会产生模型费用。可重复指定 `--case code-discount` 等用例单独复测；失败报告最多记录 4000 字的合成用例产物以便诊断。
 
 增加 `--production-tools` 后，文件读写走项目内建实现，由评测包装器限制在当前临时目录；评测进程禁用文件快照，报告的 `tools` 标记为 `production-file-tools-isolated`。该模式仍只暴露文件读写工具，不覆盖完整生产工具注册表、MCP 或网络请求。2026-10-30 的真实模型代码修复与 Markdown 汇总共 6 个阶段通过，使用 46,600 tokens；报告中的节点边界恢复仍是脚本化测试。

@@ -528,3 +528,26 @@ def test_stream_does_not_retry_after_first_chunk(monkeypatch):
     with pytest.raises(LLMError):
         adapter._stream_post(adapter._build_payload([], {}, stream=True), tokens.append)
     assert tokens == ["partial"] and len(calls) == 1
+
+
+def test_router_does_not_multiply_adapter_retries(monkeypatch):
+    import asyncio
+    import synapse_agent.llm as llm
+    from synapse_agent.core import LLMError
+    calls = []
+    class ConnectionFailure(Exception):
+        status_code = 503
+    class FakeLiteLLM:
+        def completion(self, **params):
+            calls.append(params)
+            raise ConnectionFailure("connection error")
+    async def no_sleep(_):
+        pass
+    monkeypatch.setattr(llm, "_litellm_mod", lambda: FakeLiteLLM())
+    monkeypatch.setattr(llm.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(llm.time, "sleep", lambda _: None)
+    router = llm.LLMRouter()
+    router.register("m", OpenAICompatibleAdapter(api_key="k", model="m"))
+    with pytest.raises(LLMError):
+        asyncio.run(router.chat([], retries=2))
+    assert len(calls) == 3

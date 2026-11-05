@@ -6,7 +6,7 @@ import logging
 from typing import Any, Dict
 
 from synapse_agent import SynapseState
-from synapse_agent.core import NonRetryableError
+from synapse_agent.core import LLMError, NonRetryableError
 from app.graph_runtime.context import NodeContext
 from app.state_schema import sp
 from app.config import get_config
@@ -334,12 +334,12 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         except Exception as exc:  # noqa: BLE001 - API 错误/上下文超限等必须捕获，否则整图崩溃前端转圈
             err_msg = f"{type(exc).__name__}: {exc}"
             logger.info(f"[llm:{state.thread_id[-8:]}] 调用异常: {err_msg}")
-            if isinstance(exc, NonRetryableError):
-                sp.set(state, "_llm_error", err_msg)
-                break
             # 上下文超限：不再重试（重试也会超限），标记后跳出循环由后续降级处理
             if "context" in err_msg.lower() and ("length" in err_msg.lower() or "exceed" in err_msg.lower() or "window" in err_msg.lower()):
                 sp.set(state, "_context_overflow", True)
+                sp.set(state, "_llm_error", err_msg)
+                break
+            if isinstance(exc, (LLMError, NonRetryableError)):
                 sp.set(state, "_llm_error", err_msg)
                 break
             # 其他错误：重试（最多3次循环控制）

@@ -414,7 +414,7 @@ def friendly_error_message(exc) -> str:
     if any(k in _low for k in ("connectionerror", "connection error", "connection refused",
                                 "name or service not known", "dns", "could not connect",
                                 "api connection error", "proxy error")):
-        return "无法连接模型服务，请检查网络和 base_url 配置"
+        return "无法连接模型服务，请检查网络、代理端口和模型接口地址，然后重试"
     # 权限/禁止
     if status == 403 or any(k in _low for k in ("forbidden", "permission denied", "access denied")):
         return "模型服务拒绝访问，请检查账号权限或 API Key 额度"

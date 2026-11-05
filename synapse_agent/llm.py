@@ -466,12 +466,6 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
             return f"openai/{m}"
         return f"openai/{m}"
 
-    _RETRYABLE_NAMES = (
-        "Timeout", "TimeoutError", "ReadTimeout", "ConnectTimeout", "PoolTimeout",
-        "WriteTimeout", "ConnectError", "RemoteProtocolError", "APIConnectionError",
-        "APITimeoutError", "ServiceUnavailableError", "InternalServerError",
-    )
-
     def _request_timeout(self):
         """分段超时：连接/写/池快速失败；read 限制相邻字节的最大间隔，
         僵死连接在 read 上限内断开，避免一条死连接空等整体 timeout（可长达数百秒）。"""
@@ -483,43 +477,9 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         except Exception:
             return self.timeout
 
-    def _is_retryable(self, exc) -> bool:
-        if any(k in type(exc).__name__ for k in self._RETRYABLE_NAMES):
-            return True
-        status = getattr(exc, "status_code", None)
-        # 429 限流：状态码 429 或异常类型名含 RateLimit
-        if status == 429 or "RateLimit" in type(exc).__name__:
-            return True
-        return status in (500, 502, 503, 504)
-
-    def _complete_with_retry(self, litellm, params, attempts: int = 2):
-        delay = 1.0
-        for i in range(attempts):
-            try:
-                return litellm.completion(**params)
-            except Exception as exc:  # noqa: BLE001 - 仅重试死连接/瞬时错误
-                if i + 1 >= attempts or not self._is_retryable(exc):
-                    raise
-                # 429 时优先用响应头 Retry-After；否则指数退避 1->2->4->8s
-                wait = delay
-                headers = getattr(exc, "headers", None) or {}
-                ra_val = headers.get("Retry-After") or headers.get("retry-after")
-                if ra_val is not None:
-                    try:
-                        # 尊重服务端 Retry-After，但不低于当前指数退避 floor；
-                        # 封顶 60s 防服务端给出荒谬值
-                        wait = min(max(float(ra_val), delay), 60.0)
-                    except (TypeError, ValueError):
-                        pass
-                logger.warning(
-                    "[llm:retry] %s on attempt %d/%d, sleeping %.1fs",
-                    type(exc).__name__, i + 1, attempts, wait)
-                time.sleep(wait)
-                delay = min(delay * 2, 8.0)
-
     def _completion_with_token_compat(self, litellm, params, *, stream=False):
         def request(options):
-            response = litellm.completion(**options) if stream else self._complete_with_retry(litellm, options)
+            response = litellm.completion(**options)
             if not stream:
                 return response
             iterator = iter(response)
@@ -548,7 +508,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
             api_base=self.base_url,
             api_key=self.api_key,
             timeout=self._request_timeout(),
-            num_retries=0,  # 重试由 _complete_with_retry 处理，litellm 不叠加
+            num_retries=0,  # 重试由 LLMRouter 处理，litellm 不叠加
         )
         if payload.get("tools"):
             params["tools"] = payload["tools"]
@@ -1237,6 +1197,13 @@ async def _chat_with_retry(coro_factory, retries: int) -> Any:
                 raise
             last_exc = exc
             ra = _parse_retry_after(str(exc))
+            cause = exc.__cause__
+            if ra is None and cause is not None:
+                headers = getattr(cause, "headers", None) or {}
+                try:
+                    ra = float(headers.get("Retry-After") or headers.get("retry-after"))
+                except (TypeError, ValueError):
+                    pass
             if ra is not None:
                 # 服务端明确指令 → 单列上限（见 _MAX_RETRY_AFTER_DELAY 注释）；
                 # 但不低于当前指数退避 floor，避免 Retry-After 给出过小值时过早重试
