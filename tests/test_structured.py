@@ -94,6 +94,19 @@ class TestBusinessSchemas:
 
 # ---------- 依赖注入 ----------
 class TestDependencyInjection:
+    def test_async_context_tool_is_awaited_by_registry(self):
+        import inspect
+        from synapse_agent import ToolRegistry
+        async def tool(ctx: ToolContext, value: int) -> str:
+            await asyncio.sleep(0)
+            return f"{ctx.thread_id}:{value}"
+        wrapped = with_context(tool, ToolContext(thread_id="async-context"))
+        assert inspect.iscoroutinefunction(wrapped)
+        registry = ToolRegistry()
+        registry.register(wrapped)
+        result = asyncio.run(registry.acall("tool", value=7))
+        assert result.ok and result.result == "async-context:7"
+
     def test_with_context_injects_ctx(self):
         ctx = ToolContext(thread_id="t-1", model="m")
         calls = {}

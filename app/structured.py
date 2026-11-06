@@ -98,11 +98,18 @@ def with_context(fn: Callable, ctx: ToolContext) -> Callable:
             return_annotation=inspect.Signature.empty,
         )
 
-    @functools.wraps(fn)
-    def _wrapped(*args: Any, **kwargs: Any) -> Any:
-        if has_ctx and "ctx" not in kwargs:
-            kwargs["ctx"] = ctx
-        return fn(*args, **kwargs)
+    if inspect.iscoroutinefunction(fn):
+        @functools.wraps(fn)
+        async def _wrapped(*args: Any, **kwargs: Any) -> Any:
+            if has_ctx and "ctx" not in kwargs:
+                kwargs["ctx"] = ctx
+            return await fn(*args, **kwargs)
+    else:
+        @functools.wraps(fn)
+        def _wrapped(*args: Any, **kwargs: Any) -> Any:
+            if has_ctx and "ctx" not in kwargs:
+                kwargs["ctx"] = ctx
+            return fn(*args, **kwargs)
 
     if sig is not None:
         _wrapped.__signature__ = sig  # type: ignore[attr-defined]

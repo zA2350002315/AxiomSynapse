@@ -5,7 +5,8 @@ graph_inspect / cost_here / program_inspect 全部只读、零副作用，
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
+from contextvars import ContextVar
 
 from app.structured import ToolContext
 import time
@@ -93,7 +94,7 @@ def program_inspect(ctx: ToolContext, program_id: str = "") -> str:
                 f"- {it['id']} v{it['version']} · 节点 {it['nodes']} · "
                 f"验收 {'有' if it['has_acceptance'] else '无'} · "
                 f"可路由 {'是' if it['routed'] else '否'} · "
-                f"关键词 {','.join(it['match_keywords']) or '-'}")
+                f"任务 {it.get('task_description', '')}")
         return "\n".join(lines)
     art = pool.get(program_id)
     if art is None:
@@ -101,15 +102,17 @@ def program_inspect(ctx: ToolContext, program_id: str = "") -> str:
     m = art.match
     lines = [
         f"{art.id} v{art.version}",
+        f"任务: {art.task.get('description', '')}",
+        "输入: " + json.dumps(art.input_schema, ensure_ascii=False),
         f"匹配: 关键词 {','.join(m.keywords) if m else '-'} · 正则 {m.regex if m else '-'}",
-        f"验收: 测试 {len(art.acceptance.tests)} 个 · pass_n {art.acceptance.pass_n}",
+        "验收: " + json.dumps(art.acceptance.model_dump(), ensure_ascii=False),
         f"预算: token {art.budget.max_tokens} · 步数 {art.budget.max_steps} · 时限 {art.budget.deadline_s}s",
         f"节点({len(art.nodes)}):",
     ]
     for n in art.nodes:
         detail = n.tool or n.prompt or n.condition or ""
         lines.append(f"  - {n.id} [{n.kind}] {str(detail)[:60]}")
-    lines.append("边: " + (", ".join(f"{a}->{b}" for a, b in art.edges) or "-"))
+    lines.append("边: " + (", ".join("->".join(edge) for edge in art.edges) or "-"))
     return "\n".join(lines)
 
 
@@ -324,50 +327,67 @@ def budget_status(ctx: ToolContext) -> str:
 # 程序组合：program_call —— 把已编译程序当子过程调用（隔离子线程，防重入/递归环）
 # ============================================================================
 _MAX_CALL_DEPTH = 3
+_CALL_CHAIN = ContextVar("program_call_chain", default=())
 
 
-async def program_call(ctx: ToolContext, program_id: str, input: str = "") -> str:
-    """调用已编译程序作为子过程并返回结果摘要（组合/复用）。
+async def program_call(ctx: ToolContext, program_id: str, input: str = "",
+                       arguments: Optional[dict] = None) -> str:
+    """调用可用程序；arguments 按 program_inspect 的 input_schema 传本次参数。
 
-    - 会执行子过程、可能产生工具副作用，故沿用写类门控；
-    - 在独立子线程运行（避免与外层同线程锁重入死锁、状态互不污染）；
-    - 有递归环检测与嵌套深度上限。
+    返回本次结果、验收范围和恢复线程；pending/failed 不能视为任务完成。
     """
+    import asyncio
+    import uuid
+    from synapse_agent.tools import tool_error
     state = _active_state()
     if state is None:
-        return "[call] 无运行态"
-    if not _write_allowed(state):
-        return "[call] 已门控：program_call 会执行子过程，默认仅程序场景放开"
+        return tool_error("program_unavailable", "无运行态")
     programs = getattr(ctx.agent, "_programs", {}) or {}
     if program_id not in programs:
-        avail = ", ".join(list(programs)[:8]) or "-"
-        return f"[call] 程序 {program_id} 未注册（现有: {avail}）"
-    chain = sp.setdefault(state, "_program_call_chain", [])
-    if program_id in chain:
-        return f"[call] 检测到递归环 {' -> '.join(chain + [program_id])}，已中止"
-    if len(chain) >= _MAX_CALL_DEPTH:
-        return f"[call] 嵌套深度已达上限 {_MAX_CALL_DEPTH}"
-    user_message = input
-    if not user_message:
-        for m in state.messages:
-            if m.get("role") == "user":
-                user_message = str(m.get("content") or "")
-                break
-    if not user_message:
-        return "[call] 缺少输入：请提供 input"
-    chain.append(program_id)
-    child = f"{state.thread_id}#call#{program_id}"
+        return tool_error("program_unavailable", f"程序 {program_id} 未注册", next_action="继续主循环选择其它工具")
+    if (program_id not in getattr(ctx.agent, "_routable_programs", set())
+            and not sp.get(state, "_program_artifact") and not _write_allowed(state)):
+        return tool_error("program_unavailable", "程序未启用或未通过验收", next_action="继续主循环完成任务并验收")
+    chain = list(_CALL_CHAIN.get() or sp.get(state, "_program_call_chain") or [])
+    current = sp.get(state, "_program_id")
+    if current and current not in chain:
+        chain.append(current)
+    if program_id in chain or len(chain) >= _MAX_CALL_DEPTH:
+        return tool_error("program_recursion", "程序调用出现递归环或超过嵌套深度", next_action="改用其它工具")
+    if not input:
+        from app.graph_runtime.variables import sys_query
+        input = sys_query(state)
+    if not input:
+        return tool_error("invalid_params", "缺少本次任务 input")
+    art = programs[program_id]
+    if art.input_schema and arguments is None:
+        return tool_error("invalid_params", "参数化程序必须显式提供本次 arguments；先用 program_inspect 查看输入")
+    if not art.input_schema and art.provenance.source_task and input.strip() != art.provenance.source_task.strip():
+        return tool_error("program_not_applicable", "固定程序仅验证过原任务，不能用于不同要求", next_action="继续主循环处理本次任务")
+    child = f"{state.thread_id}:sub:program-{uuid.uuid4().hex}"
+    token = _CALL_CHAIN.set(tuple(chain + [program_id]))
     try:
-        res = await ctx.agent.run_program(
-            program_id, child, str(user_message), model=getattr(ctx, "model", None))
-    except Exception as exc:  # noqa: BLE001 - 子过程失败可读返回
-        return f"[call] 子过程异常：{type(exc).__name__}: {str(exc)[:200]}"
+        # Child cleanup resets its context variables; a separate task preserves the parent context.
+        res = await asyncio.create_task(ctx.agent.run_program(
+            program_id, child, input, model=ctx.agent._active_model() if hasattr(ctx.agent, "_active_model") else ctx.model,
+            arguments=arguments))
+    except Exception as exc:
+        return tool_error("program_failed", f"子程序异常：{type(exc).__name__}: {exc}",
+                          thread_id=child, next_action="检查子线程记录与副作用，再决定恢复或改用其它工具")
     finally:
-        chain.pop()
-    if res.get("error"):
-        return f"[call] 程序 {program_id} 运行失败：{str(res['error'])[:200]}"
+        _CALL_CHAIN.reset(token)
     _audit(state, "program_call", program_id)
-    reply = str(res.get("reply") or "")
-    return (f"程序 {program_id} 完成（{res.get('step_count')} 步、"
-            f"{res.get('total_tokens')} token、工具 {len(res.get('tools_used') or [])} 个）：\n"
-            f"{reply[:1200]}")
+    info = res.get("program") or {}
+    status = "pending" if res.get("pending") else "failed" if res.get("error") else "completed"
+    payload = {"program_id": program_id, "version": info.get("version"), "thread_id": child,
+               "status": status, "reply": res.get("reply", ""), "acceptance": info.get("acceptance"),
+               "execution": res.get("execution"), "step_count": res.get("step_count"),
+               "total_tokens": res.get("total_tokens"),
+               "next_action": ("在子线程完成审批或恢复，勿重复调用" if status == "pending" else
+                               "检查本次结果与任务要求；结构检查通过不等于任务已完成")}
+    if status == "failed":
+        payload["next_action"] = "检查失败原因和已执行步骤；修正输入或改用其它工具，不要盲目重放副作用"
+        return tool_error("program_failed", str(res["error"]), **payload)
+    if status == "pending":
+        return tool_error("program_pending", "子程序尚未完成，等待审批或恢复", **payload)
+    return json.dumps(payload, ensure_ascii=False)

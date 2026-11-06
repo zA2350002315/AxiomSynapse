@@ -48,6 +48,8 @@ class ProgramRouter:
         best_id: Optional[str] = None
         best_score = -1
         for p in programs:
+            if getattr(p, "input_schema", None):
+                continue  # The main loop must bind this task's inputs before calling.
             mm = getattr(p, "match", None)
             if not mm:
                 continue

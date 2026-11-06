@@ -392,6 +392,7 @@ export interface ProgramSummary {
   source_thread?: string | null;
   invalid_reason?: string | null;
   match_exact?: string | null;
+  input_schema?: { type?: string; properties?: Record<string, unknown> };
 }
 
 /** get action：完整工件详情 */

@@ -59,6 +59,8 @@ _SCHEMA_HINT = """\
 - id: 小写短横线程序标识，如 "weekly-report"。
 - version: 整数，默认 1。
 - task: {"description": "任务一句话描述", "intent": "任务意图关键词"}。
+- input_schema: 可选的 object JSON Schema；节点字段可用 {{inputs.参数名}}，整值引用保留类型。
+  仅声明确实可变的输入，不修改验收命令或产物哈希；参数化程序 match 设 null，由主循环绑定本次参数。
 - budget: {"max_tokens":0,"max_steps":0,"deadline_s":0}（0=不封顶，默认全 0）。
 - nodes: 节点数组。每个节点：
     - id: 唯一小写标识

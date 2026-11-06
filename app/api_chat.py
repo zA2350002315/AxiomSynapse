@@ -727,9 +727,13 @@ async def handle_program_post(request: Request, ctx=Depends(get_auth_ctx)):
         pid = body.get("program_id")
         if not pid:
             return fail(400, f"{action} 需提供 program_id", "INVALID_PARAM")
+        arguments = body.get("arguments")
+        if arguments is not None and not isinstance(arguments, dict):
+            return fail(400, "arguments 须为对象", "INVALID_PARAM")
         coro = (agent.run_program if action == "run" else agent.run_baseline)(
             pid, str(body.get("thread_id") or "default"),
-            body.get("message") or "", model=body.get("model"))
+            body.get("message") or "", model=body.get("model"),
+            **({"arguments": arguments} if action == "run" else {}))
         try:
             result = await asyncio.wait_for(await_engine(coro), _API_RUN_TIMEOUT)
             return ok(result)

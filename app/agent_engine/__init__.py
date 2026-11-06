@@ -530,7 +530,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
         self.registry.register(with_context(state_diff, self._tool_ctx))
         self.registry.register(with_context(budget_status, self._tool_ctx))
         # 程序组合（隔离子线程、防递归，同门控）
-        self.registry.register(with_context(program_call, self._tool_ctx))
+        self.registry.register(with_context(program_call, self._tool_ctx), read_only=False)
 
     # —— LLM 路由：LLMRouter 建立 + 适配器注册（原 __init__ 第 4 段）——
     def _init_router(self, *, model: Optional[str], api_key: Optional[str],

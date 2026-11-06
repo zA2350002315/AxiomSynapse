@@ -290,6 +290,7 @@ class ProgramMixin:
                     (art.task or {}).get("description")
                     or art.provenance.source_task
                     or ""),
+                "input_schema": art.input_schema,
             })
         return out
 
@@ -436,11 +437,25 @@ class ProgramMixin:
                       "args": copy.deepcopy(c["args"])} for i, c in enumerate(calls) if i not in test_indices]
             nodes.append({"id": "done", "kind": "answer", "template": "本次查询结果：\n{{step_0.output}}" if query else "已复用经过检查的步骤。产物：\n" + "\n".join(paths)})
             environment = await asyncio.to_thread(capture_environment, self.registry, calls, root, [c["path"] for c in checks])
+            input_schema = {}
+            if query and calls[0]["args"]:
+                # Only read-only queries have value-independent acceptance evidence.
+                params = copy.deepcopy(self.registry.get(calls[0]["name"]).parameters)
+                properties = params.get("properties", {})
+                if all(key in properties and key.isidentifier() for key in calls[0]["args"]):
+                    input_schema = {"type": "object", "properties": {
+                        key: {**properties[key], "default": value} for key, value in calls[0]["args"].items()},
+                        "required": list(calls[0]["args"]), "additionalProperties": False}
+                    if "$defs" in params:
+                        input_schema["$defs"] = params["$defs"]
+                    nodes[0]["args"] = {key: "{{inputs." + key + "}}" for key in calls[0]["args"]}
+                    environment["inputs"] = {}
+                    environment["recursive_inputs"] = []
             art = ProgramArtifact.model_validate({
                 "id": old.id if old else "task-" + uuid.uuid4().hex[:12],
-                "version": old.version + 1 if old else 1, "task": {"description": task},
+                "version": old.version + 1 if old else 1, "task": {"description": task}, "input_schema": input_schema,
                 "nodes": nodes, "edges": [[a["id"], b["id"]] for a, b in zip(nodes, nodes[1:])],
-                "acceptance": {"artifacts": checks, "tests": [command for _, command in test_commands], "query_result": {"tool": calls[0]["name"], "structure": query["structure"]} if query else None}, "match": {"exact": task},
+                "acceptance": {"artifacts": checks, "tests": [command for _, command in test_commands], "query_result": {"tool": calls[0]["name"], "structure": query["structure"]} if query else None}, "match": None if input_schema else {"exact": task},
                 "provenance": {"compiled_by": "manual", "source_task": task, "source_thread": thread_id,
                                "run_verified": True, "recorded_tests": bool(test_commands), "environment": environment}})
             if not await asyncio.to_thread(self._program_accepted, art):
@@ -451,7 +466,8 @@ class ProgramMixin:
             ProgramRegistry().promote(art.id, art.version)
             self.enable_program_routing = True
             return {"id": art.id, "version": art.version, "routed": True,
-                    "artifacts": checks, "note": "已保存。仅在相同任务、工作目录和输入未变化时自动复用。"}
+                    "artifacts": checks, "note": ("已保存为可传参查询，主循环按本次任务选择并检查新结果。" if input_schema
+                                                else "已保存。仅在相同任务、工作目录和输入未变化时自动复用。")}
 
     def _load_program_artifact(self, pid: str):
         return self._programs.get(pid)
@@ -532,7 +548,7 @@ class ProgramMixin:
                 if changed:
                     failure = f"测试期间执行环境发生变化：{changed}"
         if failure:
-            if art is not None:
+            if art is not None and not art.input_schema:
                 self._invalidate_program(art, failure)
             result["error"] = failure
         elif report is None:
@@ -567,14 +583,16 @@ class ProgramMixin:
         return ProgramRouter.decide(message, self._programs.values())
 
     async def run_program(self, pid: str, thread_id: str, user_message: str,
-                          model: Optional[str] = None) -> Dict[str, Any]:
+                          model: Optional[str] = None, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """显式运行某个程序（绕过路由，直接走编译路径）。"""
         async with self._lock_for(thread_id):
-            return await self._exec_program(pid, thread_id, user_message, model=model)
+            return await self._exec_program(pid, thread_id, user_message, model=model, arguments=arguments,
+                                            explicit=True)
 
     async def _exec_program(self, pid: str, thread_id: str, user_message: str,
                             model: Optional[str] = None,
-                            max_recompiles: int = 1) -> Dict[str, Any]:
+                            max_recompiles: int = 1, arguments: Optional[Dict[str, Any]] = None,
+                            explicit: bool = False) -> Dict[str, Any]:
         """程序运行核心：物化局部图 → 运行（不改全局，无需还原）。
 
         由 run_program（持锁）或 _run_impl 路由分支（已持锁）调用，自身不再加锁，
@@ -589,6 +607,8 @@ class ProgramMixin:
         """
         art = self._load_program_artifact(pid)
         if art is None:
+            if explicit:
+                return {"error": f"程序 {pid} 未注册"}
             logger.info("[program-route:%s] 程序 %s 未注册，回退默认 loop", thread_id[-8:], pid)
             return await self._run_impl(thread_id, user_message, model=model)
         if art.provenance.source_thread:
@@ -597,7 +617,7 @@ class ProgramMixin:
                 self._invalidate_program(art, changed)
                 info = {"id": pid, "version": art.version, "status": "invalidated",
                         "reason": changed, "reused": False}
-                if user_message.strip().startswith("@program "):
+                if explicit or user_message.strip().startswith("@program "):
                     return self._record_program_result(thread_id, {"error": changed, "reply": ""}, info)
                 result = await self._run_impl(thread_id, user_message, model=model)
                 info["fallback"] = True
@@ -608,6 +628,7 @@ class ProgramMixin:
         # 程序锁仍保留：to_graph_spec + build_graph 非廉价，且同 pid 并发重编译
         # 会互相覆盖 _programs[pid]（注册表竞态），串行化更稳。
         await self._program_lock.acquire()
+        lock_held = True
         program_ctx: Optional[Dict[str, Any]] = None
         last_res: Dict[str, Any] = {"error": f"程序 {pid} 运行未产出结果"}
         try:
@@ -628,16 +649,22 @@ class ProgramMixin:
                     else:
                         return {"error": f"程序 {pid} 已腐烂且无法自愈（缺少 source_task）：{rot}"}
 
+                try:
+                    bound = art.bind_inputs(arguments)
+                except ValueError as exc:
+                    return {"error": str(exc), "program": {"id": pid, "status": "invalid_input", "reused": False}}
                 program_ctx = {
                     "program_id": art.id,
                     "budget": art.budget.model_dump(),
-                    "artifact": art.model_dump(mode="json"),
+                    "artifact": bound.model_dump(mode="json"),
                 }
+                from app.tools_builtin.kernel import _CALL_CHAIN
+                program_ctx["call_chain"] = list(_CALL_CHAIN.get())
                 # 物化（编译）计时：to_graph_spec + build_graph 是一次性固定开销，
                 # 落 ledger 供摊销曲线分母（墙钟 ms；token 维度由 amortize 显式传入）。
                 _t0 = time.monotonic()
                 from app.agent_engine import build_graph
-                local_app = build_graph(self, spec=art.to_graph_spec(),
+                local_app = build_graph(self, spec=bound.to_graph_spec(),
                                         assign_global=False)
                 _ms = round((time.monotonic() - _t0) * 1000, 3)
                 try:
@@ -645,21 +672,28 @@ class ProgramMixin:
                 except Exception as _exc:  # noqa: BLE001 - 观测层故障绝不影响主流程
                     logger.debug("[ledger] record_compile skip: %s", _exc)
                 logger.info("[program-route:%s] 命中程序 %s，物化 %d 节点运行（编译 %sms）", thread_id[-8:], art.id, len(art.nodes), _ms)
-                last_res = await self._run_impl(thread_id, user_message,
-                                                model=model, app=local_app,
-                                                program=program_ctx)
+                # Nested calls need this lock too; only materialization/recompilation is serialized.
+                self._program_lock.release()
+                lock_held = False
+                try:
+                    last_res = await self._run_impl(thread_id, user_message,
+                                                    model=model, app=local_app,
+                                                    program=program_ctx)
+                finally:
+                    await self._program_lock.acquire()
+                    lock_held = True
 
                 # —— 运行失败 → 重编译自愈（至多 max_recompiles 次）——
                 if last_res.get("pending"):
                     return last_res
                 fail = self._program_run_failed(last_res, thread_id)
                 if not fail:
-                    return await self._verify_program_run(pid, thread_id, last_res, art)
+                    return await self._verify_program_run(pid, thread_id, last_res, bound)
                 if art.provenance.source_thread:
-                    return await self._verify_program_run(pid, thread_id, last_res, art)
+                    return await self._verify_program_run(pid, thread_id, last_res, bound)
                 state = self.sessions.get(thread_id)
                 if state is not None and state.tool_calls_log:
-                    return last_res  # Tool attempts may already have external effects.
+                    return await self._verify_program_run(pid, thread_id, last_res, bound)
                 if art.provenance.compiled_by == "manual":
                     # 手写工件运行失败：如实返回，不让 LLM 重写人工成果（毒回路纪律）
                     return {"error": f"程序 {pid} 运行失败（manual 归属，不自动重编译）：{fail}"}
@@ -673,7 +707,8 @@ class ProgramMixin:
                     return {"error": f"程序 {pid} 运行失败后重编译失败：{fail} → {type(exc).__name__}: {exc}"}
             return last_res
         finally:
-            self._program_lock.release()
+            if lock_held:
+                self._program_lock.release()
 
     def _check_program_rot(self, art) -> Optional[str]:
         """程序腐烂检测（环境漂移）。返回腐烂原因字符串或 None。
@@ -808,10 +843,8 @@ class ProgramMixin:
         局部图 + 参数注入（2026-09-11 并发修复），不改写实例级状态、不污染并发会话。
         运行期异常向上抛，由 _artifact_run_check 收敛。
         """
-        # 物化 + 运行仍置于程序锁内：同 pid 并发重编译/验证会互相覆盖注册表，
-        # 串行化更稳（局部图构建本身不抢全局状态）。
-        await self._program_lock.acquire()
-        try:
+        art = art.bind_inputs()
+        async with self._program_lock:
             program_ctx = {
                 "program_id": art.id,
                 "budget": art.budget.model_dump(),
@@ -820,10 +853,8 @@ class ProgramMixin:
             from app.agent_engine import build_graph
             local_app = build_graph(self, spec=art.to_graph_spec(),
                                     assign_global=False)
-            return await self._run_impl(thread_id, user_message, model=model,
-                                        app=local_app, program=program_ctx)
-        finally:
-            self._program_lock.release()
+        return await self._run_impl(thread_id, user_message, model=model,
+                                    app=local_app, program=program_ctx)
 
     def _program_run_failed(self, res, thread_id: str) -> Optional[str]:
         """运行结果失败检测（与 _artifact_run_check 同源判定）。返回失败原因或 None。
@@ -847,6 +878,7 @@ class ProgramMixin:
                         return (f"工具 {_e.get('name', '?')} 参数校验失败"
                                 f"（必填参数缺失或非法）——tool 节点的 args 必须填全"
                                 f"该工具 schema 的必填字段")
+                    return f"工具 {_e.get('name', '?')} 未成功：{_err[:500]}"
         if isinstance(res, dict):
             if res.get("error"):
                 return f"程序执行出错：{res['error']}"

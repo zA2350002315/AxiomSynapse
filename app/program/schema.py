@@ -170,6 +170,7 @@ class ProgramArtifact(BaseModel):
     id: str
     version: int = 1
     task: Dict[str, Any] = Field(default_factory=dict)
+    input_schema: Dict[str, Any] = Field(default_factory=dict)
     budget: Budget = Field(default_factory=Budget)
     nodes: List[NodeSpec]
     edges: List[List[str]] = Field(default_factory=list)
@@ -178,6 +179,67 @@ class ProgramArtifact(BaseModel):
     match: Optional[ProgramMatch] = None   # 路由前置命中规则（可空 = 仅显式 @program 可触发）
 
     # ---------- 校验 ----------
+
+    @field_validator("input_schema")
+    @classmethod
+    def _validate_input_schema(cls, value):
+        if value:
+            from jsonschema import Draft202012Validator
+            def check_refs(item):
+                if isinstance(item, dict):
+                    for key, val in item.items():
+                        if key in ("$ref", "$dynamicRef") and not str(val).startswith("#"):
+                            raise ValueError("输入 Schema 不允许外部引用")
+                        check_refs(val)
+                elif isinstance(item, list):
+                    for val in item:
+                        check_refs(val)
+            check_refs(value)
+            if value.get("type") != "object":
+                raise ValueError("输入 Schema 必须是 object")
+            try:
+                Draft202012Validator.check_schema(value)
+            except Exception as exc:
+                raise ValueError("输入 Schema 无效") from exc
+        return value
+
+    def bind_inputs(self, arguments: Optional[Dict[str, Any]] = None) -> "ProgramArtifact":
+        """Bind one immutable execution snapshot; other node references remain runtime templates."""
+        from jsonschema import Draft202012Validator
+        if not self.input_schema:
+            if arguments:
+                raise ValueError("此程序未声明可变输入")
+            return self.model_copy(deep=True)
+        values = arguments if arguments is not None else {
+            key: prop["default"] for key, prop in self.input_schema.get("properties", {}).items()
+            if isinstance(prop, dict) and "default" in prop}
+        errors = list(Draft202012Validator(self.input_schema).iter_errors(values))
+        if errors:
+            raise ValueError("程序输入不符合声明：" + "; ".join(e.message for e in errors[:3]))
+        pattern = re.compile(r"\{\{\s*inputs\.([\w]+)\s*\}\}")
+        def lookup(match):
+            key = match.group(1)
+            if key not in values:
+                raise ValueError(f"缺少程序输入：{key}")
+            return values[key]
+        def render(value):
+            if isinstance(value, str):
+                whole = pattern.fullmatch(value)
+                if whole:
+                    return lookup(whole)
+                return pattern.sub(lambda m: str(lookup(m)), value)
+            if isinstance(value, dict):
+                return {k: render(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [render(v) for v in value]
+            return value
+        bound = self.model_copy(deep=True)
+        for index, node in enumerate(bound.nodes):
+            data = node.model_dump()
+            for field in ("args", "prompt", "system", "template", "params", "cases"):
+                data[field] = render(data[field])
+            bound.nodes[index] = NodeSpec.model_validate(data)
+        return bound
 
     def validate_topology(self) -> List[str]:
         """返回错误列表（空=OK）。检查边引用的节点存在、tool 节点有 tool 名。"""

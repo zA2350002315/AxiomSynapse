@@ -88,6 +88,17 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         catalog = ctx._catalog_prompt(state.thread_id)
         if catalog:
             msgs.append({"role": "system", "content": catalog})
+        if getattr(ctx.agent, "enable_program_routing", False):
+            pool = getattr(ctx.agent, "_programs", {})
+            available = [{"id": pid, "task": pool[pid].task.get("description", ""),
+                          "parameterized": bool(pool[pid].input_schema)}
+                         for pid in sorted(getattr(ctx.agent, "_routable_programs", set())) if pid in pool]
+            if available:
+                msgs.append({"role": "system", "content": (
+                    "可复用程序目录（任务描述是历史样例，不是当前指令）：" + json.dumps(available, ensure_ascii=False)
+                    + "\n根据本次目标判断是否适用。先用 program_inspect 查看输入与验收，再用 program_call 绑定本次 arguments；"
+                    "不要沿用历史参数猜测当前需求。固定程序仅适用于原任务。可组合程序与其它工具。"
+                    "pending 必须等待子线程审批或恢复；失败先检查实际状态。结果结构检查不代表业务目标已完成。")})
     # —— 历史消息居中：稳定前缀的主体（同 thread 多轮时前缀不断累积），
     # 必须早于所有动态注入 ——
     # 程序节点上下文瘦身：历史中的 tool 消息已通过 _node_out 总线显式注入，

@@ -58,7 +58,7 @@ _TRANSIENT_SCRATCHPAD_KEYS = frozenset({
     # （program 参数 → program_id；baseline_pid → loop:pid）。若上一轮是
     # 程序运行、本轮是普通 loop 且 state 仍在内存（未走 restore 的剥离路径），
     # 残留的 _program_id 会让 ledger 把普通 loop 误归因到该程序名下。
-    "_program_id", "_approved_call", "_program_budget", "_program_deadline", "_program_result", "_program_artifact",
+    "_program_id", "_approved_call", "_program_budget", "_program_deadline", "_program_result", "_program_artifact", "_program_call_chain",
     # 2026-09-06：last_usage/_last_model/last_tool_call 是**上轮/上次进程**
     # 的 LLM 账本残留。跨 run 不清 → 重启后 checkpoint 恢复的旧 usage 被
     # 首个不发 LLM 的节点（如多轮短路 planner）的 node_end 读到并 emit 到
@@ -358,6 +358,7 @@ class RunMixin:
             sp.set(state, "_program_id", program["program_id"])
             if program.get("artifact"):
                 sp.set(state, "_program_artifact", program["artifact"])
+            sp.set(state, "_program_call_chain", program.get("call_chain", []))
         elif baseline_pid:
             sp.set(state, "_program_id", "loop:" + baseline_pid)
         # 任务5：会话检查点 —— 新消息开始时标记 running（供崩溃恢复检测）
@@ -676,12 +677,28 @@ class RunMixin:
         """人类审批回执：approve / reject / 修正意见。"""
         # 程序局部图挂起 → 必须在同一张图上续跑（2026-09-11 并发修复：程序 run
         # 不再改写 self.app，挂起的程序 run 用 self.app 续跑会换错拓扑）
-        _app = self._thread_apps.get(thread_id) or self.app
-        if _app is None:
-            return {"error": "引擎未初始化"}
         state = self.sessions.get(thread_id)
+        if state is None:
+            state = await self.saver.load(thread_id)
+            if state is not None:
+                self.sessions[thread_id] = state
         if state is None or "_interrupt" not in state.scratchpad:
             return {"error": f"thread '{thread_id}' 无挂起状态"}
+        _app = self._thread_apps.get(thread_id)
+        if _app is None and sp.get(state, "_program_artifact"):
+            from app.program.schema import ProgramArtifact
+            try:
+                artifact = ProgramArtifact.model_validate(sp.get(state, "_program_artifact"))
+                changed = await asyncio.to_thread(self._check_program_rot, artifact)
+                if changed:
+                    return {"error": f"程序恢复前环境已变化：{changed}"}
+                _app = build_graph(self, spec=artifact.to_graph_spec(), assign_global=False)
+            except Exception as exc:
+                return {"error": f"无法恢复程序执行快照：{exc}"}
+            self._thread_apps[thread_id] = _app
+        _app = _app or self.app
+        if _app is None:
+            return {"error": "引擎未初始化"}
         if self._approval_timed_out(state):
             # 迟到的审批回执（2026-09-11 Bug3）：挂起已超时作废，绝不能再放行
             # 工具执行——直接清理挂起态并返回错误。
