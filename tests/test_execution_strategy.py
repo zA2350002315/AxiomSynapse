@@ -389,7 +389,8 @@ asyncio.run(agent.run("crashed-writer", "写入"))
         assert marker.read_text(encoding="utf-8") == "written once"
         from types import SimpleNamespace
         from app.api_session_recovery import handle_recover_session
-        response = asyncio.run(handle_recover_session(None, "crashed-writer", SimpleNamespace(running={})))
+        response = asyncio.run(handle_recover_session(
+            None, "crashed-writer", SimpleNamespace(running={}, user_id="local", user_role="admin")))
         assert json.loads(response.body)["data"]["needs_confirmation"] is True
         assert marker.read_text(encoding="utf-8") == "written once"
     finally:

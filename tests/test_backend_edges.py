@@ -267,7 +267,7 @@ def test_recovery_cannot_overwrite_a_changed_checkpoint(monkeypatch, operation):
     monkeypatch.setattr(store, "get", concurrent_get)
     handler = (api_session_recovery.handle_recover_session if operation == "recover"
                else api_session_recovery.handle_discard_session)
-    response = asyncio.run(handler(None, "thread", None))
+    response = asyncio.run(handler(None, "thread", SimpleNamespace(user_id="local", user_role="admin")))
     assert response.status_code == 409
     assert json.loads(response.body)["error_code"] == "STATE_CHANGED"
     assert original_get("thread").status == checkpoints.SessionStatus.COMPLETED
@@ -288,7 +288,8 @@ def test_discard_write_failure_keeps_checkpoint(monkeypatch):
     store = checkpoints.get_store()
     store.upsert(checkpoints.SessionCheckpoint(thread_id="thread", status=checkpoints.SessionStatus.INTERRUPTED))
     monkeypatch.setattr(store, "delete", Mock(side_effect=sqlite3.OperationalError("locked")))
-    response = asyncio.run(api_session_recovery.handle_discard_session(None, "thread", None))
+    response = asyncio.run(api_session_recovery.handle_discard_session(
+        None, "thread", SimpleNamespace(user_id="local", user_role="admin")))
     assert response.status_code == 503
     assert store.get("thread").status == checkpoints.SessionStatus.INTERRUPTED
 

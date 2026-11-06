@@ -77,12 +77,6 @@ class MessageBus:
             self.messages.append(message)
             self._msg_index[message.msg_id] = message
             self._message_count += 1
-            # 超过上限时移除最旧的消息
-            if len(self.messages) > self.MAX_MESSAGES:
-                removed = self.messages[:len(self.messages) - self.MAX_MESSAGES]
-                for msg in removed:
-                    self._msg_index.pop(msg.msg_id, None)
-                self.messages = self.messages[-self.MAX_MESSAGES:]
 
         logger.debug(
             f"[collab-v2] Message published: {msg_id} "
@@ -112,6 +106,14 @@ class MessageBus:
         """
         self.subscribers.add(callback)
         logger.debug(f"[collab-v2] Subscriber added: {callback.__name__ if hasattr(callback, '__name__') else 'unknown'}")
+
+    def trim_persisted(self, saved_ids: Set[str]) -> None:
+        """Only evict messages after their history snapshot was committed."""
+        removable = self.messages[:-self.MAX_MESSAGES]
+        removed_ids = {m.msg_id for m in removable if m.msg_id in saved_ids}
+        self.messages = [m for m in self.messages if m.msg_id not in removed_ids]
+        for msg_id in removed_ids:
+            self._msg_index.pop(msg_id, None)
 
     def unsubscribe(self, callback: Callable) -> None:
         """取消订阅"""

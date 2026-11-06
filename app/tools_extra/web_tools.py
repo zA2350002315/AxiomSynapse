@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin, urlparse
+from synapse_agent.tools import tool_error
 
 
 # ============================================================================
@@ -111,7 +112,7 @@ def fetch_webpage_metadata(url: str, timeout: int = 30) -> Dict[str, Any]:
 # 搜索工具
 # ============================================================================
 
-def search_web(query: str, num_results: int = 5, search_engine: str = "duckduckgo") -> List[Dict[str, str]]:
+def search_web(query: str, num_results: int = 5, search_engine: str = "duckduckgo") -> List[Dict[str, str]] | str:
     """搜索网页。
 
     Args:
@@ -136,16 +137,16 @@ def search_web(query: str, num_results: int = 5, search_engine: str = "duckduckg
                 for r in results
             ]
         else:
-            return [{"error": f"暂不支持搜索引擎: {search_engine}"}]
+            return tool_error("invalid_params", f"暂不支持搜索引擎: {search_engine}")
 
     except ImportError:
-        return [{"error": "需要安装 ddgs 库。请运行 pip install ddgs"}]
+        return tool_error("missing_dependency", "需要安装 ddgs 库。请运行 pip install ddgs")
     except Exception as exc:
-        return [{"error": f"{type(exc).__name__}: {exc}"}]
+        return tool_error("search_failed", f"{type(exc).__name__}: {exc}")
 
 
 def tavily_search(query: str, max_results: int = 5, search_depth: str = "basic",
-                  time_range: str = None) -> list:
+                  time_range: str = None) -> list | str:
     """直接调用 Tavily API 搜索（绕过 MCP 子进程，更稳定）。
 
     Args:
@@ -158,7 +159,7 @@ def tavily_search(query: str, max_results: int = 5, search_depth: str = "basic",
     from app.config.models import get_service_key
     api_key = get_service_key("tavily")
     if not api_key:
-        return [{"error": "Tavily API key 未配置（设置 → 系统 → 第三方服务）"}]
+        return tool_error("not_configured", "Tavily API key 未配置（设置 → 系统 → 第三方服务）")
     payload = {
         "api_key": api_key,
         "query": query,
@@ -182,7 +183,7 @@ def tavily_search(query: str, max_results: int = 5, search_depth: str = "basic",
             })
         return results
     except Exception as exc:
-        return [{"error": f"{type(exc).__name__}: {exc}"}]
+        return tool_error("search_failed", f"{type(exc).__name__}: {exc}")
 
 
 # ============================================================================

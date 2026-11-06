@@ -150,6 +150,11 @@ class SessionCheckpointStore:
         """插入或更新检查点（幂等：相同 thread_id 覆盖）。"""
         cp.updated_at = time.time()
         with self._lock, self._get_conn() as conn:
+            from app.security.context import execution_owner
+            existing = conn.execute("SELECT metadata FROM session_checkpoints WHERE thread_id=?", (cp.thread_id,)).fetchone()
+            owner = (json.loads(existing["metadata"] or "{}").get("owner_id", "local")
+                     if existing else execution_owner.get())
+            cp.metadata = {**cp.metadata, "owner_id": owner}
             conn.execute("""
                 INSERT INTO session_checkpoints
                     (thread_id, status, last_tool_call_id, has_pending_effects,
@@ -175,12 +180,13 @@ class SessionCheckpointStore:
 
     def mark_pending_effects(self, thread_id: str) -> None:
         with self._lock, self._get_conn() as conn:
+            from app.security.context import execution_owner
             now = time.time()
             conn.execute(
-                "INSERT INTO session_checkpoints (thread_id, status, has_pending_effects, created_at, updated_at) "
-                "VALUES (?, 'running', 1, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET "
+                "INSERT INTO session_checkpoints (thread_id, status, has_pending_effects, created_at, updated_at, metadata) "
+                "VALUES (?, 'running', 1, ?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET "
                 "status = 'running', has_pending_effects = 1, updated_at = excluded.updated_at",
-                (thread_id, now, now),
+                (thread_id, now, now, json.dumps({"owner_id": execution_owner.get()})),
             )
 
     def get(self, thread_id: str) -> Optional[SessionCheckpoint]:

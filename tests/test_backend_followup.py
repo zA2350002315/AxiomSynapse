@@ -330,7 +330,8 @@ def test_recovery_failure_does_not_report_success(monkeypatch, _isolated_checkpo
     store = sc.get_store()
     store.upsert(sc.SessionCheckpoint(thread_id="thread", status=sc.SessionStatus.INTERRUPTED))
     monkeypatch.setattr(store, "mark_recovered", Mock(side_effect=sqlite3.OperationalError("database locked")))
-    response = asyncio.run(api_session_recovery.handle_recover_session(None, "thread", None))
+    response = asyncio.run(api_session_recovery.handle_recover_session(
+        None, "thread", SimpleNamespace(user_id="local", user_role="admin")))
     assert response.status_code == 503
     assert json.loads(response.body)["ok"] is False
     assert store.get("thread").status == sc.SessionStatus.INTERRUPTED

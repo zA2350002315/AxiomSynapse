@@ -22,6 +22,11 @@ from app import session_checkpoint as _sc
 logger = logging.getLogger("synapse_agent.api_session_recovery")
 
 
+def _can_access(ctx, metadata):
+    return (getattr(ctx, "user_role", None) == "admin"
+            or metadata.get("owner_id", "local") == getattr(ctx, "user_id", None))
+
+
 def _is_running(ctx, thread_id):
     task = getattr(ctx, "running", {}).get(thread_id)
     lock = getattr(getattr(ctx, "agent", None), "_thread_locks", {}).get(thread_id)
@@ -36,6 +41,7 @@ async def handle_list_interrupted(request: Request, ctx=Depends(get_auth_ctx)):
     except Exception as exc:  # noqa: BLE001
         logger.warning("[recovery] 列出检查点失败: %s", exc)
         return fail(503, "检查点读取失败，请重试", "RECOVERY_LOAD_FAILED")
+    sessions = [cp for cp in sessions if _can_access(ctx, cp.get("metadata") or {})]
     return ok({"sessions": sessions, "total": len(sessions)})
 
 
@@ -59,6 +65,8 @@ async def handle_recover_session(request: Request, name: str,
         return fail(503, "检查点读取失败，请重试", "RECOVERY_LOAD_FAILED")
     if cp is None:
         return fail(404, f"会话 {tid} 无检查点记录", "NOT_FOUND")
+    if not _can_access(ctx, cp.metadata):
+        return fail(403, "无权访问该会话", "FORBIDDEN")
 
     if cp.status not in (_sc.SessionStatus.INTERRUPTED, _sc.SessionStatus.RUNNING):
         return fail(409, f"会话 {tid} 状态为 {cp.status}，无需恢复", "INVALID_STATE")
@@ -97,6 +105,8 @@ async def handle_discard_session(request: Request, name: str,
         return fail(503, "检查点读取失败，请重试", "RECOVERY_LOAD_FAILED")
     if cp is None:
         return fail(404, f"会话 {tid} 无检查点记录", "NOT_FOUND")
+    if not _can_access(ctx, cp.metadata):
+        return fail(403, "无权访问该会话", "FORBIDDEN")
     try:
         if not _sc.get_store().delete(tid, expected=cp):
             return fail(409, "会话状态已经变化，请刷新后重试", "STATE_CHANGED")

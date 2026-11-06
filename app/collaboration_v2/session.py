@@ -742,7 +742,7 @@ class CollaborationSession:
     # 持久化
     # ========================================================================
 
-    def _save_to_history(self) -> None:
+    def _save_to_history(self) -> set:
         """保存会话到历史"""
         try:
             os.makedirs(_COLLAB_HISTORY_DIR, exist_ok=True)
@@ -759,8 +759,9 @@ class CollaborationSession:
                 "completed_at": self.completed_at,
                 "message_count": self.message_bus.get_message_count(),
                 "agents": [a.get_status() for a in self.agents.values()],
-                "messages": [m.to_dict() for m in self.message_bus.get_messages(limit=self.message_bus.MAX_MESSAGES)],
+                "messages": self.get_messages(limit=None),
             }
+            data["message_count"] = max(data["message_count"], len(data["messages"]))
 
             filepath = _COLLAB_HISTORY_DIR / f"{self.session_id}.json"
             temporary = filepath.with_name(f"{filepath.name}.{uuid.uuid4().hex}.tmp")
@@ -769,13 +770,20 @@ class CollaborationSession:
             os.replace(temporary, filepath)
 
             logger.info(f"[collab-v2] Session saved to history: {filepath}")
+            return {m["msg_id"] for m in data["messages"]}
         except Exception as e:
             logger.error(f"[collab-v2] Save history error: {e}")
             raise
 
     async def _save_snapshot(self) -> None:
         async with self._history_lock:
-            await asyncio.to_thread(self._save_to_history)
+            write = asyncio.create_task(asyncio.to_thread(self._save_to_history))
+            try:
+                saved_ids = await asyncio.shield(write)
+            except asyncio.CancelledError:
+                await write
+                raise
+            self.message_bus.trim_persisted(saved_ids)
 
     @classmethod
     def from_snapshot(cls, data: Dict[str, Any]) -> "CollaborationSession":
@@ -802,7 +810,11 @@ class CollaborationSession:
             agent.speech_count = saved.get("speech_count", 0)
             restored_agents[agent.agent_id] = agent
         session.agents = restored_agents
-        session.message_bus = MessageBus.from_dict({"session_id": session.session_id, "messages": data.get("messages", [])})
+        session.message_bus = MessageBus.from_dict({
+            "session_id": session.session_id, "messages": data.get("messages", []),
+            "message_count": data.get("message_count", len(data.get("messages", []))),
+        })
+        session.message_bus.trim_persisted(set(session.message_bus._msg_index))
         for message in session.message_bus.messages:
             if message.sender_type == SenderType.HUMAN.value and message.metadata.get("client_message_id"):
                 session._client_messages[message.metadata["client_message_id"]] = message
@@ -840,7 +852,16 @@ class CollaborationSession:
         """获取所有 Agent 状态"""
         return [a.get_status() for a in self.agents.values()]
 
-    def get_messages(self, limit: int = 50, offset: int = 0) -> List[Dict[str, Any]]:
+    def get_messages(self, limit: Optional[int] = 50, offset: int = 0) -> List[Dict[str, Any]]:
         """获取消息列表"""
-        messages = self.message_bus.get_messages(limit=limit, offset=offset)
-        return [m.to_dict() for m in messages]
+        filepath = _COLLAB_HISTORY_DIR / f"{self.session_id}.json"
+        saved = json.loads(filepath.read_text(encoding="utf-8"))["messages"] if filepath.exists() else []
+        messages = {m["msg_id"]: m for m in saved}
+        messages.update((m.msg_id, m.to_dict()) for m in list(self.message_bus.messages))
+        return list(messages.values())[offset:None if limit is None else offset + limit]
+
+    def get_message_by_id(self, msg_id: str) -> Optional[CollabMessage]:
+        message = self.message_bus.get_message_by_id(msg_id)
+        if message is not None:
+            return message
+        return next((CollabMessage(**m) for m in self.get_messages(limit=None) if m["msg_id"] == msg_id), None)

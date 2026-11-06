@@ -14,8 +14,8 @@
 from __future__ import annotations
 
 import os
+import json
 import re
-import signal
 import subprocess
 import sys
 import time
@@ -55,10 +55,48 @@ def _read_pid() -> int | None:
 def _is_running(pid: int) -> bool:
     """检查 PID 是否在运行（Windows 下用 tasklist，os.kill(pid,0) 不可靠）。"""
     result = subprocess.run(
-        ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+        ["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"],
         capture_output=True, text=True,
     )
-    return str(pid) in result.stdout
+    import csv
+    return any(len(row) > 1 and row[1] == str(pid) for row in csv.reader(result.stdout.splitlines()))
+
+
+def _process_info(pid: int) -> dict | None:
+    command = (
+        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+        f"Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}' | "
+        "Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress"
+    )
+    try:
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+            capture_output=True, text=True, encoding="utf-8-sig", timeout=10,
+        )
+        return json.loads(result.stdout) if result.returncode == 0 and result.stdout.strip() else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def _is_project_process(pid: int) -> bool:
+    # Windows venv python.exe delegates to a child using the base interpreter.
+    for _ in range(2):
+        process = _process_info(pid)
+        if not process:
+            return False
+        executable = Path(process.get("ExecutablePath") or "")
+        args = [arg.strip('"') for arg in re.findall(r'"[^"]*"|\S+', process.get("CommandLine") or "")]
+        if executable.name.lower() != "python.exe" or len(args) < 2:
+            return False
+        script = Path(args[1])
+        if script.is_absolute():
+            return script.resolve() == (ROOT / ENTRY).resolve()
+        if script != Path(ENTRY) and args[1:3] != ["-m", "app.fastapi_server"]:
+            return False
+        if executable.resolve() == (ROOT / ".venv" / "Scripts" / "python.exe").resolve():
+            return True
+        pid = process.get("ParentProcessId", 0)
+    return False
 
 
 def _wait_for_port(timeout: float = 20.0) -> bool:
@@ -77,6 +115,9 @@ def _wait_for_port(timeout: float = 20.0) -> bool:
 def cmd_start() -> int:
     pid = _read_pid()
     if pid and _is_running(pid):
+        if not _is_project_process(pid):
+            print(f"[launcher] PID {pid} 不属于本项目，拒绝操作")
+            return 1
         print(f"[launcher] 已在运行 (PID {pid})，如需重启请用 restart")
         return 0
 
@@ -85,21 +126,8 @@ def cmd_start() -> int:
     try:
         with socket.create_connection(("127.0.0.1", PORT), timeout=1):
             print(f"[launcher] 端口 {PORT} 被占用，尝试清理...")
-            # 用 netstat 找占用进程并杀掉
-            result = subprocess.run(
-                ["netstat", "-ano"], capture_output=True, text=True
-            )
-            for line in result.stdout.splitlines():
-                if re.search(rf":{PORT}\s", line) and "LISTENING" in line:
-                    parts = line.split()
-                    old_pid = int(parts[-1])
-                    try:
-                        os.kill(old_pid, signal.SIGTERM)
-                        print(f"[launcher] 已终止旧进程 PID {old_pid}")
-                    except OSError:
-                        pass
-                    time.sleep(2)
-                    break
+            if not _kill_by_port():
+                return 1
     except OSError:
         pass  # 端口空闲，正常
 
@@ -134,38 +162,30 @@ def cmd_stop() -> int:
     if not pid:
         print("[launcher] 未找到 PID 文件，可能未运行")
         # 尝试按端口找
-        _kill_by_port()
-        return 0
+        return 0 if _kill_by_port() else 1
 
     if not _is_running(pid):
         print(f"[launcher] PID {pid} 未在运行，清理 PID 文件")
         PID_FILE.unlink(missing_ok=True)
-        _kill_by_port()
-        return 0
+        return 0 if _kill_by_port() else 1
 
+    if not _is_project_process(pid):
+        print(f"[launcher] PID {pid} 不属于本项目，拒绝停止")
+        return 1
     print(f"[launcher] 停止 PID {pid}...")
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except OSError:
-        pass
-
-    # 等 5s 优雅退出
-    for _ in range(10):
-        if not _is_running(pid):
-            break
-        time.sleep(0.5)
-
-    if _is_running(pid):
-        print("[launcher] 优雅停止超时，强制终止")
-        subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+    result = subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
+    if result.returncode != 0 and _is_running(pid):
+        print(f"[launcher] 停止 PID {pid} 失败，保留 PID 文件")
+        return 1
 
     PID_FILE.unlink(missing_ok=True)
-    _kill_by_port()  # 兜底清理端口
+    if not _kill_by_port():
+        return 1
     print("[launcher] 已停止")
     return 0
 
 
-def _kill_by_port():
+def _kill_by_port() -> bool:
     """按端口查找并杀掉进程（兜底）。"""
     result = subprocess.run(["netstat", "-ano"], capture_output=True, text=True)
     killed = False
@@ -173,15 +193,22 @@ def _kill_by_port():
         if re.search(rf":{PORT}\s", line) and "LISTENING" in line:
             parts = line.split()
             pid = int(parts[-1])
-            subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+            if not _is_project_process(pid):
+                print(f"[launcher] 端口 {PORT} 被非本项目进程 PID {pid} 占用，拒绝关闭")
+                return False
+            result = subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
+            if result.returncode != 0:
+                return False
             print(f"[launcher] 清理端口占用进程 PID {pid}")
             killed = True
     if killed:
         time.sleep(1)
+    return True
 
 
 def cmd_restart() -> int:
-    cmd_stop()
+    if cmd_stop() != 0:
+        return 1
     time.sleep(2)
     return cmd_start()
 

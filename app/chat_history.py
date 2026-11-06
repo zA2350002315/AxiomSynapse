@@ -104,7 +104,7 @@ def _write_index(threads_meta: Dict[str, Dict[str, Any]]) -> None:
 def _read_index() -> Dict[str, Dict[str, Any]]:
     """读索引；损坏则备份后**从分片重建**（元数据可恢复，不丢会话）。"""
     raw = _read_json(INDEX_FILE)
-    if isinstance(raw, dict) and isinstance(raw.get("threads"), dict):
+    if isinstance(raw, dict) and isinstance(raw.get("threads"), dict) and raw["threads"]:
         return raw["threads"]
     if raw is None:
         logger.warning("[history] index.json 不可读，从分片重建索引")
@@ -128,6 +128,10 @@ def _ensure_migrated() -> None:
         return
     SHARDS_DIR.mkdir(parents=True, exist_ok=True)
     if _read_json(INDEX_FILE) is not MISSING:
+        _migrated = True
+        return
+    if any(SHARDS_DIR.glob("*.json")):
+        _read_index()
         _migrated = True
         return
     # 索引尚不存在：尝试从旧版单文件初始化

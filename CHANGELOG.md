@@ -4,6 +4,16 @@ All notable changes to AxiomSynapse will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased] - 2026-11-06
+
+### Fixed
+- 聊天索引缺失时从已有消息文件重建，避免重启后历史列表为空。
+- 协作完整消息保存在历史快照中，仅在成功保存后缩减内存窗口；重连及分页读取包含早期消息。
+- 恢复记录保存并校验所有者；无归属的旧记录保留给本地管理员处理。
+- 搜索缺少依赖、密钥及服务失败时返回明确失败状态，不再计为工具成功。
+- Windows 启动器核实进程归属后才停止服务，拒绝关闭占用端口的其他程序。
+- 前端构建保留旧版资源，避免已打开页面的延迟加载失效。旧资源仅在停机且旧客户端退出后清理。
+
 ## [Unreleased] - 2026-09-08
 
 ### 里程碑：P3-3 统一 HTTP 层完成 + 全量接口测试 + E2E 测试

@@ -269,7 +269,7 @@ async def send_message(session_id: str, req: SendMessageRequest, ctx=Depends(get
 async def get_messages(session_id: str, limit: int = 50, offset: int = 0, ctx=Depends(get_auth_ctx)):
     """获取消息列表"""
     session = _get_session(session_id)
-    messages = session.get_messages(limit=limit, offset=offset)
+    messages = await asyncio.to_thread(session.get_messages, limit=limit, offset=offset)
     return _make_response({
         "messages": messages,
         "total": session.message_bus.get_message_count(),
@@ -349,7 +349,7 @@ async def accept_session(session_id: str, req: AcceptSessionRequest, ctx=Depends
     session = _get_session(session_id)
     if session.status != SessionStatus.COMPLETED or not (req.artifacts or req.message_id):
         raise HTTPException(400, "讨论结束后，请先检查产物或回复")
-    message = session.message_bus.get_message_by_id(req.message_id) if req.message_id else None
+    message = await asyncio.to_thread(session.get_message_by_id, req.message_id) if req.message_id else None
     if req.message_id and (not message or message.sender_type != "agent" or message.msg_type != "text" or not message.content.strip() or message.content.lstrip().startswith("[出错]")):
         raise HTTPException(400, "无法确认该回复")
     available = {item["path"] for item in await _session_artifacts(session)} if req.artifacts else set()
@@ -468,11 +468,12 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
         })
 
         # 发送历史消息
-        messages = session.get_messages(limit=session.message_bus.MAX_MESSAGES)
-        await websocket.send_json({
-            "type": "message_history",
-            "data": {"messages": messages},
-        })
+        async with session._history_lock:
+            messages = await asyncio.to_thread(session.get_messages, limit=None)
+            await websocket.send_json({
+                "type": "message_history",
+                "data": {"messages": messages},
+            })
 
         # 监听客户端消息
         while True:
