@@ -1,4 +1,4 @@
-﻿# 依赖锁定文件（由 `.venv python -m pip freeze` 生成，2026-09-13）。
+# 依赖锁定文件（由 `.venv python -m pip freeze` 生成，2026-09-13）。
 # 复现环境：`python -m pip install -r requirements-lock.txt`。
 # 日常宽松依赖仍维护在 requirements.txt；升级后重新生成本文件。
 aiohappyeyeballs==2.7.1
@@ -90,7 +90,7 @@ overrides==7.7.0
 packaging==26.3
 pdfminer.six==20260107
 pdfplumber==0.11.10
-pillow==12.3.0
+pillow==13.0.0
 playwright==1.62.0
 pluggy==1.6.0
 portalocker==3.2.0
