@@ -1,4 +1,4 @@
-﻿# 依赖锁定文件（由 `.venv python -m pip freeze` 生成，2026-09-13）。
+# 依赖锁定文件（由 `.venv python -m pip freeze` 生成，2026-09-13）。
 # 复现环境：`python -m pip install -r requirements-lock.txt`。
 # 日常宽松依赖仍维护在 requirements.txt；升级后重新生成本文件。
 aiohappyeyeballs==2.7.1
@@ -30,7 +30,7 @@ et_xmlfile==2.0.0
 fastapi==0.141.1
 fastembed==0.8.0
 fastuuid==0.14.0
-filelock==3.32.6
+filelock==4.2.1
 flatbuffers==25.12.19
 fonttools==4.64.0
 fpdf2==2.8.8
