@@ -110,7 +110,6 @@ export function EmptyState() {
       <h1 className="hello-title">今天想完成什么？</h1>
       <p className="hello-description">描述你的目标，小 E 会和你一起推进。</p>
       <div className="task-composer">
-        <div className="composer-caption"><span><Sparkles size={13} /> 开始新对话</span></div>
         <textarea
           ref={taRef}
           disabled={taskSending}

@@ -274,3 +274,6 @@ def test_successful_search_keeps_result_list(monkeypatch):
     register_web_tools(registry)
     result = asyncio.run(registry.acall_with("search_web", {"query": "test"}))
     assert result.ok and result.result[0]["title"] == "source"
+    client.__enter__.return_value.text.assert_called_once_with(
+        "test", max_results=5, backend="bing")
+    assert registry.get("search_web").parameters["properties"]["search_engine"]["default"] == "bing"

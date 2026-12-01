@@ -58,7 +58,7 @@ _TRANSIENT_SCRATCHPAD_KEYS = frozenset({
     # （program 参数 → program_id；baseline_pid → loop:pid）。若上一轮是
     # 程序运行、本轮是普通 loop 且 state 仍在内存（未走 restore 的剥离路径），
     # 残留的 _program_id 会让 ledger 把普通 loop 误归因到该程序名下。
-    "_program_id", "_approved_call", "_program_budget", "_program_deadline", "_program_result", "_program_artifact", "_program_call_chain",
+    "_program_id", "_approved_call", "_program_budget", "_program_deadline", "_program_result", "_program_artifact", "_program_call_chain", "_program_child_wait",
     # 2026-09-06：last_usage/_last_model/last_tool_call 是**上轮/上次进程**
     # 的 LLM 账本残留。跨 run 不清 → 重启后 checkpoint 恢复的旧 usage 被
     # 首个不发 LLM 的节点（如多轮短路 planner）的 node_end 读到并 emit 到
@@ -78,7 +78,7 @@ _TRANSIENT_SCRATCHPAD_KEYS = frozenset({
     # 残留等路径——否则 _deferred_calls 里的剩余调用会在后续轮次被
     # tool_node 取出静默执行（等于绕过审批）。resume 走 _resume_impl，
     # 不经过本清理区，挂起续跑不受影响。
-    TOOL_CALL_KEY, KEY_DEFERRED_CALLS,
+    TOOL_CALL_KEY, KEY_DEFERRED_CALLS, "_approval_receipt",
     "_chat_only", "_chat_only_hinted",
     KEY_PENDING_APPROVAL_NODE, KEY_PROGRAM_CALL_PENDING,
 })
@@ -266,8 +266,11 @@ class RunMixin:
         if state is None:
             # 从持久化恢复（长程任务：重启后消息历史/挂起态仍在）
             state = await session_io.restore_session(self, thread_id)
-        elif sp.get(state, INTERRUPT_KEY):
+        if sp.get(state, INTERRUPT_KEY):
             if self._approval_timed_out(state):
+                waiting = sp.get(state, "_program_child_wait")
+                if waiting and "result" not in waiting:
+                    await self.resume(waiting["thread_id"], decision="reject", note="父任务审批已超时")
                 # 审批挂起超时（2026-09-11 Bug3）：自动拒绝作废，按新消息继续跑，
                 # 不再把会话永久卡在"请先审批"。下方 sanitize 会清掉未配对的
                 # assistant(tool_calls)。
@@ -321,8 +324,17 @@ class RunMixin:
         state.next_node = None
         state.tool_calls = None
         state.parallel_groups = []
-        # MCP dead-group auto-recovery: attempt reconnect before building tools
-        await self._try_reconnect_dead_adapters()
+        # MCP dead-group auto-recovery: only wait for groups this run can use.
+        if program:
+            reconnect_sources = {
+                source for node in program.get("artifact", {}).get("nodes", [])
+                if node.get("tool") and (source := self.registry.tool_source(node["tool"]))
+            }
+        else:
+            lookup = thread_id.rsplit(":sub:", 1)[0] if ":sub:" in thread_id else thread_id
+            groups = self._thread_tool_groups.get(lookup, self.active_groups)
+            reconnect_sources = set(groups) if groups is not None else None
+        await self._try_reconnect_dead_adapters(reconnect_sources)
         # U1/U3: 新一轮重置重规划预算与连续失败计数（防跨轮累计锁死）
         sp.set(state, "_replan_count", 0)
         # _compress_count 不在此重置：跨轮续跑（步数超限/继续）时保留累积，
@@ -664,16 +676,32 @@ class RunMixin:
 
 
 
-    async def resume(self, thread_id: str, decision: str = "approve", note: Optional[str] = None, model: Optional[str] = None) -> Dict[str, Any]:
+    async def resume(
+        self, thread_id: str, decision: str = "approve", note: Optional[str] = None,
+        model: Optional[str] = None, *, approval_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """人类审批回执：approve / reject / 修正意见。会话级并发锁：与 run 串行化。"""
         async with self._lock_for(thread_id):
-            return await self._resume_impl(
-                thread_id, decision=decision, note=note, model=model,
+            result = await self._resume_impl(
+                thread_id, decision=decision, note=note, model=model, approval_id=approval_id,
             )
+            if approval_id and "reply" in result and not result.get("approval_closed"):
+                state = self.sessions[thread_id]
+                receipt = sp.get(state, "_approval_receipt") or {}
+                if receipt.get("approval_id") != approval_id:
+                    sp.set(state, "_approval_receipt", {
+                        "approval_id": approval_id,
+                        "result": dict(result),
+                    })
+                    session_io.persist_session(self, thread_id, state)
+            return result
 
 
 
-    async def _resume_impl(self, thread_id: str, decision: str = "approve", note: Optional[str] = None, model: Optional[str] = None) -> Dict[str, Any]:
+    async def _resume_impl(
+        self, thread_id: str, decision: str = "approve", note: Optional[str] = None,
+        model: Optional[str] = None, *, approval_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """人类审批回执：approve / reject / 修正意见。"""
         # 程序局部图挂起 → 必须在同一张图上续跑（2026-09-11 并发修复：程序 run
         # 不再改写 self.app，挂起的程序 run 用 self.app 续跑会换错拓扑）
@@ -683,7 +711,54 @@ class RunMixin:
             if state is not None:
                 self.sessions[thread_id] = state
         if state is None or "_interrupt" not in state.scratchpad:
+            if approval_id is not None:
+                receipt = (sp.get(state, "_approval_receipt") or {}) if state is not None else {}
+                if approval_id and receipt.get("approval_id") == approval_id:
+                    return receipt["result"]
+                return {"reply": "这项审批已处理或已失效。", "approval_closed": True}
             return {"error": f"thread '{thread_id}' 无挂起状态"}
+        intr = sp.get(state, INTERRUPT_KEY)
+        if approval_id is not None:
+            current_approval = self._pending_approval_result(state)
+            if approval_id != current_approval["approval_id"]:
+                return current_approval
+        if intr.get("task") == "program_approval":
+            waiting = sp.get(state, "_program_child_wait")
+            if not waiting:
+                return {"error": "缺少待审批子程序记录，请检查执行状态"}
+            child_id = waiting["thread_id"]
+            expired = self._approval_timed_out(state)
+            if expired:
+                decision, note = "reject", "父任务审批已超时"
+            if "result" not in waiting:
+                child = self.sessions.get(child_id) or await self.saver.load(child_id)
+                if child is None:
+                    return {"error": "子程序检查点不可用，审批未执行"}
+                if sp.get(child, INTERRUPT_KEY):
+                    child_result = await self.resume(
+                        child_id, decision=decision, note=note, model=model,
+                        approval_id=waiting.get("pending", {}).get("approval_id"),
+                    )
+                else:
+                    if not child.error and (child.next_node or not child.final_output or sp.get(child, "_truncated")):
+                        return {"error": "子程序尚未完成，需先检查执行状态，不能重复放行或重放"}
+                    child_result = {"reply": child.final_output or "", "error": child.error,
+                                    "program": sp.get(child, "_program_result"),
+                                    "step_count": child.step_count, "total_tokens": child.total_tokens}
+                if child_result.get("pending"):
+                    waiting["pending"] = child_result
+                    intr["payload"]["tool_call"] = child_result.get("tool_call")
+                    intr["approval_id"] = child_result["approval_id"]
+                    intr["requested_at"] = child_result.get("requested_at")
+                    await self.saver.save(thread_id, state)
+                    return self._finalize(thread_id, state)
+                waiting["result"] = child_result
+                await self.saver.save(thread_id, state)
+            if decision == "reject":
+                self._clear_pending_approval(state)
+                self._thread_apps.pop(thread_id, None)
+                state.error = f"Human rejected (program_approval): {note or '用户拒绝子程序执行'}"
+                return self._finalize(thread_id, state)
         _app = self._thread_apps.get(thread_id)
         if _app is None and sp.get(state, "_program_artifact"):
             from app.program.schema import ProgramArtifact
@@ -707,9 +782,11 @@ class RunMixin:
             self._clear_pending_approval(state)
             self._thread_apps.pop(thread_id, None)
             session_io.persist_session(self, thread_id, state)
-            return {"error": (f"审批已超时（>{_ttl}s 未响应），"
-                              f"操作 '{_call.get('action') or _call.get('name') or '?'}' 已自动作废，"
-                              "请重新发起")}
+            message = (f"审批已超时（>{_ttl}s 未响应），"
+                       f"操作 '{_call.get('action') or _call.get('name') or '?'}' 已自动作废，请重新发起")
+            if approval_id is not None:
+                return {"reply": message}
+            return {"error": message}
         from app.security.context import execution_role
         sp.set(state, "_api_key_role", execution_role.get())
         self._run_model_ctx.set(model or self.model)

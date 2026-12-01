@@ -12,14 +12,14 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt .
-RUN pip install --upgrade pip && pip install -r requirements.txt
+COPY requirements-lock.txt .
+RUN pip install --upgrade pip && pip install --require-hashes -r requirements-lock.txt
 
 COPY . .
 
 # Linux 容器无 Windows 沙箱 safe-delete 问题，直接可编辑安装，
 # 保证子 Agent worker 子进程能 import synapse_agent
-RUN pip install -e .
+RUN pip install --no-deps -e .
 
 EXPOSE 8765
 

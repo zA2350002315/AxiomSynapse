@@ -141,7 +141,7 @@ export default memo(function MessageBubble({
         <div className="avatar">🌸</div>
         <div className="bubble">
           <ExecutionGraph events={msg.execution_trace} />
-          <ApprovalCard toolCall={msg.tool_call as Record<string, unknown>} />
+          <ApprovalCard messageId={msg.id} approvalId={msg.approval_id} toolCall={msg.tool_call} />
         </div>
       </div>
     );
@@ -186,10 +186,10 @@ export default memo(function MessageBubble({
             </div>
           )}
 
-          {(msg.step_count || hasTools || msg.degraded || msg.stopped || msg.total_tokens || msg.cache_hit_rate || msg.duration_s ||
+          {((msg.step_count && !msg.execution_trace?.length) || hasTools || msg.degraded || msg.stopped || msg.total_tokens || msg.cache_hit_rate || msg.duration_s ||
             msg.skills_used?.length || msg.engine_warns?.length) && (
             <div className="meta">
-              {msg.step_count ? <span><Clock size={11} /> {msg.step_count} 步</span> : null}
+              {msg.step_count && !msg.execution_trace?.length ? <span><Clock size={11} /> {msg.step_count} 步</span> : null}
               {msg.total_tokens ? <span title="本轮总 token（输入+输出）"><Zap size={11} /> {msg.total_tokens.toLocaleString()} tok</span> : null}
               {msg.cache_hit_rate ? <span title="缓存命中率（本地与 API 同口径）"><Database size={11} /> 缓存 {Math.round(msg.cache_hit_rate * 100)}%</span> : null}
               {msg.duration_s ? <span title="本轮耗时"><Clock size={11} /> {msg.duration_s.toFixed(1)}s</span> : null}

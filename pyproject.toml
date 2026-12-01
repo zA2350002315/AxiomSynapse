@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=84.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -11,14 +11,20 @@ requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = [
     "pydantic>=2.0", "pydantic-settings>=2.0", "mcp>=2", "httpx2>=2.11", "ddgs>=9.16.1", "jsonschema>=4.26",
-    "fastapi>=0.115", "uvicorn>=0.30", "bcrypt>=4", "PyJWT>=2.8",
-    "cryptography>=42", "python-multipart>=0.0.18", "PyYAML>=6.0",
-    "pypdf>=6", "fpdf2>=2.8", "litellm>=1.100.1", "prometheus_client>=0.20"
+    "fastapi>=0.115", "uvicorn>=0.30", "bcrypt>=4", "PyJWT>=2.15.0",
+    "cryptography>=42", "python-multipart>=0.0.18", "PyYAML>=6.0", "psutil>=7.2.2",
+    "pypdf>=6.21.4", "fpdf2>=2.8", "litellm>=1.103.1", "prometheus_client>=0.20"
 ]
 keywords = ["agent", "graph", "async", "llm", "framework", "asyncio"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+
+[project.scripts]
+ax = "ax:main"
+
+[tool.setuptools]
+py-modules = ["ax"]
 
 [tool.setuptools.packages.find]
 include = ["synapse_agent*", "app*"]

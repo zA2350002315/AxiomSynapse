@@ -171,7 +171,7 @@ AxiomSynapse 基于 FastAPI 提供 RESTful API + WebSocket，支持对话、工�
 
 **POST** `/api/resume`
 
-恢复被 HITL 暂停的会话。
+对当前待审批项提交决定。`approval_id` 来自待审批响应或 SSE 的 `pending` 事件。缺少 ID 或旧 ID 与当前项不符时，接口返回当前审批项供客户端刷新。每项新审批需要单独提交决定。
 
 **请求体：**
 
@@ -180,11 +180,10 @@ AxiomSynapse 基于 FastAPI 提供 RESTful API + WebSocket，支持对话、工�
 ```
 {
 
-&#x20; "thread\_id": "session-1",
-
-&#x20; "approved": true,
-
-&#x20; "comment": "同意执行"
+  "thread_id": "session-1",
+  "approval_id": "c040798b2d104616b9aa2bda5498c6e9",
+  "decision": "approve",
+  "note": "同意执行"
 
 }
 ```

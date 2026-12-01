@@ -8,6 +8,7 @@ import {
   clearThreadOnServer,
   delJson,
   fetchModelsConfig,
+  getJson,
   postJson,
   stopGeneration,
   toWireMessages,
@@ -34,19 +35,6 @@ function resolveModelLabel(cfg: ModelsConfig | null, id: string): string {
   return m?.label || m?.model || id;
 }
 
-/* 会话内容签名：消息数 + 全部文本长度。用于多标签水合时判断"谁的内容更完整"，
-   不能只比活动时间戳 ts——ts 在点赞等任意操作时都会刷新，一个内容是旧残片
-   （如未闭合的 ```app 截断块）但 ts 更新的标签，会反向覆盖服务端完整版本。 */
-function _sessContentSig(s: Session | undefined): number {
-  if (!s || !Array.isArray(s.messages)) return 0;
-  let sig = s.messages.length;
-  for (const m of s.messages) {
-    const c = (m as { content?: unknown })?.content;
-    sig += typeof c === "string" ? c.length : 0;
-  }
-  return sig;
-}
-
 /* 上传中占位：key 自增 + AbortController 映射（模块级，不进 store，避免 persist 序列化） */
 let _uploadKey = 0;
 const _uploadCtrls = new Map<number, AbortController>();
@@ -61,8 +49,15 @@ function _genMsgId(): string {
    网络抖动/后端重启瞬间 syncThread 失败时，消息只存在 localStorage。
    失败的会话进入重试队列，指数退避（2s/4s/8s）最多重试 3 次；
    网络恢复（onReconnected）时立即冲刷全部待重试项。 */
-interface _SyncRetryItem { id: string; attempt: number; timer: number; }
+interface _SyncRetryItem {
+  session: Session;
+  action: string;
+  timer: number | null;
+}
 const _syncRetry = new Map<string, _SyncRetryItem>();
+const _syncRequests = new Map<string, symbol>();
+const _sessionDeletes = new Map<string, Promise<{ restore_token?: string }>>();
+let _hydrateGeneration = 0;
 /** 消息级墓碑：deleteMessage 删除的消息 id 集合（undo 时清除），避免 undo 后再次 sync 又被删 */
 const _msgTombstones = new Set<string>();
 const _SYNC_MAX_RETRY = 3;
@@ -111,6 +106,7 @@ function _clearPending(id: string) {
 }
 
 function _addTombstone(id: string) {
+  _cancelSessionSync(id);
   const m = _readSyncMeta();
   m.pending = m.pending.filter((x) => x !== id);
   m.tombstones = [id, ...m.tombstones.filter((x) => x !== id)].slice(0, TOMB_CAP);
@@ -123,60 +119,87 @@ function _removeTombstone(id: string) {
   _writeSyncMeta(m);
 }
 
-function _scheduleSyncRetry(id: string) {
-  const existing = _syncRetry.get(id);
-  const attempt = existing ? existing.attempt + 1 : 1;
-  if (attempt > _SYNC_MAX_RETRY) {
-    _syncRetry.delete(id);
-    console.warn(`[syncThread] 会话 ${id} 同步失败超过 ${_SYNC_MAX_RETRY} 次，停止重试（数据仍在 localStorage）`);
-    return;
+function _cancelSessionSync(id: string) {
+  const retry = _syncRetry.get(id);
+  if (retry?.timer != null) clearTimeout(retry.timer);
+  _syncRetry.delete(id);
+  _syncRequests.delete(id);
+}
+
+function _scheduleSyncRetry(id: string, session: Session, action: string, attempt: number) {
+  const retry: _SyncRetryItem = { session, action, timer: null };
+  if (attempt <= _SYNC_MAX_RETRY) {
+    retry.timer = window.setTimeout(() => {
+      if (_syncRetry.get(id) === retry) void _doSyncThread(id, session, action, attempt);
+    }, _SYNC_BASE_DELAY * Math.pow(2, attempt - 1));
   }
-  if (existing) clearTimeout(existing.timer);
-  const delay = _SYNC_BASE_DELAY * Math.pow(2, attempt - 1);
-  const timer = window.setTimeout(() => {
-    _syncRetry.delete(id);
-    const s = useConsole.getState().sessions[id];
-    if (s) void _doSyncThread(id, s);
-  }, delay);
-  _syncRetry.set(id, { id, attempt, timer });
+  _syncRetry.set(id, retry);
 }
 
 export function _flushSyncRetry() {
-  const items = Array.from(_syncRetry.values());
-  _syncRetry.clear();
-  for (const item of items) {
-    clearTimeout(item.timer);
-    const s = useConsole.getState().sessions[item.id];
-    if (s) void _doSyncThread(item.id, s);
+  for (const [id, item] of Array.from(_syncRetry)) {
+    void _doSyncThread(id, item.session, item.action);
   }
 }
 
-/** 同步单个会话到服务端。成功（HTTP 2xx）清除 pending；网络错/非 2xx 进重试队列。
- *  返回 promise 供调用方在落盘成功后再广播给其他标签页（避免它们拉到旧数据）。 */
-function _doSyncThread(id: string, s: Session): Promise<void> {
-  _markPending(id);
-  return fetch("/api/sessions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id, title: s.title, ts: s.ts, messages: s.messages }),
-  }).then((r) => {
-    // fetch 只在网络层失败时 reject；500/502 会 resolve，必须显式判 res.ok，
-    // 否则后端重启瞬间的 502 会被当成"同步成功"清掉 pending。
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    _clearPending(id);
-    _syncRetry.delete(id);
-  }).catch(() => {
-    _scheduleSyncRetry(id);
-  });
+interface SessionSaveResult { status?: "saved" | "stale" | "deleted"; thread?: Session }
+
+function _deleteOnServer(id: string) {
+  const existing = _sessionDeletes.get(id);
+  if (existing) return existing;
+  const request = delJson<{ restore_token?: string }>(`/api/sessions/${encodeURIComponent(id)}`)
+    .then((result) => {
+      _hydrateGeneration += 1;
+      _removeTombstone(id);
+      return result;
+    })
+    .finally(() => _sessionDeletes.delete(id));
+  _sessionDeletes.set(id, request);
+  return request;
 }
 
-/** 落盘成功后再广播给其他标签页（服务端已为准，接收方 hydrate 不会拉到旧数据） */
-function _syncAndBroadcast(id: string, action: string) {
-  const s = useConsole.getState().sessions[id];
-  if (!s) return;
-  void _doSyncThread(id, s).then(() => {
+async function _doSyncThread(id: string, s: Session, action: string, attempt = 0) {
+  _cancelSessionSync(id);
+  if (!useConsole.getState().sessions[id] || _readSyncMeta().tombstones.includes(id)) return;
+  const request = Symbol(id);
+  _syncRequests.set(id, request);
+  _markPending(id);
+  try {
+    const result = await postJson<SessionSaveResult>("/api/sessions", {
+      id, title: s.title, ts: s.ts, messages: s.messages,
+    });
+    if (_syncRequests.get(id) !== request) return;
+    _clearPending(id);
+    if (result.status === "deleted") {
+      void useConsole.getState().hydrate();
+      return;
+    }
+    if (result.status === "stale" && result.thread) {
+      const thread = result.thread;
+      useConsole.setState((st) => {
+        const current = st.sessions[id];
+        if (!current || current.ts !== s.ts || current.messages !== s.messages) return st;
+        return { sessions: { ...st.sessions, [id]: { ...current, ...thread } } };
+      });
+      return;
+    }
     ws.broadcast("sessions", { action, id });
-  });
+  } catch {
+    if (_syncRequests.get(id) === request && useConsole.getState().sessions[id]) {
+      _scheduleSyncRetry(id, s, action, attempt + 1);
+    }
+  } finally {
+    if (_syncRequests.get(id) === request) _syncRequests.delete(id);
+  }
+}
+
+function _syncAndBroadcast(id: string, action: string) {
+  const current = useConsole.getState();
+  const session = current.sessions[id];
+  if (!session) return;
+  const snapshot = { ...session, ts: Math.max(Date.now(), (session.ts || 0) + 1) };
+  useConsole.setState({ sessions: { ...current.sessions, [id]: snapshot } });
+  void _doSyncThread(id, snapshot, action);
 }
 
 interface ConsoleState extends PersistedState {
@@ -221,7 +244,7 @@ interface ConsoleState extends PersistedState {
 
   /* 发送 / 审批 / 停止 */
   send: (text: string, mode?: "ask" | "code") => Promise<void>;
-  resume: (decision: "approve" | "reject", note?: string) => Promise<void>;
+  resume: (decision: "approve" | "reject", note: string, messageId: string) => Promise<void>;
   stop: () => Promise<void>;
   /** 消息反馈：点赞/点踩（同值再点取消），立即 syncThread 持久化 */
   setFeedback: (index: number, fb: "up" | "down") => void;
@@ -298,8 +321,13 @@ export const useConsole = create<ConsoleState>()(
           return { sessions: { ...st.sessions, [id]: fn(sess) } };
         });
 
-      const pushMsg = (id: string, msg: Omit<ChatMessage, "id">) =>
-        updateSession(id, (s) => ({ ...s, messages: [...s.messages, { ...msg, id: _genMsgId(), ts: msg.ts ?? Date.now() }] }));
+      const pushMsg = (id: string, msg: Omit<ChatMessage, "id">) => {
+        const messageId = _genMsgId();
+        updateSession(id, (s) => ({
+          ...s, messages: [...s.messages, { ...msg, id: messageId, ts: msg.ts ?? Date.now() }],
+        }));
+        return messageId;
+      };
 
       const patchLast = (id: string, patch: Partial<ChatMessage>) =>
         updateSession(id, (s) => {
@@ -324,7 +352,7 @@ export const useConsole = create<ConsoleState>()(
       /** 跑一轮：resumeOpt 为空走 /api/chat，否则走 /api/resume（审批回执，非流式） */
       const doTurn = async (
         threadId: string,
-        resumeOpt: { decision: string; note?: string } | null,
+        resumeOpt: { decision: string; note?: string; approvalId?: string; messageId: string } | null,
     opts?: { regenerateFrom?: string },
     mode: "ask" | "code" = "code",
       ) => {
@@ -351,13 +379,17 @@ export const useConsole = create<ConsoleState>()(
         // 未选模型时不发字段：后端按 models.json 的 default_model 解析（配置唯一真源，
         // 两者皆无则后端返回 400 + hint，前端原样呈现指引）
         if (get().settings.model) body.model = get().settings.model;
-        if (resumeOpt) Object.assign(body, resumeOpt);
+        if (resumeOpt) {
+          body.decision = resumeOpt.decision;
+          body.note = resumeOpt.note;
+          body.approval_id = resumeOpt.approvalId;
+        }
         if (opts?.regenerateFrom) body.regenerate_from = opts.regenerateFrom;
         body.mode = mode;
         const url = resumeOpt ? "/api/resume" : "/api/chat";
 
         // 流式占位气泡：token 到达后原地增长，不重排整个列表
-        pushMsg(threadId, { role: "assistant", content: "", streaming: true, tools: [], step_count: 0 });
+        const placeholderId = pushMsg(threadId, { role: "assistant", content: "", streaming: true, tools: [], step_count: 0 });
 
         let rafId: number | null = null;
         let flushText = "";
@@ -378,6 +410,7 @@ export const useConsole = create<ConsoleState>()(
           }
         };
 
+        let persistTurn = true;
         try {
           const result = await runTurn(url, body, {
             onToken: (_chunk, full) => {
@@ -410,14 +443,21 @@ export const useConsole = create<ConsoleState>()(
           cancelFlush();
           cancelThinking();
 
+          if (resumeOpt) {
+            updateSession(threadId, (s) => ({
+              ...s, messages: s.messages.filter((m) => m.id !== resumeOpt.messageId),
+            }));
+          }
           if (result.kind === "pending") {
             replaceLast(threadId, {
               role: "assistant",
               content: "",
               pending: true,
               tool_call: result.tool_call,
+              approval_id: result.approval_id,
             });
           } else {
+            persistTurn = !result.approval_closed;
             const tools = useTrace.getState().toolBuffer.map((ev) => ({
               name: ev.tool.name,
               args: ev.tool.args,
@@ -483,7 +523,13 @@ export const useConsole = create<ConsoleState>()(
         } catch (err) {
           cancelFlush();
           cancelThinking();
-          if (err instanceof DOMException && err.name === "AbortError") {
+          if (resumeOpt) {
+            persistTurn = false;
+            updateSession(threadId, (s) => ({
+              ...s, messages: s.messages.filter((m) => m.id !== placeholderId),
+            }));
+            toast("未收到审批回执，可以在审批卡上重试");
+          } else if (err instanceof DOMException && err.name === "AbortError") {
             // 用户主动点击停止
             replaceLast(threadId, { role: "assistant", content: "⏹ 已停止生成", stopped: true });
           } else {
@@ -505,12 +551,10 @@ export const useConsole = create<ConsoleState>()(
           }
         }
 
-        if (turnTrace.length) patchLast(threadId, { execution_trace: turnTrace });
-        updateSession(threadId, (s) => ({ ...s, ts: Date.now() }));
-        // 落盘成功后广播：其他标签页打开同一会话时 hydrate 拉到最终消息
-        // （token 流式期间不广播，避免每帧 hydrate 风暴）。同时覆盖
-        // editAndResend / regenerate 完成后的最终状态。
-        _syncAndBroadcast(threadId, "updated");
+        if (persistTurn) {
+          if (turnTrace.length) patchLast(threadId, { execution_trace: turnTrace });
+          _syncAndBroadcast(threadId, "updated");
+        }
         await useTrace.getState().stopPoll(threadId);
         set((st) => {
           const busyThreads = new Set(st.busyThreads);
@@ -564,6 +608,7 @@ export const useConsole = create<ConsoleState>()(
         delSession: (id) => {
           const backup = get().sessions[id];
           const wasActive = get().active === id;
+          const wasUnsynced = _readSyncMeta().pending.includes(id);
           // P2-6：删除正在生成的会话时同步中止后台请求，避免流式写入白跑
           const ctrl = get().abortControllers[id];
           if (ctrl) {
@@ -587,8 +632,36 @@ export const useConsole = create<ConsoleState>()(
           try { useTrace.getState().clearThread(id); } catch { /* 旧 store 无该方法时忽略 */ }
           // tombstone：DELETE 失败时由后续 hydrate 补删，并防止并集合并把它复活
           _addTombstone(id);
-          delJson<{ ok?: boolean }>(`/api/sessions/${id}`)
-            .then(() => ws.broadcast("sessions", { action: "delete", id }))
+          _deleteOnServer(id)
+            .then(({ restore_token }) => {
+              ws.broadcast("sessions", { action: "delete", id });
+              if (!backup) return;
+              toast({
+                msg: "已删除会话",
+                actionLabel: "撤销",
+                actionCb: async () => {
+                  const snapshot = { ...backup, ts: Math.max(Date.now(), (backup.ts || 0) + 1) };
+                  try {
+                    const result = await postJson<SessionSaveResult>("/api/sessions", {
+                      id, title: snapshot.title, ts: snapshot.ts, messages: snapshot.messages, restore_token,
+                    });
+                    if (result.status === "deleted") {
+                      toast("此会话的撤销已失效");
+                      return;
+                    }
+                    _hydrateGeneration += 1;
+                    set((st) => ({
+                      sessions: { ...st.sessions, [id]: { ...snapshot, ...result.thread } },
+                      active: wasActive ? id : st.active,
+                    }));
+                    ws.broadcast("sessions", { action: "create", id });
+                    toast("已恢复会话");
+                  } catch {
+                    toast("恢复会话失败，请检查连接后重试");
+                  }
+                },
+              });
+            })
             .catch(() => {
               // 失败回滚：恢复会话到本地状态
               if (backup) {
@@ -598,29 +671,9 @@ export const useConsole = create<ConsoleState>()(
                 }));
               }
               _removeTombstone(id);
+              if (backup && wasUnsynced) void _doSyncThread(id, backup, "updated");
               toast("删除会话失败，请重试");
             });
-          // P2-5：删除会话后提供「撤销」（参照 deleteMessage 的 undo 模式）
-          if (backup) {
-            toast({
-              msg: "已删除会话",
-              actionLabel: "撤销",
-              actionCb: () => {
-                const cur = get().sessions[id];
-                if (!cur) {
-                  set((st) => ({
-                    sessions: { ...st.sessions, [id]: backup },
-                    active: wasActive ? id : st.active,
-                  }));
-                }
-                // 撤销时移除墓碑并重新同步到服务端，防止被 hydrate 补删
-                _removeTombstone(id);
-                _markPending(id);
-                _syncAndBroadcast(id, "create");
-                toast("已恢复会话");
-              },
-            });
-          }
         },
 
         renameSession: (id, title) => {
@@ -651,15 +704,16 @@ export const useConsole = create<ConsoleState>()(
             }
             return { sessions, active };
           });
-          let failed = 0;
-          for (const id of drop) {
+          const deletions = [...drop].map((id) => {
             _addTombstone(id);
-            delJson<{ ok?: boolean }>(`/api/sessions/${id}`).catch(() => { failed++; });
-          }
-          setTimeout(() => { if (failed > 0) toast(`部分会话删除失败（${failed} 个），刷新后重试`); }, 500);
-          // 广播不逐个等确认：批量场景接收方 hydrate 即可收敛，个别 DELETE
-          // 失败由 tombstone 在下次 hydrate 补删
-          ws.broadcast("sessions", { action: "batchDelete", ids: [...drop] });
+            get().abortControllers[id]?.abort();
+            return _deleteOnServer(id);
+          });
+          void Promise.allSettled(deletions).then((results) => {
+            const failed = results.filter((result) => result.status === "rejected").length;
+            if (failed) toast(`部分会话删除失败（${failed} 个），刷新后重试`);
+            if (failed < drop.size) ws.broadcast("sessions", { action: "batchDelete" });
+          });
         },
 
         clearThread: async () => {
@@ -852,15 +906,14 @@ export const useConsole = create<ConsoleState>()(
           await doTurn(t, null, undefined, mode);
         },
 
-        resume: async (decision, note) => {
+        resume: async (decision, note, messageId) => {
           const t = get().active;
           if (!t) return;
           if (get().busyThreads.has(t)) return;
           if (!requireModel()) return;
-          // 移除审批占位气泡，结果由本轮回执接管（/api/resume 返回一次性 JSON）
-          updateSession(t, (s) => ({ ...s, messages: s.messages.filter((m) => !m.pending) }));
-          const trimmed = note?.trim();
-          await doTurn(t, { decision, note: trimmed || undefined });
+          const approval = get().sessions[t]?.messages.find((m) => m.id === messageId && m.pending);
+          if (!approval) return;
+          await doTurn(t, { decision, note: note.trim() || undefined, approvalId: approval.approval_id, messageId });
         },
 
         stop: async () => {
@@ -942,41 +995,41 @@ export const useConsole = create<ConsoleState>()(
         },
 
         syncThread: (id) => {
-          const s = get().sessions[id];
-          if (!s) return;
-          void _doSyncThread(id, s);
+          _syncAndBroadcast(id, "updated");
         },
 
         hydrate: async () => {
+          const generation = ++_hydrateGeneration;
           try {
-            const res = await fetch("/api/sessions");
-            if (!res.ok) return;
-            const json = await res.json();
-            // FastAPI 迁移后响应统一包成 {ok,data:{threads}}；兼容旧的扁平 {threads}
-            const data = ((json as { data?: { threads?: Record<string, Session> } }).data
-              ?? json) as { threads?: Record<string, Session> };
+            const data = await getJson<{ threads?: Record<string, Session>; deleted_ids?: string[] }>("/api/sessions");
+            if (generation !== _hydrateGeneration) return;
             const meta = _readSyncMeta();
-            // 基线取服务端。本地 tombstone 记录过删除的会话若服务端仍在
-            // （上次 DELETE 请求失败/未达），补删且不进合并集——防止"删除复活"。
+            const deleted = new Set(data.deleted_ids ?? []);
             const serverThreads: Record<string, Session> = { ...(data.threads ?? {}) };
             for (const tid of meta.tombstones) {
-              if (serverThreads[tid]) {
-                delete serverThreads[tid];
-                void delJson<{ ok?: boolean }>(`/api/sessions/${encodeURIComponent(tid)}`).catch(() => {});
-              }
+              delete serverThreads[tid];
+              if (deleted.has(tid)) _removeTombstone(tid);
+              else void _deleteOnServer(tid).catch(() => {});
+            }
+            for (const tid of deleted) {
+              delete serverThreads[tid];
+              _cancelSessionSync(tid);
+              _clearPending(tid);
+              get().abortControllers[tid]?.abort();
             }
             const prevActive = get().active;
             const merged: Record<string, Session> = { ...serverThreads };
             const toUpload: string[] = [];
             for (const tid of Object.keys(get().sessions)) {
+              if (deleted.has(tid) || meta.tombstones.includes(tid)) continue;
+              const local = get().sessions[tid];
+              if (get().busyThreads.has(tid)) {
+                merged[tid] = local;
+                continue;
+              }
               if (merged[tid]) {
-                // 双方都有：内容更完整者胜（签名优先，杜绝旧残片凭较新活动 ts 反向覆盖）；签名相同（内容一致）才用 ts 判活动先后。本地胜出则补传。
-                const localSig = _sessContentSig(get().sessions[tid]);
-                const serverSig = _sessContentSig(merged[tid]);
-                const localNewer = localSig > serverSig ||
-                  (localSig === serverSig && get().sessions[tid].ts > (merged[tid].ts || 0));
-                if (localNewer) {
-                  merged[tid] = get().sessions[tid];
+                if (meta.pending.includes(tid) && local.ts > (merged[tid].ts || 0)) {
+                  merged[tid] = local;
                   toUpload.push(tid);
                 }
               } else if (meta.pending.includes(tid)) {
@@ -984,10 +1037,7 @@ export const useConsole = create<ConsoleState>()(
                 merged[tid] = get().sessions[tid];
                 toUpload.push(tid);
               } else {
-                // 已确认过的会话服务端缺失：通常是其他设备/标签页已删除。
-                // 但如果本地仍有非空消息，可能是服务端数据异常（索引损坏/同步中断），
-                // 静默丢弃会导致"刷新后消息全没了"。保守策略：保留并补传，
-                // 用户确认要删时走 DELETE 路径（会加 tombstone）。
+                // 服务器没有删除记录时，仍可从本地缓存恢复缺失的历史分片。
                 const localSess = get().sessions[tid];
                 const hasContent = Array.isArray(localSess?.messages) && localSess.messages.length > 0;
                 // active 会话即使空也保留（新会话刚建还没发消息），否则会触发"会话不可用"误报
@@ -1005,7 +1055,11 @@ export const useConsole = create<ConsoleState>()(
               Object.keys(merged).sort((a, b) => (merged[b].ts || 0) - (merged[a].ts || 0))[0] ?? null;
             const newActive = prevActive && merged[prevActive] ? prevActive : mostRecent;
             set({ sessions: merged, active: newActive });
-            for (const tid of toUpload) void _doSyncThread(tid, merged[tid]);
+            for (const tid of toUpload) {
+              if (!_syncRequests.has(tid) && !_syncRetry.has(tid)) {
+                void _doSyncThread(tid, merged[tid], "updated");
+              }
+            }
             // active 会话在服务端消失而被自动切换时明确告知（hydrate 会被多标签
             // 广播频繁调用，仅在真实切换时提示一次），避免用户误以为会话丢了
             if (prevActive && prevActive !== newActive) {

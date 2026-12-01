@@ -28,6 +28,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from uuid import uuid4
 import logging
 
 logger = logging.getLogger(__name__)
@@ -112,8 +113,12 @@ def _read_index() -> Dict[str, Dict[str, Any]]:
     if SHARDS_DIR.exists():
         for p in SHARDS_DIR.glob("*.json"):
             data = _read_json(p)
-            if isinstance(data, dict) and "messages" in data:
-                tid = p.stem
+            if not isinstance(data, dict):
+                continue
+            if data.get("delete_token"):
+                rebuilt[data.get("id", p.stem)] = {"deleted": True}
+            elif "messages" in data:
+                tid = data.get("id", p.stem)
                 # x_<sha1> 分片无法反推原 tid，直接用文件名 stem（仍可继续读写，
                 # 只要 tid 稳定——此类 tid 每次哈希相同）
                 rebuilt[tid] = {"title": data.get("title", "新会话"), "ts": int(data.get("ts") or 0)}
@@ -167,26 +172,46 @@ def _ensure_migrated() -> None:
     _migrated = True
 
 
-def list_threads() -> Dict[str, Any]:
-    """返回全部会话 ``{tid: {title, ts, messages}}``（hydrate 契约不变）。"""
+def _thread_view(raw: Dict[str, Any], meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    meta = meta or {}
+    return {"title": raw.get("title", meta.get("title", "新会话")),
+            "ts": int(raw.get("ts") or meta.get("ts") or 0),
+            "messages": raw["messages"]}
+
+
+def _update_thread_index(tid: str, entry: Dict[str, Any]) -> None:
+    index = _read_index()
+    if index.get(tid) != entry:
+        index[tid] = entry
+        _write_index(index)
+
+
+def list_session_history() -> tuple[Dict[str, Any], List[str]]:
+    """Read active conversations and confirmed deletions from one snapshot."""
     with _LOCK:
         _ensure_migrated()
         index = _read_index()
         n_before = len(index)
         out: Dict[str, Any] = {}
+        deleted = []
         for tid, meta in list(index.items()):
             raw = _read_json(_shard_path(tid))
-            if isinstance(raw, dict) and "messages" in raw:
-                out[tid] = {"title": raw.get("title", meta.get("title", "新会话")),
-                            "ts": int(raw.get("ts") or meta.get("ts") or 0),
-                            "messages": raw.get("messages", [])}
+            if isinstance(raw, dict) and raw.get("delete_token"):
+                deleted.append(tid)
+            elif isinstance(raw, dict) and "messages" in raw:
+                out[tid] = _thread_view(raw, meta)
             else:
                 # 分片缺失/损坏（_read_json 已备份）：索引项摘除并持久化，
                 # 避免列表里永久挂着读不出的会话
                 index.pop(tid, None)
         if len(index) != n_before:
             _write_index(index)
-        return out
+        return out, deleted
+
+
+def list_threads() -> Dict[str, Any]:
+    """返回全部活动会话 ``{tid: {title, ts, messages}}``。"""
+    return list_session_history()[0]
 
 
 def get_thread(tid: str) -> Optional[Dict[str, Any]]:
@@ -194,9 +219,7 @@ def get_thread(tid: str) -> Optional[Dict[str, Any]]:
         _ensure_migrated()
         raw = _read_json(_shard_path(tid))
         if isinstance(raw, dict) and "messages" in raw:
-            return {"title": raw.get("title", "新会话"),
-                    "ts": int(raw.get("ts") or 0),
-                    "messages": raw.get("messages", [])}
+            return _thread_view(raw)
         return None
 
 
@@ -245,34 +268,68 @@ def _repair_app_fences(messages: List[Any]) -> bool:
     return changed
 
 
-def save_thread(tid: str, title: str, ts: int, messages: List[Any]) -> None:
+def save_thread(tid: str, title: str, ts: int, messages: List[Any], *,
+                restore_token: Optional[str] = None) -> Dict[str, Any]:
     with _LOCK:
         _ensure_migrated()
+        path = _shard_path(tid)
+        current = _read_json(path)
+        restored_from = None
+        if isinstance(current, dict):
+            if current.get("delete_token"):
+                if restore_token != current["delete_token"]:
+                    return {"status": "deleted"}
+                restored_from = restore_token
+            else:
+                restored_from = current.get("restored_from")
+                if "messages" in current:
+                    existing = _thread_view(current)
+                    if (restore_token and restore_token != restored_from) or ts < existing["ts"]:
+                        return {"status": "stale", "thread": existing}
+                    if ts == existing["ts"]:
+                        if title == existing["title"] and messages == existing["messages"]:
+                            _update_thread_index(tid, {"title": title, "ts": ts})
+                            return {"status": "saved"}
+                        return {"status": "stale", "thread": existing}
+        elif restore_token:
+            return {"status": "deleted"}
         # 服务端兜底：旧客户端回灌的未闭合 app 残片先自愈再落盘
         try:
             _repair_app_fences(messages)
         except Exception:  # noqa: BLE001
             pass
-        rec = {"title": title, "ts": int(ts or 0), "messages": messages}
+        rec = {"id": tid, "title": title, "ts": ts, "messages": messages}
+        if restored_from:
+            rec["restored_from"] = restored_from
         # 先写分片再更新索引：崩溃最坏结果是索引暂缺该会话，分片数据已落盘，
         # 下次 _read_index 损坏重建或人工可见，绝不出现索引指向空分片。
-        _atomic_write(_shard_path(tid), rec)
-        index = _read_index()
-        index[tid] = {"title": title, "ts": int(ts or 0)}
-        _write_index(index)
+        _atomic_write(path, rec)
+        _update_thread_index(tid, {"title": title, "ts": ts})
+        return {"status": "saved"}
 
 
-def delete_thread(tid: str) -> None:
+def clear_thread_messages(tid: str) -> None:
     with _LOCK:
         _ensure_migrated()
-        index = _read_index()
-        existed = index.pop(tid, None) is not None
-        p = _shard_path(tid)
-        try:
-            if p.exists():
-                p.unlink()
-                existed = True
-        except Exception:  # noqa: BLE001 - 删盘失败不阻断索引落盘
-            logger.exception("[history] 删除分片 %s 失败", tid)
-        if existed:
-            _write_index(index)
+        path = _shard_path(tid)
+        current = _read_json(path)
+        if not isinstance(current, dict) or "messages" not in current:
+            return
+        current["messages"] = []
+        current["ts"] = max(int(time.time() * 1000), int(current.get("ts") or 0) + 1)
+        _atomic_write(path, current)
+        _update_thread_index(tid, {"title": current.get("title", "新会话"), "ts": current["ts"]})
+
+
+def delete_thread(tid: str) -> str:
+    with _LOCK:
+        _ensure_migrated()
+        path = _shard_path(tid)
+        current = _read_json(path)
+        token = current.get("delete_token") if isinstance(current, dict) else None
+        if not token:
+            token = uuid4().hex
+            # Replace the content atomically so a late save cannot recreate the conversation.
+            _atomic_write(path, {"id": tid, "delete_token": token})
+        _update_thread_index(tid, {"deleted": True})
+        return token

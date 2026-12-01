@@ -296,6 +296,8 @@ export default function ArtifactsPanel() {
 
   const total = data.categories.reduce((s, c) => s + c.count, 0);
   const isCurrent = scope === "current";
+  const showFilters = total > 0 || q.trim() !== "" || typeFilter !== "all" ||
+    (!isCurrent && threadFilter !== "all");
 
   return (
     <div className="art-wrap2">
@@ -308,14 +310,16 @@ export default function ArtifactsPanel() {
         <div className="art-toolbar-right">
           {!selectMode ? (
             <>
-              <select className="art-sort" value={sort} onChange={(e) => setSort(e.target.value as "time" | "name")}>
-                <option value="time">按时间</option>
-                <option value="name">按名称</option>
-              </select>
-              <div className="art-view-toggle">
-                <button className={"art-view-btn" + (view === "grid" ? " on" : "")} onClick={() => setView("grid")} title="网格视图"><Layers size={13} /></button>
-                <button className={"art-view-btn" + (view === "list" ? " on" : "")} onClick={() => setView("list")} title="列表视图"><ListTodo size={13} /></button>
-              </div>
+              {sortedItems.length > 0 && <>
+                <select className="art-sort" value={sort} onChange={(e) => setSort(e.target.value as "time" | "name")}>
+                  <option value="time">按时间</option>
+                  <option value="name">按名称</option>
+                </select>
+                <div className="art-view-toggle">
+                  <button className={"art-view-btn" + (view === "grid" ? " on" : "")} onClick={() => setView("grid")} title="网格视图"><Layers size={13} /></button>
+                  <button className={"art-view-btn" + (view === "list" ? " on" : "")} onClick={() => setView("list")} title="列表视图"><ListTodo size={13} /></button>
+                </div>
+              </>}
               {sortedItems.length > 0 && (
                 <button className="art-select-btn" onClick={() => setSelectMode(true)} title="批量选择"><CheckSquare size={13} /></button>
               )}
@@ -332,7 +336,7 @@ export default function ArtifactsPanel() {
       </div>
 
       {/* 筛选条 */}
-      {!selectMode && (
+      {!selectMode && showFilters && (
         <div className="art-filter-bar">
           <div className="art-chips2">
             <button className={"art-chip2" + (typeFilter === "all" ? " on" : "")} onClick={() => setTypeFilter("all")}>全部 <em>{total}</em></button>

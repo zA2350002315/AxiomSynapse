@@ -15,11 +15,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # 复制依赖文件
-COPY requirements.txt .
+COPY requirements-lock.txt .
 COPY pyproject.toml .
 
 # 安装 Python 依赖到 /build/deps
-RUN pip install --no-cache-dir --prefix=/build/deps -r requirements.txt
+RUN pip install --no-cache-dir --require-hashes --prefix=/build/deps -r requirements-lock.txt
 
 # ---------- 阶段 2：runner ----------
 FROM python:3.11-slim AS runner

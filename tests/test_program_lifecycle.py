@@ -244,9 +244,9 @@ def test_readonly_query_reuse_returns_current_data_and_checks_structure(tmp_path
     engine, adapter, _, _, _ = build_task_engine(tmp_path, monkeypatch)
     data = {"total": 20}
     calls = []
-    def query_metrics() -> str:
+    def query_metrics() -> dict:
         calls.append(1)
-        return json.dumps(data)
+        return dict(data)
     engine.registry.register(query_metrics, read_only=True)
     async def chat(messages, **kwargs):
         adapter.index += 1

@@ -4,6 +4,8 @@
 
 > [变更日志](./CHANGELOG.md) | [文档目录](./docs/README.md) | [快速开始](./docs/quickstart.md) | [API 参考](./docs/api/README.md)
 
+> [安全报告](./SECURITY.md) | [贡献指南](./CONTRIBUTING.md) | [支持策略](./SUPPORT.md) | [样本数据说明](./docs/fixtures.md)
+
 ## 核心流程
 
 AxiomSynapse 面向可重复的智能体任务：先执行任务并检查实际结果，再将成功步骤保存为可复用程序。已检查的单步只读查询可自动保存为可传参程序，由主循环按本次目标选择、绑定参数并检查新结果。文件程序仍按原任务检查工作目录、输入和工具变化，执行后核验产物；失效时说明原因，已经发生的写操作不会自动重放。
@@ -15,6 +17,24 @@ python scripts/run_golden.py --offline --extended --min-pass 1  # 离线机制�
 python scripts/run_golden.py --extended --min-pass 0.8          # 真实模型，消耗 token
 ```
 
+## 真实业务验证
+
+高频场景采用“AxiomSynapse 真实运行质量日报”：读取真实 `data/ledger.db`，汇总 `2026-11-04` 的 268 条事件。普通 Agent 与程序复用各运行 10 次，失败和离群值均未剔除。
+
+| 指标 | 普通 Agent | 程序复用 |
+|------|-----------:|---------:|
+| 正确率 | 90% | 100% |
+| 中位耗时 | 65.258s | 53.516s |
+| P95 耗时 | 146.044s | 63.802s |
+| 平均 Token | 21,175.1 | 0 |
+| 耗时变异系数 | 0.5123 | 0.0986 |
+
+- 单次复用的中位耗时降低 17.99%；把一次程序创作成本计入 10 次复用，总耗时降低 27.27%，总 Token 降低 87.35%。
+- 修复“每轮等待无关 MCP 重连”后，同一程序回归 3 次为 0.810s / 0.528s / 0.674s，全部正确且为 0 Token；中位耗时较修复前程序路径降低 98.74%。这 3 次是修复回归，不与前述 10+10 直接合并统计。
+- 后端冷启动首次 MCP 健康探测仍约 71.573s，尚未优化。
+
+复现实验：先启动服务并准备可用模型和含目标日期数据的 `ledger.db`，再运行 `python scripts/bench_real_ops_report.py --day 2026-11-04 --rounds 10`。真实模型会产生费用；结果写入被 Git 忽略的 `data/eval_reports/real-business/`。这是单机、单模型、单个只读 SQLite 日报任务的证据，不代表所有业务；Token 来自模型响应的用量字段，不等同于服务商账单。
+
 ## 快速开始
 
 ```bash
@@ -23,7 +43,8 @@ git clone https://github.com/zA2350002315/AxiomSynapse.git
 cd AxiomSynapse
 python -m venv .venv
 .venv\Scripts\activate  # Windows
-pip install -r requirements.txt
+pip install --require-hashes -r requirements-lock.txt
+pip install --no-deps -e .
 
 # 2. 配置
 cp .env.example .env  # 填入 API 密钥
@@ -38,6 +59,19 @@ python -m app.fastapi_server
 首次接入模型：打开「设置 → 模型 → 新增模型」，选择服务商，填写 API Key 和模型 ID 后保存；保存前会发送一次简短的对话测试。也可以拉取模型列表并选择需要的模型。方舟 Plan 用户可选择「火山方舟 Plan（豆包）」预设；自定义服务可修改接口地址和高级接口类型。
 
 添加后可在模型列表中选择默认模型，也可不设置默认值，在聊天时手动选择。编辑已有连接时密钥留空会沿用原密钥；如地址已被其他连接使用，修改密钥或接口类型请在连接管理中操作。
+
+### 命令行
+
+安装项目后可直接使用 `ax`，不需要先启动 Web 服务：
+
+```bash
+ax "帮我检查当前项目的依赖"
+ax --session cli-12345678 "继续上次的任务"
+ax --list-sessions
+ax  # 进入交互模式；输入 /help 查看命令
+```
+
+单次对话会在标准错误输出会话 ID，之后可用 `--session` 继续。REPL 支持新建、列出、恢复、查看和清理会话，支持切换模型、查看配置、切换工作目录及执行本机 Shell 命令。需要人工确认的工具会显示参数并逐项询问；非交互输入默认拒绝。任务运行中按 `Ctrl+C` 中止并保留可恢复状态。Shell 命令以当前用户权限在本机执行。
 
 ## 核心能力
 
@@ -113,6 +147,7 @@ state = await app.run(SynapseState(thread_id="task-1"))
 
 - **内建工具**：包括文件读写、代码搜索、PowerShell、HTTP 和数据库操作。
 - **外部工具**：可连接 MCP 服务；具体工具和连接状态取决于当前配置与服务是否可用。
+- **联网搜索**：`search_web` 默认通过 `ddgs` 使用 Bing 后端，无需 API Key；这是第三方聚合/抓取路径，没有可用性 SLA，可能受 Bing 页面变化或限流影响。`tavily_search` 是独立工具，仍需配置 `TAVILY_API_KEY`。
 - **按需加载**：默认激活 `local` 工具组；其他已连接的组可按配置或 `enable_tool_group` 激活。线程级配置也可能调整可用范围。
 - **查看当前状态**：`GET /api/tools` 返回注册工具、来源、启用状态和数量。注册或启用不代表外部服务一定可调用。
 - **只读缓存**：符合缓存条件的只读调用可复用结果；具体行为受工具声明和运行状态影响。
@@ -182,29 +217,36 @@ state = await app.run(SynapseState(thread_id="task-1"))
 - **全局快捷键**：Ctrl+K 命令面板 / Ctrl+, 设置 / Esc 关弹窗 / Enter 发送 / Shift+Enter 换行 / ↑↓ 输入历史
 - **暗色模式**：暗色主题 + 微动效（面板淡入 / 消息滑入 / 按钮按下缩放 / 输入框聚焦光环）
 
-## 安全与人机协同
+## 安全模型与人机协同
 
-- **HITL 审批**：敏感工具自动挂起，前端审批后 resume
-- **输入隔离**：`<untrusted_data>` 注入防护 + 复述泄露门
-- **RBAC**：角色 / 权限 / 资源控制
-- **API Key 管理**：创建 / 删除 / 轮换 / 配额
-- **内容安全**：PII 检测 / 敏感词 / 有害内容过滤
-- **审计日志**：所有操作不可篡改审计
+当前默认安全模型是**单机可信用户**，不是开箱即用的公网多租户服务。服务默认监听 `0.0.0.0`，但未提供凭据时只接受回环客户端；仅本机使用时仍建议显式设置 `SA_HOST=127.0.0.1`。
 
-## 生产部署
+- **HITL 审批**：默认模式下，写文件、删除、PowerShell、代码执行、外部技能执行等敏感工具会挂起，前端批准后才继续；`strict` 模式审批所有工具，`off` 模式会关闭这层保护。
+- **远程权限**：JWT / API Key 认证和 admin / restricted 角色已接入；restricted 身份不能执行危险、写入或来源未声明为只读的工具。全局认证默认关闭，公网部署必须显式开启。
+- **输入隔离**：`<untrusted_data>` 注入防护和复述泄露门用于降低提示注入风险，不能替代操作系统级沙箱。
+- **本地权限边界**：PowerShell 等工具获批后以服务进程权限运行。不要让不可信用户获得管理员凭据，也不要把工作目录指向敏感目录。
+- **安全辅助**：PII / 敏感词检查目前是基础正则和示例词表；审计日志是可追加、可清理的 JSONL/内存记录。它们不是合规级内容审核或不可篡改审计。
+
+公网部署至少要基于 `.env.prod.example` 开启 `SA_SECURITY__ENABLE_AUTH`，设置强 JWT/加密密钥，收紧 CORS 与 Host，关闭 API 文档和模型配置编辑，并在反向代理层增加 TLS、请求体限制、速率限制与注册策略。安全漏洞通过 [安全报告流程](./SECURITY.md) 私密披露；版本支持范围见 [支持策略](./SUPPORT.md)。
+
+## 部署模板
+
+根目录 Compose 适合本地或受信网络快速启动；`deploy/` 提供更完整的 Docker Compose 与 Helm 模板。当前模板尚不能视为完成安全加固的生产方案。
+
+> **当前构建防护**：`.dockerignore` 排除 `models.json`、`.env*`、`data/`（仅保留插件代码）、数据库、会话和工作目录。CI 会分别构建两份 Dockerfile，并扫描镜像层中的测试哨兵值。
 
 ```bash
-# Docker 一键启动
-docker-compose up -d
+# 本地 / 受信网络
+docker compose up -d
 
-# Kubernetes（Helm）
-helm install axiom-synapse deploy/k8s/axiom-synapse
+# Kubernetes 模板
+helm install axiom-synapse deploy/k8s
 ```
 
-- 健康检查：`/healthz`、`/readyz`
+- 存活 / 就绪探针：`/api/health/live`、`/api/health/ready`
 - Prometheus 指标：`/metrics`
 - 优雅停机：SIGTERM → 停止接收 → 等待进行中任务 → 保存状态 → 退出
-- 多阶段 Docker 构建，非 root 用户
+- `deploy/Dockerfile` 使用多阶段构建和非 root 用户；根目录快速启动镜像不具备同等加固
 
 ## 测试
 
@@ -222,7 +264,7 @@ python -m pytest tests/ -q
 - 聊天流程 E2E：`pytest tests/e2e_chat_flow.py -v`（7 个，需启动服务 + API Key）
 - Golden Set 评测：`python scripts/run_golden.py --extended --min-pass 0.8`（需要已配置的模型，可能产生费用）
 
-CI：GitHub Actions（Ubuntu + Python 3.13），每次 push 自动运行单元测试。
+CI：GitHub Actions（Ubuntu + Python 3.13）；向 `main` / `master` push 或创建 Pull Request 时运行后端测试、前端构建、依赖审计，以及两份 Docker 镜像构建和层扫描。真实模型 Golden Set 仅手动触发并消耗 Token。
 
 ## 目录结构
 
@@ -270,8 +312,8 @@ axiom-synapse/
 
 ## 技术栈
 
-- **语言**：Python 3.10+
-- **核心依赖**：pydantic>=2.0 + mcp>=2（运行时核心仅这两个）
+- **语言**：Python 3.11+
+- **核心依赖**：Pydantic / MCP / FastAPI / LiteLLM / HTTPX；依赖版本由 `requirements-lock.txt` 锁定
 - **LLM 传输**：LiteLLM（OpenAI 兼容 / Anthropic 双协议）
 - **Web 框架**：FastAPI（适配器模式，原有 handler 零改动；SSE 流式 + WebSocket 实时事件）
 - **前端**：React 18 + TypeScript + Zustand + Vite（Markdown 懒加载 / 流式纯文本渲染 / 代码块复制 / 工具步骤内嵌 / 可交互网页渲染）
@@ -280,4 +322,4 @@ axiom-synapse/
 
 ## 许可证
 
-MIT
+[MIT](./LICENSE)

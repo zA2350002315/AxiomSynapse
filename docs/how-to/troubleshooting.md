@@ -46,7 +46,7 @@
 **常见原因：**
 - 端口被占用 → 修改 `SA_PORT` 或停止占用进程
 - API 密钥无效 → 检查密钥是否正确
-- 依赖缺失 → 重新安装 `pip install -r requirements.txt`
+- 依赖缺失 → 重新安装 `pip install --require-hashes -r requirements-lock.txt`
 - 配置文件错误 → 检查 `.env` 文件格式
 
 ### 1.2 导入错误
@@ -63,7 +63,7 @@ cd /path/to/axiom-synapse
 source .venv/bin/activate  # Windows: .venv\Scripts\activate
 
 # 重新安装依赖
-pip install -r requirements.txt
+pip install --require-hashes -r requirements-lock.txt
 
 # 检查 Python 路径
 python -c "import sys; print(sys.path)"
@@ -546,7 +546,7 @@ python start_with_integrations.py
 **常见原因：**
 - 代码语法错误 → 检查最近修改的文件
 - 端口被占用 → `netstat -ano | findstr :8765`
-- 依赖缺失 → `pip install -r requirements.txt`
+- 依赖缺失 → `pip install --require-hashes -r requirements-lock.txt`
 
 ### 9.4 刷新页面后消息丢失
 

@@ -11,10 +11,10 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import os
 import sys
+import time
 import uuid
 from typing import Optional
 
@@ -33,11 +33,13 @@ VERSION = "0.1.0"
 class AxiomCLI:
     """独立运行的 AxiomSynapse CLI（不需要后端）"""
 
-    def __init__(self, model: Optional[str] = None):
+    def __init__(self, model: Optional[str] = None, thread_id: Optional[str] = None):
         self.model = model
-        self.thread_id = f"cli-{uuid.uuid4().hex[:8]}"
+        self.thread_id = thread_id or f"cli-{uuid.uuid4().hex[:8]}"
         self.agent = None
         self._initialized = False
+        self.last_error = False
+        self.last_interrupted = False
         self.cwd = os.getcwd()  # 当前工作目录
 
     def _init_engine(self):
@@ -62,13 +64,14 @@ class AxiomCLI:
         self._initialized = True
         print(f"{GRAY}[引擎就绪]{RESET}", file=sys.stderr)
 
-    async def _chat(self, message: str) -> str:
+    def _chat(self, message: str) -> str:
         """流式对话"""
+        self.last_error = False
+        self.last_interrupted = False
         self._init_engine()
+        from app.bootstrap import run_async
 
         full_reply = ""
-        tools_used = []
-        step_count = 0
 
         def on_token(text: str):
             nonlocal full_reply
@@ -80,7 +83,7 @@ class AxiomCLI:
                 print(f"{GRAY}[思考] {text}{RESET}", end="", flush=True)
 
         try:
-            result = await self.agent.run(
+            result = run_async(self.agent.run(
                 self.thread_id,
                 message,
                 stream=True,
@@ -88,62 +91,141 @@ class AxiomCLI:
                 on_reasoning=on_reasoning,
                 model=self.model,
                 mode="code",
-            )
+            ))
+            self._save_thread_history()
+
+            while result.get("pending"):
+                print(f"\n{YELLOW}需要审批：{result.get('task', '工具调用')}{RESET}")
+                print(json.dumps(result.get("tool_call") or {}, ensure_ascii=False, indent=2))
+                try:
+                    answer = input("批准执行？[y/N] ").strip().lower() if sys.stdin.isatty() else ""
+                except (EOFError, KeyboardInterrupt):
+                    answer = ""
+                decision = "approve" if answer in ("y", "yes") else "reject"
+                result = run_async(self.agent.resume(
+                    self.thread_id,
+                    decision=decision,
+                    note=None if decision == "approve" else "CLI 用户拒绝或未在交互终端确认",
+                    approval_id=result.get("approval_id"),
+                ))
+                self._save_thread_history()
+
+            if result.get("error"):
+                self.last_error = True
+                print(f"\n{RED}错误: {result['error']}{RESET}", file=sys.stderr)
+                return ""
 
             print()  # 换行
 
             if result.get("tools_used"):
-                tools_used = result["tools_used"]
-                print(f"{GRAY}  工具: {', '.join(tools_used)}{RESET}")
+                print(f"{GRAY}  工具: {', '.join(result['tools_used'])}{RESET}")
 
             if result.get("step_count"):
-                step_count = result["step_count"]
-                print(f"{GRAY}  步数: {step_count}{RESET}")
+                print(f"{GRAY}  步数: {result['step_count']}{RESET}")
 
-            return result.get("reply", full_reply)
+            reply = result.get("reply", full_reply)
+            if reply and not full_reply:
+                print(reply)
+            return reply
 
         except KeyboardInterrupt:
-            print(f"\n{GRAY}[已中断]{RESET}")
+            self.last_interrupted = True
+            print(f"\n{YELLOW}[任务已中止]{RESET}", file=sys.stderr)
+            self._wait_for_session_saves()
+            self._save_thread_history()
             return ""
         except Exception as e:
-            print(f"\n{RED}错误: {e}{RESET}")
+            self.last_error = True
+            self._wait_for_session_saves()
+            self._save_thread_history()
+            print(f"\n{RED}错误: {e}{RESET}", file=sys.stderr)
             return ""
 
     def chat(self, message: str) -> str:
         """同步包装"""
-        return asyncio.run(self._chat(message))
+        return self._chat(message)
+
+    def _save_thread_history(self):
+        if self.agent is None:
+            return
+        try:
+            from app.chat_history import get_thread, save_thread
+
+            state = self.agent.sessions.get(self.thread_id)
+            if state is None:
+                return
+            messages = [
+                {"role": message["role"], "content": message.get("content", "")}
+                for message in state.messages
+                if isinstance(message, dict)
+                and message.get("role") in ("user", "assistant")
+                and message.get("content")
+            ]
+            if not messages:
+                return
+            existing = get_thread(self.thread_id) or {}
+            title = existing.get("title")
+            if not title or title == "新会话":
+                first_user = next((m["content"] for m in messages if m["role"] == "user"), "新会话")
+                if isinstance(first_user, list):
+                    first_user = "".join(
+                        part.get("text", "") for part in first_user if isinstance(part, dict)
+                    )
+                title = str(first_user).replace("\n", " ")[:40] or "新会话"
+            timestamp = max(time.time_ns() // 1_000_000, int(existing.get("ts") or 0) + 1)
+            saved = save_thread(
+                self.thread_id, title, timestamp, messages
+            )
+            if saved.get("status") != "saved":
+                print(f"{YELLOW}会话历史未保存: {saved.get('status')}{RESET}", file=sys.stderr)
+        except Exception as e:
+            print(f"{YELLOW}会话历史保存失败: {e}{RESET}", file=sys.stderr)
+
+    def _wait_for_session_saves(self):
+        if self.agent is None:
+            return
+        import asyncio
+
+        from app.bootstrap import run_async
+
+        async def wait_for_saves():
+            saves = tuple(self.agent._session_saves.get(self.thread_id, ()))
+            if saves:
+                await asyncio.gather(*saves, return_exceptions=True)
+
+        try:
+            run_async(wait_for_saves(), timeout=5)
+        except Exception:
+            pass
 
     def _list_threads(self):
         """列出所有会话"""
-        self._init_engine()
         try:
             from app.chat_history import list_threads
             threads = list_threads()
             if not threads:
                 print(f"{GRAY}暂无会话{RESET}")
-                return
+                return True
             print(f"{BOLD}最近会话:{RESET}")
-            for tid, info in list(threads.items())[:20]:
-                title = info.get("title", "(未命名)")[:40]
+            recent = sorted(threads.items(), key=lambda item: item[1].get("ts", 0), reverse=True)
+            for tid, info in recent[:20]:
+                title = info.get("title", "(未命名)").replace("\n", " ")[:40]
                 ts = info.get("ts", 0)
                 from datetime import datetime
-                time_str = datetime.fromtimestamp(ts).strftime("%m-%d %H:%M") if ts else ""
+                timestamp = ts / 1000 if ts > 100_000_000_000 else ts
+                time_str = datetime.fromtimestamp(timestamp).strftime("%m-%d %H:%M") if ts else ""
                 marker = f"{GREEN}●{RESET}" if tid == self.thread_id else "  "
-                print(f"  {marker} {BLUE}{tid[:16]}{RESET}  {title}  {GRAY}{time_str}{RESET}")
+                print(f"  {marker} {BLUE}{tid}{RESET}  {title}  {GRAY}{time_str}{RESET}")
+            return True
         except Exception as e:
             print(f"{RED}列出会话失败: {e}{RESET}")
-
-    def _stop_current(self):
-        """停止当前任务"""
-        print(f"{GRAY}[停止当前任务...]{RESET}")
-        # TODO: 实现任务取消
+            return False
 
     def _show_history(self):
         """查看当前会话历史"""
-        self._init_engine()
         try:
-            from app.chat_history import load_thread
-            data = load_thread(self.thread_id)
+            from app.chat_history import get_thread
+            data = get_thread(self.thread_id) or {}
             messages = data.get("messages", [])
             if not messages:
                 print(f"{GRAY}当前会话无历史{RESET}")
@@ -164,9 +246,13 @@ class AxiomCLI:
 
     def _clear_thread(self):
         """清空当前会话"""
-        self._init_engine()
         try:
+            import app.bootstrap
             from app.chat_history import delete_thread
+
+            app.bootstrap.init()
+            if app.bootstrap.AGENT is not None:
+                app.bootstrap.run_async(app.bootstrap.AGENT.clear_session(self.thread_id))
             delete_thread(self.thread_id)
             self.thread_id = f"cli-{uuid.uuid4().hex[:8]}"
             print(f"{GRAY}已清空，新会话: {self.thread_id}{RESET}")
@@ -271,13 +357,13 @@ class AxiomCLI:
 
             if user == "/help":
                 print(f"""
+Ctrl+C during a task cancels it; approval prompts default to reject.
 {BOLD}命令:{RESET}
   /exit          退出
   /model <name>  切换模型
   /new           新建会话
   /threads       列出所有会话
   /resume <id>   恢复指定会话
-  /stop          停止当前任务
   /history       查看当前会话历史
   /clear         清空当前会话
   /config        查看当前配置
@@ -305,12 +391,12 @@ class AxiomCLI:
 
             if user.startswith("/resume "):
                 tid = user[8:].strip()
+                from app.chat_history import get_thread
+                if not get_thread(tid):
+                    print(f"{RED}会话不存在: {tid}{RESET}")
+                    continue
                 self.thread_id = tid
                 print(f"{GRAY}已恢复会话: {self.thread_id}{RESET}")
-                continue
-
-            if user == "/stop":
-                self._stop_current()
                 continue
 
             if user == "/history":
@@ -338,26 +424,50 @@ def main():
 示例:
   ax "帮我写一个 Python 爬虫"
   ax --model glm-5.3-flash
+  ax --session cli-12345678 "继续上次的任务"
+  ax --list-sessions
   ax --version
         """,
     )
     parser.add_argument("message", nargs="?", help="对话内容（不传则进入交互模式）")
     parser.add_argument("--model", "-m", help="指定模型")
+    parser.add_argument("--session", "--thread-id", dest="thread_id", help="继续指定会话")
+    parser.add_argument("--list-sessions", action="store_true", help="列出最近会话并退出")
     parser.add_argument("--version", "-v", action="store_true", help="查看版本")
 
     args = parser.parse_args()
 
     if args.version:
         print(f"AxiomSynapse CLI v{VERSION}")
-        return
+        return 0
 
-    cli = AxiomCLI(model=args.model)
+    if args.list_sessions and (args.message is not None or args.thread_id):
+        parser.error("--list-sessions 不能与消息或 --session 同时使用")
 
-    if args.message:
+    if args.thread_id:
+        from app.chat_history import get_thread
+        if not get_thread(args.thread_id):
+            parser.error(f"会话不存在: {args.thread_id}")
+
+    cli = AxiomCLI(model=args.model, thread_id=args.thread_id)
+
+    if args.list_sessions:
+        return 0 if cli._list_threads() else 1
+
+    if args.message is not None:
+        print(f"{GRAY}会话: {cli.thread_id}{RESET}", file=sys.stderr)
         cli.chat(args.message)
+        if cli.last_interrupted:
+            return 130
+        return 1 if cli.last_error else 0
     else:
-        cli.interactive()
+        try:
+            cli.interactive()
+        except KeyboardInterrupt:
+            print(f"\n{GRAY}再见{RESET}")
+            return 130
+        return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

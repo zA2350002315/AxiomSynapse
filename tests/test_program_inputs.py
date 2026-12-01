@@ -225,7 +225,8 @@ def test_program_call_keeps_parent_context_and_returns_pending(monkeypatch):
             first = json.loads(await kernel.program_call(ToolContext(agent=agent), "q"))
             second = json.loads(await kernel.program_call(ToolContext(agent=agent), "q"))
             assert first["status"] == "pending" and first["next_action"]
-            assert first["thread_id"] != second["thread_id"]
+            assert first["thread_id"] == second["thread_id"]
+            agent.run_program.assert_awaited_once()
             assert _ACTIVE_STATE.get() is parent
         finally:
             _ACTIVE_STATE.reset(token)

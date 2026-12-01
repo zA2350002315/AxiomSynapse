@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 from typing import Optional
+from uuid import NAMESPACE_OID, uuid5
 
 from synapse_agent import SynapseState
 from synapse_agent.keys import INTERRUPT_KEY, TOOL_CALL_KEY
@@ -17,6 +19,23 @@ from app.config import get_config
 
 
 class ApprovalMixin:
+    @staticmethod
+    def _pending_approval_result(state: SynapseState) -> dict:
+        intr = sp.get(state, INTERRUPT_KEY)
+        approval_id = intr.get("approval_id")
+        if not approval_id:
+            # A checkpoint written before approval IDs must expose the same ID after reload.
+            snapshot = json.dumps(intr, sort_keys=True, ensure_ascii=False)
+            approval_id = uuid5(NAMESPACE_OID, f"{state.thread_id}:{snapshot}").hex
+        return {
+            "pending": True,
+            "thread_id": state.thread_id,
+            "task": intr.get("task"),
+            "tool_call": intr.get("payload", {}).get("tool_call"),
+            "approval_id": approval_id,
+            "requested_at": intr.get("requested_at"),
+        }
+
     @staticmethod
     def _approval_age_s(state: SynapseState) -> Optional[float]:
         """审批挂起已等待秒数（读 interrupt.requested_at）。
@@ -63,5 +82,6 @@ class ApprovalMixin:
         sp.pop(state, KEY_DEFERRED_CALLS, None)
         sp.pop(state, KEY_PENDING_APPROVAL_NODE, None)
         sp.pop(state, KEY_PROGRAM_CALL_PENDING, None)
+        sp.pop(state, "_program_child_wait", None)
         state.tool_calls = None
 

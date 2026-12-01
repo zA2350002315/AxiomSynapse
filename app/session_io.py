@@ -472,7 +472,8 @@ async def restore_session(agent, thread_id: str) -> SynapseState:
             # 恢复旧值纯属污染。审批挂起键（_pending_approval_node / tool_call /
             # _interrupt）**不**在此列——resume 续跑仍需要它们。
             _pad = snap.scratchpad
-            for _pk in [k for k in _pad if k.startswith("_program")]:
+            # 挂起审批需要保留绑定后的程序快照和父子调用关联。
+            for _pk in [k for k in _pad if k.startswith("_program") and not _pad.get("_interrupt")]:
                 _pad.pop(_pk, None)
             # 止损硬锁不跨重启复活（2026-09-11）：锁的判定证据（_tool_seq /
             # tool_calls_log / _sem_hits_*）在 run_turn 逐轮清理中归零，复活后

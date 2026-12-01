@@ -203,6 +203,9 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
                 result = ToolResult(
                     ok=False, name=call["action"],
                     error=tool_error("timeout", f"工具「{call['action']}」执行超时（>{_tool_timeout:g}s），请先核对执行现状。", retryable=_spec is not None and _spec.read_only is True))
+        waiting = sp.get(state, "_program_child_wait")
+        if call["action"] == "program_call" and waiting and "result" not in waiting:
+            return state
         _dur = time.time() - _t0
         # Prometheus 工具调用指标埋点（无副作用）
         try:
@@ -350,7 +353,7 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
             _m = _tool_lock_metrics.setdefault(lock, {"failure": 0, "repeat": 0, "semantic": 0, "cleared": 0})
             _m["cleared"] += 1
             logger.info("[tool-lock] 工具「%s」锁已解除（换路工具=%s）thread=%s", lock, call["action"], state.thread_id[-8:])
-        text = str(result.result)
+        text = json.dumps(result.result, ensure_ascii=False) if isinstance(result.result, (dict, list)) else str(result.result)
         # 大结果工具放大截断：filesystem 来源（目录/文件列表天然大）放宽到至少 4000，
         # 避免反复分批读取烧 token；按 source 匹配——该来源新增工具自动生效。
         # （注意是 max(limit, 4000) 放大而非封顶：默认 max_tool_result_chars=16000
@@ -475,6 +478,8 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
     calls = state.tool_calls
     state.tool_calls = None
     single = sp.pop(state, TOOL_CALL_KEY, None)
+    if "result" in (sp.get(state, "_program_child_wait") or {}):
+        sp.pop(state, "human_decision", None)
 
     # ASI10/11 异常序列硬锁检测（2026-09-06 修复）：判定必须对「完整累计历史」
     # 执行——此前在 _exec_one 内对执行容器 state 检测，而真实链路恒走
@@ -553,6 +558,20 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
                 logger.warning(
                     "中途 SQLite 落盘失败：重启后将丢失最近进度（不影响本轮执行）",
                     exc_info=True)
+
+    def _suspend_child(call, remaining=()):
+        waiting = sp.get(state, "_program_child_wait")
+        if not waiting or "result" in waiting:
+            return
+        from synapse_agent import InterruptSignal
+        _finish_tool_batch()
+        sp.set(state, TOOL_CALL_KEY, call)
+        sp.set(state, "_approved_call", call)
+        sp.set(state, "_deferred_calls", list(remaining) + list(sp.get(state, "_deferred_calls") or []))
+        raise InterruptSignal(task="program_approval", thread_id=state.thread_id,
+                              payload={"tool_call": waiting["pending"].get("tool_call"),
+                                       "child_thread_id": waiting["thread_id"],
+                                       "program_id": waiting["program_id"]})
 
     if calls:
         # 并行工具调用：使用隔离容器避免并发写冲突，gather 后批量合并到 state。
@@ -683,7 +702,7 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
                 logger.info(f"[yield:{state.thread_id[-8:]}] 连续 {new_streak} 次无产出，强制收尾")
 
         batch = []
-        for call in calls:
+        for index, call in enumerate(calls):
             try:
                 read_only = ctx.registry.get(call["action"]).read_only is True
             except (KeyError, SynapseError):
@@ -695,12 +714,14 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
                 await _run_batch(batch)
                 batch = []
                 await _run_batch([call])
+                _suspend_child(call, calls[index + 1:])
         await _run_batch(batch)
         _finish_tool_batch()  # 全部合并后检查进展、验收与异常。
         await _maybe_persist()  # 状态已完整，可安全落盘
         return state
     # 串行退化路径：执行单个工具调用，保留剩余的 tool_calls（如果有）
     await _exec_one(state, single)
+    _suspend_child(single)
     _finish_tool_batch()
     await _maybe_persist()
     return state

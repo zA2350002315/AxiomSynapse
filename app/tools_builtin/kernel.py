@@ -342,6 +342,13 @@ async def program_call(ctx: ToolContext, program_id: str, input: str = "",
     state = _active_state()
     if state is None:
         return tool_error("program_unavailable", "无运行态")
+    waiting = sp.get(state, "_program_child_wait")
+    if waiting and waiting.get("program_id") == program_id:
+        if "result" not in waiting:
+            return tool_error("program_pending", "子程序等待审批", thread_id=waiting["thread_id"])
+        child, res = waiting["thread_id"], waiting["result"]
+        sp.pop(state, "_program_child_wait", None)
+        return _program_call_result(state, program_id, child, res)
     programs = getattr(ctx.agent, "_programs", {}) or {}
     if program_id not in programs:
         return tool_error("program_unavailable", f"程序 {program_id} 未注册", next_action="继续主循环选择其它工具")
@@ -376,6 +383,14 @@ async def program_call(ctx: ToolContext, program_id: str, input: str = "",
                           thread_id=child, next_action="检查子线程记录与副作用，再决定恢复或改用其它工具")
     finally:
         _CALL_CHAIN.reset(token)
+    if res.get("pending"):
+        sp.set(state, "_program_child_wait", {"program_id": program_id, "thread_id": child,
+                                             "pending": res})
+    return _program_call_result(state, program_id, child, res)
+
+
+def _program_call_result(state, program_id: str, child: str, res: dict) -> str:
+    from synapse_agent.tools import tool_error
     _audit(state, "program_call", program_id)
     info = res.get("program") or {}
     status = "pending" if res.get("pending") else "failed" if res.get("error") else "completed"
@@ -383,7 +398,7 @@ async def program_call(ctx: ToolContext, program_id: str, input: str = "",
                "status": status, "reply": res.get("reply", ""), "acceptance": info.get("acceptance"),
                "execution": res.get("execution"), "step_count": res.get("step_count"),
                "total_tokens": res.get("total_tokens"),
-               "next_action": ("在子线程完成审批或恢复，勿重复调用" if status == "pending" else
+               "next_action": ("在父会话完成本次子程序审批，勿重复调用" if status == "pending" else
                                "检查本次结果与任务要求；结构检查通过不等于任务已完成")}
     if status == "failed":
         payload["next_action"] = "检查失败原因和已执行步骤；修正输入或改用其它工具，不要盲目重放副作用"

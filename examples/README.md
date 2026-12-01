@@ -17,7 +17,8 @@
 
 1. 安装依赖
    ```bash
-   pip install -r requirements.txt
+   pip install --require-hashes -r requirements-lock.txt
+   pip install --no-deps -e .
    ```
 
 2. 配置环境变量

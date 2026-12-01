@@ -13,6 +13,7 @@
 | 🤖 多智能体 | [多智能体编排](./how-to/multi-agent.md) | 协作与编排模式 |
 | 📚 RAG | [RAG 集成](./how-to/rag-integration.md) | 检索增强生成 |
 | 🚢 部署 | [生产部署](./how-to/production-deployment.md) | Docker / K8s / 裸机 |
+| 📦 样本 | [公开回归样本](./fixtures.md) | snapshots / replays 的来源与发布边界 |
 | 🔍 排查 | [故障排查](./how-to/troubleshooting.md) | 常见问题 |
 | 🔌 API | [API 参考](./api/README.md) | RESTful 接口文档 |
 | 🔗 互联 | [A2A 互联指南](./A2A-互联指南.md) | A2A 1.0.1 协议 |

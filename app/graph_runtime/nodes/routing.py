@@ -44,6 +44,11 @@ async def route_approval(state: SynapseState, ctx: NodeContext) -> str:
     if _pn is not None:
         sp.pop(state, "_pending_approval_node", None)
         return _pn
+    from app.graph_runtime.program_bridge import program_node_cfg, program_successor
+    current = sp.get(state, "_program_current")
+    node = program_node_cfg(ctx, current)
+    if node and node.get("handler") == "approval_node":
+        return program_successor(ctx, current) or "__END__"
     sp.set(state, "_approved_call", sp.get(state, TOOL_CALL_KEY))
     # 默认路径：程序图沿边落到声明工具节点执行 tool_call
     _ids = {n.get("id") for n in (ctx.graph_spec or {}).get("nodes", [])

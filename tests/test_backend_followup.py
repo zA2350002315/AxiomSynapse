@@ -49,6 +49,41 @@ def test_message_execution_trace_survives_history_storage():
     assert chat_history.get_thread("thread")["messages"] == messages
 
 
+def test_session_api_preserves_newer_snapshots_and_deleted_threads():
+    from app import api_sessions, chat_history
+
+    async def scenario():
+        old = {"id": "thread", "title": "title", "ts": 100, "messages": []}
+        newer = {**old, "ts": 200, "messages": [{"role": "assistant", "content": "new reply"}]}
+
+        async def save(snapshot):
+            response = await api_sessions.handle_session_save(request(snapshot, "/api/sessions"))
+            return json.loads(response.body)["data"]
+
+        assert (await save(newer))["status"] == "saved"
+        stale = await save(old)
+        assert stale["status"] == "stale"
+        assert stale["thread"]["messages"] == newer["messages"]
+        assert (await save({**old, "ts": 200}))["status"] == "stale"
+        assert (await save(newer))["status"] == "saved"
+
+        deleted = await api_sessions.handle_session_delete(None, "thread")
+        token = json.loads(deleted.body)["data"]["restore_token"]
+        chat_history.INDEX_FILE.unlink()
+        assert (await save({**newer, "ts": 300}))["status"] == "deleted"
+        listed = await api_sessions.handle_sessions_list(None)
+        assert json.loads(listed.body)["data"] == {"threads": {}, "deleted_ids": ["thread"]}
+
+        restored = {**newer, "ts": 300, "restore_token": token}
+        assert (await save(restored))["status"] == "saved"
+        assert (await save(restored))["status"] == "saved"
+        assert chat_history.get_thread("thread")["messages"] == newer["messages"]
+        await api_sessions.handle_session_delete(None, "thread")
+        assert (await save(restored))["status"] == "deleted"
+
+    asyncio.run(scenario())
+
+
 async def frames(ctx, request_id="same", message="test"):
     return [json.loads(frame[6:]) async for frame in api_chat._chat_sse(
         None, ctx, "thread", message, "fake", request_id, "ask") if frame.startswith(b"data: ")]

@@ -152,12 +152,7 @@ class FinalizeMixin:
         except Exception as exc:  # noqa: BLE001 - 存档失败不影响主流程
             logger.error("[transcript] 存档异常: %s: %s", type(exc).__name__, str(exc)[:200])
         if intr:
-            return {
-                "pending": True,
-                "thread_id": thread_id,
-                "task": intr.get("task"),
-                "tool_call": intr.get("payload", {}).get("tool_call"),
-            }
+            return self._pending_approval_result(state)
         # 情景层：会话快照（描述性 digest，零 LLM 成本）——存"发生了什么"，
         # 不存"该怎么做"（教训式自学习已于 09-03 整体砍除）。
         try:

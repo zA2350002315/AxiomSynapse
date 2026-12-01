@@ -189,6 +189,7 @@ class ScratchpadData(TypedDict, total=False):
     # 工具执行
     _deferred_calls: List[Dict[str, Any]]
     _pending_approval_node: str
+    _approval_receipt: Dict[str, Any]
     _parallel_results: List[str]
     _recent_tool_sigs: List[str]
     _last_failed_tool: str

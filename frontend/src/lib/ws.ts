@@ -167,8 +167,8 @@ class WsClient {
   }
 
   /** 提交 HITL 审批决定 */
-  submitHitl(threadId: string, decision: "approve" | "reject", note?: string) {
-    this.send({ type: "hitl_decision", thread_id: threadId, decision, note: note || "" });
+  submitHitl(threadId: string, decision: "approve" | "reject", approvalId: string, note?: string) {
+    this.send({ type: "hitl_decision", thread_id: threadId, decision, approval_id: approvalId, note: note || "" });
   }
 
   private emit(eventType: string, data: Record<string, unknown>) {

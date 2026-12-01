@@ -67,7 +67,7 @@ def validate_and_coerce(
     自动修复策略：
     1. 字符串数字 → int/float（如 "5" → 5）
     2. 字符串布尔 → bool（如 "true"/"false"/"1"/"0"）
-    3. 缺省值填充：pydantic model_validate 会自动填默认值
+    3. 缺省值填充，未传入的可选空值保持省略
     4. 多余字段：pydantic 默认忽略 extra（model_config 默认）
 
     无法修复时返回带字段级错误的明确信息，包含期望类型，引导模型修正。
@@ -81,7 +81,8 @@ def validate_and_coerce(
     fixed_args = {k: v for k, v in fixed_args.items() if v is not _REMOVE_SENTINEL}
     try:
         validated = param_model.model_validate(fixed_args)
-        result = validated.model_dump(exclude_unset=False)
+        result = {key: value for key, value in validated.model_dump().items()
+                  if value is not None or key in validated.model_fields_set}
         if _has_coercion(args, result) or fixed_args != args:
             warn = f"工具「{action}」参数已自动类型修正（{_describe_fixes(args, result)}）"
             return result, warn
@@ -95,7 +96,8 @@ def validate_and_coerce(
             trial = {k: v for k, v in fixed_args.items() if k != fname}
             try:
                 validated = param_model.model_validate(trial)
-                result = validated.model_dump(exclude_unset=False)
+                result = {key: value for key, value in validated.model_dump().items()
+                          if value is not None or key in validated.model_fields_set}
                 return result, f"工具「{action}」参数 {fname} 非法已移除（用默认值）"
             except Exception:
                 continue

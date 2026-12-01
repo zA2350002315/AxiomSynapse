@@ -21,6 +21,7 @@ export interface TurnDone {
   memories_used: number;
   images: string[];
   stopped: boolean;
+  approval_closed?: boolean;
   thinking?: string[];
   thinking_logs?: string[];  // 后端 done 事件的实际字段名（server.py）
   skills_used?: string[];
@@ -41,6 +42,7 @@ export interface TurnDone {
 export interface TurnPending {
   kind: "pending";
   tool_call: PendingToolCall;
+  approval_id?: string;
 }
 
 export type TurnResult = TurnDone | TurnPending;
@@ -80,12 +82,15 @@ export async function runTurn(
     // 统一成功信封 {"ok":true,"data":{...}}：/api/resume 等返回的字段嵌套在 data 下，
     // 必须解包；fail() 为扁平 {ok:false,error}，保持原样。否则 reply 恒读成空，
     // 最终误显示"模型未返回内容"（审批回执路径实测）。
-    const data: ChatJsonResponse =
-      (raw?.data && typeof raw.data === "object" ? raw.data : raw) as ChatJsonResponse;
-    if (data.error && !data.pending)
+    const data = (raw?.data && typeof raw.data === "object" ? raw.data : raw) as ChatJsonResponse | null;
+    if (!resp.ok || !data) throw new Error(data?.error || `HTTP ${resp.status}`);
+    const approvalFinished = url === "/api/resume" && typeof data.reply === "string";
+    if (data.error && !data.pending && !approvalFinished)
       throw new Error(data.hint ? `${data.error}（${data.hint}）` : data.error);
-    if (data.pending) return { kind: "pending", tool_call: data.tool_call || {} };
-    const reply = data.reply || "";
+    if (data.pending) return { kind: "pending", tool_call: data.tool_call || {}, approval_id: data.approval_id };
+    const reply = approvalFinished && data.error
+      ? [data.reply, data.error].filter(Boolean).join("\n\n")
+      : data.reply || "";
     handlers.onToken?.(reply, reply);
     return {
       kind: "done",
@@ -95,6 +100,7 @@ export async function runTurn(
       memories_used: data.memories_used || 0,
       images: data.images || [],
       stopped: false,
+      approval_closed: data.approval_closed,
       thinking: data.thinking_logs || [],
       skills_used: data.skills_used || [],
       engine_warns: data.engine_warns || [],
@@ -113,7 +119,7 @@ export async function runTurn(
   const dec = new TextDecoder();
   let buf = "";
   let full = "";
-  let pendingEvt: PendingToolCall | null = null;
+  let pendingEvt: TurnPending | null = null;
   let doneEvt: Extract<SseEvent, { type: "done" }> | null = null;
   let errText: string | null = null;
 
@@ -191,7 +197,7 @@ export async function runTurn(
         }
         emitThinking();
       } else if (ev.type === "pending") {
-        pendingEvt = ev.tool_call || {};
+        pendingEvt = { kind: "pending", tool_call: ev.tool_call || {}, approval_id: ev.approval_id };
       } else if (ev.type === "done") {
         doneEvt = ev;
       } else if (ev.type === "error") {
@@ -217,7 +223,7 @@ export async function runTurn(
 
   if (heartbeatTimer) clearTimeout(heartbeatTimer);
   if (errText) throw new Error(errText);
-  if (pendingEvt) return { kind: "pending", tool_call: pendingEvt };
+  if (pendingEvt) return pendingEvt;
 
   return {
     kind: "done",

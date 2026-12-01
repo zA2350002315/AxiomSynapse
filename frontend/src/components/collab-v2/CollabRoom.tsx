@@ -167,7 +167,6 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
         {onClose && <button type="button" className="collab-start-close" aria-label="关闭协作" onClick={onClose}><X size={18} /></button>}
         <div className="collab-v2-start-content">
           <div className="collab-v2-start-icon"><Handshake size={25} strokeWidth={1.5} /></div>
-          <p className="collab-start-eyebrow">COLLABORATION</p>
           <h2 className="collab-v2-start-title">让团队一起完成任务</h2>
           <p className="collab-v2-start-desc">
             描述你想完成的事。团队会分工协作，你可以随时查看过程并补充要求。

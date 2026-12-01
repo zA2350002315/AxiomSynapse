@@ -189,3 +189,34 @@ def test_call_tool_raw_str_content_no_crash():
     texts = [c for c in result.content if c.get("type") == "text"]
     assert any("ok" in c.get("text", "") for c in texts)
     assert any("raw unexpected" in c.get("text", "") for c in texts), "裸 str 应被包装为 text"
+
+
+def test_graph_parameter_coercion_preserves_omitted_mcp_optionals():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.tool_args import validate_and_coerce
+    adapter = make_adapter()
+    schema = {"type": "object", "properties": {"path": {"type": "string"},
+        "head": {"type": "integer"}, "tail": {"type": "integer"},
+        "encoding": {"type": "string", "default": "utf-8"}}, "required": ["path"]}
+    adapter._tools = {"read_text_file": {"inputSchema": schema}}
+    adapter._session = SimpleNamespace(call_tool=AsyncMock(return_value=SimpleNamespace(
+        isError=False, content=[{"type": "text", "text": "proof"}])))
+    registry = ToolRegistry()
+    adapter.register_to_synapse(registry)
+    args, _ = validate_and_coerce({"path": "proof.txt"}, registry.get_param_model("read_text_file"))
+    result = run(registry.acall_with("read_text_file", args))
+    assert result.ok and result.result["text"] == "proof"
+    adapter._session.call_tool.assert_awaited_once_with("read_text_file", {"path": "proof.txt", "encoding": "utf-8"})
+
+
+def test_invalid_mcp_input_is_a_failed_result_before_rpc():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    adapter = make_adapter()
+    adapter._tools = {"read_text_file": {"inputSchema": {"type": "object", "properties": {
+        "path": {"type": "string"}, "head": {"type": "integer"}}, "required": ["path"]}}}
+    adapter._session = SimpleNamespace(call_tool=AsyncMock(return_value=SimpleNamespace(isError=False, content=[])))
+    result = run(adapter.call_tool("read_text_file", {"path": "proof.txt", "head": None}))
+    assert result.is_error and "head" in result.text()
+    adapter._session.call_tool.assert_not_called()

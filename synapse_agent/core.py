@@ -10,6 +10,7 @@ import asyncio
 import inspect
 import logging
 import time
+from uuid import uuid4
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -382,6 +383,7 @@ class SynapseGraph:
                     "payload": sig.payload,
                     "node": current,
                     "requested_at": _now_iso(),
+                    "approval_id": uuid4().hex,
                 }
                 state.next_node = current
                 if self._checkpoint_saver is not None:

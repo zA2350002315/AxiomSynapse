@@ -19,7 +19,8 @@ source .venv/bin/activate  # Windows: .venv\Scripts\activate
 
 \# 安装依赖
 
-pip install -r requirements.txt
+pip install --require-hashes -r requirements-lock.txt
+pip install --no-deps -e .
 ```
 
 ## 2. 配置
@@ -91,6 +92,18 @@ docker-compose -f deploy/docker-compose.yml up -d
 * WebSocket 事件总线：`ws://localhost:8765/ws`
 
 ## 4. 快速使用
+
+### 命令行
+
+依赖安装完成后可直接使用 CLI，无需启动 Web 服务：
+
+```bash
+ax "你好"
+ax --list-sessions
+ax --session cli-12345678 "继续上次的对话"
+```
+
+不带消息运行 `ax` 会进入交互模式。输入 `/help` 查看会话和工作目录命令；工具审批会逐项询问，运行中按 `Ctrl+C` 中止。
 
 ### 4.1 简单对话
 

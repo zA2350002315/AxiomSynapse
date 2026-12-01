@@ -85,6 +85,8 @@ def test_to_graph_spec_maps_handlers():
         # 声明（retry/abort）经它生效——否则 verify 失败也按边继续。
         if n["handler"] == "verify_node":
             assert n["router"] == "route_verify", n["router"]
+        elif n["handler"] == "approval_node":
+            assert n["router"] == "route_approval", n["router"]
         else:
             assert n["router"] is None, n["router"]
     ids = {n["id"] for n in spec["nodes"]}

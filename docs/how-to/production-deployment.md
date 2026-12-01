@@ -197,7 +197,7 @@ helm uninstall axiom-synapse -n synapse
 
 ### 4.1 系统要求
 
-- Python 3.10+
+- Python 3.11+
 - 4GB+ 内存
 - 20GB+ 磁盘空间
 - Linux/macOS/Windows
@@ -214,7 +214,8 @@ python -m venv .venv
 source .venv/bin/activate  # Windows: .venv\Scripts\activate
 
 # 3. 安装依赖
-pip install -r requirements.txt
+pip install --require-hashes -r requirements-lock.txt
+pip install --no-deps -e .
 
 # 4. 配置环境变量
 cp .env.example .env

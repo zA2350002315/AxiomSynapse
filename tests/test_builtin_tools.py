@@ -66,6 +66,7 @@ def db_path() -> str:
 def test_builtin_tools_registered(agent):
     names = {s.name for s in agent.registry.list_tools()}
     assert {"http_get", "http_post", "db_query", "db_execute"} <= names
+    assert agent.registry.get("db_query").read_only is True
     # db_execute 为写操作，默认进敏感审批
     assert "db_execute" in agent.sensitive
 

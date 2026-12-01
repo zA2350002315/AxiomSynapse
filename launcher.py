@@ -125,11 +125,16 @@ def cmd_start() -> int:
     import socket
     try:
         with socket.create_connection(("127.0.0.1", PORT), timeout=1):
-            print(f"[launcher] 端口 {PORT} 被占用，尝试清理...")
-            if not _kill_by_port():
-                return 1
+            pass
+    except PermissionError as exc:
+        print(f"[launcher] 无法连接本机回环地址 127.0.0.1:{PORT}：{exc}", file=sys.stderr)
+        return 1
     except OSError:
         pass  # 端口空闲，正常
+    else:
+        print(f"[launcher] 端口 {PORT} 被占用，尝试清理...")
+        if not _kill_by_port():
+            return 1
 
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     stdout_log = open(LOG_DIR / "server.log", "a", encoding="utf-8")

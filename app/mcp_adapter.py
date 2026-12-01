@@ -388,6 +388,13 @@ class MCPToolAdapter:
             # 据此把"重连窗口/已关闭"期间的调用计入传输故障，组保持下线直至恢复，
             # 而不是被当成普通业务错误反复空转（2026-09-11 Bug5）
             raise MCPRPCError("MCP 连接不可用（transport closed：server 已关闭或重连中）")
+        from jsonschema import Draft202012Validator
+        schema = self._tools[name].get("inputSchema") or {}
+        issue = next(Draft202012Validator(schema).iter_errors(arguments or {}), None)
+        if issue is not None:
+            path = ".".join(str(part) for part in issue.path) or "arguments"
+            return MCPToolResult(is_error=True, content=[{
+                "type": "text", "text": f"参数校验失败（MCP {name}.{path}）：{issue.message}"}])
         # 独立调用超时（2026-09-11）：不能只依赖 ClientSession 的 read_timeout——
         # server 半开/死锁时 read_timeout 口径依赖 SDK 实现，且 node 级超时触发后
         # 无法表达"取消这次 RPC"。wait_for 到点会 cancel 底层调用，异常归类为

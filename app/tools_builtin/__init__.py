@@ -385,6 +385,6 @@ def register_builtin_tools(registry: Any) -> List[str]:
                 automation_create, automation_list, automation_delete, automation_toggle,
                 memory_tidy, scan_disk_junk):
         _priority = _TOOL_PRIORITIES.get(_fn.__name__, 0)
-        registry.register(_fn, priority=_priority)
+        registry.register(_fn, priority=_priority, read_only=True if _fn is db_query else None)
     return [s.name for s in registry.list_tools()]
 

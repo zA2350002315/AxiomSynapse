@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Dict
+from typing import Dict, Optional
 
 from app.mcp_adapter import MCPToolAdapter
 
@@ -27,8 +27,10 @@ class AdapterMixin:
 
 
 
-    async def _try_reconnect_dead_adapters(self) -> None:
+    async def _try_reconnect_dead_adapters(self, sources: Optional[set] = None) -> None:
         """死组自动恢复：每个 _run_impl 开头调用。
+
+        ``sources`` 为本轮实际可用的 MCP 组；``None`` 保持重连全部的管理语义。
 
         两类候选，统一 30s 节流（距上次失败/尝试）：
         1. 运行中崩溃的 adapter（在 _adapter_by_source，组被 _dead_groups 判定下线）；
@@ -48,6 +50,8 @@ class AdapterMixin:
         if not candidates:
             return
         for source, adapter in candidates.items():
+            if sources is not None and source not in sources:
+                continue
             if source in self._adapter_reconnecting:
                 continue  # 另一会话的 run 正在重连该 adapter
             last_fail = self._adapter_last_failure.get(source, 0)

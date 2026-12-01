@@ -398,11 +398,23 @@ def run_async(coro, timeout: float = 300.0):
     """在常驻事件循环上执行协程并同步等待结果。
     超时即放弃等待并取消底层协程。
     """
-    fut = asyncio.run_coroutine_threadsafe(coro, _LOOP)
+    finished = threading.Event()
+
+    async def wait_for_result():
+        try:
+            return await coro
+        finally:
+            finished.set()
+
+    fut = asyncio.run_coroutine_threadsafe(wait_for_result(), _LOOP)
     try:
         return fut.result(timeout=timeout)
     except concurrent.futures.TimeoutError:
         fut.cancel()
+        raise
+    except KeyboardInterrupt:
+        fut.cancel()
+        finished.wait(timeout=5)
         raise
 
 

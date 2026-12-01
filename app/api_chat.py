@@ -170,7 +170,8 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
             yield sse_frame({"type": "done", "stopped": True})
             return
         if result.get("pending"):
-            yield sse_frame({"type": "pending", "tool_call": result.get("tool_call") or {}, "task": result.get("task")})
+            yield sse_frame({"type": "pending", "tool_call": result.get("tool_call") or {},
+                             "task": result.get("task"), "approval_id": result.get("approval_id")})
             return
         if result.get("reply"):
             yield sse_frame({"type": "token", "content": result["reply"]})
@@ -273,12 +274,14 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
         if result.get("pending"):
             yield _write({"type": "pending",
                           "tool_call": result.get("tool_call") or {},
-                          "task": result.get("task")})
+                          "task": result.get("task"),
+                          "approval_id": result.get("approval_id")})
             try:
                 from app.ws_manager import bus
                 bus.publish("hitl", {
                     "thread_id": thread_id,
                     "tool_call": result.get("tool_call") or {},
+                    "approval_id": result.get("approval_id"),
                     "task": result.get("task"), "ts": time.time()})
             except Exception:  # noqa: BLE001
                 pass
@@ -360,10 +363,15 @@ async def handle_resume(request: Request, ctx=Depends(get_auth_ctx)):
     thread_id = str(body.get("thread_id") or "default")
     decision = body.get("decision") or "approve"
     note = body.get("note")
+    approval_id = body.get("approval_id") or ""
+    if not isinstance(approval_id, str):
+        return fail(400, "approval_id 必须是字符串", "INVALID_PARAM")
     if ctx.ensure_agent():
         return fail(503, "agent 未就绪", "SERVICE_UNAVAILABLE")
     try:
-        result = await await_engine(ctx.agent.resume(thread_id, decision=decision, note=note))
+        result = await await_engine(ctx.agent.resume(
+            thread_id, decision=decision, note=note, approval_id=approval_id,
+        ))
         return ok(result)
     except Exception as exc:  # noqa: BLE001
         return fail(502, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
@@ -506,10 +514,8 @@ async def handle_clear(request: Request, ctx=Depends(get_auth_ctx)):
             previous.cancel()
             await asyncio.gather(previous, return_exceptions=True)
         await await_engine(ctx.agent.clear_session(thread_id))
-        from app.chat_history import get_thread, save_thread
-        history = await asyncio.to_thread(get_thread, thread_id)
-        if history is not None:
-            await asyncio.to_thread(save_thread, thread_id, history.get("title", "新会话"), int(time.time() * 1000), [])
+        from app.chat_history import clear_thread_messages
+        await asyncio.to_thread(clear_thread_messages, thread_id)
         from app.bootstrap import _REQUEST_CACHE
         _REQUEST_CACHE.pop(thread_id, None)
     task = asyncio.create_task(clear())

@@ -70,7 +70,7 @@ input:focus-visible, select:focus-visible { outline-offset: 2px; }
 .xe-state-label::before { content: ""; width: 4px; height: 4px; border-radius: 50%; background: var(--green); }
 .xe-state-label.err::before { background: var(--red); box-shadow: none; }
 .chat-top-actions { gap: 7px; }
-.ui-btn { min-height: 35px; border-radius: 9px; font-weight: 500; }
+.ui-btn { min-height: 35px; border-radius: var(--radius-sm); font-weight: 500; }
 .ui-btn-ghost { border-color: var(--line); color: var(--txt2); background: transparent; }
 .ui-btn-ghost:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--border-strong); }
 .ui-btn-primary { background: var(--grad); color: var(--on-accent); }
@@ -99,10 +99,8 @@ kbd { font: 9px var(--font-mono); border: 1px solid var(--line); border-radius: 
 .hello-title { margin: 0; font-size: clamp(27px, 3.2vw, 42px); font-weight: 650; line-height: 1.35; letter-spacing: -1.5px; }
 .hello-title span { background: var(--hero-gradient); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .hello-description { margin: 14px 0 30px; color: var(--txt2); font-size: 13px; line-height: 1.8; letter-spacing: .3px; }
-.task-composer { width: 100%; max-width: 740px; position: relative; padding: 18px 20px 14px; border-radius: 18px; border: 1px solid var(--border-strong); background: var(--surface); box-shadow: var(--shadow); text-align: left; }
+.task-composer { width: 100%; max-width: 740px; position: relative; padding: 18px 20px 14px; border-radius: var(--radius-lg); border: 1px solid var(--border-strong); background: var(--surface); box-shadow: var(--shadow); text-align: left; }
 .task-composer:focus-within { border-color: rgba(var(--accent-rgb), .65); box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .05); }
-.composer-caption { display: flex; justify-content: space-between; align-items: center; color: var(--txt3); font: 8px var(--font-mono); letter-spacing: 1.6px; }
-.composer-caption > span:first-child { display: inline-flex; gap: 6px; align-items: center; font: 11px var(--font-ui); letter-spacing: .5px; color: var(--pink-text); }
 .task-input { min-height: 92px; margin-top: 14px; padding: 0; color: var(--txt); font-size: 15px; line-height: 1.8; border: none; border-radius: 0; box-shadow: none; outline: none; }
 .task-input:focus, .task-input:focus-visible { outline: none; box-shadow: none; }
 .task-composer-foot { padding-top: 13px; margin-top: 0; border-top: 1px solid var(--line); gap: 8px; }
@@ -157,7 +155,7 @@ kbd { font: 9px var(--font-mono); border: 1px solid var(--line); border-radius: 
 #inputArea .ui-btn-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #inputArea .send-btn { margin-left: auto; background: var(--grad); color: var(--on-accent); width: 35px; height: 35px; border-radius: 10px; }
 #attachBtn { height: 35px; width: 30px; }
-.ui-card, .model-config-item, :root[data-theme] .grp-card { border: 1px solid var(--line); background: var(--surface); border-radius: 14px; padding: 18px; box-shadow: none; }
+.ui-card, .model-config-item, :root[data-theme] .grp-card { border: 1px solid var(--line); background: var(--surface); border-radius: var(--radius-md); padding: 18px; box-shadow: none; }
 .ui-card + .ui-card { margin-top: 14px; }
 .ui-card-head { margin-bottom: 14px; }
 .ui-card-title { font-size: 15px; }
@@ -186,7 +184,7 @@ kbd { font: 9px var(--font-mono); border: 1px solid var(--line); border-radius: 
   background: var(--surface); border-color: var(--line); box-shadow: none; opacity: 1;
 }
 .settings-modal :is(.ui-card, .grp-card, .w-card):hover { border-color: var(--border-strong); box-shadow: none; }
-.settings-search.focus { border-color: var(--border-strong); box-shadow: 0 0 0 3px var(--surface-hover); }
+.settings-search.focus { border-color: rgba(var(--accent-rgb), .65); box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .05); }
 :root[data-theme] .settings-search-results { background: var(--surface); border-color: var(--line); box-shadow: var(--shadow-pop); }
 :root[data-theme] .settings-search-item, :root[data-theme] .ss-label { color: var(--txt); }
 .settings-search-item .ss-icon { color: var(--txt2); }
@@ -194,7 +192,7 @@ kbd { font: 9px var(--font-mono); border: 1px solid var(--line); border-radius: 
 .settings-modal .stg-tab.active { background: var(--surface-2); color: var(--txt); border-color: var(--txt); }
 .settings-dialog .modal-head, .settings-dialog .modal-foot { background: var(--surface); }
 .settings-mask.show .settings-modal, .dir-card { animation: surface-enter .25s var(--ease) both; }
-.settings-nav-item, .ui-tab, .ui-seg-item { border-radius: 9px; }
+.settings-nav-item, .ui-tab, .ui-seg-item { border-radius: var(--radius-sm); }
 .settings-sidenav-item.active { background: var(--grad-active); }
 .settings-sidenav-item.active .ssn-desc { color: var(--txt2); }
 .ui-skeleton-row { background: linear-gradient(100deg, var(--surface-2) 20%, var(--surface-hover) 38%, var(--surface-2) 56%); background-size: 220% 100%; animation: surface-shimmer 1.5s ease-in-out infinite; }
@@ -314,8 +312,7 @@ kbd { font: 9px var(--font-mono); border: 1px solid var(--line); border-radius: 
   .hello-mascot { margin: 25px 0 22px; width: 76px; height: 76px; }
   .hello-title { font-size: clamp(23px, 6.2vw, 32px); letter-spacing: -.9px; }
   .hello-description { font-size: 11px; margin: 12px 0 23px; }
-  .task-composer { padding: 14px; border-radius: 15px; }
-  .composer-caption > span:nth-child(2) { display: none; }
+  .task-composer { padding: 14px; border-radius: var(--radius-lg); }
   .task-input { font-size: 16px; min-height: 110px; }
   .task-composer-foot { gap: 6px; }
   .task-composer-foot .model-wrap { max-width: calc(100% - 100px); }
@@ -361,8 +358,7 @@ kbd { font: 9px var(--font-mono); border: 1px solid var(--line); border-radius: 
 .hello-title { font-size:clamp(26px, 2.8vw, 38px); letter-spacing:-.04em; }
 .hello-description { margin:10px 0 26px; font-size:14px; letter-spacing:0; }
 .task-composer, .quick-starts, .composer-help { max-width:720px; }
-.task-composer { border-radius:16px; }
-.composer-caption > span:first-child { font-size:12px; }
+.task-composer { border-radius:var(--radius-lg); }
 .task-input { font-size:15px; line-height:1.7; }
 .task-composer-foot .ui-btn, .task-capsule, .task-seg button { font-size:12px; }
 .composer-help, .quick-start small { font-size:11px; }

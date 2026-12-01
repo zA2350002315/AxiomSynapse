@@ -59,6 +59,7 @@ export interface ChatMessage {
   /** 消息创建时间戳（前端生成，用于显示相对时间；不进 wire 消息） */
   ts?: number;
   pending?: boolean;
+  approval_id?: string;
   taskClarification?: string;
   /** 审批已提交、正在续跑 */
   waiting?: boolean;
@@ -119,7 +120,7 @@ export type SseEvent =
   | { type: "reasoning"; content: string }
   /** 思考段重置：新一轮 LLM 生成的 reasoning 独立成段 */
   | { type: "reasoning_reset" }
-  | { type: "pending"; tool_call?: PendingToolCall }
+  | { type: "pending"; tool_call?: PendingToolCall; approval_id?: string }
   | ({ type: "done"; reply?: string; stopped?: boolean } & TurnStats)
   | { type: "error"; error: string }
   /** 轨迹事件增量下发（随对话流推送，轨迹面板真·实时；400ms 轮询降级为兜底） */
@@ -147,10 +148,12 @@ export interface TurnStats {
 export interface ChatJsonResponse extends TurnStats {
   reply?: string;
   error?: string;
+  approval_closed?: boolean;
   /** 后端 400 附带的修复指引（如「未指定模型…」→ 去模型配置页设置） */
   hint?: string;
   pending?: boolean;
   tool_call?: PendingToolCall;
+  approval_id?: string;
 }
 
 /* ---------- 执行轨迹 ---------- */

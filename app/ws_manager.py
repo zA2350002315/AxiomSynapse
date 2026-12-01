@@ -206,9 +206,11 @@ class WebSocketManager:
             thread_id = message.get("thread_id", "")
             decision = message.get("decision", "approve")
             note = message.get("note", "")
+            approval_id = message.get("approval_id") or ""
             if thread_id:
-                await self._hitl_decision(thread_id, decision, note)
-                await self._send(conn_id, {"type": "hitl_submitted", "thread_id": thread_id, "decision": decision})
+                result = await self._hitl_decision(thread_id, decision, note, str(approval_id))
+                await self._send(conn_id, {"type": "hitl_submitted", "thread_id": thread_id,
+                                           "decision": decision, "result": result})
 
     @staticmethod
     def _stop_agent(thread_id: str):
@@ -222,12 +224,14 @@ class WebSocketManager:
             logger.warning(f"[ws] _stop_agent failed: thread={thread_id}, error={e}")
 
     @staticmethod
-    async def _hitl_decision(thread_id: str, decision: str, note: str):
+    async def _hitl_decision(thread_id: str, decision: str, note: str, approval_id: str):
         from app.bootstrap import get_context, await_engine
         ctx = get_context()
         if await asyncio.to_thread(ctx.ensure_agent):
             raise RuntimeError("agent 未就绪")
-        result = await await_engine(ctx.agent.resume(thread_id, decision=decision, note=note))
+        result = await await_engine(ctx.agent.resume(
+            thread_id, decision=decision, note=note, approval_id=approval_id,
+        ))
         if result.get("error"):
             raise RuntimeError(result["error"])
         return result

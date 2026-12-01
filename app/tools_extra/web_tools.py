@@ -112,22 +112,22 @@ def fetch_webpage_metadata(url: str, timeout: int = 30) -> Dict[str, Any]:
 # 搜索工具
 # ============================================================================
 
-def search_web(query: str, num_results: int = 5, search_engine: str = "duckduckgo") -> List[Dict[str, str]] | str:
+def search_web(query: str, num_results: int = 5, search_engine: str = "bing") -> List[Dict[str, str]] | str:
     """搜索网页。
 
     Args:
         query: 搜索关键词
         num_results: 返回结果数量
-        search_engine: 搜索引擎（duckduckgo/google/bing）
+        search_engine: 搜索引擎（bing）
 
     Returns:
         搜索结果列表（标题、链接、摘要）
     """
     try:
-        if search_engine == "duckduckgo":
+        if search_engine == "bing":
             from ddgs import DDGS
             with DDGS() as ddgs:
-                results = list(ddgs.text(query, max_results=num_results))
+                results = list(ddgs.text(query, max_results=num_results, backend="bing"))
             return [
                 {
                     "title": r.get("title", ""),
@@ -364,7 +364,7 @@ def register_web_tools(registry: Any) -> List[str]:
             "properties": {
                 "query": {"type": "string", "description": "搜索关键词"},
                 "num_results": {"type": "integer", "description": "返回结果数量，默认 5", "default": 5},
-                "search_engine": {"type": "string", "description": "搜索引擎，目前支持 duckduckgo", "default": "duckduckgo"},
+                "search_engine": {"type": "string", "description": "搜索引擎，目前支持 bing", "default": "bing"},
             },
             "required": ["query"],
         },

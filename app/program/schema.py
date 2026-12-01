@@ -35,15 +35,13 @@ OnFail = Literal["retry", "abort", "recompile"]
 CompiledBy = Literal["manual", "llm", "distill"]
 
 
-def _entry_node_id(nodes: List["NodeSpec"]) -> str:
-    """程序图的入口节点 id：优先首个 llm/tool 节点（程序通常从执行/推理起步），
-    兜底取首个节点。引擎 build_graph 的 set_entry_point 必须引用真实存在的节点 id，
-    而非默认图的 handler 名（planner_node/llm_node）——早期版本误用 handler 名导致
-    NodeNotFoundError。
-    """
-    for n in nodes:
-        if n.kind in ("start", "llm", "tool", "llm_call"):
-            return n.id
+def _entry_node_id(nodes: List["NodeSpec"], edges: List[List[str]]) -> str:
+    """从无入边的节点进入，确保入口处的审批、验证和分支也会执行。"""
+    targets = {edge[1] for edge in edges if len(edge) >= 2}
+    for node in nodes:
+        if node.id not in targets:
+            return node.id
+    # 纯环没有无入边节点，从声明的首节点开始，仍须执行前置审批。
     return nodes[0].id if nodes else "llm_node"
 
 # 工件节点 kind -> 引擎 handler 名（必须存在于 _HANDLERS）
@@ -306,6 +304,8 @@ class ProgramArtifact(BaseModel):
         router 全 None 导致「失败也按边继续」（实测 db-knowledge-report 的
         check(verify) 校验不过仍会执行 save(write_file)）。
 
+        hitl 节点挂 route_approval，拒绝时结束图执行，批准时沿声明的后继边继续。
+
         工件的 tier / tool / args / prompt 作为节点扩展属性（extensions）透传，
         运行期由对应 handler 读取（现有 llm_node 已支持按 tier 选模型）。
         """
@@ -314,7 +314,7 @@ class ProgramArtifact(BaseModel):
             spec_nodes.append({
                 "id": n.id,
                 "handler": _KIND_TO_HANDLER[n.kind],
-                "router": "route_verify" if n.kind == "verify" else None,
+                "router": {"verify": "route_verify", "hitl": "route_approval"}.get(n.kind),
                 "max_retries": n.retry,
                 # 程序标记：build_graph 据此对节点做配置包裹（_node_cfg / 预算护栏），
                 # 默认（手工 graph_spec）节点不带此标记 → 运行期行为零变化。
@@ -341,9 +341,9 @@ class ProgramArtifact(BaseModel):
         return {
             "version": self.version,
             # 入口点必须是工件里真实存在的节点 id（不是引擎默认图的 handler 名）。
-            # 优先取首个 llm/tool 节点作为入口；兜底取首个节点。
-            "entry_default": _entry_node_id(self.nodes),
-            "entry_no_plan": _entry_node_id(self.nodes),
+            # 按拓扑入口运行，避免跳过前置审批或验证节点。
+            "entry_default": _entry_node_id(self.nodes, self.edges),
+            "entry_no_plan": _entry_node_id(self.nodes, self.edges),
             "nodes": spec_nodes,
             # build_graph 按 {"from","to"} 字典消费边；branch 边额外带 case。
             "edges": [

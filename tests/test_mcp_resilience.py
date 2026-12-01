@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import sys
+import uuid
 from pathlib import Path
 
 import pytest
@@ -180,6 +181,46 @@ def test_start_failed_adapter_recovers_on_later_run():
     assert "late" not in agent._adapter_start_failed
     assert agent._adapter_by_source["late"] is fa
     assert "fresh_tool" in {s.name for s in agent.registry.list_tools()}
+
+
+def test_local_program_does_not_wait_for_unrelated_mcp_reconnect():
+    agent = _agent()
+    failed = FakeAdapter("fetch", reconnect_result=False)
+    agent._adapter_start_failed["fetch"] = failed
+    agent._adapter_last_failure["fetch"] = 0
+    agent.register_program({"id": "local-only", "nodes": [
+        {"id": "done", "kind": "answer", "template": "ok"},
+    ]}, persist=False)
+
+    result = run(agent.run_program("local-only", f"local-run-{uuid.uuid4().hex}", "run"))
+
+    assert result["reply"] == "ok"
+    assert failed.reconnect_calls == 0
+
+
+def test_agent_run_does_not_wait_for_inactive_mcp_reconnect():
+    agent = _agent()
+    agent._build_graph()
+    failed = FakeAdapter("fetch", reconnect_result=False)
+    agent._adapter_start_failed["fetch"] = failed
+    agent._adapter_last_failure["fetch"] = 0
+
+    run(agent.run(f"local-agent-{uuid.uuid4().hex}", "hello"))
+
+    assert failed.reconnect_calls == 0
+
+
+def test_agent_run_reconnects_an_active_mcp_group():
+    agent = _agent()
+    agent._build_graph()
+    agent.set_active_groups(["fetch"])
+    failed = FakeAdapter("fetch", reconnect_result=False)
+    agent._adapter_start_failed["fetch"] = failed
+    agent._adapter_last_failure["fetch"] = 0
+
+    run(agent.run(f"fetch-agent-{uuid.uuid4().hex}", "hello"))
+
+    assert failed.reconnect_calls == 1
 
 
 def test_reconnect_concurrency_guard(monkeypatch):
