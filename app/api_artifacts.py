@@ -6,6 +6,7 @@ GET    /api/artifacts/categories   -> 分类
 GET    /api/artifacts/file/<id>    -> 安全流出文件
 DELETE /api/artifacts/<id>         -> 删除登记项 + 按需删磁盘副本
 """
+import asyncio
 import os
 import urllib.parse
 
@@ -21,8 +22,10 @@ async def handle_list(request: Request, ctx=Depends(get_auth_ctx)):
     tid = request.query_params.get("thread_id") or None
     q = request.query_params.get("q") or None
     try:
-        items = artifacts.list_artifacts(type=t, thread_id=tid, q=q)
-        cats = artifacts.categories(type=t, thread_id=tid, q=q)
+        items, cats = await asyncio.gather(
+            asyncio.to_thread(artifacts.list_artifacts, type=t, thread_id=tid, q=q),
+            asyncio.to_thread(artifacts.categories, type=t, thread_id=tid, q=q),
+        )
         threads, seen = [], set()
         for it in items:
             if it["thread_id"] not in seen:
@@ -35,23 +38,23 @@ async def handle_list(request: Request, ctx=Depends(get_auth_ctx)):
 
 async def handle_categories(request: Request, ctx=Depends(get_auth_ctx)):
     try:
-        return ok({"categories": artifacts.categories()})
+        return ok({"categories": await asyncio.to_thread(artifacts.categories)})
     except Exception as exc:  # noqa: BLE001
         return fail(500, str(exc), "INTERNAL_ERROR")
 
 
 async def handle_file(request: Request, aid: str, ctx=Depends(get_auth_ctx)):
     """GET /api/artifacts/file/<id> —— 安全流出文件（仅限统一产物目录）。"""
-    art = artifacts.get(aid)
+    art = await asyncio.to_thread(artifacts.get, aid)
     if not art:
         return fail(404, "not found", "NOT_FOUND")
     if art["type"] not in ("file", "code"):
         return fail(400, "not a downloadable artifact", "INVALID_PARAM")
-    ap = artifacts.resolve_staged_path(art["uri"])
+    ap = await asyncio.to_thread(artifacts.resolve_staged_path, art["uri"])
     if ap is None:
         return fail(404, "文件不在统一产物目录内或不存在", "NOT_FOUND")
     try:
-        data = ap.read_bytes()
+        data = await asyncio.to_thread(ap.read_bytes)
         fname = os.path.basename(ap)
         ascii_name = fname.encode("ascii", "ignore").decode() or "download"
         disp = 'attachment; filename="%s"; filename*=UTF-8\'\'%s' % (
@@ -87,10 +90,10 @@ async def handle_delete(request: Request, aid: str, ctx=Depends(get_auth_ctx)):
     """DELETE /api/artifacts/<id> —— 删除登记项，按需删除磁盘副本。"""
     if not aid or aid.startswith("file/") or aid in ("categories", "file"):
         return fail(404, "not found", "NOT_FOUND")
-    try:
+    def _delete():
         art = artifacts.get(aid)
         if not art:
-            return fail(404, "not found", "NOT_FOUND")
+            return None
         file_removed, reason = False, None
         uri = art.get("uri") or ""
         if uri:
@@ -108,7 +111,12 @@ async def handle_delete(request: Request, aid: str, ctx=Depends(get_auth_ctx)):
                 else:
                     reason = "outside_artifacts_dir"
         artifacts.delete(aid)
-        return ok({"deleted": aid, "file_removed": file_removed,
-                   "file_reason": reason})
+        return {"deleted": aid, "file_removed": file_removed,
+                "file_reason": reason}
+    try:
+        result = await asyncio.to_thread(_delete)
+        if result is None:
+            return fail(404, "not found", "NOT_FOUND")
+        return ok(result)
     except Exception as exc:  # noqa: BLE001
         return fail(500, str(exc), "INTERNAL_ERROR")

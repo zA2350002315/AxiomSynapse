@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import sqlite3
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -23,6 +24,7 @@ logger = logging.getLogger("synapse_agent.api_chat")
 _API_RUN_TIMEOUT = float(os.environ.get("SA_API_RUN_TIMEOUT", "0")) or None
 _HEARTBEAT_S = 10.0
 _DRAFTS_PATH = Path("data") / "eval" / "golden_drafts.json"
+_DRAFTS_LOCK = threading.RLock()
 
 
 
@@ -104,7 +106,19 @@ async def _chat_json(ctx, thread_id, user_msg, model, request_id, mode="code"):
     err = ctx.ensure_agent()
     entry = {"async_event": asyncio.Event()}
     if request_id:
-        _cache_request(thread_id, request_id, entry)
+        cached = _cache_request(thread_id, request_id, entry)
+        if cached is None:
+            return fail(503, "幂等请求缓存已满，请稍后重试", "REQUEST_CACHE_FULL")
+        if cached is not entry:
+            await cached["async_event"].wait()
+            result = cached.get("result")
+            if result and result.get("stopped"):
+                return fail(499, "任务已被终止（/api/stop）", "CANCELLED")
+            if result and result.get("error"):
+                from app.errors import friendly_error_message
+                return fail(502, friendly_error_message(result["error"]), "MODEL_ERROR")
+            return ok(result) if result is not None else fail(
+                503, "请求结果暂不可用，请稍后重试", "REQUEST_RESULT_UNAVAILABLE")
     async def execute():
         if err:
             return await _fallback_chat(ctx, user_msg, err, model=model)
@@ -216,7 +230,31 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
     done_event = asyncio.Event()
     entry = {"async_event": done_event}
     if request_id:
-        _cache_request(thread_id, request_id, entry)
+        cached = _cache_request(thread_id, request_id, entry)
+        if cached is None:
+            yield sse_frame({"type": "error", "error": "幂等请求缓存已满，请稍后重试"})
+            return
+        if cached is not entry:
+            event = cached["async_event"]
+            while not event.is_set():
+                try:
+                    await asyncio.wait_for(event.wait(), _HEARTBEAT_S)
+                except asyncio.TimeoutError:
+                    yield b": ping\n\n"
+            result = cached.get("result") or {}
+            if result.get("error"):
+                from app.errors import friendly_error_message
+                yield sse_frame({"type": "error", "error": friendly_error_message(result["error"])})
+            elif result.get("stopped"):
+                yield sse_frame({"type": "done", "stopped": True})
+            elif result.get("pending"):
+                yield sse_frame({"type": "pending", "tool_call": result.get("tool_call") or {},
+                                 "task": result.get("task"), "approval_id": result.get("approval_id")})
+            else:
+                if result.get("reply"):
+                    yield sse_frame({"type": "token", "content": result["reply"]})
+                yield sse_frame({"type": "done", **_done_fields(result), "cached": True})
+            return
 
     task = asyncio.create_task(await_engine(agent.run(
         thread_id, user_msg, stream=True,
@@ -415,19 +453,23 @@ async def handle_golden_draft(request: Request, ctx=Depends(get_auth_ctx)):
         "status": "draft",
     }
 
-    _DRAFTS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    data = {"cases": []}
-    if _DRAFTS_PATH.exists():
-        try:
-            data = json.loads(_DRAFTS_PATH.read_text(encoding="utf-8")) \
-                or {"cases": []}
-        except Exception:  # noqa: BLE001
+    def _save_draft():
+        with _DRAFTS_LOCK:
+            _DRAFTS_PATH.parent.mkdir(parents=True, exist_ok=True)
             data = {"cases": []}
-    data.setdefault("cases", []).append(draft)
-    _DRAFTS_PATH.write_text(
-        json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+            if _DRAFTS_PATH.exists():
+                try:
+                    data = json.loads(_DRAFTS_PATH.read_text(encoding="utf-8")) \
+                        or {"cases": []}
+                except Exception:  # noqa: BLE001
+                    data = {"cases": []}
+            data.setdefault("cases", []).append(draft)
+            _DRAFTS_PATH.write_text(
+                json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+            return len(data["cases"])
+    total_drafts = await asyncio.to_thread(_save_draft)
     logger.info(f"[golden] 起草用例 {draft['id']}（{fields.get('tag') or 'log'}）")
-    return ok({"draft": draft, "total_drafts": len(data["cases"])})
+    return ok({"draft": draft, "total_drafts": total_drafts})
 
 
 async def handle_golden_draft_action(request: Request, ctx=Depends(get_auth_ctx)):
@@ -438,54 +480,61 @@ async def handle_golden_draft_action(request: Request, ctx=Depends(get_auth_ctx)
     if not did or action not in ("promote", "delete"):
         return fail(400, "需要 id 与 action（promote/delete）", "INVALID_PARAM")
 
-    _DRAFTS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    drafts = {"cases": []}
-    if _DRAFTS_PATH.exists():
-        try:
-            drafts = json.loads(_DRAFTS_PATH.read_text(encoding="utf-8")) \
-                or {"cases": []}
-        except Exception:  # noqa: BLE001
+    def _apply_action():
+        with _DRAFTS_LOCK:
+            _DRAFTS_PATH.parent.mkdir(parents=True, exist_ok=True)
             drafts = {"cases": []}
-    cases = drafts.get("cases") or []
-    idx = next((i for i, c in enumerate(cases) if c.get("id") == did), -1)
-    if idx < 0:
-        return fail(404, f"草稿 {did} 不存在", "NOT_FOUND")
-    draft = cases.pop(idx)
+            if _DRAFTS_PATH.exists():
+                try:
+                    drafts = json.loads(_DRAFTS_PATH.read_text(encoding="utf-8")) \
+                        or {"cases": []}
+                except Exception:  # noqa: BLE001
+                    drafts = {"cases": []}
+            cases = drafts.get("cases") or []
+            idx = next((i for i, c in enumerate(cases) if c.get("id") == did), -1)
+            if idx < 0:
+                return False, None, 0
+            draft = cases.pop(idx)
 
-    promoted = None
-    if action == "promote":
-        gs_path = _DRAFTS_PATH.parent / "golden_set.json"
-        gs = {"version": 1, "note": "", "cases": []}
-        if gs_path.exists():
-            try:
-                gs = json.loads(gs_path.read_text(encoding="utf-8")) or gs
-            except Exception:  # noqa: BLE001
+            promoted = None
+            if action == "promote":
+                gs_path = _DRAFTS_PATH.parent / "golden_set.json"
                 gs = {"version": 1, "note": "", "cases": []}
-        existing_ids = {c.get("id") for c in gs.get("cases", [])}
-        new_id = draft["id"]
-        n = 1
-        while new_id in existing_ids:
-            n += 1
-            new_id = f"{draft['id']}_{n}"
-        promoted = {
-            "id": new_id,
-            "query": draft.get("query") or draft.get("log_text", "")[:200],
-            "max_steps": int(draft.get("max_steps") or _DEFAULT_MAX_STEPS),
-            "source": "run-log",
-            "trigger": draft.get("trigger") or {},
-            "expectation": draft.get("expectation") or "",
-            "origin_log": draft.get("log_text", "")[:300],
-        }
-        gs.setdefault("cases", []).append(promoted)
-        gs_path.write_text(json.dumps(gs, ensure_ascii=False, indent=1),
-                           encoding="utf-8")
+                if gs_path.exists():
+                    try:
+                        gs = json.loads(gs_path.read_text(encoding="utf-8")) or gs
+                    except Exception:  # noqa: BLE001
+                        gs = {"version": 1, "note": "", "cases": []}
+                existing_ids = {c.get("id") for c in gs.get("cases", [])}
+                new_id = draft["id"]
+                n = 1
+                while new_id in existing_ids:
+                    n += 1
+                    new_id = f"{draft['id']}_{n}"
+                promoted = {
+                    "id": new_id,
+                    "query": draft.get("query") or draft.get("log_text", "")[:200],
+                    "max_steps": int(draft.get("max_steps") or _DEFAULT_MAX_STEPS),
+                    "source": "run-log",
+                    "trigger": draft.get("trigger") or {},
+                    "expectation": draft.get("expectation") or "",
+                    "origin_log": draft.get("log_text", "")[:300],
+                }
+                gs.setdefault("cases", []).append(promoted)
+                gs_path.write_text(json.dumps(gs, ensure_ascii=False, indent=1),
+                                   encoding="utf-8")
 
-    drafts["cases"] = cases
-    _DRAFTS_PATH.write_text(
-        json.dumps(drafts, ensure_ascii=False, indent=1), encoding="utf-8")
+            drafts["cases"] = cases
+            _DRAFTS_PATH.write_text(
+                json.dumps(drafts, ensure_ascii=False, indent=1), encoding="utf-8")
+            return True, promoted, len(cases)
+
+    found, promoted, total_drafts = await asyncio.to_thread(_apply_action)
+    if not found:
+        return fail(404, f"草稿 {did} 不存在", "NOT_FOUND")
     logger.info(f"[golden] 草稿 {did} -> {action}")
     return ok({"action": action, "promoted": promoted,
-               "total_drafts": len(cases)})
+               "total_drafts": total_drafts})
 
 
 # ============================================================================
@@ -516,8 +565,8 @@ async def handle_clear(request: Request, ctx=Depends(get_auth_ctx)):
         await await_engine(ctx.agent.clear_session(thread_id))
         from app.chat_history import clear_thread_messages
         await asyncio.to_thread(clear_thread_messages, thread_id)
-        from app.bootstrap import _REQUEST_CACHE
-        _REQUEST_CACHE.pop(thread_id, None)
+        from app.bootstrap import _clear_request_cache
+        _clear_request_cache(thread_id)
     task = asyncio.create_task(clear())
     ctx.running[thread_id] = task
     try:
@@ -664,15 +713,18 @@ async def handle_program_post(request: Request, ctx=Depends(get_auth_ctx)):
                 return fail(404, "未找到本轮实际产物", "NOT_FOUND")
             from app.program.lifecycle import file_digest, workspace_file
             path = workspace_file(raw, view["workdir"])
-            try:
-                with path.open(encoding="utf-8-sig") as stream:
-                    content = stream.read(12001)
-                binary = "\x00" in content
-            except UnicodeDecodeError:
-                content, binary = "", True
-            return ok({"path": str(path), "sha256": file_digest(path), "size": path.stat().st_size,
-                       "content": "" if binary else content[:12000], "binary": binary,
-                       "truncated": len(content) > 12000})
+            def _inspect_artifact():
+                try:
+                    with path.open(encoding="utf-8-sig") as stream:
+                        content = stream.read(12001)
+                    binary = "\x00" in content
+                except UnicodeDecodeError:
+                    content, binary = "", True
+                return {"path": str(path), "sha256": file_digest(path),
+                        "size": path.stat().st_size,
+                        "content": "" if binary else content[:12000], "binary": binary,
+                        "truncated": len(content) > 12000}
+            return ok(await asyncio.to_thread(_inspect_artifact))
         except (ValueError, OSError) as exc:
             return fail(400, str(exc), "INVALID_PARAM")
 
@@ -805,21 +857,24 @@ async def handle_program_post(request: Request, ctx=Depends(get_auth_ctx)):
 # RAG 检索管理
 # ============================================================================
 
-def _rag_components():
+async def _rag_components():
     from app.integration import get_integration_state
     from app.rag.document_manager import get_document_manager
-    return (get_integration_state().get("rag_pipeline"), get_document_manager())
+    return await asyncio.to_thread(
+        lambda: (get_integration_state().get("rag_pipeline"), get_document_manager()))
 
 
 async def handle_rag_documents(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/rag/documents —— 知识库文档列表。"""
-    pipeline, doc_mgr = _rag_components()
+    pipeline, doc_mgr = await _rag_components()
     if pipeline is None:
         return fail(503, "RAG 未初始化", "SERVICE_UNAVAILABLE")
     try:
-        docs = doc_mgr.list_documents()
-        store = getattr(pipeline, "vector_store", None)
-        total_chunks = store.count() if store and hasattr(store, "count") else 0
+        def _list_documents():
+            docs = doc_mgr.list_documents()
+            total_chunks = pipeline.count_chunks()
+            return docs, total_chunks
+        docs, total_chunks = await asyncio.to_thread(_list_documents)
         return ok({"documents": docs, "total": len(docs),
                    "total_chunks": total_chunks,
                    "backend": getattr(pipeline, "vector_store_type", "unknown")})
@@ -830,75 +885,75 @@ async def handle_rag_documents(request: Request, ctx=Depends(get_auth_ctx)):
 async def handle_rag_document_detail(request: Request, doc_id: str,
                                      ctx=Depends(get_auth_ctx)):
     """GET /api/rag/documents/{id} —— 文档详情 + 分块。"""
-    pipeline, doc_mgr = _rag_components()
+    pipeline, doc_mgr = await _rag_components()
     if pipeline is None:
         return fail(503, "RAG 未初始化", "SERVICE_UNAVAILABLE")
-    doc = doc_mgr.get_document(doc_id)
+    doc = await asyncio.to_thread(doc_mgr.get_document, doc_id)
     if doc is None:
         return fail(404, f"文档不存在: {doc_id}", "NOT_FOUND")
     chunks = []
-    store = getattr(pipeline, "vector_store", None)
-    if store and hasattr(store, "search_by_metadata"):
-        try:
-            for r in store.search_by_metadata({"doc_id": doc_id}):
-                chunks.append({"id": r.id, "text": r.text[:200],
-                               "metadata": r.metadata})
-        except Exception:  # noqa: BLE001
-            pass
+    try:
+        found = await asyncio.to_thread(pipeline.search_by_metadata, {"doc_id": doc_id})
+        for r in found:
+            chunks.append({"id": r.id, "text": r.text[:200],
+                           "metadata": r.metadata})
+    except Exception:  # noqa: BLE001
+        pass
     return ok({"document": doc, "chunks": chunks, "chunk_count": len(chunks)})
 
 
 async def handle_rag_delete_document(request: Request, doc_id: str,
                                      ctx=Depends(get_auth_ctx)):
     """DELETE /api/rag/documents/{id} —— 删除文档及向量分块。"""
-    pipeline, doc_mgr = _rag_components()
+    pipeline, doc_mgr = await _rag_components()
     if pipeline is None:
         return fail(503, "RAG 未初始化", "SERVICE_UNAVAILABLE")
-    doc = doc_mgr.get_document(doc_id)
+    doc = await asyncio.to_thread(doc_mgr.get_document, doc_id)
     if doc is None:
         return fail(404, f"文档不存在: {doc_id}", "NOT_FOUND")
-    store = getattr(pipeline, "vector_store", None)
-    if store and hasattr(store, "delete_by_metadata"):
+    def _delete_document():
         try:
-            store.delete_by_metadata({"doc_id": doc_id})
+            pipeline.delete_by_metadata({"doc_id": doc_id})
         except Exception:  # noqa: BLE001
             pass
-    doc_mgr.delete_document(doc_id)
-    fp = doc_mgr.get_docs_dir() / f"{doc_id}_{doc.get('filename', '')}"
-    if fp.exists():
-        fp.unlink()
+        doc_mgr.delete_document(doc_id)
+        fp = doc_mgr.get_docs_dir() / f"{doc_id}_{doc.get('filename', '')}"
+        if fp.exists():
+            fp.unlink()
+    await asyncio.to_thread(_delete_document)
     return ok({"deleted": doc_id})
 
 
 async def handle_rag_reindex(request: Request, doc_id: str,
                              ctx=Depends(get_auth_ctx)):
     """POST /api/rag/documents/{id}/reindex —— 重新向量化。"""
-    pipeline, doc_mgr = _rag_components()
+    pipeline, doc_mgr = await _rag_components()
     if pipeline is None:
         return fail(503, "RAG 未初始化", "SERVICE_UNAVAILABLE")
-    doc = doc_mgr.get_document(doc_id)
+    doc = await asyncio.to_thread(doc_mgr.get_document, doc_id)
     if doc is None:
         return fail(404, f"文档不存在: {doc_id}", "NOT_FOUND")
     fp = doc_mgr.get_docs_dir() / f"{doc_id}_{doc.get('filename', '')}"
-    if not fp.exists():
+    if not await asyncio.to_thread(fp.exists):
         return fail(400, "文件不存在，无法重新向量化", "INVALID_STATE")
-    content = doc_mgr.parse_file(str(fp))
-    store = getattr(pipeline, "vector_store", None)
-    if store and hasattr(store, "delete_by_metadata"):
+    def _reindex_document():
+        content = doc_mgr.parse_file(str(fp))
         try:
-            store.delete_by_metadata({"doc_id": doc_id})
+            pipeline.delete_by_metadata({"doc_id": doc_id})
         except Exception:  # noqa: BLE001
             pass
-    chunk_count = pipeline.add_documents(
-        [content], ids=[doc_id],
-        metadata=[{"filename": doc.get("filename"), "doc_id": doc_id}])
-    doc_mgr.update_document(doc_id, status="ready", chunk_count=chunk_count)
+        chunk_count = pipeline.add_documents(
+            [content], ids=[doc_id],
+            metadata=[{"filename": doc.get("filename"), "doc_id": doc_id}])
+        doc_mgr.update_document(doc_id, status="ready", chunk_count=chunk_count)
+        return chunk_count
+    chunk_count = await asyncio.to_thread(_reindex_document)
     return ok({"doc_id": doc_id, "chunk_count": chunk_count})
 
 
 async def handle_rag_search(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/rag/search?q=&top_k=5 —— 检索知识库。"""
-    pipeline, _ = _rag_components()
+    pipeline, _ = await _rag_components()
     if pipeline is None:
         return fail(503, "RAG 未初始化", "SERVICE_UNAVAILABLE")
     query = request.query_params.get("q", "")
@@ -908,7 +963,7 @@ async def handle_rag_search(request: Request, ctx=Depends(get_auth_ctx)):
         top_k = int(request.query_params.get("top_k", "5"))
         if not 1 <= top_k <= 100:
             return fail(400, "top_k 需在 1-100 之间", "INVALID_PARAM")
-        results = pipeline.search(query, top_k=top_k)
+        results = await asyncio.to_thread(pipeline.search, query, top_k=top_k)
         from dataclasses import asdict
         records = [asdict(record) for record in results.records]
         return ok({"query": query, "results": records, "contexts": results.contexts, "count": len(records)})
@@ -921,7 +976,7 @@ async def handle_rag_search(request: Request, ctx=Depends(get_auth_ctx)):
 async def handle_rag_add(request: Request, ctx=Depends(get_auth_ctx)):
     """POST /api/rag/documents —— 添加纯文本文档。"""
     body = await body_json(request)
-    pipeline, doc_mgr = _rag_components()
+    pipeline, doc_mgr = await _rag_components()
     if pipeline is None:
         return fail(503, "RAG 未初始化", "SERVICE_UNAVAILABLE")
     content = body.get("content", "")
@@ -929,21 +984,24 @@ async def handle_rag_add(request: Request, ctx=Depends(get_auth_ctx)):
         return fail(400, "缺少 content 字段", "INVALID_PARAM")
     filename = body.get("filename", "text_input.txt")
     metadata = body.get("metadata", {})
-    doc = doc_mgr.add_document(
-        filename=filename, content=content,
-        file_size=len(content.encode("utf-8")), file_type=".txt",
-        metadata=metadata)
-    doc_mgr.update_document(doc["id"], status="indexing")
-    chunk_count = pipeline.add_documents(
-        [content], ids=[doc["id"]],
-        metadata=[{"filename": filename, "doc_id": doc["id"], **metadata}])
-    doc_mgr.update_document(doc["id"], status="ready", chunk_count=chunk_count)
-    return ok({"doc_id": doc["id"], "chunk_count": chunk_count})
+    def _add_document():
+        doc = doc_mgr.add_document(
+            filename=filename, content=content,
+            file_size=len(content.encode("utf-8")), file_type=".txt",
+            metadata=metadata)
+        doc_mgr.update_document(doc["id"], status="indexing")
+        chunk_count = pipeline.add_documents(
+            [content], ids=[doc["id"]],
+            metadata=[{"filename": filename, "doc_id": doc["id"], **metadata}])
+        doc_mgr.update_document(doc["id"], status="ready", chunk_count=chunk_count)
+        return doc["id"], chunk_count
+    doc_id, chunk_count = await asyncio.to_thread(_add_document)
+    return ok({"doc_id": doc_id, "chunk_count": chunk_count})
 
 
 async def handle_rag_upload(request: Request, ctx=Depends(get_auth_ctx)):
     """POST /api/rag/upload —— multipart 上传文件到知识库。"""
-    pipeline, doc_mgr = _rag_components()
+    pipeline, doc_mgr = await _rag_components()
     if pipeline is None:
         return fail(503, "RAG 未初始化", "SERVICE_UNAVAILABLE")
     try:
@@ -967,26 +1025,31 @@ async def handle_rag_upload(request: Request, ctx=Depends(get_auth_ctx)):
                 metadata = json.loads(form["metadata"])
             except Exception:  # noqa: BLE001
                 pass
-        doc = doc_mgr.add_document(
-            filename=filename, content="", file_size=len(file_data),
-            file_type=Path(filename).suffix.lower())
-        save_path = doc_mgr.get_docs_dir() / f"{doc['id']}_{filename}"
-        save_path.write_bytes(file_data)
-        doc_mgr.update_document(doc["id"], status="indexing")
-        text_content = doc_mgr.parse_file(str(save_path))
-        if not text_content:
-            doc_mgr.update_document(doc["id"], status="error",
-                                    error="文件解析失败或内容为空")
+        def _index_upload():
+            doc = doc_mgr.add_document(
+                filename=filename, content="", file_size=len(file_data),
+                file_type=Path(filename).suffix.lower())
+            save_path = doc_mgr.get_docs_dir() / f"{doc['id']}_{filename}"
+            save_path.write_bytes(file_data)
+            doc_mgr.update_document(doc["id"], status="indexing")
+            text_content = doc_mgr.parse_file(str(save_path))
+            if not text_content:
+                doc_mgr.update_document(doc["id"], status="error",
+                                        error="文件解析失败或内容为空")
+                return None, 0, 0
+            chunk_count = pipeline.add_documents(
+                [text_content], ids=[doc["id"]],
+                metadata=[{"filename": filename, "doc_id": doc["id"], **metadata}])
+            doc_mgr.update_document(doc["id"], status="ready",
+                                    chunk_count=chunk_count,
+                                    content_length=len(text_content))
+            return doc["id"], chunk_count, len(text_content)
+        doc_id, chunk_count, content_length = await asyncio.to_thread(_index_upload)
+        if not doc_id:
             return fail(400, "文件解析失败或内容为空", "PARSE_ERROR")
-        chunk_count = pipeline.add_documents(
-            [text_content], ids=[doc["id"]],
-            metadata=[{"filename": filename, "doc_id": doc["id"], **metadata}])
-        doc_mgr.update_document(doc["id"], status="ready",
-                                chunk_count=chunk_count,
-                                content_length=len(text_content))
-        return ok({"doc_id": doc["id"], "filename": filename,
+        return ok({"doc_id": doc_id, "filename": filename,
                    "size": len(file_data), "chunk_count": chunk_count,
-                   "content_length": len(text_content),
+                   "content_length": content_length,
                    "file_type": Path(filename).suffix.lower()})
     except Exception as exc:  # noqa: BLE001
         return fail(500, f"{type(exc).__name__}: {exc}", "RAG_ERROR")
@@ -996,8 +1059,8 @@ async def handle_rag_document_update(request: Request, doc_id: str,
                                      ctx=Depends(get_auth_ctx)):
     """PUT /api/rag/documents/{id} —— 更新文档元数据。"""
     body = await body_json(request)
-    _, doc_mgr = _rag_components()
-    doc = doc_mgr.get_document(doc_id)
+    _, doc_mgr = await _rag_components()
+    doc = await asyncio.to_thread(doc_mgr.get_document, doc_id)
     if doc is None:
         return fail(404, f"文档不存在: {doc_id}", "NOT_FOUND")
     update_fields = {}
@@ -1010,7 +1073,7 @@ async def handle_rag_document_update(request: Request, doc_id: str,
         update_fields["metadata"] = meta
     if not update_fields:
         return fail(400, "没有提供要更新的字段", "INVALID_PARAM")
-    updated = doc_mgr.update_document(doc_id, **update_fields)
+    updated = await asyncio.to_thread(doc_mgr.update_document, doc_id, **update_fields)
     if updated is None:
         return fail(404, f"文档不存在: {doc_id}", "NOT_FOUND")
     return ok({"document": updated, "updated_fields": list(update_fields.keys())})

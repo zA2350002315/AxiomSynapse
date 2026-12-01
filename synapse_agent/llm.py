@@ -1215,6 +1215,48 @@ async def _chat_with_retry(coro_factory, retries: int) -> Any:
     raise last_exc  # 理论不可达（attempt 到 retries 时已 raise）
 
 
+async def _call_with_limits(owner: str, call: Callable[[], Awaitable[Any]]) -> Any:
+    from app.security.limits import (
+        DailyTokenLimitExceeded, acquire_model_slot, check_daily_token_limit,
+        record_daily_token_usage, release_model_slot,
+    )
+
+    slot = acquire_model_slot()
+    if slot is False:
+        raise NonRetryableError("并发模型调用已达上限，请稍后重试")
+
+    async def _run():
+        try:
+            await asyncio.to_thread(check_daily_token_limit, owner)
+            result = await call()
+            metered = await asyncio.to_thread(
+                record_daily_token_usage, owner, getattr(result, "usage", None))
+            if not metered:
+                raise DailyTokenLimitExceeded(
+                    "模型服务未返回 Token 用量，今日模型调用已停止")
+            return result
+        except DailyTokenLimitExceeded as exc:
+            raise NonRetryableError(str(exc)) from exc
+
+    task = asyncio.create_task(_run())
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        if slot:
+            def _release_after_completion(completed):
+                try:
+                    completed.exception()
+                except asyncio.CancelledError:
+                    pass
+                release_model_slot()
+            task.add_done_callback(_release_after_completion)
+            slot = None
+        raise
+    finally:
+        if slot:
+            release_model_slot()
+
+
 class LLMRouter:
     """统一多模型路由：按模型名将请求分发到已注册的 BaseLLMAdapter。
 
@@ -1254,15 +1296,17 @@ class LLMRouter:
     async def chat(self, messages: List[Dict[str, Any]], model: Optional[str] = None,
                    retries: int = _MAX_LLM_RETRIES, **kwargs: Any) -> LLMResult:
         """统一调用：429/5xx/网络错误 → 指数退避重试（最多 retries 次）。"""
+        from app.security.context import execution_owner
         adapter = self.adapter_for(model)
         _m = model or self._default_model
         _t0 = time.perf_counter()
+        owner = execution_owner.get()
 
         async def _call():
             return await adapter.chat(messages, **kwargs)
 
         try:
-            result = await _chat_with_retry(_call, retries)
+            result = await _call_with_limits(owner, lambda: _chat_with_retry(_call, retries))
         except Exception:
             _record_llm(_m, "error", time.perf_counter() - _t0, None)
             raise
@@ -1285,7 +1329,9 @@ class LLMRouter:
         重试会从头重新流式输出，客户端收到整段重复文本（思考亦复读）。仅在尚未输出
         任何增量时（如首包前失败）才允许走退避重试。
         """
+        from app.security.context import execution_owner
         adapter = self.adapter_for(model)
+        owner = execution_owner.get()
         emitted = {"v": False}
 
         def _guarded(tok: str) -> None:
@@ -1309,7 +1355,7 @@ class LLMRouter:
                         "stream partially emitted; retry would duplicate output") from None
                 raise
 
-        return await _chat_with_retry(_call, retries)
+        return await _call_with_limits(owner, lambda: _chat_with_retry(_call, retries))
 
 
 # ============================================================================

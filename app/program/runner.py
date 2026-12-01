@@ -158,6 +158,31 @@ class ProgramRegistry:
                         note TEXT, PRIMARY KEY (id, version)
                     )"""
                 )
+                tables = {row[0] for row in c.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'")}
+                if "program_feedback" in tables:
+                    columns = {row[1] for row in c.execute(
+                        "PRAGMA table_info(program_feedback)")}
+                    if "scope" not in columns:
+                        c.execute("ALTER TABLE program_feedback RENAME TO program_feedback_legacy")
+                        tables.remove("program_feedback")
+                        tables.add("program_feedback_legacy")
+                c.execute(
+                    """CREATE TABLE IF NOT EXISTS program_feedback (
+                        id TEXT, version INT, scope TEXT NOT NULL,
+                        verified INT NOT NULL DEFAULT 0,
+                        failed INT NOT NULL DEFAULT 0,
+                        PRIMARY KEY (id, version, scope)
+                    )"""
+                )
+                if "program_feedback_legacy" in tables:
+                    c.execute(
+                        """INSERT OR IGNORE INTO program_feedback
+                           (id, version, scope, verified, failed)
+                           SELECT id, version, 'business', verified, failed
+                           FROM program_feedback_legacy"""
+                    )
+                    c.execute("DROP TABLE program_feedback_legacy")
         except Exception as exc:  # noqa: BLE001
             logger.warning("[registry] init failed: %s", exc)
 
@@ -192,8 +217,68 @@ class ProgramRegistry:
         try:
             with self._lock, sqlite3.connect(self._db) as c:
                 c.execute("DELETE FROM programs WHERE id=?", (pid,))
+                c.execute("DELETE FROM program_feedback WHERE id=?", (pid,))
         except Exception as exc:  # noqa: BLE001
             logger.warning("[registry] delete failed: %s", exc)
+
+    def record_feedback(self, pid: str, version: int, *, passed: bool,
+                        scope: str = "business") -> None:
+        """只累计验收结果，不保存输入或产物内容。"""
+        if scope not in ("business", "structure"):
+            return
+        try:
+            with self._lock, sqlite3.connect(self._db) as c:
+                c.execute(
+                    """INSERT INTO program_feedback (id, version, scope, verified, failed)
+                       VALUES (?, ?, ?, ?, ?)
+                       ON CONFLICT(id, version, scope) DO UPDATE SET
+                         verified=verified + excluded.verified,
+                         failed=failed + excluded.failed""",
+                    (pid, int(version), scope, int(passed), int(not passed)),
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[registry] feedback write failed: %s", exc)
+
+    def feedback(self, pid: str, version: int) -> Dict[str, Any]:
+        """返回分开的业务与结构反馈；少于 5 次时不提供通过率作推荐依据。"""
+        return self.feedback_many([(pid, int(version))])[(pid, int(version))]
+
+    def feedback_many(self, program_versions: List[tuple[str, int]]) -> Dict[tuple[str, int], Dict[str, Any]]:
+        """一次读取多个程序版本的反馈，供每轮提示目录使用。"""
+        keys = set((pid, int(version)) for pid, version in program_versions)
+        counts = {key: {scope: [0, 0] for scope in ("business", "structure")}
+                  for key in keys}
+        if not keys:
+            return {}
+        try:
+            with self._lock, sqlite3.connect(self._db) as c:
+                keys = list(keys)
+                for start in range(0, len(keys), 400):
+                    batch = keys[start:start + 400]
+                    where = " OR ".join("(id=? AND version=?)" for _ in batch)
+                    params = [value for key in batch for value in key]
+                    rows = c.execute(
+                        "SELECT id, version, scope, verified, failed "
+                        f"FROM program_feedback WHERE {where}", params
+                    ).fetchall()
+                    for row_pid, row_version, scope, verified, failed in rows:
+                        key = (row_pid, int(row_version))
+                        if key in counts and scope in counts[key]:
+                            counts[key][scope] = [int(verified), int(failed)]
+        except Exception:
+            pass
+        result = {}
+        for key, scopes in counts.items():
+            result[key] = {}
+            for scope, (verified, failed) in scopes.items():
+                runs = verified + failed
+                sufficient = runs >= 5
+                result[key][scope] = {
+                    "verified": verified, "failed": failed, "runs": runs,
+                    "success_rate": round(verified / runs, 4) if sufficient else None,
+                    "sample_sufficient": sufficient,
+                }
+        return result
 
     def get(self, pid: str, version: Optional[int] = None) -> Optional[Dict[str, Any]]:
         """读某程序的状态行（无 version = 最新一版）。"""

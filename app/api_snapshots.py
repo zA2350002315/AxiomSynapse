@@ -1,6 +1,7 @@
 """文件级快照 HTTP 路由：列出快照 / 还原快照。"""
 from __future__ import annotations
 
+import asyncio
 import logging
 from urllib.parse import parse_qs
 
@@ -28,7 +29,7 @@ async def handle_snapshots_list(request: Request,
     q = parse_qs(request.url.query)
     thread_id = (q.get("thread_id") or [""])[0]
     from app.file_snapshot import list_snapshots
-    return _ok(list_snapshots(thread_id))
+    return _ok(await asyncio.to_thread(list_snapshots, thread_id))
 
 
 async def handle_snapshot_restore(request: Request,
@@ -42,7 +43,7 @@ async def handle_snapshot_restore(request: Request,
     if not snap_id:
         return _fail("缺少 snapshot_id")
     from app.file_snapshot import restore_snapshot
-    result = restore_snapshot(snap_id)
+    result = await asyncio.to_thread(restore_snapshot, snap_id)
     if not result.get("ok"):
         return _fail(result.get("error", "还原失败"))
     return _ok(result)

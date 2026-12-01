@@ -33,6 +33,7 @@ _DBS: Dict[str, Tuple[str, str, str]] = {
     "automation":            ("automation_db", "SA_AUTOMATION_DB", "./data/automation.db"),
     "checkpoint":            ("checkpoint_db", "SA_CHECKPOINT_DB", "./data/checkpoint.db"),
     "ledger":                ("ledger_db", "SA_LEDGER_DB", "./data/ledger.db"),
+    "auth":                  ("auth_db", "SA_AUTH_DB", "./data/auth.db"),
     "transcripts":           ("transcripts_db", "SA_TRANSCRIPTS_DB", "./data/transcripts.db"),
     "memory":                ("memory_db", "SA_MEMORY_PATH", "./data/memory.db"),
     "feedback":              ("feedback_db", "SA_FEEDBACK_DB", "./data/feedback.jsonl"),

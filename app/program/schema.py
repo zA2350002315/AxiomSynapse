@@ -1,6 +1,7 @@
 """工件格式（synapse.program/v1）。
 
-= graph_config.json（引擎既有的拓扑配置）扩展四个字段：
+= graph_config.json（引擎既有的拓扑配置）扩展字段：
+- capability / preconditions / outputs: 程序能力与组合契约
 - budget:       跨节点累计预算（max_tokens / max_steps / deadline_s），0=不封顶
 - tier:         节点级模型档位（cheap/strong），编译期用 strong、运行期决策点用 cheap
 - acceptance:   验收契约（tests + pass_n），程序带着契约出生，过不过决定能否登记
@@ -168,6 +169,9 @@ class ProgramArtifact(BaseModel):
     id: str
     version: int = 1
     task: Dict[str, Any] = Field(default_factory=dict)
+    capability: str = ""
+    preconditions: List[str] = Field(default_factory=list)
+    outputs: List[str] = Field(default_factory=list)
     input_schema: Dict[str, Any] = Field(default_factory=dict)
     budget: Budget = Field(default_factory=Budget)
     nodes: List[NodeSpec]

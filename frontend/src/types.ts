@@ -395,6 +395,26 @@ export interface ProgramSummary {
   source_thread?: string | null;
   invalid_reason?: string | null;
   match_exact?: string | null;
+  capability: string;
+  preconditions: string[];
+  outputs: string[];
+  side_effects: string[];
+  feedback: {
+    business: {
+      verified: number;
+      failed: number;
+      runs: number;
+      success_rate: number | null;
+      sample_sufficient: boolean;
+    };
+    structure: {
+      verified: number;
+      failed: number;
+      runs: number;
+      success_rate: number | null;
+      sample_sufficient: boolean;
+    };
+  };
   input_schema?: { type?: string; properties?: Record<string, unknown> };
 }
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 import io
 import re
 import struct
+import threading
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -23,6 +24,7 @@ from typing import Dict, List, Optional
 
 MAX_BYTES = 20 * 1024 * 1024        # 单文件上限 20MB
 PREVIEW_CHARS = 60_000              # 注入上下文的提取文本上限（防爆 token）
+_INGEST_LOCK = threading.Lock()
 
 TEXT_EXTS = {
     ".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".jsonl", ".xml", ".yaml", ".yml",
@@ -165,6 +167,12 @@ def _extract_pdf(data: bytes, limit: int) -> str:
 def ingest_file(data: bytes, name: str, thread_id: str = "default",
                 workdir: Optional[Path] = None) -> IngestedFile:
     """保存 + 提取。返回 IngestedFile；超限抛 ValueError。"""
+    with _INGEST_LOCK:
+        return _ingest_file(data, name, thread_id, workdir)
+
+
+def _ingest_file(data: bytes, name: str, thread_id: str,
+                 workdir: Optional[Path]) -> IngestedFile:
     if len(data) > MAX_BYTES:
         raise ValueError(f"文件超过 {MAX_BYTES // 1024 // 1024}MB 上限")
     wd = workdir or _upload_root()

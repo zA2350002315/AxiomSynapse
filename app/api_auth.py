@@ -28,13 +28,6 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 # ===== 请求/响应模型 =====
 
-class RegisterRequest(BaseModel):
-    """注册请求。"""
-    username: str = Field(..., min_length=3, max_length=50, description="用户名")
-    password: str = Field(..., min_length=6, max_length=100, description="密码")
-    email: Optional[str] = Field(None, description="邮箱（可选）")
-
-
 class LoginRequest(BaseModel):
     """登录请求。"""
     username: str = Field(..., description="用户名")
@@ -67,33 +60,10 @@ class UserInfo(BaseModel):
 
 # ===== 路由 =====
 
-@router.post("/register", response_model=UserInfo, status_code=status.HTTP_201_CREATED)
-async def register(
-    req: RegisterRequest,
-    auth: AuthManager = Depends(get_auth_manager),
-):
-    """用户注册。"""
-    try:
-        user = auth.create_user(
-            username=req.username,
-            password=req.password,
-            email=req.email,
-            role="user",
-        )
-        logger.info("新用户注册: %s", req.username)
-        return UserInfo(
-            user_id=user.user_id,
-            username=user.username,
-            email=user.email,
-            role=user.role,
-            created_at=user.created_at,
-            last_login_at=user.last_login_at,
-        )
-    except ValueError as e:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(e),
-        )
+@router.post("/register", include_in_schema=False)
+async def register():
+    """远程自注册已关闭；管理员通过本机 ax --create-admin 初始化。"""
+    raise HTTPException(status_code=410, detail="自注册已关闭，请在服务主机运行 ax --create-admin")
 
 
 @router.post("/login", response_model=TokenResponse)

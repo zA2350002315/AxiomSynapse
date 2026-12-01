@@ -149,6 +149,62 @@ def test_registry_state_machine():
     assert reg.list()[0]["status"] == "active"
 
 
+def test_program_capability_contract_is_backward_compatible():
+    old = ProgramArtifact.model_validate({
+        "id": "old", "nodes": [{"id": "n", "kind": "llm", "prompt": "old"}],
+    })
+    assert old.capability == ""
+    assert old.preconditions == []
+    assert old.outputs == []
+
+    art = ProgramArtifact.model_validate({
+        "id": "contract", "capability": "核对账本金额",
+        "preconditions": ["账本日期已确定"], "outputs": ["按日汇总金额"],
+        "nodes": [{"id": "n", "kind": "llm", "prompt": "check"}],
+    })
+    assert art.model_dump(mode="json")["capability"] == "核对账本金额"
+    assert art.preconditions == ["账本日期已确定"]
+    assert art.outputs == ["按日汇总金额"]
+
+
+def test_registry_feedback_is_versioned_and_waits_for_five_runs(tmp_path):
+    reg = ProgramRegistry(db_path=str(tmp_path / "feedback.db"))
+    reg.record_feedback("demo", 1, passed=True)
+    first = reg.feedback("demo", 1)["business"]
+    assert first == {
+        "verified": 1, "failed": 0, "runs": 1,
+        "success_rate": None, "sample_sufficient": False,
+    }
+
+    reg.record_feedback("demo", 1, passed=True)
+    reg.record_feedback("demo", 1, passed=True)
+    reg.record_feedback("demo", 1, passed=False)
+    reg.record_feedback("demo", 1, passed=False)
+    assert reg.feedback("demo", 1)["business"] == {
+        "verified": 3, "failed": 2, "runs": 5,
+        "success_rate": 3 / 5, "sample_sufficient": True,
+    }
+    assert reg.feedback("demo", 2)["business"]["runs"] == 0
+
+
+def test_registry_migrates_legacy_feedback_as_business_scope(tmp_path):
+    import sqlite3
+
+    db = tmp_path / "legacy-feedback.db"
+    with sqlite3.connect(db) as c:
+        c.execute("""CREATE TABLE program_feedback (
+            id TEXT, version INT, verified INT NOT NULL DEFAULT 0,
+            failed INT NOT NULL DEFAULT 0, PRIMARY KEY (id, version))""")
+        c.execute("INSERT INTO program_feedback VALUES ('demo', 1, 4, 1)")
+
+    feedback = ProgramRegistry(db_path=str(db)).feedback("demo", 1)
+    assert feedback["business"] == {
+        "verified": 4, "failed": 1, "runs": 5,
+        "success_rate": 0.8, "sample_sufficient": True,
+    }
+    assert feedback["structure"]["runs"] == 0
+
+
 # ============ Stage 2：verify 语义契约 ============
 
 def test_evaluate_condition_types():

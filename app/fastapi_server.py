@@ -14,7 +14,7 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect, HTTPExcept
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from app.ws_manager import bus, ws_manager
 
@@ -159,6 +159,7 @@ _AUTH_WHITELIST = [
     "/redoc",
     "/metrics",
 ]
+_AUTH_RATE_LIMIT_PATHS = {"/api/auth/login", "/api/auth/register", "/api/auth/refresh"}
 
 
 @app.middleware("http")
@@ -174,6 +175,17 @@ async def auth_middleware(request: Request, call_next):
     if not path.startswith("/api/"):
         return await call_next(request)
 
+    from app.security.limits import allow_request
+    limit = int(_security_cfg.rate_limit_per_minute)
+    if path in _AUTH_RATE_LIMIT_PATHS:
+        limit = min(limit or 10, 10)
+        rate_key = f"auth:{getattr(request.client, 'host', 'unknown')}"
+    else:
+        rate_key = None
+    if rate_key and not allow_request(rate_key, limit):
+        return JSONResponse({"ok": False, "error": "请求过于频繁"}, status_code=429,
+                            headers={"Retry-After": str(60 - int(time.time()) % 60)})
+
     # 白名单放行
     if path in _AUTH_WHITELIST:
         return await call_next(request)
@@ -184,9 +196,21 @@ async def auth_middleware(request: Request, call_next):
         admin_paths = ("/api/security", "/api/mcp", "/api/plugins", "/api/skills",
                        "/api/settings", "/api/models-config", "/api/image-config",
                        "/api/service-keys", "/api/workers", "/api/automations", "/api/graph",
-                       "/api/local-llm", "/api/market", "/api/groups", "/api/program")
+                       "/api/local-llm", "/api/market", "/api/groups", "/api/program",
+                       "/api/browse", "/api/upload", "/api/snapshots", "/api/gpu",
+                       "/api/eval", "/api/replays", "/api/logs", "/api/rag",
+                       "/api/chat", "/api/resume", "/api/stop", "/api/clear",
+                       "/api/rollback", "/api/sessions", "/api/artifacts",
+                       "/api/durable", "/api/collab", "/api/orchestration",
+                       "/api/memory", "/api/memories", "/api/tasks",
+                       "/api/search", "/api/feedback", "/api/golden", "/api/trace",
+                       "/api/health/detailed", "/api/performance", "/api/context",
+                       "/api/tool-locks", "/api/a2a/inbox")
         if any(path == p or path.startswith(p + "/") for p in admin_paths) and ctx.user_role != "admin":
             raise HTTPException(403, "此操作需要管理员权限")
+        if not allow_request(f"principal:{ctx.user_id}", limit):
+            return JSONResponse({"ok": False, "error": "请求过于频繁"}, status_code=429,
+                                headers={"Retry-After": str(60 - int(time.time()) % 60)})
     except HTTPException as exc:
         return JSONResponse({"ok": False, "error": exc.detail}, status_code=exc.status_code, headers=exc.headers)
     return await call_next(request)
@@ -635,11 +659,8 @@ async def serve_static(request: Request, path: str):
             return JSONResponse({"error": "forbidden"}, status_code=403)
         if not gfile.is_file():
             return JSONResponse({"error": "not found"}, status_code=404)
-        return Response(
-            content=gfile.read_bytes(),
-            media_type=_static_ctype(gfile),
-            headers={"Cache-Control": "no-store"},
-        )
+        return FileResponse(gfile, media_type=_static_ctype(gfile),
+                            headers={"Cache-Control": "no-store"})
     if path in ("", "index.html"):
         file = WEB_DIR / "index.html"
     else:
@@ -658,14 +679,13 @@ async def serve_static(request: Request, path: str):
             else:
                 return JSONResponse({"error": "not found"}, status_code=404)
 
-    data = file.read_bytes()
     ctype = _static_ctype(file)
     is_hashed_asset = path.startswith("assets/") and "-" in file.stem
     if is_hashed_asset:
         headers = {"Cache-Control": "public, max-age=31536000, immutable"}
     else:
         headers = {"Cache-Control": "no-store, no-cache, must-revalidate"}
-    return Response(content=data, media_type=ctype, headers=headers)
+    return FileResponse(file, media_type=ctype, headers=headers)
 
 
 # ============================================================================

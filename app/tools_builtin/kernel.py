@@ -90,20 +90,45 @@ def program_inspect(ctx: ToolContext, program_id: str = "") -> str:
             return "[program] 当前无已注册程序"
         lines = [f"已注册程序 {len(items)} 个:"]
         for it in items:
+            business = it["feedback"]["business"]
+            evidence = (f"业务验收 {business['success_rate']:.0%}"
+                        if business["sample_sufficient"] else
+                        f"业务样本不足 {business['runs']}/5")
+            structure = it["feedback"]["structure"]
+            if structure["runs"]:
+                evidence += (f" · 结构可用 {structure['success_rate']:.0%}"
+                             if structure["sample_sufficient"] else
+                             f" · 结构样本 {structure['runs']}/5")
             lines.append(
                 f"- {it['id']} v{it['version']} · 节点 {it['nodes']} · "
-                f"验收 {'有' if it['has_acceptance'] else '无'} · "
-                f"可路由 {'是' if it['routed'] else '否'} · "
-                f"任务 {it.get('task_description', '')}")
+                f"能力 {it['capability']} · {evidence} · "
+                f"可路由 {'是' if it['routed'] else '否'}")
         return "\n".join(lines)
     art = pool.get(program_id)
     if art is None:
         return f"[program] 未找到 {program_id}"
+    summary = next((item for item in agent.list_programs()
+                    if item["id"] == program_id), {})
+    feedback = summary.get("feedback", {})
+    business = feedback.get("business", {})
+    structure = feedback.get("structure", {})
+    evidence = (f"业务通过率 {business['success_rate']:.0%}"
+                if business.get("sample_sufficient") else
+                f"业务样本不足（{business.get('runs', 0)}/5）")
+    if structure.get("runs"):
+        evidence += (f"；结构可用率 {structure['success_rate']:.0%}"
+                     if structure.get("sample_sufficient") else
+                     f"；结构样本 {structure['runs']}/5（不代表业务正确）")
     m = art.match
     lines = [
         f"{art.id} v{art.version}",
+        f"能力: {summary.get('capability') or art.task.get('description', '')}",
+        "前置条件: " + ("; ".join(summary.get("preconditions", [])) or "无额外条件"),
         f"任务: {art.task.get('description', '')}",
         "输入: " + json.dumps(art.input_schema, ensure_ascii=False),
+        "产出: " + ("; ".join(summary.get("outputs", [])) or "未声明"),
+        "副作用: " + ("; ".join(summary.get("side_effects", [])) or "未发现非只读节点"),
+        "动态反馈: " + evidence,
         f"匹配: 关键词 {','.join(m.keywords) if m else '-'} · 正则 {m.regex if m else '-'}",
         "验收: " + json.dumps(art.acceptance.model_dump(), ensure_ascii=False),
         f"预算: token {art.budget.max_tokens} · 步数 {art.budget.max_steps} · 时限 {art.budget.deadline_s}s",

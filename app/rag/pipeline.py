@@ -5,12 +5,22 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import wraps
+import threading
 from typing import Any, Callable, Dict, List, Optional
 
 from app.rag.chunker import BaseChunker, create_chunker
 from app.rag.vector_store import BaseVectorStore, VectorRecord, create_vector_store
 from app.rag.reranker import BaseReranker, create_reranker
 from app.rag.hybrid import HybridRetriever
+
+
+def _serialized(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapped
 
 
 @dataclass
@@ -192,6 +202,7 @@ class RAGPipeline:
         self.hybrid_retriever = hybrid_retriever
         self.top_k = top_k
         self.use_hybrid = use_hybrid
+        self._lock = threading.RLock()
 
         # 如果使用混合检索且没有提供，自动创建
         if self.use_hybrid and self.hybrid_retriever is None:
@@ -200,6 +211,7 @@ class RAGPipeline:
                 embedder=self.embedder,
             )
 
+    @_serialized
     def add_documents(
         self,
         documents: List[str],
@@ -271,6 +283,23 @@ class RAGPipeline:
 
         return len(all_chunks)
 
+    @_serialized
+    def count_chunks(self) -> int:
+        count = getattr(self.vector_store, "count", None)
+        return int(count()) if count else 0
+
+    @_serialized
+    def search_by_metadata(self, metadata: Dict[str, Any]) -> List[VectorRecord]:
+        search = getattr(self.vector_store, "search_by_metadata", None)
+        return list(search(metadata)) if search else []
+
+    @_serialized
+    def delete_by_metadata(self, metadata: Dict[str, Any]) -> None:
+        delete = getattr(self.vector_store, "delete_by_metadata", None)
+        if delete:
+            delete(metadata)
+
+    @_serialized
     def search(
         self,
         query: str,
@@ -335,6 +364,7 @@ class RAGPipeline:
             },
         )
 
+    @_serialized
     def clear(self) -> None:
         """清空所有文档。"""
         self.vector_store.clear()

@@ -65,7 +65,10 @@ def enforce_jwt_production_policy() -> None:
 class AuthManager:
     """认证管理器。"""
 
-    def __init__(self, db_path: str = "./data/auth.db"):
+    def __init__(self, db_path: Optional[str] = None):
+        if db_path is None:
+            from app.storage import db_path as resolve_db_path
+            db_path = str(resolve_db_path("auth"))
         self.db_path = db_path
         self._init_db()
 
@@ -119,7 +122,7 @@ class AuthManager:
 
     def create_user(self, username: str, password: str, email: Optional[str] = None,
                     role: str = "user") -> User:
-        """创建新用户。"""
+        """创建用户；管理员初始化由本机 CLI 调用。"""
         user_id = f"u_{secrets.token_hex(8)}"
         password_hash = self.hash_password(password)
         now = time.time()

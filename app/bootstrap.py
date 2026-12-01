@@ -29,6 +29,7 @@ import socket
 import sys
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -63,8 +64,12 @@ FALLBACK_PROMPT: str = ""
 _LOOP: Optional[asyncio.AbstractEventLoop] = None
 _IO_WORKERS: int = 8
 _RUNNING: Dict[str, Any] = {}
-_REQUEST_CACHE: Dict[str, Any] = {}
+_REQUEST_CACHE: Dict[str, OrderedDict[str, Any]] = {}
 _REQUEST_CACHE_MAX: int = 32
+_REQUEST_CACHE_TOTAL_MAX: int = 1024
+_REQUEST_CACHE_TTL: float = 900.0
+_REQUEST_CACHE_ORDER: OrderedDict[tuple[str, str], float] = OrderedDict()
+_REQUEST_CACHE_LOCK = threading.RLock()
 
 # AGENT 相关
 _RT_SETTINGS: Dict[str, Any] = {}
@@ -377,21 +382,86 @@ def _get_request_id(body: dict) -> str:
 
 def _get_cached_request(thread_id: str, request_id: str) -> Optional[dict]:
     """获取缓存的请求结果（正在进行或已完成）。"""
+    now = time.monotonic()
+    with _REQUEST_CACHE_LOCK:
+        _prune_request_cache(now)
+        thread_cache = _REQUEST_CACHE.get(thread_id)
+        if not thread_cache or request_id not in thread_cache:
+            return None
+        key = (thread_id, request_id)
+        _REQUEST_CACHE_ORDER[key] = now
+        _REQUEST_CACHE_ORDER.move_to_end(key)
+        thread_cache.move_to_end(request_id)
+        return thread_cache[request_id]
+
+
+def _drop_cached_request(thread_id: str, request_id: str) -> None:
     thread_cache = _REQUEST_CACHE.get(thread_id)
-    if not thread_cache:
-        return None
-    return thread_cache.get(request_id)
+    if thread_cache:
+        thread_cache.pop(request_id, None)
+        if not thread_cache:
+            _REQUEST_CACHE.pop(thread_id, None)
+    _REQUEST_CACHE_ORDER.pop((thread_id, request_id), None)
 
 
-def _cache_request(thread_id: str, request_id: str, entry: dict) -> None:
+def _request_is_active(key: tuple[str, str]) -> bool:
+    entry = _REQUEST_CACHE.get(key[0], {}).get(key[1])
+    event = (entry or {}).get("async_event")
+    return event is not None and not event.is_set()
+
+
+def _prune_request_cache(now: float) -> None:
+    for key, cached_at in list(_REQUEST_CACHE_ORDER.items()):
+        if now - cached_at < _REQUEST_CACHE_TTL:
+            continue
+        if _request_is_active(key):
+            _REQUEST_CACHE_ORDER[key] = now
+            _REQUEST_CACHE_ORDER.move_to_end(key)
+        else:
+            _drop_cached_request(*key)
+
+
+def _evict_oldest_completed(thread_id: Optional[str] = None) -> bool:
+    for key in list(_REQUEST_CACHE_ORDER):
+        if thread_id is not None and key[0] != thread_id:
+            continue
+        if not _request_is_active(key):
+            _drop_cached_request(*key)
+            return True
+    return False
+
+
+def _cache_request(thread_id: str, request_id: str, entry: dict) -> Optional[dict]:
     """缓存请求结果。"""
-    if thread_id not in _REQUEST_CACHE:
-        _REQUEST_CACHE[thread_id] = {}
-    thread_cache = _REQUEST_CACHE[thread_id]
-    if len(thread_cache) >= _REQUEST_CACHE_MAX:
-        oldest = next(iter(thread_cache))
-        del thread_cache[oldest]
-    thread_cache[request_id] = entry
+    now = time.monotonic()
+    with _REQUEST_CACHE_LOCK:
+        _prune_request_cache(now)
+        thread_cache = _REQUEST_CACHE.setdefault(thread_id, OrderedDict())
+        if request_id in thread_cache:
+            key = (thread_id, request_id)
+            _REQUEST_CACHE_ORDER[key] = now
+            _REQUEST_CACHE_ORDER.move_to_end(key)
+            thread_cache.move_to_end(request_id)
+            return thread_cache[request_id]
+        while len(thread_cache) >= _REQUEST_CACHE_MAX:
+            if not _evict_oldest_completed(thread_id):
+                _REQUEST_CACHE.pop(thread_id, None)
+                return None
+            thread_cache = _REQUEST_CACHE.setdefault(thread_id, OrderedDict())
+        while len(_REQUEST_CACHE_ORDER) >= _REQUEST_CACHE_TOTAL_MAX:
+            if not _evict_oldest_completed():
+                if not thread_cache:
+                    _REQUEST_CACHE.pop(thread_id, None)
+                return None
+        thread_cache[request_id] = entry
+        _REQUEST_CACHE_ORDER[(thread_id, request_id)] = now
+        return entry
+
+
+def _clear_request_cache(thread_id: str) -> None:
+    with _REQUEST_CACHE_LOCK:
+        for request_id in list(_REQUEST_CACHE.get(thread_id, ())):
+            _drop_cached_request(thread_id, request_id)
 
 
 def run_async(coro, timeout: float = 300.0):
@@ -643,27 +713,43 @@ def ensure_agent() -> str:
 
 def call_deepseek(messages: list, model: str, temperature: float = 0.7) -> str:
     """降级路径：同步调用 DeepSeek /chat/completions。"""
-    payload = {
-        "model": model,
-        "messages": messages,
-        "temperature": temperature,
-        "max_tokens": 4096,
-        "stream": False,
-    }
-    req = urllib.request.Request(
-        f"{DEEPSEEK_BASE_URL}/chat/completions",
-        data=json.dumps(payload).encode("utf-8"),
-        method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {DEEPSEEK_API_KEY}",
-        },
+    from app.security.context import execution_owner
+    from app.security.limits import (
+        DailyTokenLimitExceeded, acquire_model_slot, check_daily_token_limit,
+        record_daily_token_usage, release_model_slot,
     )
+    owner = execution_owner.get()
+    slot = acquire_model_slot()
+    if slot is False:
+        raise DailyTokenLimitExceeded("并发模型调用已达上限，请稍后重试")
     try:
-        with urllib.request.urlopen(req, timeout=90) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        return data["choices"][0]["message"]["content"]
-    except urllib.error.HTTPError as exc:
-        raise RuntimeError(f"LLM HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')[:300]}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"DeepSeek 网络错误: {exc.reason}") from exc
+        check_daily_token_limit(owner)
+        payload = {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": 4096,
+            "stream": False,
+        }
+        req = urllib.request.Request(
+            f"{DEEPSEEK_BASE_URL}/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {DEEPSEEK_API_KEY}",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            if not record_daily_token_usage(owner, data.get("usage")):
+                raise DailyTokenLimitExceeded("模型服务未返回 Token 用量，今日模型调用已停止")
+            return data["choices"][0]["message"]["content"]
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"LLM HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')[:300]}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"DeepSeek 网络错误: {exc.reason}") from exc
+    finally:
+        if slot:
+            release_model_slot()

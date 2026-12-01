@@ -224,7 +224,17 @@ export default memo(function ExecutionPanel() {
               {programs.length === 0 && <div className="task-empty"><Layers size={28} /><strong>还没有保存过程序</strong><p>完成一次任务，检查产物后，就能把它保存下来。</p><Button size="sm" onClick={() => setTab("task-files")}>去检查产物 <ChevronRight size={13} /></Button></div>}
               {programs.map((program) => <article className="task-program" key={program.id}>
                 <header><span className="task-program-icon"><Layers size={18} /></span><span className="task-state"><i />{program.routed ? "可复用" : "已停用"}</span><small>v{program.version}</small></header>
-                <h3>{program.task_description || program.id}</h3><code>{program.id}</code><p>{program.invalid_reason || (program.routed ? (program.input_schema?.type ? "可传参 · 按本次需求查询并检查新结果" : "固定步骤 · 相同任务与输入可复用") : "重新验收通过后才会恢复自动复用。")}</p>
+                <h3>{program.capability || program.task_description || program.id}</h3><code>{program.id}</code>
+                <p>{program.invalid_reason || (program.routed ? (program.input_schema?.type ? "可传参 · 按本次需求查询并检查新结果" : "固定步骤 · 相同任务与输入可复用") : "重新验收通过后才会恢复自动复用。")}</p>
+                {program.outputs.length > 0 && <p>产出：{program.outputs.join("、")}</p>}
+                {program.preconditions.length > 0 && <p>前置：{program.preconditions.join("、")}</p>}
+                {program.side_effects.length > 0 && <p>副作用工具：{program.side_effects.join("、")}</p>}
+                <p>{program.feedback.business.sample_sufficient
+                  ? `业务验收通过率 ${Math.round((program.feedback.business.success_rate ?? 0) * 100)}%（${program.feedback.business.verified}/${program.feedback.business.runs}）`
+                  : `业务验收反馈样本不足（${program.feedback.business.runs}/5）`}</p>
+                {program.feedback.structure.runs > 0 && <p>{program.feedback.structure.sample_sufficient
+                  ? `结构可用率 ${Math.round((program.feedback.structure.success_rate ?? 0) * 100)}%（不代表业务正确）`
+                  : `结构验收样本 ${program.feedback.structure.runs}/5（不代表业务正确）`}</p>}
                 <footer><Button size="sm" variant="primary" icon={<Play size={13} />} disabled={busy || !!working || !program.routed} onClick={() => { setOpen(false); void useConsole.getState().send(program.task_description); }}>再次执行</Button>
                   <Button size="sm" disabled={!!working || busy} loading={working === program.id} onClick={() => void perform(program.id, () => programPost({ action: "set_enabled", program_id: program.id, enabled: !program.routed }), program.routed ? "程序已停用" : "程序已通过验收并启用")}>{program.routed ? "停用" : "重新验收"}</Button>
                   <Button size="icon" icon={<Trash2 size={14} />} title={`删除程序 ${program.id}`} disabled={!!working || busy} onClick={() => askConfirm("删除此可复用程序？已生成的文件和会话记录会保留，程序定义将被移除。", () => { void perform(program.id, () => programPost({ action: "delete", program_id: program.id }), "程序已删除"); })} />

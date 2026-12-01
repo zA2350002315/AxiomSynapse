@@ -3,15 +3,19 @@
 import json
 import logging
 import os
+import asyncio
+import threading
 import time
 
 from fastapi import Depends, Request
+from fastapi.responses import FileResponse
 
 from app.http_utils import body_json, fail, get_auth_ctx, ok
 from app.state_schema import sp
 from synapse_agent.keys import LAST_MODEL_KEY
 
 logger = logging.getLogger("synapse_agent.api_observability")
+_CLIENT_LOG_FILE_LOCK = threading.Lock()
 
 
 async def handle_health(request: Request, ctx=Depends(get_auth_ctx)):
@@ -329,15 +333,18 @@ async def handle_client_log(request: Request, ctx=Depends(get_auth_ctx)):
         "user_agent": request.headers.get("user-agent", "")[:200],
     }
     try:
-        from app.storage import PROJECT_ROOT
-        log_path = PROJECT_ROOT / "data" / "logs" / "client.log"
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        # 超过上限则截断（保留尾部较新的记录）
-        if log_path.exists() and log_path.stat().st_size > _CLIENT_LOG_MAX_BYTES:
-            tail = log_path.read_bytes()[-_CLIENT_LOG_MAX_BYTES // 2:]
-            log_path.write_bytes(tail)
-        with log_path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        def _append_client_log():
+            from app.storage import PROJECT_ROOT
+            log_path = PROJECT_ROOT / "data" / "logs" / "client.log"
+            with _CLIENT_LOG_FILE_LOCK:
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                # 超过上限则截断（保留尾部较新的记录）
+                if log_path.exists() and log_path.stat().st_size > _CLIENT_LOG_MAX_BYTES:
+                    tail = log_path.read_bytes()[-_CLIENT_LOG_MAX_BYTES // 2:]
+                    log_path.write_bytes(tail)
+                with log_path.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        await asyncio.to_thread(_append_client_log)
     except Exception as exc:  # noqa: BLE001 - 留痕失败不向前端报错
         logger.warning("write client.log failed: %s", exc)
         return ok({"logged": False})
@@ -469,7 +476,6 @@ async def handle_health_stats(request: Request, ctx=Depends(get_auth_ctx)):
 async def handle_artifacts_static(request: Request, rest: str,
                                   ctx=Depends(get_auth_ctx)):
     """GET /artifacts/{rest} —— 静态服务统一产物目录（带目录穿越防护）。"""
-    from fastapi.responses import Response
     from app.artifacts import ARTIFACTS_ROOT
     from app.bootstrap import _static_ctype
     cand = (ARTIFACTS_ROOT / rest.lstrip("/")).resolve()
@@ -478,5 +484,5 @@ async def handle_artifacts_static(request: Request, rest: str,
         return fail(403, "forbidden", "FORBIDDEN")
     if not cand.is_file():
         return fail(404, "not found", "NOT_FOUND")
-    return Response(content=cand.read_bytes(), media_type=_static_ctype(cand),
-                    headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
+    return FileResponse(cand, media_type=_static_ctype(cand),
+                        headers={"Cache-Control": "no-store, no-cache, must-revalidate"})

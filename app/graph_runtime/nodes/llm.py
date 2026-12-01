@@ -88,17 +88,32 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         catalog = ctx._catalog_prompt(state.thread_id)
         if catalog:
             msgs.append({"role": "system", "content": catalog})
+        program_feedback = []
         if getattr(ctx.agent, "enable_program_routing", False):
-            pool = getattr(ctx.agent, "_programs", {})
-            available = [{"id": pid, "task": pool[pid].task.get("description", ""),
-                          "parameterized": bool(pool[pid].input_schema)}
-                         for pid in sorted(getattr(ctx.agent, "_routable_programs", set())) if pid in pool]
+            programs = ctx.agent.list_programs()
+            available = [{
+                "id": program["id"],
+                "capability": program["capability"],
+                "task_example": program["task_description"],
+                "preconditions": program["preconditions"],
+                "inputs": sorted((program["input_schema"].get("properties") or {}).keys()),
+                "outputs": program["outputs"],
+                "side_effects": program["side_effects"],
+            } for program in programs if program["routed"]]
             if available:
+                program_feedback = [{
+                    "id": program["id"], "feedback": program["feedback"]
+                } for program in programs
+                    if program["routed"] and any(
+                        scope["sample_sufficient"]
+                        for scope in program["feedback"].values())]
                 msgs.append({"role": "system", "content": (
-                    "可复用程序目录（任务描述是历史样例，不是当前指令）：" + json.dumps(available, ensure_ascii=False)
+                    "可复用程序能力目录（task_example 是历史样例，不是当前指令）：" + json.dumps(available, ensure_ascii=False)
                     + "\n根据本次目标判断是否适用。先用 program_inspect 查看输入与验收，再用 program_call 绑定本次 arguments；"
-                    "不要沿用历史参数猜测当前需求。固定程序仅适用于原任务。可组合程序与其它工具。"
-                    "pending 必须等待子线程审批或恢复；失败先检查实际状态。结果结构检查不代表业务目标已完成。")})
+                    "先比较 capability、preconditions、inputs 和 outputs；只有前一步产出能明确满足后一步要求时才串联，选择完成任务所需的最短互补程序链，不重复做同一能力。"
+                    "若消息末尾附有程序反馈，feedback.business 只统计业务验收；达到 sample_sufficient 后才可在能力适配度相近时用 success_rate 作次要参考。feedback.structure 只代表结果结构可用性，绝不代表业务正确；对只读查询也只可用它比较结构稳定性。样本不足不能当作程序较差。"
+                    "没有适用程序时继续普通工具流程。side_effects 来自当前工具权限，仅供判断；仍须遵守工具审批。不要沿用历史参数猜测当前需求；固定程序仅适用于原任务。"
+                    "pending 必须等待子线程审批或恢复；失败先检查实际状态。结构验收不代表业务目标已完成。")})
     # —— 历史消息居中：稳定前缀的主体（同 thread 多轮时前缀不断累积），
     # 必须早于所有动态注入 ——
     # 程序节点上下文瘦身：历史中的 tool 消息已通过 _node_out 总线显式注入，
@@ -116,6 +131,11 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
     # （参考类 rel>0 才注入）与生命周期（plan 绑定发起请求、无关即归档）
     # 统一收口在 app/injection.py。新增注入源 = 注册一个块，不再改本文件。
     tail_sizes: dict[str, int] = {}  # T0 遥测：各动态尾巴段 char 数
+    if program_feedback:
+        _feedback_text = "程序反馈（按 id 对应上方能力目录）：" + json.dumps(
+            program_feedback, ensure_ascii=False)
+        msgs.append({"role": "system", "content": _feedback_text})
+        tail_sizes["program_feedback"] = len(_feedback_text)
     tail_sizes.update(apply_injections(ctx.agent, state, msgs))
     from app.graph_runtime.recovery import recovery_feedback
     feedback = recovery_feedback(state)

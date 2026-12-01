@@ -269,9 +269,33 @@ class ProgramMixin:
 
     def list_programs(self) -> List[Dict[str, Any]]:
         """列出已注册程序（含路由命中规则摘要）。"""
+        from app.program.runner import ProgramRegistry
+
         out = []
-        for art in self._programs.values():
+        feedback_registry = ProgramRegistry()
+        artifacts = list(self._programs.values())
+        feedback = feedback_registry.feedback_many(
+            [(art.id, art.version) for art in artifacts])
+        for art in artifacts:
             m = art.match
+            task_description = ((art.task or {}).get("description")
+                                or art.provenance.source_task or "")
+            side_effects = []
+            for node in art.nodes:
+                if node.kind == "code":
+                    side_effects.append("代码节点")
+                elif node.kind == "tool" and node.tool:
+                    try:
+                        spec = self.registry.get(node.tool)
+                    except Exception:
+                        spec = None
+                    if not spec or not getattr(spec, "read_only", False):
+                        side_effects.append(node.tool)
+            outputs = list(art.outputs)
+            if not outputs:
+                outputs.extend(f"文件 {item.path}" for item in art.acceptance.artifacts)
+                if art.acceptance.query_result:
+                    outputs.append(f"{art.acceptance.query_result.tool} 查询结果")
             out.append({
                 "id": art.id, "version": art.version, "nodes": len(art.nodes),
                 "match_keywords": (m.keywords if m else []),
@@ -286,10 +310,14 @@ class ProgramMixin:
                 # 基线任务文案（供前端跑默认 loop 基线 / 展示卡片用）：
                 # 优先取 task.description，回落 provenance.source_task（作者化原话）。
                 # 此前前端硬编码「记忆体检」——注册第二个程序后基线会跑错任务。
-                "task_description": (
-                    (art.task or {}).get("description")
-                    or art.provenance.source_task
-                    or ""),
+                "task_description": task_description,
+                "capability": art.capability.strip() or task_description,
+                "preconditions": (list(art.preconditions) or
+                                  (["工作目录、输入和工具版本与创建时一致"]
+                                   if art.provenance.environment else [])),
+                "outputs": outputs,
+                "side_effects": sorted(set(side_effects)),
+                "feedback": feedback[(art.id, art.version)],
                 "input_schema": art.input_schema,
             })
         return out
@@ -454,6 +482,10 @@ class ProgramMixin:
             art = ProgramArtifact.model_validate({
                 "id": old.id if old else "task-" + uuid.uuid4().hex[:12],
                 "version": old.version + 1 if old else 1, "task": {"description": task}, "input_schema": input_schema,
+                "capability": task,
+                "preconditions": (["工作目录、输入和工具版本与创建时一致"] if environment else []),
+                "outputs": ([f"文件 {Path(item['path']).name}" for item in checks]
+                            + ([f"{calls[0]['name']} 查询结果"] if query else [])),
                 "nodes": nodes, "edges": [[a["id"], b["id"]] for a, b in zip(nodes, nodes[1:])],
                 "acceptance": {"artifacts": checks, "tests": [command for _, command in test_commands], "query_result": {"tool": calls[0]["name"], "structure": query["structure"]} if query else None}, "match": None if input_schema else {"exact": task},
                 "provenance": {"compiled_by": "manual", "source_task": task, "source_thread": thread_id,
@@ -476,6 +508,18 @@ class ProgramMixin:
         from app.state_schema import sp
         from app import session_io
         result["program"] = info
+        acceptance = info.get("acceptance")
+        passed = acceptance.get("passed") if isinstance(acceptance, dict) else None
+        if (info.get("id") and info.get("reused")
+                and info.get("status") in ("verified", "failed")
+                and info.get("version") is not None and isinstance(passed, bool)
+                and ((info["status"] == "verified" and passed)
+                     or (info["status"] == "failed" and not passed))):
+            from app.program.runner import ProgramRegistry
+            ProgramRegistry().record_feedback(
+                info["id"], info["version"], passed=passed,
+                scope=("structure" if acceptance.get("scope") == "query_structure"
+                       else "business"))
         state = self.sessions.get(thread_id)
         if state is not None:
             sp.set(state, "_program_result", info)

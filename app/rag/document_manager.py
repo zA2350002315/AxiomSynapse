@@ -10,10 +10,20 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import uuid
+from functools import wraps
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+
+def _serialized(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapped
 
 
 class DocumentManager:
@@ -34,6 +44,7 @@ class DocumentManager:
         self.metadata_file = Path(metadata_file)
         self.docs_dir.mkdir(parents=True, exist_ok=True)
         self.metadata_file.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
         self._metadata: Dict[str, Dict[str, Any]] = self._load_metadata()
 
     def _load_metadata(self) -> Dict[str, Dict[str, Any]]:
@@ -106,6 +117,7 @@ class DocumentManager:
             except Exception:
                 return f"[不支持的文件格式：{suffix}] {path.name}"
 
+    @_serialized
     def add_document(
         self,
         filename: str,
@@ -145,6 +157,7 @@ class DocumentManager:
         self._save_metadata()
         return doc_meta
 
+    @_serialized
     def update_document(self, doc_id: str, **kwargs) -> Optional[Dict[str, Any]]:
         """更新文档元数据。"""
         if doc_id not in self._metadata:
@@ -153,10 +166,12 @@ class DocumentManager:
         self._save_metadata()
         return self._metadata[doc_id]
 
+    @_serialized
     def get_document(self, doc_id: str) -> Optional[Dict[str, Any]]:
         """获取文档详情。"""
         return self._metadata.get(doc_id)
 
+    @_serialized
     def list_documents(self) -> List[Dict[str, Any]]:
         """列出所有文档。"""
         return sorted(
@@ -165,6 +180,7 @@ class DocumentManager:
             reverse=True,
         )
 
+    @_serialized
     def delete_document(self, doc_id: str) -> bool:
         """删除文档及其元数据。"""
         if doc_id not in self._metadata:
@@ -180,11 +196,13 @@ class DocumentManager:
 
 # 全局单例
 _document_manager: Optional[DocumentManager] = None
+_document_manager_lock = threading.Lock()
 
 
 def get_document_manager(docs_dir: str = "data/rag_docs") -> DocumentManager:
     """获取全局文档管理器单例。"""
     global _document_manager
-    if _document_manager is None:
-        _document_manager = DocumentManager(docs_dir=docs_dir)
+    with _document_manager_lock:
+        if _document_manager is None:
+            _document_manager = DocumentManager(docs_dir=docs_dir)
     return _document_manager

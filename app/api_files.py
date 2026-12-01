@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """文件 / 工作目录 / 上传 域 HTTP 路由（原生 FastAPI）。"""
+import asyncio
 import os
 from pathlib import Path
 
@@ -11,27 +12,29 @@ from app.http_utils import fail, get_auth_ctx, ok
 async def handle_browse(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/browse?path=... —— 目录浏览器（盘符 / 子目录 / 上级）。"""
     raw = request.query_params.get("path", "").strip().strip('"').strip("'")
-    try:
-        if not raw:
-            if os.name == "nt":
-                roots = [f"{d}:\\" for d in "CDEFGH" if Path(f"{d}:\\").exists()]
-            else:
-                roots = ["/"]
-            return ok({"path": "", "parent": None, "dirs": roots, "is_root": True})
-        p = Path(raw).expanduser()
-        if not p.is_dir():
-            return fail(404, f"目录不存在或不可访问：{raw}", "NOT_FOUND")
-        dirs = sorted(
-            (str(d) for d in p.iterdir() if d.is_dir() and not d.name.startswith("$")),
-            key=lambda s: s.lower(),
-        )
-        parent = str(p.parent) if p.parent != p else None
-        return ok({"path": str(p), "parent": parent, "dirs": dirs[:300],
-                   "is_root": False})
-    except PermissionError:
-        return fail(403, "无权限访问该目录", "FORBIDDEN")
-    except OSError as exc:
-        return fail(500, f"读取目录失败：{exc}", "INTERNAL_ERROR")
+    def _browse():
+        try:
+            if not raw:
+                if os.name == "nt":
+                    roots = [f"{d}:\\" for d in "CDEFGH" if Path(f"{d}:\\").exists()]
+                else:
+                    roots = ["/"]
+                return ok({"path": "", "parent": None, "dirs": roots, "is_root": True})
+            p = Path(raw).expanduser()
+            if not p.is_dir():
+                return fail(404, f"目录不存在或不可访问：{raw}", "NOT_FOUND")
+            dirs = sorted(
+                (str(d) for d in p.iterdir() if d.is_dir() and not d.name.startswith("$")),
+                key=lambda s: s.lower(),
+            )
+            parent = str(p.parent) if p.parent != p else None
+            return ok({"path": str(p), "parent": parent, "dirs": dirs[:300],
+                       "is_root": False})
+        except PermissionError:
+            return fail(403, "无权限访问该目录", "FORBIDDEN")
+        except OSError as exc:
+            return fail(500, f"读取目录失败：{exc}", "INTERNAL_ERROR")
+    return await asyncio.to_thread(_browse)
 
 
 async def handle_browse_post(request: Request, ctx=Depends(get_auth_ctx)):
@@ -45,7 +48,7 @@ async def handle_browse_post(request: Request, ctx=Depends(get_auth_ctx)):
             return fail(400, "缺少 path", "INVALID_PARAM")
         try:
             p = Path(target).expanduser()
-            p.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(p.mkdir, parents=True, exist_ok=True)
             return ok({"ok": True, "path": str(p)})
         except OSError as exc:
             return fail(500, f"创建失败：{exc}", "INTERNAL_ERROR")
@@ -73,7 +76,8 @@ async def handle_upload(request: Request, ctx=Depends(get_auth_ctx)):
                             "INVALID_PARAM")
             # 路径遍历防护：只取文件名部分
             safe_name = Path(up.filename).name if up.filename else "uploaded_file"
-            ing = file_ingest.ingest_file(data, safe_name, thread_id)
+            ing = await asyncio.to_thread(file_ingest.ingest_file,
+                                          data, safe_name, thread_id)
             out.append({"id": ing.id, "name": ing.name, "size": ing.size,
                         "kind": ing.kind, "mime": ing.mime, "path": ing.path,
                         "preview": ing.preview, "note": ing.note})

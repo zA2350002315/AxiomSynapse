@@ -109,6 +109,7 @@ class StorageConfig(BaseModel):
     session_checkpoints_db: str = "./data/session_checkpoints.db"  # 会话崩溃恢复检查点
     feedback_db: str = "./data/feedback.jsonl"
     ledger_db: str = "./data/ledger.db"
+    auth_db: str = "./data/auth.db"
     task_db: str = "./data/task.db"
     transcripts_db: str = "./data/transcripts.db"
     memory_db: str = "./data/memory.db"
@@ -171,8 +172,12 @@ class SecurityConfig(BaseModel):
     debug: bool = False
     # JWT 密钥（生产环境必须通过环境变量设置）
     jwt_secret_key: Optional[str] = None
-    # API Key 限流：每分钟最大请求数，0 表示不限流
-    rate_limit_per_minute: int = 0
+    # 每个认证主体每分钟最大 API 请求数；0 表示关闭通用限流
+    rate_limit_per_minute: int = Field(default=100, ge=0)
+    # 每个认证主体每天可用 Token 数；0 表示不限制
+    daily_token_limit: int = Field(default=500000, ge=0)
+    # 进程级并发模型调用数；0 表示不限制
+    max_concurrent_llm_requests: int = Field(default=4, ge=0)
     # 是否允许前端编辑模型配置（生产环境建议关闭）
     # 关闭后：前端只能查看模型列表，不能修改 provider/api_key
     # 生产环境用环境变量注入 API Key，通过 .env 配置
