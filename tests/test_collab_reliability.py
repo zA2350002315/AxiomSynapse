@@ -334,19 +334,17 @@ def test_default_collaboration_allows_more_than_eight_speeches(tmp_path, monkeyp
         monkeypatch.setattr(agent, "cleanup_engine_thread", lambda: None)
         async def speech():
             agent.speech_count += 1
+            if agent.speech_count < 10:
+                await session.speech_scheduler.request_speech(agent.agent_id)
             return "answer"
         monkeypatch.setattr(agent, "generate_speech", speech)
         await session.start("task")
-        for expected in range(1, 11):
-            for _ in range(200):
-                if sum(message.sender_type == "agent" for message in session.message_bus.messages) >= expected:
-                    break
-                await asyncio.sleep(.01)
-            assert session.status.value == "running"
-            assert sum(message.sender_type == "agent" for message in session.message_bus.messages) >= expected
-            if expected < 10:
-                await session.send_user_message(f"more {expected}", client_message_id=f"msg-{expected}")
-        await session.stop()
+        for _ in range(200):
+            if session.status.value == "completed":
+                break
+            await asyncio.sleep(.01)
+        assert agent.speech_count == 10
+        assert session.status.value == "completed"
     asyncio.run(scenario())
 
 
