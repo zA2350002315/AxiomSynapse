@@ -84,14 +84,17 @@
 
 ## 可复现评测
 
-评测使用临时目录与独立数据库，执行文本行数统计、CSV 金额汇总、Markdown 标题提取。每个用例检查首次执行、程序复用、输入变化后的重新执行，并通过实际 SQLite 检查点验证节点边界恢复且不重复写入。完成后删除临时数据，不使用运行中服务的真实会话。
+评测使用临时目录与独立数据库。9 个扩展场景覆盖文本统计、CSV 汇总、Markdown 标题与清单、Python 代码修复、JSON 状态计数、日志级别计数，以及只读工具临时故障。除临时故障恢复场景外，每个用例都检查首次执行、程序复用和输入变化后的重新执行；并通过 SQLite 检查点验证节点恢复且不重复写入。完成后删除临时数据，不使用运行中服务的真实会话。
 
 ```powershell
-# 离线检查流程机制，不代表真实模型的任务能力
-.\.venv\Scripts\python.exe scripts/run_golden.py --offline --min-pass 1
+# 单条离线演示，不需要 API Key
+python scripts/run_golden.py --demo
+
+# 9 个场景的离线机制回归，不代表真实模型任务能力
+python scripts/run_golden.py --offline --extended --min-pass 1
 
 # 使用本地配置的默认模型实际执行任务
-.\.venv\Scripts\python.exe scripts/run_golden.py --min-pass 0.8
+python scripts/run_golden.py --extended --min-pass 0.8
 ```
 
 报告写入 `data/eval_reports/lifecycle/report_*.json`，明确标记 `scripted` 或 `live-model`。包括：
@@ -108,7 +111,7 @@ GitHub 普通 CI 跑离线流程回归；手动 Golden Set 工作流使用真实
 
 ### 扩展真实任务
 
-`python scripts/run_golden.py --extended` 增加折扣函数修复、CSV 到 Markdown 汇总，以及只读工具首次返回临时故障后的模型恢复。代码用例仅将受限 AST 中的目标函数隔离执行，并用多组数值断言验收；主程序示例不执行、不做安全审计。Markdown 按团队与总计逐行检查；输入修改后仍检查程序失效与重新执行。所有文件和数据库位于临时目录，评测使用仅允许访问当前用例目录的两个人工隔离读写工具，并不覆盖生产工具注册表或 MCP。
+`python scripts/run_golden.py --extended` 在基础三例上增加 Python 折扣函数修复、CSV 到 Markdown 汇总、JSON 状态计数、日志级别计数、Markdown 清单计数，以及只读工具临时故障恢复。代码用例仅将受限 AST 中的目标函数隔离执行，并用多组数值断言验收；主程序示例不执行、不做安全审计。新增文件任务均在输入变化后检查程序失效和重新执行。所有文件和数据库位于临时目录，评测使用仅允许访问当前用例目录的两个人工隔离读写工具，并不覆盖生产工具注册表或 MCP。
 
 代码验收支持文档字符串和简单的 `ValueError` 参数检查；遇到其他不支持的语法时标记 `verification_status: unsupported`，并计入 `unverified_executions`。无法验证不算通过，也不等同于业务结果错误。
 

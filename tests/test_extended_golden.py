@@ -1,4 +1,6 @@
-from scripts.run_golden import extended_fixtures, summarize
+import json
+
+from scripts.run_golden import extended_fixtures, fixtures, format_demo, main, summarize
 import pytest
 
 
@@ -52,3 +54,45 @@ def test_unsupported_verification_is_reported_without_passing():
                           "recovery_ok": False, "invalidation_ok": False}])
     assert metrics["success_rate"] == 0
     assert metrics["unverified_executions"] == 1
+
+
+def test_extended_suite_has_nine_distinct_scenarios_with_verified_samples():
+    cases = fixtures() + extended_fixtures()
+    assert len(cases) == 9
+    assert len({case["id"] for case in cases}) == 9
+    by_id = {case["id"]: case for case in cases}
+    for case_id in ("json-status-count", "log-level-count", "markdown-checklist"):
+        case = by_id[case_id]
+        for source in (case["content"], case["changed"]):
+            assert json.loads(case["sample"](source)) == case["expected"](source)
+
+
+def test_demo_summary_shows_verified_reuse_and_invalidation():
+    report = {"id": "line-count", "runs": [
+        {"stage": "first", "passed": True, "elapsed_s": 1.2, "total_tokens": 119},
+        {"stage": "reuse", "passed": True, "elapsed_s": 0.1, "total_tokens": 0,
+         "program": {"status": "verified"}},
+        {"stage": "changed-input", "passed": True, "elapsed_s": 1.0, "total_tokens": 119,
+         "program": {"status": "invalidated"}},
+    ], "routes": [{"expected": None, "actual": None}] * 4,
+        "recovery_ok": True, "invalidation_ok": True}
+
+    output = format_demo(report)
+
+    assert "首次执行" in output
+    assert "复用" in output and "verified" in output
+    assert "输入变化" in output and "invalidated" in output
+    assert "离线脚本模型" in output
+
+
+def test_offline_demo_supplies_metered_usage_and_completes(tmp_path, capsys):
+    report_path = tmp_path / "demo-report.json"
+
+    result = main(["--demo", "--output", str(report_path)])
+
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    case = report["results"][0]
+    assert result == 0
+    assert report["passed"] is True
+    assert all(run["passed"] for run in case["runs"])
+    assert "离线脚本模型" in capsys.readouterr().out

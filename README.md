@@ -1,23 +1,24 @@
 ﻿# AxiomSynapse
 
-**把重复任务编译成带验收门的确定性程序——不止提示注入，还能验收、能对账、能证伪。**
+**把经过验收的 Agent 执行轨迹编译成可复用程序。**
 
-> [变更日志](./CHANGELOG.md) | [文档目录](./docs/README.md) | [快速开始](./docs/quickstart.md) | [API 参考](./docs/api/README.md)
+*Compile verified AI-agent runs into reusable, checkable workflows.*
 
-> [安全报告](./SECURITY.md) | [贡献指南](./CONTRIBUTING.md) | [支持策略](./SUPPORT.md) | [样本数据说明](./docs/fixtures.md)
+> [快速开始](./docs/quickstart.md) | [任务交付与程序复用](./docs/task-lifecycle.md) | [API 参考](./docs/api/README.md) | [贡献指南](./CONTRIBUTING.md)
 
-## 核心流程
+## 先看演示
 
-AxiomSynapse 面向可重复的智能体任务：先执行任务并检查实际结果，再将成功步骤保存为可复用程序。已检查的单步只读查询可自动保存为可传参程序，由主循环按本次目标选择、绑定参数并检查新结果。文件程序仍按原任务检查工作目录、输入和工具变化，执行后核验产物；失效时说明原因，已经发生的写操作不会自动重放。
-
-程序可声明能力、前置条件和产出；主循环按本次任务适配度组合互补程序。业务验收与查询结构验收分开累计，至少 5 次后才作次级推荐；结构通过率只表示格式稳定，不代表业务正确。反馈不会自动改写或停用程序。
-
-评测包含隔离文件任务、代码修复、Markdown 报告和模拟临时读取故障。离线模式使用脚本模型验证机制；真实模型模式会产生费用。本轮执行中先生成再读取、且写入前确认不存在的产物，不再作为外部输入；旧程序可能需要重新完成任务并保存。评测覆盖范围及已知限制见[任务交付与程序复用](docs/task-lifecycle.md)。
+![AxiomSynapse 离线程序复用流程演示，使用脚本模型](docs/assets/program-reuse-demo.gif)
 
 ```bash
-python scripts/run_golden.py --offline --extended --min-pass 1  # 离线机制回归
-python scripts/run_golden.py --extended --min-pass 0.8          # 真实模型，消耗 token
+python scripts/run_golden.py --demo
 ```
+
+离线演示不需要 API 密钥；它验证首次执行、程序复用、输入变化失效和检查点恢复的流程，不代表真实模型的质量或速度。
+
+## 它解决什么问题
+
+首次由 Agent 完成任务并检查结果；通过验收后保存为程序。下次遇到匹配任务时复用程序并再次检查结果。输入、目录或工具契约变化会使程序失效，执行回到 Agent 流程；不会盲目重放可能已经发生的写入。
 
 ## 真实业务验证
 
@@ -35,7 +36,9 @@ python scripts/run_golden.py --extended --min-pass 0.8          # 真实模型�
 - 修复“每轮等待无关 MCP 重连”后，同一程序回归 3 次为 0.810s / 0.528s / 0.674s，全部正确且为 0 Token；中位耗时较修复前程序路径降低 98.74%。这 3 次是修复回归，不与前述 10+10 直接合并统计。
 - 后端冷启动首次 MCP 健康探测仍约 71.573s，尚未优化。
 
-复现实验：先启动服务并准备可用模型和含目标日期数据的 `ledger.db`，再运行 `python scripts/bench_real_ops_report.py --day 2026-11-04 --rounds 10`。真实模型会产生费用；结果写入被 Git 忽略的 `data/eval_reports/real-business/`。这是单机、单模型、单个只读 SQLite 日报任务的证据，不代表所有业务；Token 来自模型响应的用量字段，不等同于服务商账单。
+表格来源于本机真实账本；真实 `ledger.db` 不随仓库发布。公开复现实验可启动服务并配置模型后运行 `python scripts/bench_real_ops_report.py --day 2026-11-04 --rounds 10 --demo-data`。脚本会在 Git 忽略的 `build/` 下生成 12 条合成账本事件，完整比较仍调用真实模型并产生费用；合成结果不会复现上表数字，也不代表真实业务。报告写入 `data/eval_reports/real-business/`。Token 来自模型响应的用量字段，不等同于服务商账单。
+
+多场景机制回归使用合成输入，不需要模型密钥：`python scripts/run_golden.py --offline --extended --min-pass 1`。扩展集覆盖 9 个场景；离线脚本模型只验证程序生命周期、输入失效、错误恢复和业务断言，不作为真实模型性能数据。评测细节见[任务交付与程序复用](docs/task-lifecycle.md)。
 
 ## 快速开始
 
