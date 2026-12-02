@@ -171,12 +171,14 @@ def build_task_engine(tmp_path, monkeypatch):
             step = self.index % 3
             self.index += 1
             if step == 2:
-                return LLMResult(content="报告已生成，请检查实际文件。", model=self.model)
+                return LLMResult(content="报告已生成，请检查实际文件。", model=self.model,
+                                 usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2})
             name, args = (("read_file", {"path": str(source)}) if step == 0 else
                           ("write_report", {"source": str(source), "output_path": str(output)}))
             return LLMResult(content="", model=self.model, tool_calls=[{
                 "id": f"call-{self.index}", "type": "function",
-                "function": {"name": name, "arguments": json.dumps(args)}}])
+                "function": {"name": name, "arguments": json.dumps(args)}}],
+                usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2})
 
     adapter = Script()
     engine = ToolAgent(llm_adapter=adapter, model="fixture", api_key="test", echo=False,
@@ -252,8 +254,10 @@ def test_readonly_query_reuse_returns_current_data_and_checks_structure(tmp_path
         adapter.index += 1
         if adapter.index == 1:
             return LLMResult(content="", model="fixture", tool_calls=[{"id": "query-1", "type": "function",
-                "function": {"name": "query_metrics", "arguments": "{}"}}])
-        return LLMResult(content="总数为 20。", model="fixture")
+                "function": {"name": "query_metrics", "arguments": "{}"}}],
+                usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2})
+        return LLMResult(content="总数为 20。", model="fixture",
+                         usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2})
     adapter.chat = chat
     engine._build_graph()
     async def scenario():

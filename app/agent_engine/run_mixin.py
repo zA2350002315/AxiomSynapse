@@ -100,30 +100,35 @@ class RunMixin:
             self._adapters = build_adapters(self._env, which)
             ok: List[MCPToolAdapter] = []
             self._adapter_start_failed = {}
-            for adapter in self._adapters:
-                # stdio server 偶发启动慢（子进程 spawn / Node 冷启动），重试一次
-                max_attempts = 1  # 失败就跳过，不重试（Windows stdio 握手慢，重试只会堆积进程）
-                last_exc = None
-                for attempt in range(max_attempts):
+            semaphore = asyncio.Semaphore(4)
+
+            async def _initialize(adapter):
+                started = time.perf_counter()
+                async with semaphore:
                     try:
                         await adapter.initialize()
+                        return None, time.perf_counter() - started
+                    except Exception as exc:  # noqa: BLE001 - 单 server 失败跳过
+                        return exc, time.perf_counter() - started
+
+            results = await asyncio.gather(*(_initialize(adapter) for adapter in self._adapters))
+            for adapter, (last_exc, duration) in zip(self._adapters, results):
+                if last_exc is None:
+                    try:
                         adapter.register_to_synapse(self.registry)
                         self._apply_adapter_sensitive(adapter)
-                        ok.append(adapter)
-                        last_exc = None
-                        break
                     except Exception as exc:  # noqa: BLE001 - 单 server 失败跳过
-                        logger.warning("[mcp] server 启动失败跳过: %s", exc)
                         last_exc = exc
-                        if attempt < max_attempts - 1:
-                            logger.info(f"[agent] server '{adapter.name}' 第{attempt+1}次启动失败，2s后重试: {type(exc).__name__}: {str(exc)[:80]}")
-                            await asyncio.sleep(5)
                 if last_exc:
+                    logger.warning("[mcp] server 启动失败跳过（%.1fs）: %s", duration, last_exc)
                     logger.warning("[agent] server '%s' 启动失败，跳过（运行期将自动重连）: %s: %s", adapter.name, type(last_exc).__name__, str(last_exc)[:120])
                     # 不丢弃：登记为启动失败候选，下一轮 run 起按 30s 节流自动重连，
                     # 免去"单个 server 启动慢就必须重启后端"（2026-09-11 Bug1）
                     self._adapter_start_failed[adapter.name] = adapter
                     self._adapter_last_failure[adapter.name] = time.time()
+                else:
+                    logger.info("[mcp] server '%s' initialized in %.1fs", adapter.name, duration)
+                    ok.append(adapter)
             self._adapters = ok
             # Build source -> adapter mapping for runtime reconnect
             self._adapter_by_source = {a.name: a for a in ok}

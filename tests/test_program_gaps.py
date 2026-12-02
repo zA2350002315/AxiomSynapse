@@ -49,7 +49,8 @@ class ScriptedLLM(BaseLLMAdapter):
     async def chat(self, messages, **kwargs):
         self.calls.append(messages)
         item = self._script.pop(0) if self._script else "（脚本用尽）"
-        return LLMResult(content=item, model=self.model)
+        return LLMResult(content=item, model=self.model,
+                         usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2})
 
 
 def _make_engine(script):

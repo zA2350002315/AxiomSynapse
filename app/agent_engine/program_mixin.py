@@ -276,6 +276,8 @@ class ProgramMixin:
         artifacts = list(self._programs.values())
         feedback = feedback_registry.feedback_many(
             [(art.id, art.version) for art in artifacts])
+        performance = feedback_registry.performance_many(
+            [(art.id, art.version) for art in artifacts])
         for art in artifacts:
             m = art.match
             task_description = ((art.task or {}).get("description")
@@ -318,6 +320,7 @@ class ProgramMixin:
                 "outputs": outputs,
                 "side_effects": sorted(set(side_effects)),
                 "feedback": feedback[(art.id, art.version)],
+                "performance": performance[(art.id, art.version)],
                 "input_schema": art.input_schema,
             })
         return out
@@ -637,6 +640,37 @@ class ProgramMixin:
                             model: Optional[str] = None,
                             max_recompiles: int = 1, arguments: Optional[Dict[str, Any]] = None,
                             explicit: bool = False) -> Dict[str, Any]:
+        started = time.perf_counter()
+        try:
+            result = await self._exec_program_inner(
+                pid, thread_id, user_message, model=model,
+                max_recompiles=max_recompiles, arguments=arguments, explicit=explicit)
+        except Exception:
+            artifact = self._programs.get(pid)
+            if artifact is not None:
+                from app.program.runner import ProgramRegistry
+                ProgramRegistry().record_run(
+                    pid, artifact.version, status="failed",
+                    duration_ms=(time.perf_counter() - started) * 1000)
+            raise
+        info = result.get("program") or {}
+        status = ("pending" if result.get("pending") or info.get("status") == "pending"
+                  else info.get("status"))
+        if status not in ("verified", "failed") and result.get("error"):
+            status = "failed"
+        artifact = self._programs.get(pid)
+        version = info.get("version") or (artifact.version if artifact else None)
+        if status in ("verified", "failed", "pending") and version is not None:
+            from app.program.runner import ProgramRegistry
+            ProgramRegistry().record_run(
+                pid, version, status=status,
+                duration_ms=(time.perf_counter() - started) * 1000)
+        return result
+
+    async def _exec_program_inner(self, pid: str, thread_id: str, user_message: str,
+                                  model: Optional[str] = None,
+                                  max_recompiles: int = 1, arguments: Optional[Dict[str, Any]] = None,
+                                  explicit: bool = False) -> Dict[str, Any]:
         """程序运行核心：物化局部图 → 运行（不改全局，无需还原）。
 
         由 run_program（持锁）或 _run_impl 路由分支（已持锁）调用，自身不再加锁，

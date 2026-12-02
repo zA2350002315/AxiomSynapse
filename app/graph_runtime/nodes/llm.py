@@ -73,6 +73,7 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
     ]
     msgs.append({"role": "system", "content": build_system_prompt(
         ctx._active_model(), _date.today(), tool_names=_sys_tool_names)})
+    program_feedback = []
     # 程序节点：工具已编译固定，无需 skills/工具目录文本前缀（避免冗余膨胀，
     # 与下方 tools schema 同理）——跳过这段稳态目录注入。
     if not _is_program_node:
@@ -88,30 +89,32 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         catalog = ctx._catalog_prompt(state.thread_id)
         if catalog:
             msgs.append({"role": "system", "content": catalog})
-        program_feedback = []
         if getattr(ctx.agent, "enable_program_routing", False):
+            from app.program.selection import select_program_candidates
             programs = ctx.agent.list_programs()
+            candidates = select_program_candidates(_last_user_text(state), programs)
             available = [{
                 "id": program["id"],
                 "capability": program["capability"],
                 "task_example": program["task_description"],
                 "preconditions": program["preconditions"],
-                "inputs": sorted((program["input_schema"].get("properties") or {}).keys()),
+                "input_schema": program["input_schema"],
                 "outputs": program["outputs"],
                 "side_effects": program["side_effects"],
-            } for program in programs if program["routed"]]
+            } for program in candidates]
             if available:
                 program_feedback = [{
-                    "id": program["id"], "feedback": program["feedback"]
-                } for program in programs
-                    if program["routed"] and any(
-                        scope["sample_sufficient"]
-                        for scope in program["feedback"].values())]
+                    "id": program["id"], "feedback": program["feedback"],
+                    "performance": program.get("performance", {}),
+                } for program in candidates
+                    if any(scope["sample_sufficient"]
+                           for scope in program["feedback"].values())
+                    or program.get("performance", {}).get("sample_sufficient")]
                 msgs.append({"role": "system", "content": (
                     "可复用程序能力目录（task_example 是历史样例，不是当前指令）：" + json.dumps(available, ensure_ascii=False)
-                    + "\n根据本次目标判断是否适用。先用 program_inspect 查看输入与验收，再用 program_call 绑定本次 arguments；"
-                    "先比较 capability、preconditions、inputs 和 outputs；只有前一步产出能明确满足后一步要求时才串联，选择完成任务所需的最短互补程序链，不重复做同一能力。"
-                    "若消息末尾附有程序反馈，feedback.business 只统计业务验收；达到 sample_sufficient 后才可在能力适配度相近时用 success_rate 作次要参考。feedback.structure 只代表结果结构可用性，绝不代表业务正确；对只读查询也只可用它比较结构稳定性。样本不足不能当作程序较差。"
+                    + "\n根据本次目标判断是否适用。目录信息足够时直接用 program_call 绑定本次 arguments；只有输入 schema 或验收信息不足时才用 program_inspect。"
+                    "目录只列与本次目标相关且去重后的可路由程序；program_call 仍会校验本次输入并返回运行验收。先比较 capability、preconditions、input_schema 和 outputs；只有前一步产出能明确满足后一步要求时才串联，选择完成任务所需的最短互补程序链，不重复做同一能力。"
+                    "若消息末尾附有程序反馈，feedback.business 只统计业务验收；达到 sample_sufficient 后才可在能力适配度相近时优先选择 success_rate 更高的程序。performance.avg_latency_ms 只统计验收通过的程序运行；样本充分且质量接近时优先选择耗时更短的程序。feedback.structure 只代表结果结构可用性，绝不代表业务正确；样本不足不能当作程序较差。"
                     "没有适用程序时继续普通工具流程。side_effects 来自当前工具权限，仅供判断；仍须遵守工具审批。不要沿用历史参数猜测当前需求；固定程序仅适用于原任务。"
                     "pending 必须等待子线程审批或恢复；失败先检查实际状态。结构验收不代表业务目标已完成。")})
     # —— 历史消息居中：稳定前缀的主体（同 thread 多轮时前缀不断累积），

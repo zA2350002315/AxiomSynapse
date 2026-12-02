@@ -175,6 +175,17 @@ class ProgramRegistry:
                         PRIMARY KEY (id, version, scope)
                     )"""
                 )
+                c.execute(
+                    """CREATE TABLE IF NOT EXISTS program_runs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        program_id TEXT NOT NULL, version INT NOT NULL,
+                        status TEXT NOT NULL, duration_ms REAL NOT NULL
+                    )"""
+                )
+                c.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_program_runs_version "
+                    "ON program_runs(program_id, version, status)"
+                )
                 if "program_feedback_legacy" in tables:
                     c.execute(
                         """INSERT OR IGNORE INTO program_feedback
@@ -218,8 +229,59 @@ class ProgramRegistry:
             with self._lock, sqlite3.connect(self._db) as c:
                 c.execute("DELETE FROM programs WHERE id=?", (pid,))
                 c.execute("DELETE FROM program_feedback WHERE id=?", (pid,))
+                c.execute("DELETE FROM program_runs WHERE program_id=?", (pid,))
         except Exception as exc:  # noqa: BLE001
             logger.warning("[registry] delete failed: %s", exc)
+
+    def record_run(self, pid: str, version: int, *, status: str,
+                   duration_ms: float) -> None:
+        """只保存程序版本、结果状态和墙钟耗时，不保存任务内容。"""
+        if status not in ("verified", "failed", "pending"):
+            return
+        try:
+            with self._lock, sqlite3.connect(self._db) as c:
+                c.execute(
+                    "INSERT INTO program_runs (program_id, version, status, duration_ms) "
+                    "VALUES (?, ?, ?, ?)",
+                    (pid, int(version), status, max(0.0, float(duration_ms))),
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[registry] run metric write failed: %s", exc)
+
+    def performance_many(self, program_versions: List[tuple[str, int]]) -> Dict[tuple[str, int], Dict[str, Any]]:
+        """批量读取运行耗时；只有 5 次验收通过的运行才提供平均延迟。"""
+        keys = set((pid, int(version)) for pid, version in program_versions)
+        result = {key: {"runs": 0, "verified_runs": 0,
+                        "avg_latency_ms": None, "sample_sufficient": False}
+                  for key in keys}
+        if not keys:
+            return {}
+        try:
+            with self._lock, sqlite3.connect(self._db) as c:
+                keys = list(keys)
+                for start in range(0, len(keys), 400):
+                    batch = keys[start:start + 400]
+                    where = " OR ".join("(program_id=? AND version=?)" for _ in batch)
+                    params = [value for key in batch for value in key]
+                    rows = c.execute(
+                        "SELECT program_id, version, status, COUNT(*), "
+                        "AVG(CASE WHEN status='verified' THEN duration_ms END) "
+                        f"FROM program_runs WHERE {where} GROUP BY program_id, version, status",
+                        params,
+                    ).fetchall()
+                    for pid, version, status, count, avg_latency in rows:
+                        item = result[(pid, int(version))]
+                        item["runs"] += int(count)
+                        if status == "verified":
+                            item["verified_runs"] += int(count)
+                            item["avg_latency_ms"] = avg_latency
+        except Exception:
+            pass
+        for item in result.values():
+            item["avg_latency_ms"] = (round(item["avg_latency_ms"], 1)
+                                      if item["avg_latency_ms"] is not None else None)
+            item["sample_sufficient"] = item["verified_runs"] >= 5
+        return result
 
     def record_feedback(self, pid: str, version: int, *, passed: bool,
                         scope: str = "business") -> None:

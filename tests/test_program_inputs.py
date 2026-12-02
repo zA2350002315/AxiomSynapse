@@ -38,8 +38,10 @@ def test_saved_query_can_run_new_parameters_without_changing_version(tmp_path, m
         adapter.index += 1
         if adapter.index == 1:
             return LLMResult(content="", model="fixture", tool_calls=[{"id": "first", "type": "function",
-                "function": {"name": "lookup", "arguments": '{"city":"杭州","limit":1}'}}])
-        return LLMResult(content="查询完成", model="fixture")
+                "function": {"name": "lookup", "arguments": '{"city":"杭州","limit":1}'}}],
+                usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2})
+        return LLMResult(content="查询完成", model="fixture",
+                         usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2})
     adapter.chat = chat
     engine._build_graph()
     async def scenario():
@@ -66,16 +68,23 @@ def test_saved_query_can_run_new_parameters_without_changing_version(tmp_path, m
                 assert engine._thread_id_ctx.get() == "main"
                 tools = [m for m in messages if m.get("role") == "tool"]
                 if not tools:
-                    assert any(pid in str(m.get("content")) for m in messages if m["role"] == "system")
+                    directory = next(str(m.get("content")) for m in messages
+                                     if m["role"] == "system" and pid in str(m.get("content")))
+                    assert '"input_schema"' in directory and '"type": "integer"' in directory
+                    assert "目录信息足够时直接用 program_call" in directory
                     return LLMResult(content="", model="fixture", tool_calls=[{"id": "reuse", "type": "function",
                         "function": {"name": "program_call", "arguments": json.dumps({
-                            "program_id": pid, "input": "看看北京", "arguments": {"city": "北京", "limit": 3}})}}])
+                            "program_id": pid, "input": "看看北京", "arguments": {"city": "北京", "limit": 3}})}}],
+                        usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2})
                 assert "北京" in tools[-1]["content"]
-                return LLMResult(content="北京结果已检查", model="fixture")
+                return LLMResult(content="北京结果已检查", model="fixture",
+                                 usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2})
             adapter.chat = reuse
             result = await engine.run("main", "换个地方，看看北京")
             assert result["reply"] == "北京结果已检查", result
             assert calls[-1] == ("北京", 3)
+            assert not any(call.get("name") == "program_inspect"
+                           for call in engine.sessions["main"].tool_calls_log)
             failed = await engine.run_program(pid, "bad-result", "query", arguments={"city": "invalid", "limit": 3})
             assert failed["program"]["status"] == "failed"
             assert pid in engine._routable_programs
