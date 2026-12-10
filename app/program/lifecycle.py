@@ -145,6 +145,87 @@ def recorded_pytest_command(call, output):
     return command.strip()
 
 
+def extract_parameterizable_schema(nodes, registry) -> tuple[dict, list[dict]]:
+    """从工具节点中提取安全的原始类型参数为 input_schema，并返回参数化后的节点副本。
+
+    设计约束：
+    - 仅提取工具 schema 中明确声明且无凭据风险的 str/int/float/bool 字段；
+    - 跳过超长内容块（> 240 字符，例如整份 HTML/代码正文），避免把正文变成参数；
+    - 跨节点重名但值不同时自动加节点前缀区分。
+    """
+    import copy
+
+    new_nodes = [
+        n.model_dump(mode="json") if hasattr(n, "model_dump") else copy.deepcopy(n)
+        for n in nodes
+    ]
+    properties: dict[str, dict] = {}
+    required: list[str] = []
+    defs: dict = {}
+    used_values: dict[str, object] = {}
+
+    for node in new_nodes:
+        if node.get("kind") != "tool" or not node.get("tool"):
+            continue
+        args = node.get("args") or {}
+        if not isinstance(args, dict) or not args or not query_arguments_safe(args):
+            continue
+        try:
+            spec = registry.get(node["tool"])
+        except Exception:
+            spec = None
+        tool_params = copy.deepcopy(getattr(spec, "parameters", None) or {}) if spec else {}
+        tool_props = tool_params.get("properties") if isinstance(tool_params, dict) else {}
+        if not isinstance(tool_props, dict):
+            tool_props = {}
+        if isinstance(tool_params.get("$defs"), dict):
+            defs.update(tool_params["$defs"])
+
+        for key, value in list(args.items()):
+            if not isinstance(key, str) or not key.isidentifier():
+                continue
+            if isinstance(value, str) and (len(value) > 240 or "{{" in value):
+                continue
+            if not isinstance(value, (str, int, float, bool)):
+                continue
+            if not query_arguments_safe({key: value}):
+                continue
+            prop_spec = copy.deepcopy(tool_props.get(key)) if key in tool_props else None
+            if not isinstance(prop_spec, dict):
+                if isinstance(value, bool):
+                    prop_spec = {"type": "boolean"}
+                elif isinstance(value, int):
+                    prop_spec = {"type": "integer"}
+                elif isinstance(value, float):
+                    prop_spec = {"type": "number"}
+                else:
+                    prop_spec = {"type": "string"}
+            param_name = key
+            if param_name in used_values and used_values[param_name] != value:
+                candidate = f"{node.get('id', 'step')}_{key}"
+                if not candidate.isidentifier():
+                    continue
+                param_name = candidate
+            prop_spec["default"] = value
+            properties[param_name] = prop_spec
+            if param_name not in required:
+                required.append(param_name)
+            used_values[param_name] = value
+            node["args"][key] = "{{inputs." + param_name + "}}"
+
+    if not properties:
+        return {}, new_nodes
+    schema: dict = {
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": False,
+    }
+    if defs:
+        schema["$defs"] = defs
+    return schema, new_nodes
+
+
 def file_digest(path) -> str:
     with Path(path).open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()

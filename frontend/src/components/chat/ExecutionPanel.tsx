@@ -12,7 +12,7 @@ import { Button, Skeleton, Tabs } from "../ui";
 import { AppRenderer } from "../AppRenderer";
 import {
   AlertTriangle, ChevronRight, Download, FileText,
-  Layers, Play, RefreshCw, RotateCcw, Shield, Trash2, Wrench, X,
+  Layers, RefreshCw, RotateCcw, Shield, Trash2, Wrench, X,
 } from "../../lib/icons";
 import type { ProgramSummary } from "../../types";
 
@@ -37,6 +37,7 @@ export default memo(function ExecutionPanel() {
   const [error, setError] = useState("");
   const [working, setWorking] = useState<string | null>(null);
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof inspectTaskArtifact>> | null>(null);
+  const [programScope, setProgramScope] = useState<"session" | "all">("session");
   const [reload, setReload] = useState(0);
   const scope = useRef(0);
   const loaded = useRef("");
@@ -82,6 +83,8 @@ export default memo(function ExecutionPanel() {
   const view = !busy && loaded.current === `${active}:${messageId}:${reload}`
     && data?.session.thread_id === active ? data.session : null;
   const programs = data?.session.thread_id === active ? data.programs.filter((program) => program.source_thread === active) : [];
+  const allPrograms = data?.session.thread_id === active ? data.programs : [];
+  const visiblePrograms = programScope === "all" ? allPrograms : programs;
   const refresh = () => setReload((value) => value + 1);
   const perform = async (key: string, action: () => Promise<unknown>, message?: string) => {
     const request = scope.current;
@@ -140,7 +143,7 @@ export default memo(function ExecutionPanel() {
     : error && !view ? "记录暂不可用"
     : view?.recovery ? "任务可恢复" : failed ? "需要处理" : stopped ? "任务已停止"
     : view?.program?.status === "invalidated" ? (view.program.fallback ? "已重新执行" : "程序已失效") : view?.program?.status === "verified" ? "结果检查通过"
-    : view?.auto_program ? (view.auto_program.routed ? "程序已自动启用" : "程序已自动收录待验收")
+    : view?.auto_program ? "已自动收录可智能复用"
     : artifactCount ? "已生成产物" : "本轮执行记录";
   const tone = pending || (!busy && (failed || view?.recovery || error)) ? "attention" : busy ? "active" : "idle";
   const returnToChat = () => {
@@ -184,7 +187,7 @@ export default memo(function ExecutionPanel() {
                 <p>{view.program.reason || programOutcome(view.program).description}</p><code>{view.program.id} · v{view.program.version}</code>
               </div></div>}
               {view?.auto_program && <div className="task-notice"><Layers size={17} /><div>
-                <strong>{view.auto_program.routed ? "程序已自动收录并启用" : "程序已自动收录为候选"}</strong>
+                <strong>已自动收录为可智能复用程序</strong>
                 <p>{view.auto_program.note}</p><code>{view.auto_program.id} · v{view.auto_program.version}</code>
               </div></div>}
               <div className="task-run-summary"><span>{busy ? nodeLabel(execution.current || "正在准备") : `${tools.length} 次工具调用`}</span><span>{duration != null ? `${duration.toFixed(1)}s` : ""}</span></div>
@@ -218,26 +221,45 @@ export default memo(function ExecutionPanel() {
               </section>}
             </>}
             {tab === "task-programs" && <>
-              <div className="task-section-heading"><div><h3>可复用程序</h3><p>验收通过的步骤会自动收录并按任务复用。</p></div><Layers size={19} /></div>
-              {programs.length === 0 && <div className="task-empty"><Layers size={28} /><strong>还没有可复用程序</strong><p>完成任务后，符合机器验收条件的步骤会自动收录并启用。</p></div>}
-              {programs.map((program) => <article className="task-program" key={program.id}>
-                <header><span className="task-program-icon"><Layers size={18} /></span><span className="task-state"><i />{program.routed ? "可复用" : program.automatic_candidate ? "候选待验收" : "已停用"}</span><small>v{program.version}</small></header>
-                <h3>{program.capability || program.task_description || program.id}</h3><code>{program.id}</code>
-                <p>{program.invalid_reason || (program.routed ? (program.input_schema?.type ? "可传参 · 按本次需求查询并检查新结果" : "固定步骤 · 相同任务与输入可复用") : program.automatic_candidate ? "已自动归档；缺少通过的机器验收，暂不自动复用。" : "重新验收通过后才会恢复自动复用。")}</p>
-                {program.outputs.length > 0 && <p>产出：{program.outputs.join("、")}</p>}
-                {program.preconditions.length > 0 && <p>前置：{program.preconditions.join("、")}</p>}
-                {program.side_effects.length > 0 && <p>副作用工具：{program.side_effects.join("、")}</p>}
-                <p>{program.feedback.business.sample_sufficient
-                  ? `业务验收通过率 ${Math.round((program.feedback.business.success_rate ?? 0) * 100)}%（${program.feedback.business.verified}/${program.feedback.business.runs}）`
-                  : `业务验收反馈样本不足（${program.feedback.business.runs}/5）`}</p>
-                {program.feedback.structure.runs > 0 && <p>{program.feedback.structure.sample_sufficient
-                  ? `结构可用率 ${Math.round((program.feedback.structure.success_rate ?? 0) * 100)}%（不代表业务正确）`
-                  : `结构验收样本 ${program.feedback.structure.runs}/5（不代表业务正确）`}</p>}
-                <footer><Button size="sm" variant="primary" icon={<Play size={13} />} disabled={busy || !!working || !program.routed} onClick={() => { setOpen(false); void useConsole.getState().send(program.task_description); }}>再次执行</Button>
-                  <Button size="sm" disabled={!!working || busy || (!!program.automatic_candidate && !program.has_machine_acceptance)} loading={working === program.id} onClick={() => void perform(program.id, () => programPost({ action: "set_enabled", program_id: program.id, enabled: !program.routed }), program.routed ? "程序已停用" : "程序已通过验收并启用")}>{program.routed ? "停用" : "重新验收"}</Button>
-                  <Button size="icon" icon={<Trash2 size={14} />} title={`删除程序 ${program.id}`} disabled={!!working || busy} onClick={() => askConfirm("删除此可复用程序？已生成的文件和会话记录会保留，程序定义将被移除。", () => { void perform(program.id, () => programPost({ action: "delete", program_id: program.id }), "程序已删除"); })} />
-                </footer>
-              </article>)}
+              <div className="task-section-heading">
+                <div>
+                  <h3>自动复用程序</h3>
+                  <p>任务完成后自动沉淀并提取参数，后续同类需求由智能体全自动判断是否复用，无需手动配置。</p>
+                </div>
+                <Layers size={19} />
+              </div>
+              {allPrograms.length > 0 && (
+                <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+                  <Button size="sm" variant={programScope === "session" ? "primary" : "ghost"} onClick={() => setProgramScope("session")}>
+                    本会话 ({programs.length})
+                  </Button>
+                  <Button size="sm" variant={programScope === "all" ? "primary" : "ghost"} onClick={() => setProgramScope("all")}>
+                    全部已沉淀 ({allPrograms.length})
+                  </Button>
+                </div>
+              )}
+              {visiblePrograms.length === 0 && <div className="task-empty"><Layers size={28} /><strong>{programScope === "all" ? "还没有已沉淀的程序" : "当前会话还没有沉淀程序"}</strong><p>{allPrograms.length > 0 && programScope === "session" ? "可切换到「全部已沉淀」查看智能体已自动学会的流程。" : "正常对话完成带工具产物的任务后，智能体会自动沉淀并在后续同类任务中自主复用。"}</p></div>}
+              {visiblePrograms.map((program) => {
+                const autoActive = program.routed || !!program.automatic_candidate;
+                return (
+                <article className="task-program" key={program.id}>
+                  <header><span className="task-program-icon"><Layers size={18} /></span><span className="task-state"><i />{autoActive ? "自动复用中" : "已停用"}</span><small>v{program.version}</small></header>
+                  <h3>{program.capability || program.task_description || program.id}</h3><code>{program.id}</code>
+                  <p>{program.invalid_reason || (program.input_schema?.type ? "智能传参 · 智能体遇到同类需求时会自动判断并填入新参数复用" : "自动复用 · 智能体遇到同类任务时会自动判断复用")}</p>
+                  {program.outputs.length > 0 && <p>产出：{program.outputs.join("、")}</p>}
+                  {program.side_effects.length > 0 && <p>副作用工具：{program.side_effects.join("、")}</p>}
+                  <p>{program.feedback.business.sample_sufficient
+                    ? `业务验收通过率 ${Math.round((program.feedback.business.success_rate ?? 0) * 100)}%（${program.feedback.business.verified}/${program.feedback.business.runs}）`
+                    : `复用记录 ${program.feedback.business.runs} 次`}</p>
+                  <footer>
+                    {autoActive && (
+                      <Button size="sm" disabled={!!working || busy} loading={working === program.id} onClick={() => void perform(program.id, () => programPost({ action: "set_enabled", program_id: program.id, enabled: false }), "已停用该程序的自动复用")}>停用</Button>
+                    )}
+                    <Button size="icon" icon={<Trash2 size={14} />} title={`删除程序 ${program.id}`} disabled={!!working || busy} onClick={() => askConfirm("删除此程序？已生成的文件和会话记录会保留，仅移除自动复用沉淀。", () => { void perform(program.id, () => programPost({ action: "delete", program_id: program.id }), "程序已删除"); })} />
+                  </footer>
+                </article>
+                );
+              })}
             </>}
           </>}
         </div>

@@ -12,6 +12,8 @@ export interface ProgramSummary {
   routed: boolean;
   /** 自动收录但缺少通过的机器验收，当前不参与自动路由 */
   automatic_candidate?: boolean;
+  /** 是否可自动提取参数化 input_schema 供主循环智能传参调用 */
+  can_parameterize?: boolean;
   /** 运行期真跑验证过的持久证据（auto-compile 通道） */
   run_verified: boolean;
   /** 工件是否已落盘 programs/<id>.json（重启后仍会恢复） */

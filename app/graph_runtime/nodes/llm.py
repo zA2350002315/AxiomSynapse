@@ -92,7 +92,7 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         if getattr(ctx.agent, "enable_program_routing", False):
             from app.program.selection import program_prompt_entry, select_program_candidates
             programs = ctx.agent.list_programs()
-            candidates = select_program_candidates(_last_user_text(state), programs)
+            candidates = select_program_candidates(_last_user_text(state), programs, include_candidates=True)
             available = [program_prompt_entry(program) for program in candidates]
             if available:
                 program_feedback = [{

@@ -169,3 +169,146 @@ def test_performance_uses_only_the_latest_hundred_runs(tmp_path):
         "avg_latency_ms": 55.5,
         "sample_sufficient": True,
     }
+
+
+def test_synonym_and_reuse_intent_surface_routed_programs_without_matching_unrelated():
+    report = program("report-1", "生成质量日报", outputs=["质量日报"])
+    disabled = program("draft-1", "整理周报", routed=False)
+
+    assert [item["id"] for item in select_program_candidates("帮我制作一份质量报表", [report, disabled])] == ["report-1"]
+    assert [item["id"] for item in select_program_candidates("用上次的流程再来一次", [report, disabled])] == ["report-1"]
+    assert select_program_candidates("今天天气怎样", [report, disabled]) == []
+
+
+def test_explicit_program_command_resolves_readable_capability_alias():
+    from app.program.router import ProgramRouter
+    from app.program.schema import ProgramArtifact
+
+    art = ProgramArtifact(id="task-abc123", capability="生成质量日报", nodes=[])
+    assert ProgramRouter.decide("@program 生成质量日报", [art]) == "task-abc123"
+    assert ProgramRouter.decide("@program task-abc123", [art]) == "task-abc123"
+
+
+def test_promote_program_parameterizes_candidate_for_llm_smart_reuse(tmp_path, monkeypatch):
+    from app.program.schema import ProgramArtifact
+    from tests.test_program_lifecycle import build_task_engine, finish
+
+    engine, _, _, _, _ = build_task_engine(tmp_path, monkeypatch)
+    seen = []
+
+    def analyze_file(path: str, limit: int = 5) -> str:
+        seen.append((path, limit))
+        return f"analyzed {path} ({limit})"
+
+    engine.registry.register(analyze_file, read_only=True)
+    candidate = ProgramArtifact.model_validate({
+        "id": "task-cand001",
+        "version": 1,
+        "capability": "分析项目文件",
+        "task": {"description": "分析 README.md"},
+        "nodes": [
+            {"id": "step_0", "kind": "tool", "tool": "analyze_file", "args": {"path": "README.md", "limit": 5}},
+            {"id": "done", "kind": "answer", "template": "完成：{{step_0.output}}"},
+        ],
+        "edges": [["step_0", "done"]],
+        "provenance": {"compiled_by": "auto", "source_task": "分析 README.md", "run_verified": True},
+    })
+    engine.register_program(candidate, persist=False)
+    assert "task-cand001" not in engine._routable_programs
+
+    promoted = engine.promote_program("task-cand001", parameterize=True)
+    assert promoted["ok"] is True
+    assert promoted["routed"] is True
+    assert promoted["parameterized"] is True
+    assert set(promoted["input_schema"]["properties"].keys()) == {"path", "limit"}
+    assert "task-cand001" in engine._routable_programs
+
+    selected = select_program_candidates("帮我梳理新的目标文件", engine.list_programs())
+    assert [item["id"] for item in selected] == ["task-cand001"]
+
+    async def scenario():
+        try:
+            res = await engine.run_program(
+                "task-cand001", "reuse-1", "分析 docs/architecture.md",
+                arguments={"path": "docs/architecture.md", "limit": 10},
+            )
+            assert not res.get("error"), res
+            assert res["program"]["status"] == "verified", res
+            assert "architecture.md" in res["reply"]
+            assert len(seen) == 1 and seen[0][1] == 10
+            assert seen[0][0].replace("\\", "/").endswith("docs/architecture.md")
+        finally:
+            await finish(engine)
+
+    asyncio.run(scenario())
+
+
+def test_zero_manual_step_auto_capture_parameterizes_and_llm_autonomously_reuses(tmp_path, monkeypatch):
+    from synapse_agent import LLMResult
+    from tests.test_program_lifecycle import build_task_engine, finish
+
+    engine, adapter, calls, source, output = build_task_engine(tmp_path, monkeypatch)
+    other = tmp_path / "other.txt"
+    other.write_text("one\ntwo\nthree\nfour\n", encoding="utf-8")
+    other_out = tmp_path / "other_report.json"
+
+    async def scenario():
+        try:
+            # 1) First task runs normally — zero manual save/promote/keyword calls.
+            first = await engine.run("auto-s1", "统计 input.txt 的行数并生成 report.json 报告")
+            assert not first.get("error"), first
+            auto_prog = first.get("auto_program")
+            assert auto_prog and auto_prog["automatic"] is True
+            pid = auto_prog["id"]
+            art = engine._programs[pid]
+            assert art.input_schema and {"path", "source", "output_path"}.issubset(art.input_schema["properties"])
+
+            # 2) New conversation asks naturally for a different file: LLM automatically sees
+            #    the auto-learned program in its directory and calls program_call with new args.
+            async def llm_reuse(messages, **kwargs):
+                tools = [m for m in messages if m.get("role") == "tool"]
+                if not tools:
+                    directory = next(
+                        str(m.get("content"))
+                        for m in messages
+                        if m["role"] == "system" and pid in str(m.get("content"))
+                    )
+                    assert '"input_schema"' in directory
+                    return LLMResult(
+                        content="",
+                        model="fixture",
+                        tool_calls=[{
+                            "id": "call-auto-reuse",
+                            "type": "function",
+                            "function": {
+                                "name": "program_call",
+                                "arguments": json.dumps({
+                                    "program_id": pid,
+                                    "input": "帮我把 other.txt 整理成 other_report.json 报表",
+                                    "arguments": {
+                                        "path": str(other),
+                                        "source": str(other),
+                                        "output_path": str(other_out),
+                                    },
+                                }),
+                            },
+                        }],
+                        usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                    )
+                assert '"status": "completed"' in tools[-1]["content"], tools[-1]["content"]
+                return LLMResult(
+                    content="已自动复用之前的流程完成 other.txt 统计",
+                    model="fixture",
+                    usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                )
+
+            adapter.chat = llm_reuse
+            second = await engine.run("auto-s2", "帮我把 other.txt 整理成 other_report.json 报表")
+            assert second["reply"] == "已自动复用之前的流程完成 other.txt 统计", second
+            assert json.loads(other_out.read_text(encoding="utf-8")) == {"count": 4}
+        finally:
+            await finish(engine)
+
+    asyncio.run(scenario())
+
+

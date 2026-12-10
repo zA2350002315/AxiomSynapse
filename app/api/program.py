@@ -139,6 +139,26 @@ async def handle_program_post(request: Request, ctx=Depends(get_auth_ctx)):
         out = agent.unregister_program(pid)
         return ok(out) if out.get("ok") else fail(404, "未找到", "NOT_FOUND")
 
+    if action == "promote":
+        if ctx.user_role != "admin":
+            return fail(403, "此操作需要管理员权限", "FORBIDDEN")
+        pid = body.get("program_id")
+        if not pid:
+            return fail(400, "promote 需提供 program_id", "INVALID_PARAM")
+        kw = body.get("keywords")
+        if kw is not None and not isinstance(kw, list):
+            return fail(400, "keywords 须为字符串数组", "INVALID_PARAM")
+        cap = body.get("capability")
+        if cap is not None and not isinstance(cap, str):
+            return fail(400, "capability 须为字符串", "INVALID_PARAM")
+        out = agent.promote_program(
+            str(pid),
+            capability=cap,
+            keywords=kw,
+            parameterize=bool(body.get("parameterize", False)),
+        )
+        return ok(out) if out.get("ok") else fail(400, out.get("error", "启用失败"), "INVALID_PARAM")
+
     if action == "set_enabled":
         pid = body.get("program_id")
         if not pid:

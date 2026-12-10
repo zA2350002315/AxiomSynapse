@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Dict, List
 
 from app.retrieval import relevance, tokenize
@@ -12,7 +13,50 @@ _MAX_PROMPT_BYTES = 8192
 _FIELD_ALIASES = {
     "city": ("城市", "地点", "地方"),
     "location": ("地点", "位置", "地方"),
+    "path": ("文件", "路径", "目标文件"),
+    "file": ("文件", "路径"),
+    "file_path": ("文件", "路径"),
+    "dir": ("目录", "文件夹", "项目"),
+    "directory": ("目录", "文件夹", "项目"),
+    "folder": ("目录", "文件夹"),
+    "workdir": ("工作目录", "目录", "项目"),
+    "query": ("查询", "搜索", "检索", "关键词"),
+    "q": ("查询", "搜索"),
+    "keyword": ("关键词", "搜索"),
+    "topic": ("主题", "话题", "标题"),
+    "subject": ("主题", "标题"),
+    "title": ("标题", "名称"),
+    "url": ("链接", "网址", "网页"),
+    "repo": ("仓库", "项目"),
+    "project": ("项目", "工程"),
+    "format": ("格式", "输出"),
+    "date": ("日期", "时间"),
+    "period": ("周期", "本周", "日报", "周报"),
+    "lang": ("语言",),
+    "language": ("语言",),
 }
+
+_SYNONYM_GROUPS = (
+    ("报告", "报表", "汇报", "周报", "日报", "总结"),
+    ("分析", "梳理", "拆解", "诊断", "审查"),
+    ("整理", "汇总", "归纳", "提取", "归档"),
+    ("生成", "制作", "创建", "编写", "输出"),
+    ("检查", "体检", "校验", "测试", "验证"),
+    ("页面", "网页", "看板", "可视化", "应用"),
+)
+
+_REUSE_INTENT_RE = re.compile(
+    r"复用|重跑|再来一次|再跑一遍|按上次|用上次|用之前|之前的程序|上次的(?:程序|流程|步骤|方法)|已有程序|现成程序|可用程序",
+    re.IGNORECASE,
+)
+
+
+def _expand_synonyms(text: str) -> str:
+    extras: List[str] = []
+    for group in _SYNONYM_GROUPS:
+        if any(term in text for term in group):
+            extras.extend(group)
+    return " ".join(extras)
 
 
 def _schema_terms(schema: Any) -> List[str]:
@@ -29,7 +73,7 @@ def _schema_terms(schema: Any) -> List[str]:
 
 
 def _candidate_text(program: Dict[str, Any]) -> str:
-    return " ".join([
+    base = " ".join([
         str(program.get("capability", "")),
         str(program.get("task_description", "")),
         " ".join(program.get("preconditions") or []),
@@ -37,6 +81,8 @@ def _candidate_text(program: Dict[str, Any]) -> str:
         " ".join(program.get("match_keywords") or []),
         " ".join(_schema_terms(program.get("input_schema"))),
     ])
+    synonyms = _expand_synonyms(base)
+    return f"{base} {synonyms}".strip() if synonyms else base
 
 
 def program_prompt_entry(program: Dict[str, Any]) -> Dict[str, Any]:
@@ -78,21 +124,52 @@ def _quality_speed_rank(program: Dict[str, Any], order: int) -> tuple:
     )
 
 
-def select_program_candidates(query: str, programs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Keep up to eight relevant routed programs and one representative per contract."""
+def select_program_candidates(
+    query: str,
+    programs: List[Dict[str, Any]],
+    *,
+    include_candidates: bool = False,
+) -> List[Dict[str, Any]]:
+    """Keep up to eight relevant programs and one representative per contract.
+
+    By default only ``routed=True`` programs are selected. When ``include_candidates=True``
+    (used by the LLM main loop), active auto-learned candidates (``automatic_candidate=True``
+    without ``invalid_reason``) are also included so the model can autonomously decide
+    whether to reuse them without requiring manual promotion.
+    """
     groups: Dict[tuple, tuple[tuple, float, Dict[str, Any], int]] = {}
+    fallback_groups: Dict[tuple, tuple[tuple, float, Dict[str, Any], int]] = {}
+    reuse_intent = bool(_REUSE_INTENT_RE.search(query or ""))
     for order, program in enumerate(programs):
-        if not program.get("routed"):
-            continue
-        score = relevance(query, _candidate_text(program))
-        if score < _MIN_RELEVANCE:
+        is_routed = bool(program.get("routed"))
+        is_auto = bool(
+            include_candidates
+            and program.get("automatic_candidate")
+            and program.get("run_verified", True)
+            and not program.get("invalid_reason")
+        )
+        if not is_routed and not is_auto:
             continue
         key = _contract_key(program)
-        rank = _quality_speed_rank(program, order)
-        current = groups.get(key)
-        if current is None or rank < current[0]:
-            groups[key] = (rank, score, program, order)
-    chosen = sorted(groups.values(), key=lambda item: (-item[1], item[3]))
+        # Prefer verified/routed programs over auto-learned candidates on equal contract.
+        rank = (0 if is_routed else 1, *_quality_speed_rank(program, order))
+        score = relevance(query, _candidate_text(program))
+        if score >= _MIN_RELEVANCE:
+            current = groups.get(key)
+            if current is None or rank < current[0]:
+                groups[key] = (rank, score, program, order)
+        elif reuse_intent:
+            current = fallback_groups.get(key)
+            if current is None or rank < current[0]:
+                fallback_groups[key] = (rank, 0.0, program, order)
+
+    if groups:
+        chosen = sorted(groups.values(), key=lambda item: (-item[1], item[3]))
+    elif fallback_groups:
+        chosen = sorted(fallback_groups.values(), key=lambda item: (item[0], item[3]))
+    else:
+        chosen = []
+
     selected = []
     prompt_bytes = 2  # JSON array brackets
     for _, _, program, _ in chosen:

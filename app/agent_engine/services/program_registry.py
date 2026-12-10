@@ -220,9 +220,12 @@ class ProgramRegistryService:
             note = "已恢复自动路由"
         else:
             _agent._routable_programs.discard(pid)
+            if art.provenance.compiled_by == "auto" and not art.provenance.invalid_reason:
+                art.provenance.invalid_reason = "已停用"
+                _agent._persist_artifact(art)
             if reg:
                 reg.deprecate(pid, art.version)
-            note = "已下线（保留注册，仅不再自动路由；@program 显式直呼仍可用）"
+            note = "已下线（保留注册，不再参与自动复用）"
         return {"ok": True, "id": pid, "routed": pid in _agent._routable_programs, "note": note}
 
     def update_program_match(self, pid: str, *, keywords: Optional[List[str]] = None,
@@ -312,7 +315,17 @@ class ProgramRegistryService:
                 "run_verified": bool(art.provenance.run_verified),
                 "routed": art.id in _agent._routable_programs,
                 "automatic_candidate": (art.provenance.compiled_by == "auto"
-                                        and art.id not in _agent._routable_programs),
+                                        and art.id not in _agent._routable_programs
+                                        and not art.provenance.invalid_reason),
+                "can_parameterize": bool(
+                    not art.input_schema
+                    and any(
+                        n.kind == "tool" and isinstance(n.args, dict)
+                        and any(isinstance(v, (str, int, float, bool)) and (not isinstance(v, str) or (len(v) <= 240 and "{{" not in v))
+                                for k, v in n.args.items() if isinstance(k, str) and k.isidentifier())
+                        for n in art.nodes
+                    )
+                ),
                 "persisted": _agent._artifact_on_disk(art.id) is not None,
                 # 基线任务文案（供前端跑默认 loop 基线 / 展示卡片用）：
                 # 优先取 task.description，回落 provenance.source_task（作者化原话）。
@@ -329,6 +342,84 @@ class ProgramRegistryService:
                 "input_schema": art.input_schema,
             })
         return out
+
+    def promote_program(self, pid: str, *, capability: Optional[str] = None,
+                        keywords: Optional[List[str]] = None,
+                        parameterize: bool = False) -> Dict[str, Any]:
+        """人工确认启用候选/已有程序，并可选自动提取可变参数为 input_schema 供主循环智能调用。"""
+        _agent = self._agent
+        art = _agent._programs.get(pid)
+        if art is None:
+            return {"ok": False, "error": f"程序 {pid} 未在册"}
+        from app.program.lifecycle import extract_parameterizable_schema
+        from app.program.runner import ProgramRegistry, ProgramRunner
+        from app.program.schema import ProgramArtifact
+
+        data = art.model_dump(mode="json")
+        data["provenance"]["compiled_by"] = "manual"
+        data["provenance"]["invalid_reason"] = None
+        if capability and capability.strip():
+            data["capability"] = capability.strip()
+
+        parameterized = False
+        if parameterize:
+            schema, param_nodes = extract_parameterizable_schema(art.nodes, _agent.registry)
+            if schema:
+                data["input_schema"] = schema
+                data["nodes"] = param_nodes
+                data["match"] = None
+                data["acceptance"]["artifacts"] = []
+                env = data["provenance"].get("environment")
+                if isinstance(env, dict) and env:
+                    env["inputs"] = {}
+                    env["recursive_inputs"] = []
+                data["preconditions"] = ["按本次目标提供所需参数，且依赖工具可用"]
+                parameterized = True
+
+        if not parameterized:
+            clean_kw = [k.strip() for k in (keywords or []) if isinstance(k, str) and k.strip()]
+            cur_match = data.get("match") or {}
+            exact_val = cur_match.get("exact") or data["provenance"].get("source_task") or (data.get("task") or {}).get("description") or pid
+            if clean_kw:
+                data["match"] = {
+                    "exact": exact_val,
+                    "keywords": clean_kw,
+                    "regex": cur_match.get("regex"),
+                    "priority": cur_match.get("priority", 0),
+                }
+            elif not data.get("match"):
+                data["match"] = {"exact": exact_val}
+
+        try:
+            updated = ProgramArtifact.model_validate(data)
+            errors = ProgramRunner(updated).validate()
+            if errors:
+                return {"ok": False, "error": "程序拓扑无效：" + "; ".join(errors)}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"程序校验失败：{exc}"}
+
+        if _agent._require_program_acceptance and not _agent._program_accepted(updated):
+            return {"ok": False, "error": f"程序 {pid} 产物或环境检查未通过，无法启用"}
+
+        _agent._persist_artifact(updated)
+        _agent.register_program(updated, persist=False, acceptance_passed=True)
+        try:
+            ProgramRegistry().promote(updated.id, updated.version)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[program] promote db skip: %s", exc)
+        _agent.enable_program_routing = True
+        note = ("已启用并参数化：大模型将在相关任务中自动判断并传参调用。"
+                if updated.input_schema
+                else "已确认启用：主循环与路由均可在相关任务中智能复用。")
+        return {
+            "ok": True,
+            "id": updated.id,
+            "version": updated.version,
+            "routed": updated.id in _agent._routable_programs,
+            "parameterized": bool(updated.input_schema),
+            "input_schema": updated.input_schema,
+            "note": note,
+        }
 
     def _program_accepted(self, art, *, run_recorded_tests: bool = True) -> bool:
         _agent = self._agent
@@ -362,6 +453,13 @@ class ProgramRegistryService:
                             and len(tools) == 1 and tools[0].tool == query.tool
                             and read_tool_allowed(query.tool, _agent.registry) and query_arguments_safe(tools[0].args)
                             and query.structure.get("type") in ("object", "array"))
+            if (art.provenance.compiled_by == "manual" and art.input_schema
+                    and art.provenance.run_verified
+                    and not art.acceptance.tests and not art.acceptance.artifacts
+                    and not art.acceptance.query_result):
+                tool_nodes = [node for node in art.nodes if node.kind == "tool" and node.tool]
+                tools_ok = all(_agent.registry.get(node.tool) is not None for node in tool_nodes)
+                return bool(tools_ok and not ProgramRunner(art).validate())
             passed = bool(ProgramRunner(art).accept().get("passed"))
             return bool(passed and (not art.acceptance.tests or not art.provenance.environment
                                     or not environment_change(art, _agent.registry, _workdir())))
@@ -584,9 +682,23 @@ class ProgramRegistryService:
             if not accepted and not automatic:
                 raise ValueError("结果或测试检查未通过，程序未保存")
             if automatic and not accepted:
-                art.match = None
+                from app.program.lifecycle import extract_parameterizable_schema
+                auto_schema, auto_nodes = extract_parameterizable_schema(art.nodes, _agent.registry)
+                art_data = art.model_dump(mode="json")
+                art_data["match"] = None
+                if auto_schema:
+                    art_data["input_schema"] = auto_schema
+                    art_data["nodes"] = auto_nodes
+                    art_data["acceptance"]["artifacts"] = []
+                    env = art_data["provenance"].get("environment")
+                    if isinstance(env, dict) and env:
+                        env["inputs"] = {}
+                        env["recursive_inputs"] = []
+                    art_data["preconditions"] = ["按本次目标提供所需参数，且依赖工具可用"]
                 if old and old.id in _agent._routable_programs:
-                    art = art.model_copy(update={"id": "task-" + uuid.uuid4().hex[:12], "version": 1})
+                    art_data["id"] = "task-" + uuid.uuid4().hex[:12]
+                    art_data["version"] = 1
+                art = ProgramArtifact.model_validate(art_data)
             _agent._persist_artifact(art)
             _agent.register_program(art, persist=False, acceptance_passed=accepted)
             if accepted:
@@ -595,7 +707,9 @@ class ProgramRegistryService:
                     _agent.enable_program_routing = True
             note = ("已保存为可传参查询，主循环按本次需求选择并检查新结果。" if input_schema
                     else "已保存。仅在相同任务、工作目录和输入未变化时自动复用。") if accepted else (
-                        "已自动收录为候选；缺少通过的机器验收，暂不参与自动路由。")
+                        "已自动收录并提取参数，后续同类任务将由智能体自动判断是否复用。"
+                        if art.input_schema
+                        else "已自动收录，后续同类任务将由智能体自动判断是否复用。")
             return {"id": art.id, "version": art.version, "routed": accepted,
                     "automatic": automatic, "accepted": accepted,
                     "artifacts": checks, "note": note}

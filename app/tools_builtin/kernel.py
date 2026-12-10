@@ -377,7 +377,14 @@ async def program_call(ctx: ToolContext, program_id: str, input: str = "",
     programs = getattr(ctx.agent, "_programs", {}) or {}
     if program_id not in programs:
         return tool_error("program_unavailable", f"程序 {program_id} 未注册", next_action="继续主循环选择其它工具")
+    art = programs[program_id]
+    auto_usable = (
+        art.provenance.compiled_by == "auto"
+        and bool(art.provenance.run_verified)
+        and not art.provenance.invalid_reason
+    )
     if (program_id not in getattr(ctx.agent, "_routable_programs", set())
+            and not auto_usable
             and not sp.get(state, "_program_artifact") and not _write_allowed(state)):
         return tool_error("program_unavailable", "程序未启用或未通过验收", next_action="继续主循环完成任务并验收")
     chain = list(_CALL_CHAIN.get() or sp.get(state, "_program_call_chain") or [])
@@ -391,7 +398,6 @@ async def program_call(ctx: ToolContext, program_id: str, input: str = "",
         input = sys_query(state)
     if not input:
         return tool_error("invalid_params", "缺少本次任务 input")
-    art = programs[program_id]
     if art.input_schema and arguments is None:
         return tool_error("invalid_params", "参数化程序必须显式提供本次 arguments；先用 program_inspect 查看输入")
     if not art.input_schema and art.provenance.source_task and input.strip() != art.provenance.source_task.strip():

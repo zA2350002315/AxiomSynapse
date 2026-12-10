@@ -21,8 +21,38 @@ logger = __import__("logging").getLogger("synapse.program.router")
 
 class ProgramRouter:
     @staticmethod
+    def resolve_explicit(token: str, programs: Iterable[Any]) -> Optional[str]:
+        """解析 ``@program <token>``：优先精确匹配 id，再匹配可读能力名/任务名。"""
+        needle = (token or "").strip()
+        if not needle:
+            return None
+        items = list(programs)
+        for p in items:
+            if getattr(p, "id", None) == needle:
+                return needle
+        low = needle.lower()
+        exact_name: List[str] = []
+        prefix_name: List[str] = []
+        for p in items:
+            pid = getattr(p, "id", None)
+            if not pid:
+                continue
+            cap = str(getattr(p, "capability", "") or "").strip()
+            task_desc = str(((getattr(p, "task", None) or {}).get("description")) or "").strip()
+            names = [n for n in (cap, task_desc) if n]
+            if any(n.lower() == low for n in names):
+                exact_name.append(pid)
+            elif any(low in n.lower() for n in names):
+                prefix_name.append(pid)
+        if len(exact_name) == 1:
+            return exact_name[0]
+        if len(prefix_name) == 1:
+            return prefix_name[0]
+        return needle
+
+    @staticmethod
     def decide(message: str, programs: Iterable[Any]) -> Optional[str]:
-        """路由总决策：先识别显式 ``@program <id>`` 指令，否则按 match 规则匹配。
+        """路由总决策：先识别显式 ``@program <id或名称>`` 指令，否则按 match 规则匹配。
 
         与 ToolAgent._route_program 同一代码路径（引擎侧直接调用本方法）。
         """
@@ -30,7 +60,8 @@ class ProgramRouter:
         if msg.startswith("@program "):
             tail = msg[len("@program "):].strip()
             if tail:
-                return tail.split()[0]  # 取首个 token 作程序 id
+                items = list(programs)
+                return ProgramRouter.resolve_explicit(tail.split()[0], items)
         return ProgramRouter.match(message, programs)
 
     @staticmethod

@@ -72,6 +72,9 @@ class ProgramMixin:
     def update_program_match(self, pid: str, *, keywords: Optional[List[str]]=None, regex: Optional[str]=None) -> Dict[str, Any]:
         return _reg(self).update_program_match(pid, keywords=keywords, regex=regex)
 
+    def promote_program(self, pid: str, *, capability: Optional[str]=None, keywords: Optional[List[str]]=None, parameterize: bool=False) -> Dict[str, Any]:
+        return _reg(self).promote_program(pid, capability=capability, keywords=keywords, parameterize=parameterize)
+
     def list_programs(self) -> List[Dict[str, Any]]:
         return _reg(self).list_programs()
 

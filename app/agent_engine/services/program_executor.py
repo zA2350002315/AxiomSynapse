@@ -139,6 +139,12 @@ class ProgramExecutionService:
                 changed = await asyncio.to_thread(environment_change, art, _agent.registry, _workdir())
                 if changed:
                     failure = f"测试期间执行环境发生变化：{changed}"
+        elif not failure and art.input_schema and art.provenance.compiled_by in ("manual", "auto"):
+            calls = getattr(state, "tool_calls_log", [])
+            executed = len(calls) >= sum(n.kind == "tool" for n in art.nodes) and all(c.get("ok") for c in calls)
+            report = {"passed": executed, "details": [{"kind": "parameterized_run", "ok": executed}]}
+            if not executed:
+                failure = "工具未完整成功执行"
         if failure:
             if art is not None and not art.input_schema:
                 _agent._invalidate_program(art, failure)
@@ -166,7 +172,7 @@ class ProgramExecutionService:
         msg = (message or "").strip()
         if msg.startswith("@program "):
             _tail = msg[len("@program "):].strip()
-            return _tail.split()[0] if _tail else None
+            return ProgramRouter.resolve_explicit(_tail.split()[0], _agent._programs.values()) if _tail else None
         if _agent._require_program_acceptance:
             _pool = [_agent._programs[p] for p in _agent._routable_programs
                      if p in _agent._programs]
