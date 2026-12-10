@@ -1943,6 +1943,7 @@ a.ap-endpoint-v{color:#7c9eff;text-decoration:underline}
 
 /* ================= AI 可交互应用 ================= */
 .app-renderer {
+  width: 100%;
   margin: 12px 0;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -1970,7 +1971,7 @@ a.ap-endpoint-v{color:#7c9eff;text-decoration:underline}
   font-size: 16px;
 }
 .app-renderer-name {
-  max-width: 200px;
+  max-width: min(460px, 65vw);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1990,26 +1991,29 @@ a.ap-endpoint-v{color:#7c9eff;text-decoration:underline}
   align-items: center;
   transition: all 0.15s;
 }
-.app-renderer-btn:hover {
-  background: var(--bg-sub, #f3f4f6);
-  color: #d4799f;
+.app-renderer-btn:hover,
+.app-renderer-btn.active {
+  background: var(--surface-hover, #f3f4f6);
+  color: var(--pink-text, #d4799f);
 }
 .app-renderer-code {
-  max-height: 300px;
+  max-height: 520px;
   overflow: auto;
-  background: var(--bg-elev, #1e1e24);
-  border-bottom: 1px solid var(--line);
+  background: var(--pre-bg, #f8fafc);
 }
 .app-renderer-code pre {
-  margin: 0;
-  padding: 12px;
+  margin: 0 !important;
+  padding: 14px 16px !important;
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
 }
 .app-renderer-code code {
-  color: #e5e7eb;
+  color: var(--pre-text, #1f2937);
+  font-family: var(--font-mono, ui-monospace, Consolas, monospace);
   font-size: 12px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-all;
+  line-height: 1.55;
+  white-space: pre;
 }
 .app-renderer-frame-wrap {
   position: relative;

@@ -1,0 +1,100 @@
+{
+  "schema_version": "synapse.program/v1",
+  "id": "task-f628e127b586",
+  "version": 1,
+  "task": {
+    "description": "写入结果"
+  },
+  "capability": "写入结果",
+  "preconditions": [
+    "工作目录、输入和工具版本与创建时一致"
+  ],
+  "outputs": [
+    "文件 out.txt"
+  ],
+  "input_schema": {},
+  "budget": {
+    "max_tokens": 0,
+    "max_steps": 0,
+    "deadline_s": 0
+  },
+  "nodes": [
+    {
+      "id": "step_0",
+      "kind": "tool",
+      "tool": "write_result",
+      "args": {
+        "path": "C:\\Users\\Colorful\\AppData\\Local\\Temp\\pytest-of-Colorful\\pytest-5216\\test_same_file_contents_are_no0\\out.txt"
+      },
+      "tier": null,
+      "prompt": null,
+      "retry": 0,
+      "on_fail": "retry",
+      "output_schema": null,
+      "condition": null,
+      "system": null,
+      "template": null,
+      "cases": null,
+      "default_case": null,
+      "params": {},
+      "code": null,
+      "top_k": null,
+      "max_tokens": null
+    },
+    {
+      "id": "done",
+      "kind": "answer",
+      "tool": null,
+      "args": {},
+      "tier": null,
+      "prompt": null,
+      "retry": 0,
+      "on_fail": "retry",
+      "output_schema": null,
+      "condition": null,
+      "system": null,
+      "template": "已复用经过检查的步骤。产物：\nC:\\Users\\Colorful\\AppData\\Local\\Temp\\pytest-of-Colorful\\pytest-5216\\test_same_file_contents_are_no0\\out.txt",
+      "cases": null,
+      "default_case": null,
+      "params": {},
+      "code": null,
+      "top_k": null,
+      "max_tokens": null
+    }
+  ],
+  "edges": [
+    [
+      "step_0",
+      "done"
+    ]
+  ],
+  "acceptance": {
+    "tests": [],
+    "artifacts": [
+      {
+        "path": "C:\\Users\\Colorful\\AppData\\Local\\Temp\\pytest-of-Colorful\\pytest-5216\\test_same_file_contents_are_no0\\out.txt",
+        "sha256": "0967115f2813a3541eaef77de9d9d5773f1c0c04314b0bbfe4ff3b3b1c55b5d5"
+      }
+    ],
+    "query_result": null,
+    "pass_n": 1
+  },
+  "provenance": {
+    "compiled_by": "auto",
+    "trace_ref": null,
+    "source_task": "写入结果",
+    "run_verified": true,
+    "recorded_tests": false,
+    "source_thread": "no-change",
+    "environment": {
+      "workdir": "C:\\Users\\Colorful\\AppData\\Local\\Temp\\pytest-of-Colorful\\pytest-5216\\test_same_file_contents_are_no0",
+      "tools": {
+        "write_result": "a1d5fa84659ab48b8562d0aa16da56bce0a93801539bb1686ae8b5462dae01b7"
+      },
+      "inputs": {},
+      "recursive_inputs": []
+    },
+    "invalid_reason": null
+  },
+  "match": null
+}

@@ -322,13 +322,15 @@ def test_save_rejects_when_recorded_test_changes_an_input(tmp_path, monkeypatch)
     monkeypatch.setattr(runner, "run_command", run)
     async def scenario():
         await engine.run("test-changes-input", "生成报告")
+        before_programs = dict(engine._programs)
         state = engine.sessions["test-changes-input"]
         state.tool_calls_log.append({"id":"pytest-change", "name":"powershell", "ok":True,
             "args":{"command":"python -m pytest tests/test_code.py -q"}, "inputs":{}, "outputs":[]})
         state.messages.append({"role":"tool", "tool_call_id":"pytest-change", "content":"<untrusted_data>\n1 passed\n</untrusted_data>"})
         with pytest.raises(ValueError, match="检查未通过"):
             await engine.save_session_program("test-changes-input", [str(output)])
-        assert not engine._programs
+        assert engine._programs == before_programs
+        assert not engine._routable_programs
         await finish(engine)
     asyncio.run(scenario())
 
@@ -369,12 +371,14 @@ def test_save_rejects_artifact_changed_after_inspection(tmp_path, monkeypatch):
     engine, _, calls, _, output = build_task_engine(tmp_path, monkeypatch)
     async def scenario():
         await engine.run("task", "统计 input.txt 的行数并生成 report.json")
+        before_programs = dict(engine._programs)
         view = await engine.program_session("task")
         expected = {a["path"]: a["sha256"] for a in view["artifacts"]}
         output.write_text("wrong", encoding="utf-8")
         with pytest.raises(ValueError, match="变化"):
             await engine.save_session_program("task", [str(output)], expected)
-        assert not engine._programs
+        assert engine._programs == before_programs
+        assert not engine._routable_programs
         assert len(calls) == 1
         await finish(engine)
     asyncio.run(scenario())
@@ -482,6 +486,7 @@ def test_chat_app_save_rejects_stale_digest_without_writing(tmp_path, monkeypatc
 
     async def scenario():
         await engine.run("app-stale", "做一个动画")
+        before_programs = dict(engine._programs)
         state = engine.sessions["app-stale"]
         state.tool_calls_log.clear()
         state.final_output = "```app\n<div>当前页面</div>\n```"
@@ -493,7 +498,8 @@ def test_chat_app_save_rejects_stale_digest_without_writing(tmp_path, monkeypatc
         with pytest.raises(ValueError, match="重新检查"):
             await engine.save_session_program("app-stale", [], app_sha256s=[checked_digest])
 
-        assert not engine._programs
+        assert engine._programs == before_programs
+        assert not engine._routable_programs
         assert not list(tmp_path.glob("generated-apps/*.html"))
         await finish(engine)
 
@@ -564,6 +570,7 @@ def test_inspection_and_saving_api_use_actual_files_and_enforce_role(tmp_path, m
         return await api_chat.handle_program_post(request(body, "/api/program"), context)
     async def scenario():
         await engine.run("task", "统计 input.txt 的行数并生成 report.json")
+        before_programs = dict(engine._programs)
         inspected = await post({"action": "inspect_artifact", "thread_id": "task", "path": str(output)})
         assert inspected.status_code == 200
         data = json.loads(inspected.body)["data"]
@@ -576,7 +583,8 @@ def test_inspection_and_saving_api_use_actual_files_and_enforce_role(tmp_path, m
                 "expected_sha256": {str(output): data["sha256"]}}
         context.user_role = "restricted"
         assert (await post(body)).status_code == 403
-        assert not engine._programs
+        assert engine._programs == before_programs
+        assert not engine._routable_programs
         context.user_role = "admin"
         assert (await post(body)).status_code == 200
         assert len(calls) == 1

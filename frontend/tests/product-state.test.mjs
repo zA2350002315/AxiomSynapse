@@ -11,6 +11,6 @@ test("connection fields and close action are locked during requests", async () =
 
 test("task tabs only show counts from the current loaded execution", async () => {
   const source = await readFile(new URL("../src/components/chat/ExecutionPanel.tsx", import.meta.url), "utf8");
-  assert.match(source, /label: view \? `产物 \$\{view\.artifacts\.length\}` : "产物"/);
+  assert.match(source, /label: view \? `产物 \$\{view\.artifacts\.length \+ apps\.length\}` : "产物"/);
   assert.match(source, /label: view \? `程序 \$\{programs\.length\}` : "程序"/);
 });

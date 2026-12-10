@@ -245,6 +245,28 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
         self._init_saver(checkpoint_path=checkpoint_path)
         self._init_background_tasks()
         self._init_observability(echo=echo)
+        self._init_services()
+
+    def _init_services(self) -> None:
+        """显式装配各领域协作服务（组合优于继承：每个服务显式注入 agent 协作对象）。"""
+        from app.agent_engine.services import (
+            AdapterService,
+            ApprovalService,
+            GuardService,
+            MemoryService,
+            ProgramExecutionService,
+            ProgramRegistryService,
+            SessionService,
+            ToolCatalogService,
+        )
+        self._program_registry_service = ProgramRegistryService(self)
+        self._program_execution_service = ProgramExecutionService(self)
+        self._adapter_service = AdapterService(self)
+        self._approval_service = ApprovalService(self)
+        self._guard_service = GuardService(self)
+        self._session_service = SessionService(self)
+        self._memory_service = MemoryService(self)
+        self._tool_catalog_service = ToolCatalogService(self)
 
     # —— 配置 / 运行期计数器（原 __init__ 第 1 段）——
     def _init_config(

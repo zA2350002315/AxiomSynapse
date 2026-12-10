@@ -19,6 +19,10 @@ def _isolated_checkpoint(tmp_path, monkeypatch):
                  "ORCHESTRATION_HISTORY_DB"):
         monkeypatch.setenv("SA_" + name, str(tmp_path / (name.lower() + ".db")))
     from app import session_checkpoint, tasks, workers_mgr
+    from app.config import get_config
+    # 离线单测中的模拟 LLM 适配器通常返回空 usage，默认禁用每日额度拦截；
+    # 额度专项测试（tests/test_limits.py）自行注入限额配置，不受影响。
+    monkeypatch.setattr(get_config().security, "daily_token_limit", 0)
     monkeypatch.setattr(session_checkpoint, "_store", session_checkpoint.SessionCheckpointStore(
         str(tmp_path / "session_checkpoints.db")))
     monkeypatch.setattr(workers_mgr, "WORKERS_FILE", tmp_path / "workers.json")

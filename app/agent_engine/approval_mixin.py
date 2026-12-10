@@ -1,87 +1,35 @@
-"""agent_engine/approval_mixin.py — HITL 审批年龄/超时/清理。"""
+"""agent_engine/approval_mixin.py — HITL 审批薄委派门面（实现位于 services/approval.py）。"""
 from __future__ import annotations
 
-from datetime import datetime, timezone
-import json
-from typing import Optional
-from uuid import NAMESPACE_OID, uuid5
-
+from datetime import datetime, timezone  # noqa: F401 - 兼容测试 monkeypatch.setattr(approval_mixin, "datetime", ...)
+from typing import Any, Optional
 from synapse_agent import SynapseState
-from synapse_agent.keys import INTERRUPT_KEY, TOOL_CALL_KEY
-from app.state_schema import (
-    sp,
-    KEY_DEFERRED_CALLS,
-    KEY_PENDING_APPROVAL_NODE,
-    KEY_PROGRAM_CALL_PENDING,
-)
-from app.config import get_config
+from app.agent_engine.services.approval import ApprovalService
 
+
+def _appr(owner: Any) -> ApprovalService:
+    svc = owner.__dict__.get("_approval_service")
+    if svc is None:
+        svc = ApprovalService(owner)
+        owner.__dict__["_approval_service"] = svc
+    return svc
 
 
 class ApprovalMixin:
+    @property
+    def approval_service(self) -> ApprovalService:
+        return _appr(self)
+
     @staticmethod
     def _pending_approval_result(state: SynapseState) -> dict:
-        intr = sp.get(state, INTERRUPT_KEY)
-        approval_id = intr.get("approval_id")
-        if not approval_id:
-            # A checkpoint written before approval IDs must expose the same ID after reload.
-            snapshot = json.dumps(intr, sort_keys=True, ensure_ascii=False)
-            approval_id = uuid5(NAMESPACE_OID, f"{state.thread_id}:{snapshot}").hex
-        return {
-            "pending": True,
-            "thread_id": state.thread_id,
-            "task": intr.get("task"),
-            "tool_call": intr.get("payload", {}).get("tool_call"),
-            "approval_id": approval_id,
-            "requested_at": intr.get("requested_at"),
-        }
+        return ApprovalService._pending_approval_result(state)
 
     @staticmethod
     def _approval_age_s(state: SynapseState) -> Optional[float]:
-        """审批挂起已等待秒数（读 interrupt.requested_at）。
-
-        无挂起 / 无时间戳 / 解析失败 → None（旧 checkpoint 兼容：视为不可判定，
-        不触发超时，宁可永久等待也不误杀）。
-        """
-        intr = sp.get(state, INTERRUPT_KEY)
-        if not intr:
-            return None
-        raw = intr.get("requested_at")
-        if not raw:
-            return None
-        try:
-            ts = datetime.fromisoformat(str(raw))
-        except (ValueError, TypeError):
-            return None
-        if ts.tzinfo is None:
-            # 防御：理论上 _now_iso 总带时区
-            ts = ts.replace(tzinfo=timezone.utc)
-        return max(0.0, datetime.now(timezone.utc).timestamp() - ts.timestamp())
-
-
+        return ApprovalService._approval_age_s(state)
 
     def _approval_timed_out(self, state: SynapseState) -> bool:
-        """挂起审批是否已超过 SA_HITL__APPROVAL_TIMEOUT_S（0=关闭，永不超时）。"""
-        ttl = float(get_config().hitl.approval_timeout_s or 0)
-        if ttl <= 0:
-            return False
-        age = self._approval_age_s(state)
-        return age is not None and age >= ttl
-
-
+        return _appr(self)._approval_timed_out(state)
 
     def _clear_pending_approval(self, state: SynapseState) -> None:
-        """作废挂起审批：清 interrupt 与全部"待审批/批次残留"瞬态键（2026-09-11）。
-
-        键集与 route_approval reject 分支保持一致——两条路径（用户显式 reject /
-        超时自动 reject）必须清同一批，否则被拒批次的 _deferred_calls 会在后续
-        轮次被 tool_node 静默执行。
-        """
-        sp.pop(state, INTERRUPT_KEY, None)
-        sp.pop(state, TOOL_CALL_KEY, None)
-        sp.pop(state, KEY_DEFERRED_CALLS, None)
-        sp.pop(state, KEY_PENDING_APPROVAL_NODE, None)
-        sp.pop(state, KEY_PROGRAM_CALL_PENDING, None)
-        sp.pop(state, "_program_child_wait", None)
-        state.tool_calls = None
-
+        return _appr(self)._clear_pending_approval(state)

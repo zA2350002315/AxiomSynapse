@@ -256,7 +256,7 @@ class TestImport:
         self._make_repo(repo, "git-skill")
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "init"], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "init"], check=True)
         imported = skills_lib.import_skill_from_git(str(repo), source="local-test")
         assert imported and imported[0]["name"] == "git-skill"
         assert imported[0]["trust"] == "thirdparty"

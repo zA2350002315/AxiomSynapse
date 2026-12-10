@@ -214,7 +214,7 @@ state = await app.run(SynapseState(thread_id="task-1"))
 | **上下文瘦身** | analyze 节点上游产出截断 6000 字符 + 历史 tool 消息丢弃，避免 33k 大请求超时 |
 | **LLM 超时 180s** | 可配置（SA_LLM_TIMEOUT），程序编译走流式避免总时长超时 |
 | **历史滑窗** | 自动裁剪旧消息，保证不拆散 assistant(tool_calls)/tool 配对 |
-| **FastAPI 适配器** | 原有 `def handle_xxx(h, body)` handler 零改动接入 FastAPI，自动获得 OpenAPI 文档 / CORS / GZip / 异常处理 / Depends 鉴权 |
+| **原生 FastAPI 路由** | 原生路由模块化拆分，自动获得 OpenAPI 文档 / CORS / GZip / 异常处理 / Depends 鉴权 |
 | **请求计时中间件** | X-Response-Time 头 + >2s [slow] 日志，慢请求自动进入健康面板 |
 
 ## 前端交互
@@ -281,18 +281,25 @@ CI：GitHub Actions（Ubuntu + Python 3.13）；向 `main` / `master` push 或�
 axiom-synapse/
 ├── synapse_agent/          # 图执行内核（SynapseGraph），零业务逻辑
 │   ├── core.py             #   内核：状态模型 / 节点注册 / 条件路由 / 异步主循环
-│   ├── llm.py              #   LLM 适配器（OpenAI 兼容 / Anthropic / DeepSeek / GLM / Qwen）
+│   ├── llm.py              #   LLM 适配门面（拆分至 llm_base / llm_openai / llm_claude / llm_router）
 │   ├── tools.py            #   @tool 注册 + JSON Schema + safe_call
 │   ├── nodes.py            #   基础节点（CoT / JSONFixer / ContextCompressor / HITL）
 │   ├── checkpoint.py       #   状态快照持久化
 │   └── tracer.py           #   可观测性（GraphTracer / OTLP 导出）
 ├── app/                    # 应用层（在 SynapseGraph 之上组装 Agent）
+│   ├── api/                #   HTTP 路由子包（chat / chat_control / program / rag / orchestration / auth / ...）
+│   ├── a2a/                #   A2A 互联协议（client / server / registry / inbox / mcp_server）
+│   ├── mcp/                #   MCP 适配器与连接器管理
+│   ├── memory/             #   三层记忆存储（store / schema / vectors / graph_profile）与会话持久化
+│   ├── models/             #   多模型路由注册、本地推理、嵌入与生图配置
+│   ├── infra/              #   基础设施（存储 / 沙箱 / 路径守卫 / 指标 / 日志 / WebSocket）
+│   ├── services/           #   业务辅助服务（技能 / 插件 / 市场 / 定时任务 / 工件 / Worker）
 │   ├── graph_runtime/      #   节点定义 + 图构建器（build_graph / nodes / workflow_nodes）
-│   ├── agent_engine/       #   ToolAgent 封装（session / tools / guard / memory / program mixin）
+│   ├── agent_engine/       #   ToolAgent 封装 + services/ 显式组合协作服务
 │   ├── tools_builtin/      #   内建工具
 │   ├── tools_extra/        #   预构建工具集（web/db/email/calendar/git）
-│   ├── orchestration/       #   多智能体编排
-│   ├── collaboration_v2/    #   实时协作（Leader/研究员/分析师/写手）
+│   ├── orchestration/      #   多智能体编排
+│   ├── collaboration_v2/   #   实时协作（Leader/研究员/分析师/写手）
 │   ├── rag/                #   RAG 流水线
 │   ├── eval/               #   评估框架
 │   ├── durable_execution/  #   长任务持久化
@@ -300,12 +307,9 @@ axiom-synapse/
 │   ├── security/           #   安全（认证 / API Key / 加密）
 │   ├── program/            #   程序物化
 │   ├── fastapi_server.py   #   FastAPI 唯一入口
-│   ├── bootstrap.py        #   全局状态初始化
-│   ├── llm_registry.py     #   多模型路由注册（models.json）
-│   ├── models_config.py    #   models.json CRUD + 连接发现
-│   ├── ws_manager.py       #   WebSocket 事件总线
-│   └── ...
-├── frontend/               # 前端（React18 + TypeScript + Zustand + Tailwind）
+│   └── bootstrap.py        #   全局状态初始化
+├── frontend/               # 前端（React18 + TypeScript + Zustand + Tailwind，按域拆分 types/ / lib/api/ / store/console/）
+├── src-tauri/              # Tauri 桌面端封装
 ├── docs/                   # 文档
 ├── deploy/                 # 部署配置（Docker / Nginx）
 └── tests/                  # 测试
@@ -324,7 +328,7 @@ axiom-synapse/
 - **语言**：Python 3.11+
 - **核心依赖**：Pydantic / MCP / FastAPI / LiteLLM / HTTPX；依赖版本由 `requirements-lock.txt` 锁定
 - **LLM 传输**：LiteLLM（OpenAI 兼容 / Anthropic 双协议）
-- **Web 框架**：FastAPI（适配器模式，原有 handler 零改动；SSE 流式 + WebSocket 实时事件）
+- **Web 框架**：FastAPI（原生模块化路由；SSE 流式 + WebSocket 实时事件）
 - **前端**：React 18 + TypeScript + Zustand + Vite（Markdown 懒加载 / 流式纯文本渲染 / 代码块复制 / 工具步骤内嵌 / 可交互网页渲染）
 - **向量存储**：Memory / Chroma / Qdrant
 - **测试**：pytest + pytest-asyncio

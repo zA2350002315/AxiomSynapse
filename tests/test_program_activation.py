@@ -211,6 +211,8 @@ def _make_exec_eng(art, *, rot_side_effect=None, run_side_effect=None, produce_s
         eng._check_program_rot = lambda a: None
 
     eng._exec_program = _bind(eng, ToolAgent._exec_program)
+    eng._exec_program_inner = _bind(eng, ToolAgent._exec_program_inner)
+    eng._record_program_result = _bind(eng, ToolAgent._record_program_result)
     eng._recompile_program = _bind(eng, ToolAgent._recompile_program)
     eng._program_run_failed = _bind(eng, ToolAgent._program_run_failed)
     eng._verify_program_run = _bind(eng, ToolAgent._verify_program_run)

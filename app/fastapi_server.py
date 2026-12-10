@@ -27,16 +27,26 @@ from app.bootstrap import (  # noqa: E402
 )
 from app.app_paths import GEN_DIR  # noqa: E402
 
-# 原生 API 模块
-from app import (  # noqa: E402
-    api_a2a, api_artifacts, api_chat, api_eval, api_files, api_market,
-    api_mcp, api_memory, api_models, api_observability, api_security,
-    api_sessions, api_skills,
-    api_session_recovery,
+# 原生 API 模块（位于 app/api/ 子包）
+from app.api import (  # noqa: E402
+    a2a as api_a2a,
+    artifacts as api_artifacts,
+    chat as api_chat,
+    eval as api_eval,
+    files as api_files,
+    market as api_market,
+    mcp as api_mcp,
+    memory as api_memory,
+    models as api_models,
+    observability as api_observability,
+    security as api_security,
+    sessions as api_sessions,
+    skills as api_skills,
+    session_recovery as api_session_recovery,
 )
 from app.collaboration_v2.api import router as collab_v2_router  # noqa: E402
-from app.api_auth import router as auth_router  # noqa: E402
-from app.api_health import router as health_router  # noqa: E402
+from app.api.auth import router as auth_router  # noqa: E402
+from app.api.health import router as health_router  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -498,7 +508,7 @@ app.add_api_route("/api/orchestration/history/{record_id}",
 # Durable Execution 新式路由（须在 catch-all 之前）
 # ============================================================================
 
-from app import api_durable  # noqa: E402
+from app.api import durable as api_durable  # noqa: E402
 app.add_api_route("/api/durable/plan", api_durable.durable_preview_plan, methods=["POST"])
 
 app.add_api_route("/api/durable/tasks", api_durable.durable_list_tasks,
@@ -512,7 +522,7 @@ app.add_api_route("/api/durable/tasks/{tail:path}",
                   methods=["GET", "POST", "DELETE"])
 
 # 文件级快照路由（列出 / 还原）
-from app import api_snapshots  # noqa: E402
+from app.api import snapshots as api_snapshots  # noqa: E402
 app.add_api_route("/api/snapshots", api_snapshots.handle_snapshots_list,
                   methods=["GET"])
 app.add_api_route("/api/snapshots/restore", api_snapshots.handle_snapshot_restore,

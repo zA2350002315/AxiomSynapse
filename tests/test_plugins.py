@@ -136,7 +136,7 @@ class TestPluginImport:
             "---\nname: p-skill\ndescription: 持久化测试。\n---\n正文", encoding="utf-8")
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "init"], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "init"], check=True)
         plugin_lib.import_plugin_from_git(str(repo))
         dest = plugin_lib._root() / "plugins" / "persist.plugin"
         assert dest.is_dir()
@@ -159,7 +159,7 @@ class TestPluginImport:
         }), encoding="utf-8")
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "init"], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "init"], check=True)
         r = plugin_lib.import_plugin_from_git(str(repo))
         assert r["plugin"] == "git.plugin"
         assert "git-skill" in r["skills"]
@@ -180,7 +180,7 @@ class TestPluginImport:
         (repo / "readme.md").write_text("not a plugin")
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "init"], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "init"], check=True)
         with pytest.raises(ValueError, match="plugin.json"):
             plugin_lib.import_plugin_from_git(str(repo))
 

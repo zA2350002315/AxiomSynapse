@@ -202,9 +202,13 @@ const MarkdownComponents = {
     }
     return <code className={className}>{children}</code>;
   },
-  pre: ({ children, className }: { children?: React.ReactNode; className?: string }) => (
-    <CodeBlock className={className}>{children}</CodeBlock>
-  ),
+  pre: ({ children, className }: { children?: React.ReactNode; className?: string }) => {
+    const lang = extractLang(children) || extractLang(className);
+    if (/^(app|mermaid)$/i.test(lang)) {
+      return <>{children}</>;
+    }
+    return <CodeBlock className={className}>{children}</CodeBlock>;
+  },
   img: ({ src, alt }: { src?: string; alt?: string }) => {
     const openLightbox = useUi.getState().openLightbox;
     return (

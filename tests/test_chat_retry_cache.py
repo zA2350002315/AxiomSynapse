@@ -15,7 +15,7 @@ from app import api_chat, bootstrap
 ])
 def test_failed_cached_turn_runs_again(monkeypatch, cached_result):
     monkeypatch.setattr(bootstrap, "_get_cached_request", lambda *_: {"result": cached_result})
-    monkeypatch.setattr(bootstrap, "_cache_request", lambda *_: None)
+    monkeypatch.setattr(bootstrap, "_cache_request", lambda _t, _r, entry: entry)
     monkeypatch.setattr(api_chat, "await_engine", lambda coro: coro)
     agent = SimpleNamespace(run=AsyncMock(return_value={"reply": "OK"}),
                             tracer=SimpleNamespace(events=lambda: []))
@@ -33,7 +33,7 @@ def test_failed_cached_turn_runs_again(monkeypatch, cached_result):
 
 def test_engine_error_is_not_an_empty_success(monkeypatch):
     monkeypatch.setattr(bootstrap, "_get_cached_request", lambda *_: None)
-    monkeypatch.setattr(bootstrap, "_cache_request", lambda *_: None)
+    monkeypatch.setattr(bootstrap, "_cache_request", lambda _t, _r, entry: entry)
     monkeypatch.setattr(api_chat, "await_engine", lambda coro: coro)
     agent = SimpleNamespace(run=AsyncMock(return_value={"error": "Connection error"}),
                             tracer=SimpleNamespace(events=lambda: []))
