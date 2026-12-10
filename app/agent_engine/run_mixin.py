@@ -40,6 +40,7 @@ logger = logging.getLogger("synapse_agent.agent_engine")
 _TRANSIENT_SCRATCHPAD_KEYS = frozenset({
     # 本轮产物/日志类（跨轮必须清零，否则旧产物被当作本轮返回）
     "generated_images", "tools_used", "tool_calls_log", "thinking_logs",
+    "_auto_program_result",
     "skills_used", "_engine_warns",
     "_truncated", "_empty_yield_streak",
     "_execution_strategy",
@@ -181,11 +182,15 @@ class RunMixin:
         会话级并发锁：同一 thread_id 的并发请求排队执行（防 state 竞态/实例变量互踩）。
         """
         async with self._lock_for(thread_id):
-            return await self._run_impl(
+            result = await self._run_impl(
                 thread_id, user_message, stream=stream,
                 on_token=on_token, on_reasoning=on_reasoning, model=model,
                 mode=mode,
             )
+            if (mode not in ("ask", "inspect") and self.scene_hint != "dialogue"
+                    and isinstance(result, dict)):
+                result = await self._capture_auto_program_result(thread_id, result)
+            return result
 
 
 
@@ -465,7 +470,7 @@ class RunMixin:
         if _pid:
             return await self._exec_program(_pid, thread_id, user_message, model=model)
 
-        # New tasks run normally. Save a reusable program only after inspecting the real artifacts.
+        # New tasks run normally; eligible successful traces are captured after the run.
         return None
 
     def _handle_user_message(
@@ -808,6 +813,8 @@ class RunMixin:
             pid = sp.get(final, "_program_id")
             if pid and not pid.startswith("loop:") and decision != "reject":
                 return await self._verify_program_run(pid, thread_id, result)
+            if decision != "reject":
+                return await self._capture_auto_program_result(thread_id, result)
             return result
         finally:
             # ContextVar 全部复位（此前只复位 model——thread/stream 残留会

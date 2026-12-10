@@ -1215,10 +1215,13 @@ async def _chat_with_retry(coro_factory, retries: int) -> Any:
     raise last_exc  # 理论不可达（attempt 到 retries 时已 raise）
 
 
-async def _call_with_limits(owner: str, call: Callable[[], Awaitable[Any]]) -> Any:
+async def _call_with_limits(owner: str, call: Callable[[], Awaitable[Any]],
+                            messages: Any, options: Dict[str, Any],
+                            default_max_output_tokens: Any = None) -> Any:
     from app.security.limits import (
-        DailyTokenLimitExceeded, acquire_model_slot, check_daily_token_limit,
-        record_daily_token_usage, release_model_slot,
+        DailyTokenLimitExceeded, acquire_model_slot, estimate_token_reservation,
+        record_daily_token_usage, release_daily_token_reservation,
+        release_model_slot, reserve_daily_token_usage,
     )
 
     slot = acquire_model_slot()
@@ -1226,11 +1229,27 @@ async def _call_with_limits(owner: str, call: Callable[[], Awaitable[Any]]) -> A
         raise NonRetryableError("并发模型调用已达上限，请稍后重试")
 
     async def _run():
+        reservation_id = None
         try:
-            await asyncio.to_thread(check_daily_token_limit, owner)
-            result = await call()
+            reservation_id = await asyncio.to_thread(
+                reserve_daily_token_usage,
+                owner,
+                estimate_token_reservation(
+                    messages, options,
+                    options.get("max_tokens") or options.get("max_completion_tokens")
+                    or default_max_output_tokens),
+            )
+            try:
+                result = await call()
+            except BaseException:
+                if reservation_id:
+                    await asyncio.to_thread(release_daily_token_reservation, reservation_id)
+                    reservation_id = None
+                raise
             metered = await asyncio.to_thread(
-                record_daily_token_usage, owner, getattr(result, "usage", None))
+                record_daily_token_usage, owner, getattr(result, "usage", None),
+                reservation_id=reservation_id)
+            reservation_id = None
             if not metered:
                 raise DailyTokenLimitExceeded(
                     "模型服务未返回 Token 用量，今日模型调用已停止")
@@ -1306,7 +1325,9 @@ class LLMRouter:
             return await adapter.chat(messages, **kwargs)
 
         try:
-            result = await _call_with_limits(owner, lambda: _chat_with_retry(_call, retries))
+            result = await _call_with_limits(
+                owner, lambda: _chat_with_retry(_call, retries), messages, kwargs,
+                getattr(adapter, "max_tokens", None))
         except Exception:
             _record_llm(_m, "error", time.perf_counter() - _t0, None)
             raise
@@ -1355,7 +1376,9 @@ class LLMRouter:
                         "stream partially emitted; retry would duplicate output") from None
                 raise
 
-        return await _call_with_limits(owner, lambda: _chat_with_retry(_call, retries))
+        return await _call_with_limits(
+            owner, lambda: _chat_with_retry(_call, retries), messages, kwargs,
+            getattr(adapter, "max_tokens", None))
 
 
 # ============================================================================

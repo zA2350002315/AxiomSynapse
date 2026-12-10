@@ -39,6 +39,22 @@ REPORT_LABELS = {
     "avg_duration_ms": ("平均耗时 (ms)", "平均耗时(ms)", "平均耗时（ms）",
                         "平均耗时", "平均时长 (ms)", "平均时长"),
 }
+SCENARIOS = ("single", "composition", "fallback")
+
+
+def summarize_scenarios(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Summarize each task type across all selected real-ledger dates."""
+    summaries = {}
+    for scenario in SCENARIOS:
+        summaries[scenario] = {}
+        for arm in ("baseline", "dynamic"):
+            rows = [row for row in runs
+                    if row["scenario"] == scenario and row["arm"] == arm]
+            summaries[scenario][arm] = summarize_runs(rows)
+            summaries[scenario][arm]["chain_success_rate"] = (
+                sum(row["chain_correct"] for row in rows) / len(rows)
+                if arm == "dynamic" else None)
+    return summaries
 
 
 def format_report(metrics: dict[str, Any]) -> str:
@@ -248,7 +264,7 @@ async def _run_once(agent, arm: str, scenario: str, day: str, expected: dict[str
                    "error_code": call.get("error_code")}
                   for call in (state.tool_calls_log or [])] if state else []
     return {
-        "scenario": scenario, "arm": arm,
+        "day": day, "scenario": scenario, "arm": arm,
         "elapsed_s": round(time.monotonic() - started, 3),
         "total_tokens": int(response.get("total_tokens") or 0),
         "correct": bool(correct and not response.get("error")),
@@ -269,7 +285,8 @@ async def _close(agent) -> None:
 
 
 async def _run_evaluation(root: Path, db_path: Path, model: str, offline: bool,
-                          rounds: int, day: str, expected: dict[str, Any], run_id: str):
+                          rounds: int, days: list[str],
+                          expected_by_day: dict[str, dict[str, Any]], run_id: str):
     from synapse_agent import BaseLLMAdapter
 
     class OfflineAdapter(BaseLLMAdapter):
@@ -287,12 +304,14 @@ async def _run_evaluation(root: Path, db_path: Path, model: str, offline: bool,
             adapter = OfflineAdapter(arm) if offline else None
             agents[arm] = _make_agent(root, db_path, arm, model, adapter)
         program_setup_s = round(time.monotonic() - setup_started, 3)
-        for round_index in range(rounds):
-            for scenario in ("single", "composition", "fallback"):
-                order = ("baseline", "dynamic") if round_index % 2 == 0 else ("dynamic", "baseline")
-                for arm in order:
-                    runs.append(await _run_once(agents[arm], arm, scenario, day, expected,
-                                                f"{run_id}-{round_index + 1}"))
+        for day in days:
+            for round_index in range(rounds):
+                for scenario in SCENARIOS:
+                    order = ("baseline", "dynamic") if round_index % 2 == 0 else ("dynamic", "baseline")
+                    for arm in order:
+                        runs.append(await _run_once(
+                            agents[arm], arm, scenario, day, expected_by_day[day],
+                            f"{run_id}-{day}-{round_index + 1}"))
         return runs, program_setup_s
     finally:
         await asyncio.gather(*(_close(agent) for agent in agents.values()), return_exceptions=True)
@@ -300,7 +319,7 @@ async def _run_evaluation(root: Path, db_path: Path, model: str, offline: bool,
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--day", default="2026-11-04")
+    parser.add_argument("--day", action="append", help="可重复传入多个日期扩大真实数据集")
     parser.add_argument("--db", type=Path, default=ROOT / "data" / "ledger.db")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--offline", action="store_true", help="脚本模型机制检查，不代表真实模型选择质量")
@@ -319,9 +338,12 @@ def main(argv=None) -> int:
         model = configured_default_model()
     if not model:
         parser.error("未配置默认模型；离线机制检查请传 --offline")
-    expected = daily_report(options.db, options.day)
-    if not expected["event_count"]:
-        parser.error(f"{options.day} 没有账本事件")
+    days = list(dict.fromkeys(options.day or ["2026-11-04"]))
+    expected_by_day = {day: daily_report(options.db, day) for day in days}
+    empty_days = [day for day, expected in expected_by_day.items()
+                  if not expected["event_count"]]
+    if empty_days:
+        parser.error(f"以下日期没有账本事件：{', '.join(empty_days)}")
 
     run_id = datetime.now().strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:6]
     with tempfile.TemporaryDirectory(prefix="axiom-composition-") as directory:
@@ -333,36 +355,38 @@ def main(argv=None) -> int:
         os.environ["SA_PROGRAMS_DIR"] = str(root / "programs")
         os.environ["SA_WORKDIR"] = str(root)
         runs, program_setup_s = asyncio.run(_run_evaluation(
-            root, options.db, model, options.offline, options.rounds, options.day, expected, run_id))
+            root, options.db, model, options.offline, options.rounds, days,
+            expected_by_day, run_id))
         gc.collect()
 
-    summaries = {}
-    for scenario in ("single", "composition", "fallback"):
-        summaries[scenario] = {}
-        for arm in ("baseline", "dynamic"):
-            rows = [row for row in runs if row["scenario"] == scenario and row["arm"] == arm]
-            summaries[scenario][arm] = summarize_runs(rows)
-            summaries[scenario][arm]["chain_success_rate"] = (
-                sum(row["chain_correct"] for row in rows) / len(rows) if arm == "dynamic" else None)
+    summaries = summarize_scenarios(runs)
+    summaries_by_day = {
+        day: summarize_scenarios([row for row in runs if row["day"] == day])
+        for day in days
+    }
     passed = all(row["correct"] for row in runs) and all(
         row["chain_correct"] for row in runs if row["arm"] == "dynamic")
     report = {
-        "suite": "program-composition-v1",
+        "suite": "program-composition-v2",
         "mode": "scripted" if options.offline else "live-model",
         "dataset_kind": "real-ledger",
-        "day": options.day,
-        "event_count": expected["event_count"],
+        "day": days[0],
+        "event_count": expected_by_day[days[0]]["event_count"],
+        "days": days,
+        "event_counts": {day: expected["event_count"]
+                         for day, expected in expected_by_day.items()},
         "model": model,
         "rounds_per_arm": options.rounds,
         "program_setup_s": program_setup_s,
         "program_authoring_cost": None,
         "summaries": summaries,
+        "summaries_by_day": summaries_by_day,
         "runs": runs,
         "passed": passed,
         "limits": [
             "程序创建成本未计入：评测程序是手工预置的。",
             "offline 模式只验证调用链，不代表真实模型的选择质量或性能。" if options.offline else
-            "结果只覆盖这一天的只读账本日报，不能外推到其他业务。",
+            "多日评测扩大了日报数据覆盖，但仍不能外推到其他业务类型。",
             "真实模型用量记在本次隔离账本中，不写回或合并本机正式每日用量账本。" if not options.offline else
             "offline 模式的耗时和 Token 是脚本模拟值。",
         ],

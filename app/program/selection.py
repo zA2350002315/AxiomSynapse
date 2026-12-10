@@ -7,6 +7,8 @@ from typing import Any, Dict, List
 from app.retrieval import relevance, tokenize
 
 _MIN_RELEVANCE = 0.1
+_MAX_CANDIDATES = 8
+_MAX_PROMPT_BYTES = 8192
 _FIELD_ALIASES = {
     "city": ("城市", "地点", "地方"),
     "location": ("地点", "位置", "地方"),
@@ -29,11 +31,25 @@ def _schema_terms(schema: Any) -> List[str]:
 def _candidate_text(program: Dict[str, Any]) -> str:
     return " ".join([
         str(program.get("capability", "")),
+        str(program.get("task_description", "")),
         " ".join(program.get("preconditions") or []),
         " ".join(program.get("outputs") or []),
         " ".join(program.get("match_keywords") or []),
         " ".join(_schema_terms(program.get("input_schema"))),
     ])
+
+
+def program_prompt_entry(program: Dict[str, Any]) -> Dict[str, Any]:
+    """Return the exact program fields shown in the model's capability directory."""
+    return {
+        "id": program.get("id", ""),
+        "capability": program.get("capability", ""),
+        "task_example": program.get("task_description", ""),
+        "preconditions": program.get("preconditions") or [],
+        "input_schema": program.get("input_schema") or {},
+        "outputs": program.get("outputs") or [],
+        "side_effects": program.get("side_effects") or [],
+    }
 
 
 def _contract_key(program: Dict[str, Any]) -> tuple:
@@ -63,7 +79,7 @@ def _quality_speed_rank(program: Dict[str, Any], order: int) -> tuple:
 
 
 def select_program_candidates(query: str, programs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Keep relevant routed programs and one measured representative per contract."""
+    """Keep up to eight relevant routed programs and one representative per contract."""
     groups: Dict[tuple, tuple[tuple, float, Dict[str, Any], int]] = {}
     for order, program in enumerate(programs):
         if not program.get("routed"):
@@ -77,4 +93,16 @@ def select_program_candidates(query: str, programs: List[Dict[str, Any]]) -> Lis
         if current is None or rank < current[0]:
             groups[key] = (rank, score, program, order)
     chosen = sorted(groups.values(), key=lambda item: (-item[1], item[3]))
-    return [program for _, _, program, _ in chosen]
+    selected = []
+    prompt_bytes = 2  # JSON array brackets
+    for _, _, program, _ in chosen:
+        if len(selected) >= _MAX_CANDIDATES:
+            break
+        entry = program_prompt_entry(program)
+        entry_bytes = len(json.dumps(entry, ensure_ascii=False).encode("utf-8"))
+        separator_bytes = 2 if selected else 0  # comma and space from json.dumps
+        if prompt_bytes + separator_bytes + entry_bytes > _MAX_PROMPT_BYTES:
+            continue
+        selected.append(program)
+        prompt_bytes += separator_bytes + entry_bytes
+    return selected

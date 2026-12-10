@@ -33,7 +33,7 @@ NodeKind = Literal["tool", "llm", "verify", "hitl",
 # deep-reason=深度推理与超长上下文、fast-batch=批量/自动化预算档。新增场景档需在此同步登记。
 Tier = Literal["cheap", "strong", "code", "deep-reason", "fast-batch"]
 OnFail = Literal["retry", "abort", "recompile"]
-CompiledBy = Literal["manual", "llm", "distill"]
+CompiledBy = Literal["manual", "llm", "distill", "auto"]
 
 
 def _entry_node_id(nodes: List["NodeSpec"], edges: List[List[str]]) -> str:

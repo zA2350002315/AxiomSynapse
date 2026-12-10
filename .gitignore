@@ -143,6 +143,7 @@ programs/*.json
 # 成功轨迹保存的本地程序包含实际参数与文件路径。
 app/programs/task-*.json
 app/programs/*.json.tmp
+generated-apps/
 
 # 启动脚本运行时日志
 start_with_integrations.log

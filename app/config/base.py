@@ -141,7 +141,7 @@ class MemoryConfig(BaseModel):
 class ProgramConfig(BaseModel):
     """程序图配置。"""
     auto_compile: bool = True
-    program_routing: bool = False
+    program_routing: bool = True
     allow_kernel_write_tools: bool = False  # 内核写类工具总开关：False=仅程序场景放开，True=普通loop也允许
     allow_code_node: bool = False  # 工作流 code 节点开关：默认关闭，True=允许受限执行用户代码
 
@@ -174,7 +174,7 @@ class SecurityConfig(BaseModel):
     jwt_secret_key: Optional[str] = None
     # 每个认证主体每分钟最大 API 请求数；0 表示关闭通用限流
     rate_limit_per_minute: int = Field(default=100, ge=0)
-    # 每个认证主体每天可用 Token 数；0 表示不限制
+    # 每个认证主体每天可用 Token 数；调用前预留、返回后按实际用量结算；0 表示不限制
     daily_token_limit: int = Field(default=500000, ge=0)
     # 进程级并发模型调用数；0 表示不限制
     max_concurrent_llm_requests: int = Field(default=4, ge=0)

@@ -20,8 +20,8 @@ class ScriptedLLM(BaseLLMAdapter):
             self._on_messages(messages)
         item = self._script.pop(0) if self._script else "（脚本用尽）"
         if isinstance(item, dict) and "function" in item:
-            return LLMResult(content="", model=self.model, tool_calls=[item])
-        return LLMResult(content=item, model=self.model)
+            return LLMResult(content="", model=self.model, tool_calls=[item], usage={"total_tokens": 1})
+        return LLMResult(content=item, model=self.model, usage={"total_tokens": 1})
 
 
 class AlwaysEmptyLLM(BaseLLMAdapter):
@@ -30,7 +30,7 @@ class AlwaysEmptyLLM(BaseLLMAdapter):
     model = "scripted"
 
     async def chat(self, messages, **kwargs):
-        return LLMResult(content="", model=self.model)
+        return LLMResult(content="", model=self.model, usage={"total_tokens": 1})
 
 
 def make_agent(tmp_path, script, on_messages=None, **kw):
@@ -126,6 +126,43 @@ def test_search_hits(tmp_path):
     s.add("fact", "深圳今天下雨", 3, source="user")
     hits = s.search("苹果", k=2)
     assert hits and hits[0]["content"].startswith("苹果")
+
+
+def test_recall_can_find_program_memories_and_include_them_in_all(tmp_path):
+    agent = make_agent(tmp_path, [])
+    agent._memory.add("fact", "销售周报每周一复盘", source="user")
+    agent.list_programs = lambda: [{
+        "id": "sales-weekly-report",
+        "version": 1,
+        "routed": True,
+        "capability": "销售流程",
+        "task_description": "每周整理销售流水生成销售周报",
+        "preconditions": ["销售账本可读"],
+        "outputs": ["报告文件"],
+        "side_effects": [],
+        "input_schema": {},
+        "feedback": {"business": {
+            "verified": 9, "failed": 1, "runs": 10,
+            "success_rate": 0.9, "sample_sufficient": True,
+        }},
+        "performance": {
+            "runs": 10, "verified_runs": 10,
+            "avg_latency_ms": 1250, "sample_sufficient": True,
+        },
+    }]
+    recall = agent.registry.get("recall").func
+    source_description = agent.registry.get("recall").parameters["properties"]["source"]["description"]
+
+    program_memory = recall(query="销售周报", source="program")
+    all_memory = recall(query="销售周报", source="all")
+
+    assert "program" in source_description
+    assert "sales-weekly-report" in program_memory
+    assert "每周整理销售流水生成销售周报" in program_memory
+    assert "90%" in program_memory
+    assert "1250" in program_memory
+    assert "销售周报每周一复盘" in all_memory
+    assert "sales-weekly-report" in all_memory
 
 
 def test_feedback_eliminates_low_score(tmp_path):

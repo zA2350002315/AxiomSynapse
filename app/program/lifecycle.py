@@ -13,6 +13,32 @@ from urllib.parse import parse_qsl, urlsplit
 from synapse_agent import SynapseError
 
 
+def extract_chat_apps(output: str) -> list[dict]:
+    """Extract rendered app fences from the latest assistant response."""
+    apps = []
+    seen = set()
+    opening = re.compile(r"(?m)^ {0,3}(`{3,}|~{3,})app(?:[ \t]+[^\r\n]*)?[ \t]*\r?\n", re.IGNORECASE)
+    position = 0
+    while match := opening.search(output or "", position):
+        fence = match.group(1)
+        closing = re.search(rf"(?m)^ {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$", output[match.end():])
+        if not closing:
+            break
+        html = output[match.end():match.end() + closing.start()]
+        html = html[:-2] if html.endswith("\r\n") else html[:-1] if html.endswith("\n") else html
+        position = match.end() + closing.end()
+        if not html.strip():
+            continue
+        digest = hashlib.sha256(html.encode("utf-8")).hexdigest()
+        if digest in seen:
+            continue
+        seen.add(digest)
+        title = re.search(r"<title[^>]*>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
+        apps.append({"name": (title.group(1).strip() if title else f"交互页面 {len(apps) + 1}"),
+                     "html": html, "size": len(html.encode("utf-8")), "sha256": digest})
+    return apps
+
+
 def query_arguments_safe(value):
     """Avoid persisting credentials embedded in saved query arguments."""
     def sensitive(key):

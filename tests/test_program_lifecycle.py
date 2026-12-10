@@ -402,6 +402,104 @@ def test_checkpoint_recovery_only_appears_for_current_interrupted_task(tmp_path,
     asyncio.run(scenario())
 
 
+def test_chat_app_is_current_task_artifact_and_saves_as_reusable_program(tmp_path, monkeypatch):
+    engine, adapter, *_ = build_task_engine(tmp_path, monkeypatch)
+    html = (
+        "<!doctype html>\n"
+        "<html>\n"
+        "<head><title>Agent Loop</title></head>\n"
+        "<body><script>const x = 1;</script></body>\n"
+        "</html>"
+    )
+
+    async def scenario():
+        await engine.run("app-task", "做一个智能体循环动画")
+        state = engine.sessions["app-task"]
+        state.tool_calls_log.clear()
+        state.final_output = f"```app\n{html}\n```"
+
+        view = await engine.program_session("app-task")
+        assert view["can_save"], view
+        assert len(view["apps"]) == 1
+        app = view["apps"][0]
+        assert app["name"] == "Agent Loop"
+        assert app["html"] == html
+
+        saved = await engine.save_session_program("app-task", [], app_sha256s=[app["sha256"]])
+        artifact = engine._programs[saved["id"]]
+        output = Path(artifact.acceptance.artifacts[0].path)
+        assert output.is_file()
+        assert output.read_text(encoding="utf-8") == html
+        assert artifact.nodes[0].tool == "write_file"
+        assert artifact.nodes[0].args["content"] == html
+        assert engine._program_accepted(artifact)
+        assert engine._route_program("做一个智能体循环动画") == saved["id"]
+        model_calls = adapter.index
+        reused = await engine.run("app-reuse", "做一个智能体循环动画")
+        assert reused["program"]["status"] == "verified", reused
+        assert adapter.index == model_calls
+        assert output.read_text(encoding="utf-8") == html
+        await finish(engine)
+
+    asyncio.run(scenario())
+
+
+def test_chat_app_extraction_accepts_markdown_fence_variants():
+    from app.program.lifecycle import extract_chat_apps
+
+    apps = extract_chat_apps("前文\n```app title=one\n<div>one</div>\n```\n~~~app\n<div>two</div>\n~~~\n")
+    assert [app["html"] for app in apps] == ["<div>one</div>", "<div>two</div>"]
+    assert len({app["sha256"] for app in apps}) == 2
+
+
+def test_save_session_api_accepts_checked_chat_app(tmp_path, monkeypatch):
+    from app import api_chat
+    from tests.test_backend_followup import request
+    engine, *_ = build_task_engine(tmp_path, monkeypatch)
+    monkeypatch.setattr(api_chat, "await_engine", lambda coro: coro)
+    context = SimpleNamespace(agent=engine, ensure_agent=lambda: "", user_role="admin", running={})
+
+    async def scenario():
+        await engine.run("app-api", "做一个网页")
+        state = engine.sessions["app-api"]
+        state.tool_calls_log.clear()
+        state.final_output = "```app\n<div>网页</div>\n```"
+        app = (await engine.program_session("app-api"))["apps"][0]
+        response = await api_chat.handle_program_post(request({
+            "action": "save_session", "thread_id": "app-api", "artifact_paths": [],
+            "expected_sha256": {}, "app_sha256s": [app["sha256"]],
+        }, "/api/program"), context)
+        assert response.status_code == 200
+        saved = json.loads(response.body)["data"]
+        assert engine._route_program("做一个网页") == saved["id"]
+        await finish(engine)
+
+    asyncio.run(scenario())
+
+
+def test_chat_app_save_rejects_stale_digest_without_writing(tmp_path, monkeypatch):
+    engine, *_ = build_task_engine(tmp_path, monkeypatch)
+
+    async def scenario():
+        await engine.run("app-stale", "做一个动画")
+        state = engine.sessions["app-stale"]
+        state.tool_calls_log.clear()
+        state.final_output = "```app\n<div>当前页面</div>\n```"
+        view = await engine.program_session("app-stale")
+        assert view["can_save"], view
+        checked_digest = view["apps"][0]["sha256"]
+        state.final_output = "```app\n<div>页面已更新</div>\n```"
+
+        with pytest.raises(ValueError, match="重新检查"):
+            await engine.save_session_program("app-stale", [], app_sha256s=[checked_digest])
+
+        assert not engine._programs
+        assert not list(tmp_path.glob("generated-apps/*.html"))
+        await finish(engine)
+
+    asyncio.run(scenario())
+
+
 def test_explicitly_read_input_outside_workdir_is_still_tracked(tmp_path):
     from app.program.lifecycle import capture_environment, environment_change
     from synapse_agent import ToolRegistry

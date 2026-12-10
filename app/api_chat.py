@@ -700,11 +700,14 @@ async def handle_program_post(request: Request, ctx=Depends(get_auth_ctx)):
                 paths = body.get("artifact_paths")
                 expected = body.get("expected_sha256")
                 query_digest = body.get("query_sha256")
+                app_sha256s = body.get("app_sha256s")
                 if (not isinstance(paths, list) or not all(isinstance(p, str) for p in paths)
                         or (expected is not None and not isinstance(expected, dict))
-                        or (query_digest is not None and not isinstance(query_digest, str))):
+                        or (query_digest is not None and not isinstance(query_digest, str))
+                        or (app_sha256s is not None and (not isinstance(app_sha256s, list)
+                                                         or not all(isinstance(digest, str) for digest in app_sha256s)))):
                     return fail(400, "产物路径和检查摘要格式无效", "INVALID_PARAM")
-                return ok(await await_engine(agent.save_session_program(tid, paths, expected, query_digest)))
+                return ok(await await_engine(agent.save_session_program(tid, paths, expected, query_digest, app_sha256s)))
             view = await await_engine(agent.program_session(tid))
             raw = body.get("path")
             if not isinstance(raw, str):

@@ -214,7 +214,7 @@ class ProgramMixin:
                 self._persist_artifact(art)
             else:
                 art.provenance.invalid_reason = previous_reason
-                return {"ok": False, "error": f"程序 {pid} 未通过验收或环境检查，请重新完成任务、检查产物并保存"}
+                return {"ok": False, "error": f"程序 {pid} 未通过机器验收或环境检查，请补充可验证的验收条件后重试"}
             if reg:
                 reg.promote(pid, art.version)
             note = "已恢复自动路由"
@@ -303,11 +303,14 @@ class ProgramMixin:
                 "match_keywords": (m.keywords if m else []),
                 "match_regex": (m.regex if m else None),
                 "has_acceptance": bool(art.acceptance.tests or art.acceptance.artifacts or art.acceptance.query_result),
+                "has_machine_acceptance": bool(art.acceptance.tests or art.acceptance.query_result),
                 "invalid_reason": art.provenance.invalid_reason,
                 "match_exact": m.exact if m else None,
                 "source_thread": art.provenance.source_thread,
                 "run_verified": bool(art.provenance.run_verified),
                 "routed": art.id in self._routable_programs,
+                "automatic_candidate": (art.provenance.compiled_by == "auto"
+                                        and art.id not in self._routable_programs),
                 "persisted": self._artifact_on_disk(art.id) is not None,
                 # 基线任务文案（供前端跑默认 loop 基线 / 展示卡片用）：
                 # 优先取 task.description，回落 provenance.source_task（作者化原话）。
@@ -333,6 +336,9 @@ class ProgramMixin:
             if art.provenance.invalid_reason:
                 return False
             if art.provenance.environment and environment_change(art, self.registry, _workdir()):
+                return False
+            if art.provenance.compiled_by == "auto" and not (
+                    art.acceptance.tests or art.acceptance.query_result):
                 return False
             if art.provenance.recorded_tests and not run_recorded_tests:
                 from app.program.lifecycle import check_artifacts
@@ -362,7 +368,7 @@ class ProgramMixin:
 
     async def program_session(self, thread_id: str) -> Dict[str, Any]:
         """当前任务的执行、文件证据与恢复信息；不扫描其他会话或弹窗。"""
-        from app.program.lifecycle import file_digest, workspace_file, query_tool_output, query_result_contract, recorded_pytest_command, recorded_tool_output, query_arguments_safe
+        from app.program.lifecycle import extract_chat_apps, file_digest, workspace_file, query_tool_output, query_result_contract, recorded_pytest_command, recorded_tool_output, query_arguments_safe
         from app.durable_execution.runtime import read_tool_allowed
         import hashlib
         from app.sandbox import _workdir
@@ -373,6 +379,7 @@ class ProgramMixin:
             state = await self.saver.load(thread_id)
         checkpoint = session_checkpoint.load_checkpoint(thread_id)
         calls = list(state.tool_calls_log) if state else []
+        apps = await asyncio.to_thread(extract_chat_apps, state.final_output or "") if state else []
         root = _workdir().resolve()
         paths = set()
         for call in calls:
@@ -405,45 +412,96 @@ class ProgramMixin:
             reason = "先完成一次包含文件产物的任务"
         elif state.error or sp.get(state, "_interrupt") or sp.get(state, "_truncated"):
             reason = "当前任务尚未正常完成，请先处理失败或恢复执行"
-        elif not calls:
+        elif not calls and not apps:
             reason = "本轮为普通对话，没有可复用的工具步骤"
         elif any(not call.get("ok") or "args" not in call for call in calls):
             reason = "本轮缺少完整、成功的工具执行记录，请重新执行任务"
-        elif not files and not query_result:
+        elif not files and not query_result and not apps:
             reason = "尚未发现工作目录内可检查的文件产物"
         tests = [command for call in calls if state
                  and (command := recorded_pytest_command(call, recorded_tool_output(state, call)))]
         return {"thread_id": thread_id, "can_save": not reason, "reason": reason, "detected_tests": tests,
-                "workdir": str(root), "artifacts": files, "query_result": query_result,
+                "workdir": str(root), "artifacts": files, "apps": apps, "query_result": query_result,
                 "tools": [{"name": c["name"], "ok": c.get("ok"), "error": c.get("error"),
                            "result": c.get("result_preview", "")} for c in calls],
                 "program": sp.get(state, "_program_result") if state else None,
+                "auto_program": sp.get(state, "_auto_program_result") if state else None,
                 "recovery": ({"status": checkpoint.status, "summary": checkpoint.summary,
                               "has_pending_effects": checkpoint.has_pending_effects}
                              if checkpoint and checkpoint.status == session_checkpoint.SessionStatus.INTERRUPTED else None)}
 
+    async def _auto_save_session_program(self, thread_id: str) -> Optional[Dict[str, Any]]:
+        view = await self.program_session(thread_id)
+        if not view["can_save"]:
+            return None
+        from app.program.lifecycle import query_arguments_safe
+        state = self.sessions.get(thread_id) or await self.saver.load(thread_id)
+        if any(not query_arguments_safe(call.get("args", {}))
+               for call in (state.tool_calls_log if state else [])):
+            logger.info("[auto-program:%s] 参数疑似包含凭据，跳过自动收录", thread_id[-8:])
+            return None
+        paths = [item["path"] for item in view["artifacts"]]
+        expected = {item["path"]: item["sha256"] for item in view["artifacts"]}
+        app_sha256s = [app["sha256"] for app in view["apps"]]
+        query = view.get("query_result")
+        if not paths and not app_sha256s and not query:
+            return None
+        return await self.save_session_program(
+            thread_id, paths, expected, query["sha256"] if query else None,
+            app_sha256s, automatic=True, lock_held=True)
+
+    async def _capture_auto_program_result(self, thread_id: str,
+                                           result: Dict[str, Any]) -> Dict[str, Any]:
+        if (result.get("error") or result.get("pending")
+                or (result.get("program")
+                    and not (isinstance(result["program"], dict)
+                             and result["program"].get("fallback")))):
+            return result
+        try:
+            auto_program = await self._auto_save_session_program(thread_id)
+            if auto_program:
+                state = self.sessions.get(thread_id) or await self.saver.load(thread_id)
+                if state is not None:
+                    sp.set(state, "_auto_program_result", auto_program)
+                    await self.saver.save(thread_id, state)
+                result["auto_program"] = auto_program
+        except Exception as exc:  # noqa: BLE001 - 自动收录失败不影响已完成任务
+            logger.warning("[auto-program:%s] 自动收录失败：%s: %s",
+                           thread_id[-8:], type(exc).__name__, exc)
+        return result
+
     async def save_session_program(self, thread_id: str, paths: List[str],
                                    expected: Optional[Dict[str, str]] = None,
-                                   query_digest: Optional[str] = None) -> Dict[str, Any]:
-        """将实际成功调用及用户检查过的文件保存为固定任务程序；不再执行工具。"""
+                                   query_digest: Optional[str] = None,
+                                   app_sha256s: Optional[List[str]] = None,
+                                   *, automatic: bool = False,
+                                   lock_held: bool = False) -> Dict[str, Any]:
+        """将本轮实际成功调用和可验证产物保存为固定任务程序。"""
         import copy
         import uuid
         from app.program.schema import ProgramArtifact
         from app.program.lifecycle import capture_environment, file_digest, workspace_file, recorded_pytest_command, recorded_tool_output
         from app.program.runner import ProgramRegistry
         from app.sandbox import _workdir
+        from contextlib import AsyncExitStack
         lock = self._lock_for(thread_id)
-        if lock.locked():
+        if lock.locked() and not lock_held:
             raise ValueError("任务仍在执行，请完成后再检查保存")
-        async with lock:
+        async with AsyncExitStack() as stack:
+            if not lock_held:
+                await stack.enter_async_context(lock)
             view = await self.program_session(thread_id)
             if not view["can_save"]:
                 raise ValueError(view["reason"])
-            query = view.get("query_result") if not paths else None
+            available_apps = {app["sha256"]: app for app in view["apps"]}
+            selected_apps = list(dict.fromkeys(app_sha256s or []))
+            if any(digest not in available_apps for digest in selected_apps):
+                raise ValueError("应用页面已变化，请重新检查后保存")
+            query = view.get("query_result") if not paths and not selected_apps else None
             if query and query_digest != query["sha256"]:
                 raise ValueError("请先检查当前查询结果，结果变化后需重新检查")
-            if not paths and not query:
-                raise ValueError("请至少选择一个已经检查的文件产物")
+            if not paths and not query and not selected_apps:
+                raise ValueError("请至少选择一个已经检查的产物")
             available = {item["path"] for item in view["artifacts"]}
             root = _workdir().resolve()
             checks = []
@@ -455,9 +513,23 @@ class ProgramMixin:
                 if expected and expected.get(str(path)) != digest:
                     raise ValueError("检查后文件已变化，请重新检查后保存")
                 checks.append({"path": str(path), "sha256": digest})
+            app_calls = []
+            for digest in selected_apps:
+                app = available_apps[digest]
+                relative = f"generated-apps/{uuid.uuid4().hex}.html"
+                path = (root / relative).resolve()
+                if not path.is_relative_to(root) or path.exists():
+                    raise ValueError("无法为应用页面创建安全的工作区文件")
+                result = await asyncio.to_thread(self.registry.get("write_file").func, relative, app["html"])
+                expected_content = app["html"].replace("\n", os.linesep).encode("utf-8")
+                if not path.is_file() or await asyncio.to_thread(path.read_bytes) != expected_content:
+                    raise ValueError(f"应用页面保存失败：{result}")
+                checks.append({"path": str(path), "sha256": await asyncio.to_thread(file_digest, path)})
+                app_calls.append({"name": "write_file", "args": {"path": relative, "content": app["html"]},
+                                  "ok": True, "outputs": [str(path)]})
             state = self.sessions.get(thread_id) or await self.saver.load(thread_id)
             task = next(str(m.get("content", "")) for m in reversed(state.messages) if m.get("role") == "user")
-            calls = state.tool_calls_log
+            calls = list(state.tool_calls_log) + app_calls
             test_commands = [(index, recorded_pytest_command(call, recorded_tool_output(state, call)))
                              for index, call in enumerate(calls)] if checks else []
             test_commands = [(index, command) for index, command in test_commands if command]
@@ -466,7 +538,7 @@ class ProgramMixin:
                         if a.provenance.source_thread == thread_id and a.provenance.source_task == task), None)
             nodes = [{"id": f"step_{i}", "kind": "tool", "tool": c["name"],
                       "args": copy.deepcopy(c["args"])} for i, c in enumerate(calls) if i not in test_indices]
-            nodes.append({"id": "done", "kind": "answer", "template": "本次查询结果：\n{{step_0.output}}" if query else "已复用经过检查的步骤。产物：\n" + "\n".join(paths)})
+            nodes.append({"id": "done", "kind": "answer", "template": "本次查询结果：\n{{step_0.output}}" if query else "已复用经过检查的步骤。产物：\n" + "\n".join(item["path"] for item in checks)})
             environment = await asyncio.to_thread(capture_environment, self.registry, calls, root, [c["path"] for c in checks])
             input_schema = {}
             if query and calls[0]["args"]:
@@ -491,18 +563,29 @@ class ProgramMixin:
                             + ([f"{calls[0]['name']} 查询结果"] if query else [])),
                 "nodes": nodes, "edges": [[a["id"], b["id"]] for a, b in zip(nodes, nodes[1:])],
                 "acceptance": {"artifacts": checks, "tests": [command for _, command in test_commands], "query_result": {"tool": calls[0]["name"], "structure": query["structure"]} if query else None}, "match": None if input_schema else {"exact": task},
-                "provenance": {"compiled_by": "manual", "source_task": task, "source_thread": thread_id,
+                "provenance": {"compiled_by": "auto" if automatic else "manual", "source_task": task, "source_thread": thread_id,
                                "run_verified": True, "recorded_tests": bool(test_commands), "environment": environment}})
-            if not await asyncio.to_thread(self._program_accepted, art):
+            checks_passed = await asyncio.to_thread(
+                self._program_accepted, art, run_recorded_tests=not automatic)
+            accepted = bool(checks_passed and (not automatic or query or test_commands))
+            if not accepted and not automatic:
                 raise ValueError("结果或测试检查未通过，程序未保存")
-            # Publish the file before exposing this version in the in-memory routing pool.
+            if automatic and not accepted:
+                art.match = None
+                if old and old.id in self._routable_programs:
+                    art = art.model_copy(update={"id": "task-" + uuid.uuid4().hex[:12], "version": 1})
             self._persist_artifact(art)
-            self.register_program(art, persist=False, acceptance_passed=True)
-            ProgramRegistry().promote(art.id, art.version)
-            self.enable_program_routing = True
-            return {"id": art.id, "version": art.version, "routed": True,
-                    "artifacts": checks, "note": ("已保存为可传参查询，主循环按本次任务选择并检查新结果。" if input_schema
-                                                else "已保存。仅在相同任务、工作目录和输入未变化时自动复用。")}
+            self.register_program(art, persist=False, acceptance_passed=accepted)
+            if accepted:
+                ProgramRegistry().promote(art.id, art.version)
+                if not automatic:
+                    self.enable_program_routing = True
+            note = ("已保存为可传参查询，主循环按本次需求选择并检查新结果。" if input_schema
+                    else "已保存。仅在相同任务、工作目录和输入未变化时自动复用。") if accepted else (
+                        "已自动收录为候选；缺少通过的机器验收，暂不参与自动路由。")
+            return {"id": art.id, "version": art.version, "routed": accepted,
+                    "automatic": automatic, "accepted": accepted,
+                    "artifacts": checks, "note": note}
 
     def _load_program_artifact(self, pid: str):
         return self._programs.get(pid)

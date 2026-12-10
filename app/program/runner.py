@@ -183,9 +183,10 @@ class ProgramRegistry:
                     )"""
                 )
                 c.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_program_runs_version "
-                    "ON program_runs(program_id, version, status)"
+                    "CREATE INDEX IF NOT EXISTS idx_program_runs_recent "
+                    "ON program_runs(program_id, version, id DESC)"
                 )
+                c.execute("DROP INDEX IF EXISTS idx_program_runs_version")
                 if "program_feedback_legacy" in tables:
                     c.execute(
                         """INSERT OR IGNORE INTO program_feedback
@@ -249,7 +250,7 @@ class ProgramRegistry:
             logger.warning("[registry] run metric write failed: %s", exc)
 
     def performance_many(self, program_versions: List[tuple[str, int]]) -> Dict[tuple[str, int], Dict[str, Any]]:
-        """批量读取运行耗时；只有 5 次验收通过的运行才提供平均延迟。"""
+        """Read the latest 100 runs per version; only five verified runs expose latency."""
         keys = set((pid, int(version)) for pid, version in program_versions)
         result = {key: {"runs": 0, "verified_runs": 0,
                         "avg_latency_ms": None, "sample_sufficient": False}
@@ -261,12 +262,18 @@ class ProgramRegistry:
                 keys = list(keys)
                 for start in range(0, len(keys), 400):
                     batch = keys[start:start + 400]
-                    where = " OR ".join("(program_id=? AND version=?)" for _ in batch)
+                    recent_queries = [
+                        "SELECT program_id, version, status, duration_ms FROM ("
+                        "SELECT program_id, version, status, duration_ms FROM program_runs "
+                        "WHERE program_id=? AND version=? ORDER BY id DESC LIMIT 100)"
+                        for _ in batch
+                    ]
                     params = [value for key in batch for value in key]
                     rows = c.execute(
                         "SELECT program_id, version, status, COUNT(*), "
                         "AVG(CASE WHEN status='verified' THEN duration_ms END) "
-                        f"FROM program_runs WHERE {where} GROUP BY program_id, version, status",
+                        f"FROM ({' UNION ALL '.join(recent_queries)}) "
+                        "GROUP BY program_id, version, status",
                         params,
                     ).fetchall()
                     for pid, version, status, count, avg_latency in rows:

@@ -1,11 +1,15 @@
 import json
+import os
+import sqlite3
 
 from scripts.bench_program_composition import (
     format_report,
     is_query_correct,
     is_report_correct,
+    main,
     program_call_results,
     program_artifacts,
+    summarize_scenarios,
 )
 
 
@@ -68,3 +72,53 @@ def test_composition_programs_return_their_tool_outputs():
 
     assert [artifact["id"] for artifact in artifacts] == ["daily-metrics", "daily-report"]
     assert all(artifact["nodes"][-1]["kind"] == "answer" for artifact in artifacts)
+
+
+def test_scenario_summary_combines_dates_without_losing_task_type():
+    runs = [
+        {"day": "2026-11-01", "scenario": "single", "arm": "baseline",
+         "elapsed_s": 1.0, "total_tokens": 10, "correct": True, "chain_correct": True},
+        {"day": "2026-11-02", "scenario": "single", "arm": "baseline",
+         "elapsed_s": 3.0, "total_tokens": 30, "correct": False, "chain_correct": False},
+        {"day": "2026-11-01", "scenario": "single", "arm": "dynamic",
+         "elapsed_s": 2.0, "total_tokens": 15, "correct": True, "chain_correct": True},
+    ]
+    for scenario in ("composition", "fallback"):
+        for arm in ("baseline", "dynamic"):
+            runs.append({"day": "2026-11-01", "scenario": scenario, "arm": arm,
+                         "elapsed_s": 1.0, "total_tokens": 10,
+                         "correct": True, "chain_correct": True})
+
+    summaries = summarize_scenarios(runs)
+
+    assert summaries["single"]["baseline"]["runs"] == 2
+    assert summaries["single"]["baseline"]["success_rate"] == 0.5
+    assert summaries["single"]["baseline"]["total_tokens"] == 40
+
+
+def test_offline_benchmark_accepts_multiple_real_ledger_dates(tmp_path, monkeypatch):
+    db_path = tmp_path / "ledger.db"
+    output = tmp_path / "report.json"
+    from scripts.bench_real_ops_report import create_demo_ledger
+    create_demo_ledger(db_path, "2026-11-03")
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            "INSERT INTO ledger_events VALUES (?, ?, ?, ?, ?)",
+            ("2026-11-04T09:00:00", "second-day", "ok", 10, 5),
+        )
+    for name in (
+        "TASK_DB", "ARTIFACTS_DB", "ARTIFACT_DB", "AUTOMATION_DB", "CHECKPOINT_DB",
+        "LEDGER_DB", "TRANSCRIPTS_DB", "MEMORY_PATH", "DURABLE_TASKS_DB",
+        "SESSION_CHECKPOINTS_DB", "ORCHESTRATION_HISTORY_DB", "PROGRAMS_DIR", "WORKDIR",
+    ):
+        variable = "SA_" + name
+        monkeypatch.setenv(variable, os.environ.get(variable, ""))
+
+    assert main([
+        "--db", str(db_path), "--day", "2026-11-03", "--day", "2026-11-04",
+        "--offline", "--rounds", "1", "--output", str(output),
+    ]) == 0
+
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["days"] == ["2026-11-03", "2026-11-04"]
+    assert report["summaries_by_day"]["2026-11-04"]["single"]["baseline"]["runs"] == 1

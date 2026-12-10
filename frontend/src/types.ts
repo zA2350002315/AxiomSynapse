@@ -385,8 +385,11 @@ export interface ProgramSummary {
   match_keywords: string[];
   match_regex: string | null;
   has_acceptance: boolean;
+  has_machine_acceptance?: boolean;
   /** 是否参与自动路由（false = 已下线，保留注册仅 @program 显式直呼） */
   routed: boolean;
+  /** 自动收录但缺少通过的机器验收，当前不参与自动路由 */
+  automatic_candidate?: boolean;
   /** 运行期真跑验证过的持久证据（auto-compile 通道） */
   run_verified: boolean;
   /** 工件是否已落盘 programs/<id>.json（重启后仍会恢复） */

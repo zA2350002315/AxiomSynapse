@@ -638,14 +638,23 @@ export interface TaskArtifact {
   sha256: string;
 }
 
+export interface TaskApp {
+  name: string;
+  html: string;
+  size: number;
+  sha256: string;
+}
+
 export interface TaskExecution {
   thread_id: string;
   can_save: boolean;
   reason: string;
   workdir: string;
   artifacts: TaskArtifact[];
+  apps?: TaskApp[];
   query_result?: { content: string; sha256: string; structure: Record<string, unknown> } | null;
   detected_tests?: string[];
+  auto_program?: { id: string; version: number; routed: boolean; accepted: boolean; note: string } | null;
   tools: { name: string; ok: boolean; error?: string; result: string }[];
   program: { id: string; version: number; status: string; reason?: string; reused: boolean; fallback?: boolean; acceptance?: { scope?: string } } | null;
   recovery: { status: string; summary: string; has_pending_effects: boolean } | null;
@@ -659,10 +668,12 @@ export const inspectTaskArtifact = (threadId: string, path: string) =>
   postJson<{ path: string; sha256: string; size: number; content: string; binary: boolean; truncated: boolean }>(
     "/api/program", { action: "inspect_artifact", thread_id: threadId, path });
 
-export const saveTaskProgram = (threadId: string, expected: Record<string, string>, querySha256?: string) =>
+export const saveTaskProgram = (threadId: string, expected: Record<string, string>, querySha256?: string,
+                                appSha256s: string[] = []) =>
   postJson<{ id: string; version: number; note: string }>("/api/program", {
     action: "save_session", thread_id: threadId,
     artifact_paths: Object.keys(expected), expected_sha256: expected, query_sha256: querySha256,
+    app_sha256s: appSha256s,
   });
 
 /** 画布试运行：传入当前 artifact + 输入，返回逐节点产出/顺序/最终输出 */

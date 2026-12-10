@@ -715,15 +715,17 @@ def call_deepseek(messages: list, model: str, temperature: float = 0.7) -> str:
     """降级路径：同步调用 DeepSeek /chat/completions。"""
     from app.security.context import execution_owner
     from app.security.limits import (
-        DailyTokenLimitExceeded, acquire_model_slot, check_daily_token_limit,
-        record_daily_token_usage, release_model_slot,
+        DailyTokenLimitExceeded, acquire_model_slot, estimate_token_reservation,
+        record_daily_token_usage, release_daily_token_reservation,
+        release_model_slot, reserve_daily_token_usage,
     )
     owner = execution_owner.get()
     slot = acquire_model_slot()
     if slot is False:
         raise DailyTokenLimitExceeded("并发模型调用已达上限，请稍后重试")
     try:
-        check_daily_token_limit(owner)
+        reservation_id = reserve_daily_token_usage(
+            owner, estimate_token_reservation(messages, {"max_tokens": 4096}, 4096))
         payload = {
             "model": model,
             "messages": messages,
@@ -743,13 +745,16 @@ def call_deepseek(messages: list, model: str, temperature: float = 0.7) -> str:
         try:
             with urllib.request.urlopen(req, timeout=90) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-            if not record_daily_token_usage(owner, data.get("usage")):
-                raise DailyTokenLimitExceeded("模型服务未返回 Token 用量，今日模型调用已停止")
-            return data["choices"][0]["message"]["content"]
         except urllib.error.HTTPError as exc:
+            release_daily_token_reservation(reservation_id)
             raise RuntimeError(f"LLM HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')[:300]}") from exc
         except urllib.error.URLError as exc:
+            release_daily_token_reservation(reservation_id)
             raise RuntimeError(f"DeepSeek 网络错误: {exc.reason}") from exc
+        if not record_daily_token_usage(
+                owner, data.get("usage"), reservation_id=reservation_id):
+            raise DailyTokenLimitExceeded("模型服务未返回 Token 用量，今日模型调用已停止")
+        return data["choices"][0]["message"]["content"]
     finally:
         if slot:
             release_model_slot()
