@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useUi } from "../store/ui";
 import { useConsole } from "../store/console";
+import { useCollabStore } from "../store/collab";
 
 /** 全局快捷键（P1）：
  *  - Ctrl/Cmd+B：切换侧栏显示 / 隐藏
@@ -31,10 +32,20 @@ export function useKeyboardShortcuts() {
         ui.toggleShortcutsHelp();
         return;
       }
-      // Esc → 停止生成。输入框内 / 有弹窗时不拦截（由对应组件处理）
+      // Esc → 停止生成。输入框内 / 有任意弹窗或抽屉打开时不拦截（由对应组件处理）
       if (e.key === "Escape") {
-        if (inField) return;
-        if (ui.settingsOpen || ui.commandPaletteOpen || ui.shortcutsHelpOpen) return;
+        if (e.defaultPrevented || e.isComposing || inField) return;
+        if (
+          ui.confirmMsg ||
+          ui.lightboxSrc ||
+          ui.dirPickerOpen ||
+          ui.artifactsOpen ||
+          ui.settingsOpen ||
+          ui.commandPaletteOpen ||
+          ui.shortcutsHelpOpen ||
+          ui.executionOpen ||
+          useCollabStore.getState().roomOpen
+        ) return;
         const cst = useConsole.getState();
         if (cst.active && cst.busyThreads.has(cst.active)) {
           e.preventDefault();

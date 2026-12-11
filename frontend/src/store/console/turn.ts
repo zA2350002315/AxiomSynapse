@@ -147,13 +147,26 @@ export async function executeConsoleTurn(
       });
     } else {
       persistTurn = !result.approval_closed;
-      const tools = useTrace.getState().toolBuffer.map((ev) => ({
-        name: ev.tool.name,
-        args: ev.tool.args,
-        ok: !!ev.tool.ok,
-        dur: ev.dur,
-      }));
-      const finalContent = result.stopped ? "⏹ 已停止生成" : result.reply || flushText;
+      const localTools = turnEvents
+        .filter((ev) => ev.event === "node_end" && ev.tool)
+        .map((ev) => ({
+          name: ev.tool!.name,
+          args: ev.tool!.args,
+          ok: !!ev.tool!.ok,
+          dur: Math.round(ev.duration_ms || 0),
+        }));
+      const tools = localTools.length
+        ? localTools
+        : useTrace.getState().toolBuffer.map((ev) => ({
+            name: ev.tool.name,
+            args: ev.tool.args,
+            ok: !!ev.tool.ok,
+            dur: ev.dur,
+          }));
+      const partial = typeof flushText === "string" ? flushText.trimEnd() : "";
+      const finalContent = result.stopped
+        ? (partial ? `${partial}\n\n⏹ 已停止生成` : "⏹ 已停止生成")
+        : result.reply || flushText;
       // 防御：模型未产出任何文本时，给用户明确提示而非空气泡
       const displayContent =
         finalContent ||
@@ -226,8 +239,14 @@ export async function executeConsoleTurn(
       }));
       toast("未收到审批回执，可以在审批卡上重试");
     } else if (err instanceof DOMException && err.name === "AbortError") {
-      // 用户主动点击停止
-      helpers.replaceLast(threadId, { role: "assistant", content: "⏹ 已停止生成", stopped: true });
+      // 用户主动点击停止：保留已生成的流式内容，不清空已有输出
+      const partial = typeof flushText === "string" ? flushText.trimEnd() : "";
+      helpers.replaceLast(threadId, {
+        role: "assistant",
+        streaming: false,
+        content: partial ? `${partial}\n\n⏹ 已停止生成` : "⏹ 已停止生成",
+        stopped: true,
+      });
     } else {
       const raw = err instanceof Error ? err.message : String(err);
       const friendly =

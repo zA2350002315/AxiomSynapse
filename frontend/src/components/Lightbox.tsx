@@ -12,10 +12,14 @@ export default function Lightbox() {
   useEffect(() => {
     if (!src) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
+      if (e.key === "Escape" && !useUi.getState().confirmMsg) {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [src, close]);
 
   return (

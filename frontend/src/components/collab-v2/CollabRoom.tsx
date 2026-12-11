@@ -353,7 +353,7 @@ export const CollabRoom: React.FC<CollabRoomProps> = ({ initialRequest, onClose 
         />
       </div>
       {showResume && <div className="collab-resume-overlay" role="presentation"><section ref={resumeRef} role="dialog" aria-modal="true" aria-labelledby="collab-resume-title" className="collab-resume-dialog" onKeyDown={(event) => {
-        if (event.key === "Escape") { event.stopPropagation(); setShowResume(false); requestAnimationFrame(() => resumeTriggerRef.current?.focus()); }
+        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setShowResume(false); requestAnimationFrame(() => resumeTriggerRef.current?.focus()); }
         if (event.key === "Tab") { const controls = event.currentTarget.querySelectorAll<HTMLElement>("summary, button"); if (controls.length && ((event.shiftKey && document.activeElement === controls[0]) || (!event.shiftKey && document.activeElement === controls[controls.length - 1]))) { event.preventDefault(); controls[event.shiftKey ? controls.length - 1 : 0].focus(); } }
       }}>
         <h3 id="collab-resume-title">继续协作</h3><p>已有 {messages.length} 条记录。{latestTool ? `最近工具：${latestTool.sender_name} · ${latestTool.metadata?.tool_result?.tool_name || "工具"}。` : "尚无工具结果记录。"}</p>

@@ -75,7 +75,9 @@ interface UiState {
   closeArtifacts: () => void;
 
   executionOpen: boolean;
+  executionTab: "task-tools" | "task-files" | "task-programs";
   setExecutionOpen: (open: boolean) => void;
+  openExecutionTab: (tab: "task-tools" | "task-files" | "task-programs") => void;
 
   /* 工作流画布（与产物库/设置平级的顶层全屏视图） */
   canvasOpen: boolean;
@@ -207,7 +209,9 @@ export const useUi = create<UiState>((set, get) => ({
   openArtifacts: () => set({ artifactsOpen: true }),
   closeArtifacts: () => set({ artifactsOpen: false }),
   executionOpen: false,
+  executionTab: "task-tools",
   setExecutionOpen: (open) => set({ executionOpen: open }),
+  openExecutionTab: (tab) => set({ executionOpen: true, executionTab: tab }),
   canvasOpen: false,
   openCanvas: () => set({ canvasOpen: true }),
   closeCanvas: () => set({ canvasOpen: false }),
@@ -230,12 +234,33 @@ export const useUi = create<UiState>((set, get) => ({
   clearErr: () => set({ errMsg: null, errDetail: null }),
 
   rightView: (localStorage.getItem("axiom_rightView") as "trace" | "programs" | "inbox") || "trace",
-  setRightView: (v) => { localStorage.setItem("axiom_rightView", v); set({ rightView: v }); },
+  setRightView: (v) => {
+    localStorage.setItem("axiom_rightView", v);
+    set({ rightView: v });
+    if (v === "artifacts") {
+      set({ artifactsOpen: true });
+    } else if (v === "trace") {
+      set({ executionOpen: true, executionTab: "task-tools" });
+    } else if (v === "programs") {
+      set({ executionOpen: true, executionTab: "task-programs" });
+    } else if (v === "inbox") {
+      set({ settingsOpen: true, tab: "a2a", settingsSub: "a2a", footHint: "" });
+      _writeSettingsHash();
+    }
+  },
   panelWidth: parseInt(localStorage.getItem("axiom_panelWidth") || "340", 10),
   setPanelWidth: (w) => { localStorage.setItem("axiom_panelWidth", String(w)); set({ panelWidth: w }); },
 
   bottomLogOpen: false,
-  toggleBottomLog: () => set((s) => ({ bottomLogOpen: !s.bottomLogOpen })),
+  toggleBottomLog: () => {
+    const s = get();
+    if (s.settingsOpen && s.tab === "diagnosis") {
+      s.closeSettings();
+    } else {
+      set({ settingsOpen: true, tab: "diagnosis", settingsSub: "logs", footHint: "" });
+      _writeSettingsHash();
+    }
+  },
   bottomLogHeight: parseInt(localStorage.getItem("axiom_bottomLogHeight") || "220", 10),
   setBottomLogHeight: (h) => { localStorage.setItem("axiom_bottomLogHeight", String(h)); set({ bottomLogHeight: h }); },
 

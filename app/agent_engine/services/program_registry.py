@@ -124,7 +124,7 @@ class ProgramRegistryService:
         """程序工件持久层目录（落盘 / 启动扫描共用同一基准）。"""
         _agent = self._agent
         return Path(os.environ.get("SA_PROGRAMS_DIR")
-                    or (Path(__file__).resolve().parents[2] / "programs"))
+                    or (Path(__file__).resolve().parents[3] / "programs"))
 
     def _persist_artifact(self, art) -> Path:
         """把工件写盘为 ``programs/<id>.json``（幂等覆盖，重启恢复的持久层）。"""
@@ -367,6 +367,7 @@ class ProgramRegistryService:
             if schema:
                 data["input_schema"] = schema
                 data["nodes"] = param_nodes
+                data["edges"] = [[a["id"], b["id"]] for a, b in zip(param_nodes, param_nodes[1:])]
                 data["match"] = None
                 data["acceptance"]["artifacts"] = []
                 env = data["provenance"].get("environment")
@@ -689,6 +690,7 @@ class ProgramRegistryService:
                 if auto_schema:
                     art_data["input_schema"] = auto_schema
                     art_data["nodes"] = auto_nodes
+                    art_data["edges"] = [[a["id"], b["id"]] for a, b in zip(auto_nodes, auto_nodes[1:])]
                     art_data["acceptance"]["artifacts"] = []
                     env = art_data["provenance"].get("environment")
                     if isinstance(env, dict) and env:

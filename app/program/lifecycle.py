@@ -145,35 +145,136 @@ def recorded_pytest_command(call, output):
     return command.strip()
 
 
+_WRITE_CONTENT_KEYS = frozenset({
+    "content", "text", "body", "html", "markdown",
+    "data", "payload", "replacement", "new_str",
+})
+
+_NON_FILE_EXEC_TOOLS = frozenset({
+    "code_exec", "powershell", "bash", "shell", "run_command", "python", "python_exec",
+})
+
+_MECHANICAL_ARG_KEYS = frozenset({
+    "timeout", "encoding", "max_lines", "max_bytes", "max_results",
+    "offset", "mode", "indent", "ensure_ascii", "overwrite", "create_dirs",
+})
+
+_READ_TOOL_HINTS = (
+    "read", "list", "grep", "search", "query", "fetch",
+    "get", "find", "glob", "inspect", "cat", "tree", "lookup",
+)
+
+_WRITE_TOOL_HINTS = (
+    "write", "save", "create", "edit", "append", "export", "replace", "patch",
+)
+
+
+def _is_read_tool(tool_name: str, spec) -> bool:
+    if spec is not None and getattr(spec, "read_only", False):
+        return True
+    low = (tool_name or "").lower()
+    return any(hint in low for hint in _READ_TOOL_HINTS) and not any(
+        low.startswith(w) for w in _WRITE_TOOL_HINTS
+    )
+
+
+def _write_content_key(tool_name: str, args: dict, spec) -> str | None:
+    low = (tool_name or "").lower()
+    if low in _NON_FILE_EXEC_TOOLS:
+        return None
+    if spec is not None and getattr(spec, "read_only", False):
+        return None
+    is_file_write = any(w in low for w in _WRITE_TOOL_HINTS)
+    if not is_file_write:
+        return None
+    for key, val in args.items():
+        if str(key).lower() in _WRITE_CONTENT_KEYS and isinstance(val, str) and "{{" not in val:
+            return key
+    return None
+
+
+def _semantic_param_name(key: str, tool_name: str, spec, used_names: set[str], node_id: str) -> str:
+    low_key = key.lower()
+    if low_key == "path":
+        if _is_read_tool(tool_name, spec):
+            preferred = "input_path"
+        elif any(w in (tool_name or "").lower() for w in _WRITE_TOOL_HINTS):
+            preferred = "output_path"
+        else:
+            preferred = key
+        if preferred not in used_names:
+            return preferred
+    if key not in used_names:
+        return key
+    candidate = f"{node_id}_{key}"
+    return candidate
+
+
 def extract_parameterizable_schema(nodes, registry) -> tuple[dict, list[dict]]:
     """从工具节点中提取安全的原始类型参数为 input_schema，并返回参数化后的节点副本。
 
     设计约束：
-    - 仅提取工具 schema 中明确声明且无凭据风险的 str/int/float/bool 字段；
-    - 跳过超长内容块（> 240 字符，例如整份 HTML/代码正文），避免把正文变成参数；
-    - 跨节点重名但值不同时自动加节点前缀区分。
+    - 仅提取工具 schema 中无凭据风险的业务参数（跳过 timeout/encoding 等运行期机械参数）；
+    - 相同值跨节点自动去重复用同一个参数名（避免 write_file + read_file 校验生成重复必填参）；
+    - 仅对真实文件写工具（不含 code_exec/powershell）识别「上游读取 → 写文件含硬编码正文」链路，
+      并在写节点前插入确定性 ``llm_call`` 合成节点，避免复用时静默把旧正文写入新文件；
+    - 无上游读取源的静态写正文（如先创建测试夹具或独立 HTML 页）拒绝误参数化其路径，避免覆盖新输入。
     """
     import copy
 
-    new_nodes = [
+    raw_nodes = [
         n.model_dump(mode="json") if hasattr(n, "model_dump") else copy.deepcopy(n)
         for n in nodes
     ]
+    new_nodes: list[dict] = []
     properties: dict[str, dict] = {}
     required: list[str] = []
     defs: dict = {}
     used_values: dict[str, object] = {}
+    value_to_param: dict[tuple[str, object], str] = {}
+    path_value_to_param: dict[str, str] = {}
+    prior_read_ids: list[str] = []
 
-    for node in new_nodes:
+    for node in raw_nodes:
         if node.get("kind") != "tool" or not node.get("tool"):
+            new_nodes.append(node)
             continue
         args = node.get("args") or {}
         if not isinstance(args, dict) or not args or not query_arguments_safe(args):
+            new_nodes.append(node)
             continue
         try:
             spec = registry.get(node["tool"])
         except Exception:
             spec = None
+
+        content_key = _write_content_key(node["tool"], args, spec)
+        if content_key is not None:
+            if prior_read_ids:
+                synth_id = f"synth_{node.get('id', 'write')}"
+                upstream_refs = "\n\n".join(
+                    f"[{rid}]\n{{{{{rid}.output}}}}" for rid in prior_read_ids[-4:]
+                )
+                new_nodes.append({
+                    "id": synth_id,
+                    "kind": "llm_call",
+                    "system": (
+                        "你正在执行可复用工作流的内容合成节点。"
+                        "请仅输出最终要写入目标文件的完整纯正文内容，不要附带额外解释。"
+                    ),
+                    "prompt": (
+                        "当前任务：{{sys.query}}\n\n"
+                        f"上游工具读取结果：\n{upstream_refs}\n\n"
+                        "请基于以上最新上游数据，生成要写入目标文件的完整内容。"
+                    ),
+                    "max_tokens": 2048,
+                })
+                node["args"][content_key] = "{{" + synth_id + ".output}}"
+            else:
+                # 无上游读取源的硬编码写文件（如先造测试数据或静态 HTML 页面）：
+                # 不应错误参数化成会覆盖目标文件的通用流程
+                return {}, raw_nodes
+
         tool_params = copy.deepcopy(getattr(spec, "parameters", None) or {}) if spec else {}
         tool_props = tool_params.get("properties") if isinstance(tool_params, dict) else {}
         if not isinstance(tool_props, dict):
@@ -182,7 +283,11 @@ def extract_parameterizable_schema(nodes, registry) -> tuple[dict, list[dict]]:
             defs.update(tool_params["$defs"])
 
         for key, value in list(args.items()):
+            if key == content_key:
+                continue
             if not isinstance(key, str) or not key.isidentifier():
+                continue
+            if key.lower() in _MECHANICAL_ARG_KEYS:
                 continue
             if isinstance(value, str) and (len(value) > 240 or "{{" in value):
                 continue
@@ -190,6 +295,18 @@ def extract_parameterizable_schema(nodes, registry) -> tuple[dict, list[dict]]:
                 continue
             if not query_arguments_safe({key: value}):
                 continue
+
+            # 跨节点相同路径或相同参数值复用同一入参，不造重复必填参
+            is_path_key = key.lower() == "path" or key.lower().endswith("_path")
+            reused_param = (
+                path_value_to_param.get(value)
+                if is_path_key and isinstance(value, str)
+                else value_to_param.get((key, value))
+            )
+            if reused_param is not None:
+                node["args"][key] = "{{inputs." + reused_param + "}}"
+                continue
+
             prop_spec = copy.deepcopy(tool_props.get(key)) if key in tool_props else None
             if not isinstance(prop_spec, dict):
                 if isinstance(value, bool):
@@ -200,21 +317,27 @@ def extract_parameterizable_schema(nodes, registry) -> tuple[dict, list[dict]]:
                     prop_spec = {"type": "number"}
                 else:
                     prop_spec = {"type": "string"}
-            param_name = key
-            if param_name in used_values and used_values[param_name] != value:
-                candidate = f"{node.get('id', 'step')}_{key}"
-                if not candidate.isidentifier():
-                    continue
-                param_name = candidate
+            param_name = _semantic_param_name(
+                key, node["tool"], spec, set(used_values.keys()), str(node.get("id", "step")),
+            )
+            if not param_name.isidentifier():
+                continue
             prop_spec["default"] = value
             properties[param_name] = prop_spec
             if param_name not in required:
                 required.append(param_name)
             used_values[param_name] = value
+            value_to_param[(key, value)] = param_name
+            if is_path_key and isinstance(value, str):
+                path_value_to_param[value] = param_name
             node["args"][key] = "{{inputs." + param_name + "}}"
 
+        new_nodes.append(node)
+        if _is_read_tool(node["tool"], spec) and node.get("id"):
+            prior_read_ids.append(str(node["id"]))
+
     if not properties:
-        return {}, new_nodes
+        return {}, raw_nodes
     schema: dict = {
         "type": "object",
         "properties": properties,

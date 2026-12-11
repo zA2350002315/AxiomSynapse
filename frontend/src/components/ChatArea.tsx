@@ -26,6 +26,7 @@ export default function ChatArea() {
     const messages=active ? useConsole.getState().sessions[active]?.messages : [];
     if(messages?.[messages.length-1]?.taskClarification) useUi.setState({tasksOpen:true,taskFocusId:null});
   },[active]);
+  const busy = useConsole((s) => (s.active ? s.busyThreads.has(s.active) : false));
   const selectedModel = useConsole((s) => s.settings.model);
   // 「其他正在生成」的会话 id：用于切走后顶栏指示器跳回（当前会话生成中不显示）
   const otherBusyId = useConsole((s) => {
@@ -118,10 +119,10 @@ export default function ChatArea() {
   const [searchIdx, setSearchIdx] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  /* ---------- 上下文用量统计（轮询） ---------- */
+  /* ---------- 上下文用量统计（按需拉取，仅生成中低频轮询，避免空闲 429） ---------- */
   const [ctxStats, setCtxStats] = useState<ContextStats | null>(null);
   useEffect(() => {
-    if (!active) { setCtxStats(null); return; }
+    if (!active || allMsgs.length === 0) { setCtxStats(null); return; }
     let cancelled = false;
     const fetchCtx = async () => {
       try {
@@ -129,10 +130,13 @@ export default function ChatArea() {
         if (!cancelled) setCtxStats(s);
       } catch { /* 静默失败，不影响聊天 */ }
     };
-    fetchCtx();
-    const timer = setInterval(fetchCtx, 5000);
+    void fetchCtx();
+    if (!busy) return () => { cancelled = true; };
+    const timer = setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) void fetchCtx();
+    }, 10000);
     return () => { cancelled = true; clearInterval(timer); };
-    }, [active, selectedModel]);
+  }, [active, selectedModel, allMsgs.length, busy]);
 
   const matches = useMemo(() => {
     if (!searchQuery.trim()) return [];
@@ -161,21 +165,23 @@ export default function ChatArea() {
     scrollToMsg(matches[next]);
   };
 
-  /* Ctrl+F 打开搜索，Esc 关闭 */
+  /* Ctrl+F 打开搜索，Esc 关闭（排除 Ctrl+Shift+F 专注模式冲突） */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.key.toLowerCase() === "f") {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "f") {
         e.preventDefault();
         setSearchOpen(true);
         setTimeout(() => searchInputRef.current?.focus(), 50);
       }
       if (e.key === "Escape" && searchOpen) {
+        e.preventDefault();
+        e.stopPropagation();
         setSearchOpen(false);
         setSearchQuery("");
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [searchOpen]);
 
 
@@ -196,11 +202,24 @@ export default function ChatArea() {
 
 
 
-  // 切换会话时重置未读计数、滚动位置；virtualizer 的 count 随 allMsgs 自动切换
+  const prevMsgCountRef = useRef(allMsgs.length);
+
+  // 切换会话或清空为空会话时重置未读计数、滚动位置与「回到底部」按钮
   useEffect(() => {
     setUnreadCount(0);
+    setShowJump(false);
     isAtBottomRef.current = true;
+    prevMsgCountRef.current = allMsgs.length;
+    if (msgAreaRef.current) msgAreaRef.current.scrollTop = 0;
   }, [active]);
+
+  useEffect(() => {
+    if (allMsgs.length === 0) {
+      setUnreadCount(0);
+      setShowJump(false);
+      isAtBottomRef.current = true;
+    }
+  }, [allMsgs.length]);
 
   const onScroll = () => {
     const el = msgAreaRef.current;
@@ -227,12 +246,14 @@ export default function ChatArea() {
 
   useEffect(() => {
     const el = msgAreaRef.current;
-    if (!el) return;
-    // 只有用户在底部时才自动滚动；否则计数未读消息，提示用户
+    const prevCount = prevMsgCountRef.current;
+    prevMsgCountRef.current = allMsgs.length;
+    if (!el || allMsgs.length === 0) return;
+    // 只有用户在底部时才自动滚动；否则仅在消息数量增长时计数未读
     if (isAtBottomRef.current) {
       el.scrollTop = el.scrollHeight;
-    } else {
-      setUnreadCount((c) => c + 1);
+    } else if (allMsgs.length > prevCount) {
+      setUnreadCount((c) => c + (allMsgs.length - prevCount));
     }
   }, [allMsgs.length, active]);
 
@@ -320,6 +341,7 @@ export default function ChatArea() {
   // 流式输出时 traceEvents 高频变化，useDeferredValue 让成本聚合在空闲时计算，不阻塞渲染
   const deferredEvents = useDeferredValue(traceEvents);
   const cost = useMemo(() => {
+    if (allMsgs.length === 0) return { tok: 0, rounds: 0, pct: null };
     let tok = 0, rounds = 0, hit = 0, pt = 0;
     for (const e of deferredEvents) {
       if (e.event !== "node_end" || !e.usage) continue;
@@ -332,7 +354,7 @@ export default function ChatArea() {
       if ((e.node || "").includes("llm")) rounds += 1;
     }
     return { tok, rounds, pct: pt > 0 ? Math.round((hit / pt) * 100) : null };
-  }, [deferredEvents]);
+  }, [deferredEvents, allMsgs.length]);
 
   return (
     <section id="chat" className="panel" style={{ position: "relative" }} aria-label="聊天区域">
@@ -383,7 +405,7 @@ export default function ChatArea() {
 
       <div id="msgArea" ref={msgAreaRef} onScroll={onScroll} onWheel={onUserScroll} onTouchMove={onUserScroll} onPointerDown={onUserScroll}
         onKeyDownCapture={(event) => { if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) onUserScroll(); }} aria-live="polite" aria-label="消息列表">
-        {(showJump || unreadCount > 0) && (
+        {allMsgs.length > 0 && (showJump || unreadCount > 0) && (
           <button className="jump-bottom" onClick={jumpBottom} title={unreadCount > 0 ? `${unreadCount} 条新消息` : "回到底部"}>
             <ArrowDown size={ICON_SIZE} />
             {unreadCount > 0 && <span className="jump-badge">{unreadCount > 99 ? "99+" : unreadCount}</span>}

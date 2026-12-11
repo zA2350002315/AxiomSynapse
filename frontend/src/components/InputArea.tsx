@@ -114,6 +114,7 @@ export default function InputArea() {
     // 每次打开时刷新配置（设置页添加新模型后能立即看到）
     if (!mOpen) {
       loadModels();
+      setTplOpen(false);
     }
     setMOpen(!mOpen);
   };
@@ -205,11 +206,13 @@ export default function InputArea() {
       const d = localStorage.getItem(draftKey());
       if (d) {
         ta.value = d;
+        setSlashDraft(d);
         autoSize();
         setFootHint("已恢复上次未发送的内容");
         setTimeout(() => setFootHint(""), 3000);
       } else {
         ta.value = "";
+        setSlashDraft("");
         autoSize();
       }
     } catch { /* ignore */ }
@@ -255,6 +258,7 @@ export default function InputArea() {
     else i = i === -1 ? -1 : (i + 1 >= h.length ? -1 : i + 1);
     histIdxRef.current = i;
     ta.value = i === -1 ? "" : h[i];
+    setSlashDraft(ta.value);
     ta.setSelectionRange(ta.value.length, ta.value.length);
     autoSize();
   };
@@ -300,6 +304,7 @@ export default function InputArea() {
     pushHistory(text);
     try { localStorage.removeItem(draftKey()); } catch { /* ignore */ }
     ta.value = "";
+    setSlashDraft("");
     autoSize();
   };
 
@@ -307,10 +312,33 @@ export default function InputArea() {
 
   /* ---------- Prompt 模板库（P1，2026-09-06） ---------- */
   const [tplOpen, setTplOpen] = useState(false);
+  const tplRef = useRef<HTMLDivElement>(null);
   const [customTpls, setCustomTpls] = useState<{ name: string; content: string }[]>([]);
   const [showAddTpl, setShowAddTpl] = useState(false);
   const [newTplName, setNewTplName] = useState("");
   const [newTplContent, setNewTplContent] = useState("");
+
+  useEffect(() => {
+    if (!tplOpen) return;
+    const onOutside = (e: PointerEvent) => {
+      if (tplRef.current && !tplRef.current.contains(e.target as Node)) {
+        setTplOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setTplOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onOutside, true);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("pointerdown", onOutside, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [tplOpen]);
 
   useEffect(() => {
     try {
@@ -343,6 +371,8 @@ export default function InputArea() {
     const before = ta.value.slice(0, start);
     const after = ta.value.slice(end);
     ta.value = before + content + after;
+    setSlashDraft(ta.value);
+    histIdxRef.current = -1;
     ta.focus();
     ta.setSelectionRange(before.length + content.length, before.length + content.length);
     autoSize();
@@ -368,6 +398,7 @@ export default function InputArea() {
   const pickSlash = (c: SlashCmd) => {
     if (taRef.current) {
       taRef.current.value = c.cmd;
+      setSlashDraft(c.cmd);
       taRef.current.focus();
       autoSize();
     }
@@ -390,17 +421,24 @@ export default function InputArea() {
       }
     }
     if (e.key === "Escape") {
-      // busy 状态下 Esc 优先停止生成，同时关闭弹层
-      if (busy) {
+      if (slashMatches.length > 0 || tplOpen || mOpen || helpOpen) {
         e.preventDefault();
-        void stop();
+        e.stopPropagation();
+        setSlashDraft("");
+        setTplOpen(false);
         setMOpen(false);
         setHelpOpen(false);
+        return;
+      }
+      // busy 状态下 Esc 停止生成
+      if (busy) {
+        e.preventDefault();
+        e.stopPropagation();
+        void stop();
         setFootHint("已停止生成");
         setTimeout(() => setFootHint(""), 2500);
         return;
       }
-      if (mOpen || helpOpen) { setMOpen(false); setHelpOpen(false); e.preventDefault(); return; }
       return;
     }
     // 输入历史：↑ 召回（空输入或已在导航中），↓ 前进到末尾回空
@@ -516,19 +554,11 @@ export default function InputArea() {
         <Button variant="ghost" size="sm" icon={<FolderOpen />} onClick={openDirPicker} className="composer-directory" title={`选择工作目录：${workdir || "默认 workspace"}`}>
           {workdir ? workdir.split(/[\\/]/).filter(Boolean).pop() || workdir : "工作目录"}
         </Button>
-        <Button variant="ghost" size="sm" icon={<Sparkles />} onClick={() => setTplOpen(!tplOpen)} title="Prompt 模板" ariaExpanded={tplOpen}>
-          模板
-        </Button>
-        <SlashMenu
-          helpOpen={helpOpen}
-          slashMatches={slashMatches}
-          slashIdx={slashIdx}
-          allCmds={SLASH_CMDS}
-          onPickHelp={(c) => { c.run(); setHelpOpen(false); }}
-          onPickSlash={(c) => { if (taRef.current) taRef.current.value = c.cmd; doSend(); }}
-          onHoverSlash={setSlashIdx}
-        />
-        {tplOpen && (
+        <div ref={tplRef} style={{ display: "contents" }}>
+          <Button variant="ghost" size="sm" icon={<Sparkles />} onClick={() => { if (!tplOpen) setMOpen(false); setTplOpen(!tplOpen); }} title="Prompt 模板" ariaExpanded={tplOpen}>
+            模板
+          </Button>
+          {tplOpen && (
           <div className="prompt-tpl-panel">
             <div className="tpl-section-title">内置模板</div>
             <div className="tpl-grid">
@@ -566,23 +596,33 @@ export default function InputArea() {
               </div>
             )}
           </div>
-        )}
+          )}
+        </div>
+        <SlashMenu
+          helpOpen={helpOpen}
+          slashMatches={slashMatches}
+          slashIdx={slashIdx}
+          allCmds={SLASH_CMDS}
+          onPickHelp={(c) => { c.run(); setHelpOpen(false); }}
+          onPickSlash={(c) => { if (taRef.current) taRef.current.value = c.cmd; doSend(); }}
+          onHoverSlash={setSlashIdx}
+        />
         <textarea
           id="msgInput"
           disabled={taskSending}
           ref={taRef}
           placeholder={isConnected ? "发消息…（Enter 发送，/ 命令，Ctrl+V 粘贴图片，拖文件到此处）" : "服务连接中…请稍候再发送"}
           aria-label="消息输入框"
-          onInput={(e) => { const v = (e.target as HTMLTextAreaElement).value; setSlashDraft(v); setSlashIdx(0); autoSize(); saveDraft(v); }}
+          onInput={(e) => { const v = (e.target as HTMLTextAreaElement).value; histIdxRef.current = -1; setSlashDraft(v); setSlashIdx(0); autoSize(); saveDraft(v); }}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
           rows={1}
         />
         <Button variant="ghost" size="icon" icon={<Paperclip />} onClick={() => fileRef.current?.click()} title="添加附件" />
         {busy ? (
-          <Button variant="danger" size="icon" icon={<Square />} onClick={() => void stop()} title="停止" />
+          <Button variant="danger" size="icon" icon={<Square />} onClick={() => void stop()} title="停止" className="stop-btn" />
         ) : (
-          <Button variant="primary" size="icon" icon={<Send />} onClick={doSend} disabled={!isConnected} title={isConnected ? "发送" : "服务未连接"} className="send-btn" />
+          <Button variant="primary" size="icon" icon={<Send />} onClick={doSend} disabled={!isConnected || taskSending} title={isConnected ? "发送" : "服务未连接"} className="send-btn" />
         )}
       </div>
     </div>

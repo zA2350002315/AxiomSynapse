@@ -9,17 +9,13 @@ import { Skeleton } from "./ui";
    紧凑卡片：当前路径 + 面包屑 + 快捷位置 + 目录列表 + 路径输入。
    点击遮罩或 ✕ 关闭；选定后即时写入运行时设置。 */
 
-// 快捷位置：Windows 常见目录。USERPROFILE 在浏览器端不可直接读取，
-// 用后端 browse 接口返回的盘符拼接常见路径（不存在时 browse 会报错，UI 兜底）。
+// 快捷位置：后端 /api/browse 支持 Path(raw).expanduser()，直接用 ~/ 解析当前用户目录。
 const QUICK_DIRS = [
-  { label: "桌面", suffix: "Desktop" },
-  { label: "文档", suffix: "Documents" },
-  { label: "下载", suffix: "Downloads" },
+  { label: "主目录", path: "~" },
+  { label: "桌面", path: "~/Desktop" },
+  { label: "文档", path: "~/Documents" },
+  { label: "下载", path: "~/Downloads" },
 ];
-
-function quickPath(suffix: string, drive: string): string {
-  return drive + "Users\\" + suffix;
-}
 
 export default function DirPicker() {
   const open = useUi((s) => s.dirPickerOpen);
@@ -43,9 +39,15 @@ export default function DirPicker() {
   // Esc 关闭目录选择器
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !useUi.getState().confirmMsg) {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [open, close]);
 
   const load = async (p: string) => {
@@ -163,7 +165,8 @@ export default function DirPicker() {
               <button type="button" className="dir-crumb up" onClick={() => load(parent)} title="上级目录" aria-label="上级目录">↩</button>
             )}
             {breadcrumbs.map((seg, i) => {
-              const subPath = breadcrumbs.slice(0, i + 1).join("/");
+              const joined = breadcrumbs.slice(0, i + 1).join("/");
+              const subPath = i === 0 && /^[A-Za-z]:$/.test(seg) ? `${seg}/` : joined;
               const isLast = i === breadcrumbs.length - 1;
               return (
                 <span key={i} className="dir-crumb-sep">
@@ -185,15 +188,11 @@ export default function DirPicker() {
 
         {/* 快捷位置 */}
         <div className="dir-card-quick">
-          {QUICK_DIRS.map((q) => {
-            const drive = current ? current.replace(/\\/g, "/").split("/")[0] + "\\" : "C:\\";
-            const p = quickPath(q.suffix, drive);
-            return (
-              <button key={q.label} className="dir-quick-btn" onClick={() => load(p)}>
-                {q.label}
-              </button>
-            );
-          })}
+          {QUICK_DIRS.map((q) => (
+            <button key={q.label} className="dir-quick-btn" onClick={() => load(q.path)}>
+              {q.label}
+            </button>
+          ))}
         </div>
 
         {/* 目录列表 */}

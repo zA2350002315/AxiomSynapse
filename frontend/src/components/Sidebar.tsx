@@ -56,6 +56,7 @@ function bucketOf(ts: number): Bucket {
 export default function Sidebar() {
   const sessions = useConsole((s) => s.sessions);
   const active = useConsole((s) => s.active);
+  const busyThreads = useConsole((s) => s.busyThreads);
   const model = useConsole((s) => s.settings.model);
   const modelLabel = useConsole((s) => s.modelLabel);
   const xeState = useXiaoEState();
@@ -223,6 +224,7 @@ export default function Sidebar() {
                 id={id}
                 session={s}
                 active={id === active}
+                busy={busyThreads.has(id)}
                 selectMode={selectMode}
                 selected={selected.has(id)}
                 renaming={renaming === id}

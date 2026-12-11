@@ -220,7 +220,7 @@ def test_promote_program_parameterizes_candidate_for_llm_smart_reuse(tmp_path, m
     assert promoted["ok"] is True
     assert promoted["routed"] is True
     assert promoted["parameterized"] is True
-    assert set(promoted["input_schema"]["properties"].keys()) == {"path", "limit"}
+    assert set(promoted["input_schema"]["properties"].keys()) == {"input_path", "limit"}
     assert "task-cand001" in engine._routable_programs
 
     selected = select_program_candidates("帮我梳理新的目标文件", engine.list_programs())
@@ -230,7 +230,7 @@ def test_promote_program_parameterizes_candidate_for_llm_smart_reuse(tmp_path, m
         try:
             res = await engine.run_program(
                 "task-cand001", "reuse-1", "分析 docs/architecture.md",
-                arguments={"path": "docs/architecture.md", "limit": 10},
+                arguments={"input_path": "docs/architecture.md", "limit": 10},
             )
             assert not res.get("error"), res
             assert res["program"]["status"] == "verified", res
@@ -261,7 +261,7 @@ def test_zero_manual_step_auto_capture_parameterizes_and_llm_autonomously_reuses
             assert auto_prog and auto_prog["automatic"] is True
             pid = auto_prog["id"]
             art = engine._programs[pid]
-            assert art.input_schema and {"path", "source", "output_path"}.issubset(art.input_schema["properties"])
+            assert art.input_schema and {"input_path", "source", "output_path"}.issubset(art.input_schema["properties"])
 
             # 2) New conversation asks naturally for a different file: LLM automatically sees
             #    the auto-learned program in its directory and calls program_call with new args.
@@ -286,7 +286,7 @@ def test_zero_manual_step_auto_capture_parameterizes_and_llm_autonomously_reuses
                                     "program_id": pid,
                                     "input": "帮我把 other.txt 整理成 other_report.json 报表",
                                     "arguments": {
-                                        "path": str(other),
+                                        "input_path": str(other),
                                         "source": str(other),
                                         "output_path": str(other_out),
                                     },
@@ -310,5 +310,90 @@ def test_zero_manual_step_auto_capture_parameterizes_and_llm_autonomously_reuses
             await finish(engine)
 
     asyncio.run(scenario())
+
+
+def test_read_write_parameterization_inserts_llm_synthesis_and_blocks_static_large_write():
+    from app.program.lifecycle import extract_parameterizable_schema
+    from synapse_agent.tools import ToolRegistry
+
+    reg = ToolRegistry()
+
+    def read_file(path: str) -> str:
+        return f"contents of {path}"
+
+    def write_file(path: str, content: str) -> str:
+        return f"wrote {path}"
+
+    def code_exec(code: str, timeout: int = 30) -> str:
+        return "executed"
+
+    reg.register(read_file, read_only=True)
+    reg.register(write_file, read_only=False)
+    reg.register(code_exec, read_only=False)
+
+    # Case A: read_file -> write_file -> read_file(verify same output) deduplicates output_path,
+    # inserts synth_step_1 llm_call node, and ignores mechanical args like timeout
+    nodes = [
+        {"id": "step_0", "kind": "tool", "tool": "read_file", "args": {"path": "demo_a.txt"}},
+        {"id": "step_1", "kind": "tool", "tool": "write_file", "args": {"path": "report_a.md", "content": "旧统计报告 " * 60}},
+        {"id": "step_2", "kind": "tool", "tool": "read_file", "args": {"path": "report_a.md"}},
+        {"id": "done", "kind": "answer", "template": "ok"},
+    ]
+    schema, param_nodes = extract_parameterizable_schema(nodes, reg)
+    assert set(schema["properties"].keys()) == {"input_path", "output_path"}
+    assert "content" not in schema["properties"]
+    assert [n["id"] for n in param_nodes] == ["step_0", "synth_step_1", "step_1", "step_2", "done"]
+    assert param_nodes[1]["kind"] == "llm_call"
+    assert "{{step_0.output}}" in param_nodes[1]["prompt"]
+    assert param_nodes[2]["args"]["content"] == "{{synth_step_1.output}}"
+    assert param_nodes[2]["args"]["path"] == "{{inputs.output_path}}"
+    assert param_nodes[3]["args"]["path"] == "{{inputs.output_path}}"
+
+    # Case B: code_exec is NOT treated as file-write content synthesis, and timeout is skipped
+    exec_nodes = [
+        {"id": "step_0", "kind": "tool", "tool": "read_file", "args": {"path": "demo_a.txt"}},
+        {"id": "step_1", "kind": "tool", "tool": "code_exec", "args": {"code": "print(1)", "timeout": 30}},
+        {"id": "done", "kind": "answer", "template": "ok"},
+    ]
+    exec_schema, exec_param_nodes = extract_parameterizable_schema(exec_nodes, reg)
+    assert "timeout" not in exec_schema["properties"]
+    assert all(n["kind"] != "llm_call" for n in exec_param_nodes)
+
+    # Case C: standalone fixture write_file without preceding read refuses parameterization
+    static_nodes = [
+        {"id": "step_0", "kind": "tool", "tool": "write_file", "args": {"path": "app.html", "content": "<html>" + ("x" * 300) + "</html>"}},
+        {"id": "done", "kind": "answer", "template": "ok"},
+    ]
+    static_schema, _ = extract_parameterizable_schema(static_nodes, reg)
+    assert static_schema == {}
+
+
+def test_memory_vector_cache_and_batched_ensure_vecs(tmp_path):
+    from app.memory.store import MemoryStore
+
+    store = MemoryStore(str(tmp_path / "mem.db"))
+    embed_calls = []
+
+    def fake_embed(text: str):
+        embed_calls.append(text)
+        return [1.0, 0.0] if "架构" in text else [0.0, 1.0]
+
+    store.set_embed_fn(fake_embed)
+    store.add("fact", "项目采用 FastAPI 架构设计", source="user")
+    store.add("fact", "今天天气不错", source="user")
+    store.add_scene("t1", "讨论 FastAPI 架构优化")
+    store._ensure_vecs(limit=10)
+    store._ensure_scene_vecs(limit=10)
+    assert len(embed_calls) == 3
+
+    hits = store.search("系统架构", k=2)
+    assert hits and "架构" in hits[0]["content"]
+    scene_hits = store._scene_vec_hits("系统架构", k=2, min_sim=0.5, limit=10)
+    assert scene_hits and "架构" in scene_hits[0]["digest"]
+    # Second search reuses cached parsed vectors
+    assert len(store._vec_cache_store()) >= 3
+    hits2 = store.search("系统架构", k=2)
+    assert hits2 and hits2[0]["id"] == hits[0]["id"]
+
 
 

@@ -212,9 +212,18 @@ class ProgramArtifact(BaseModel):
             if arguments:
                 raise ValueError("此程序未声明可变输入")
             return self.model_copy(deep=True)
-        values = arguments if arguments is not None else {
-            key: prop["default"] for key, prop in self.input_schema.get("properties", {}).items()
-            if isinstance(prop, dict) and "default" in prop}
+        props = self.input_schema.get("properties", {}) if isinstance(self.input_schema, dict) else {}
+        req = set(self.input_schema.get("required") or []) if isinstance(self.input_schema, dict) else set()
+        if arguments is None:
+            values = {
+                key: prop["default"] for key, prop in props.items()
+                if isinstance(prop, dict) and "default" in prop
+            }
+        else:
+            values = dict(arguments)
+            for key, prop in props.items():
+                if key not in values and key not in req and isinstance(prop, dict) and "default" in prop:
+                    values[key] = prop["default"]
         errors = list(Draft202012Validator(self.input_schema).iter_errors(values))
         if errors:
             raise ValueError("程序输入不符合声明：" + "; ".join(e.message for e in errors[:3]))

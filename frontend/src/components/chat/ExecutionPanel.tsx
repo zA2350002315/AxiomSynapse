@@ -28,10 +28,16 @@ const EMPTY_EVENTS: never[] = [];
 export default memo(function ExecutionPanel() {
   const { active, busy, messageId, pending, stopped, duration, task } = useConsole(executionContext, shallow);
   const open = useUi((state) => state.executionOpen);
+  const storeTab = useUi((state) => state.executionTab);
   const events = useTrace((state) => open && busy ? state.events : EMPTY_EVENTS);
   const setOpen = useUi((state) => state.setExecutionOpen);
   const confirmMsg = useUi((state) => state.confirmMsg);
-  const [tab, setTab] = useState<PanelTab>("task-tools");
+  const [tab, setTabState] = useState<PanelTab>(storeTab);
+  const setTab = (next: PanelTab) => {
+    setTabState(next);
+    useUi.setState({ executionTab: next });
+  };
+  useEffect(() => { setTabState(storeTab); }, [storeTab]);
   const [data, setData] = useState<{ session: TaskExecution; programs: ProgramSummary[] } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -52,7 +58,7 @@ export default memo(function ExecutionPanel() {
   useEffect(() => {
     if (preview && open && (drawerRef.current?.contains(document.activeElement) || document.activeElement === document.body)) previewRef.current?.focus();
   }, [preview]);
-  useEffect(() => { setTab("task-tools"); }, [active]);
+  useEffect(() => { setTabState("task-tools"); }, [active]);
   useEffect(() => () => setOpen(false), [setOpen]);
   useEffect(() => {
     scope.current += 1;
@@ -159,7 +165,7 @@ export default memo(function ExecutionPanel() {
 
   return <aside className="task-drawer" id="task-drawer" ref={drawerRef} role="complementary" aria-hidden={!open} data-open={open} aria-labelledby="task-drawer-title"
     onKeyDown={(event) => {
-      if (event.key === "Escape" && !confirmMsg) { event.stopPropagation(); close(); }
+      if (event.key === "Escape" && !confirmMsg) { event.preventDefault(); event.stopPropagation(); close(); }
     }}>
         <header className="task-drawer-head">
           <h2 id="task-drawer-title">本轮任务</h2>

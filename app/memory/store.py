@@ -406,29 +406,29 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
         except sqlite3.OperationalError:
             pass
 
-        # 路 2：语义向量（可选；自愈补嵌后余弦排名，只取前 20）
+        # 路 2：语义向量（可选；后台非阻塞补嵌 + 缓存向量余弦排名，只取前 20）
         sem_rank: Dict[int, int] = {}
         fn = getattr(self, "_embed_fn", None)
         if fn and query:
             try:
-                self._ensure_vecs()
-                _t0 = time.time()
-                qv = fn(query)
-                if qv:
+                self._schedule_vec_backfill(facts=True)
+                qv_raw = fn(query)
+                if qv_raw:
                     import math as _math
+                    qv = tuple(float(x) for x in qv_raw)
+                    nq = _math.sqrt(sum(a * a for a in qv)) or 1.0
+                    qlen = len(qv)
                     with self._conn() as c:
                         vrows = c.execute("SELECT fact_id, vec FROM fact_vec").fetchall()
                     scored = []
                     for fid, blob in vrows:
-                        try:
-                            vec = json.loads(blob)
-                        except Exception:  # noqa: BLE001
+                        parsed = self._parse_cached_vec("fact", int(fid), blob)
+                        if parsed is None:
                             continue
-                        if len(vec) != len(qv):
+                        vec, nv = parsed
+                        if len(vec) != qlen:
                             continue
                         dot = sum(a * b for a, b in zip(qv, vec))
-                        nq = _math.sqrt(sum(a * a for a in qv)) or 1.0
-                        nv = _math.sqrt(sum(b * b for b in vec)) or 1.0
                         scored.append((int(fid), dot / (nq * nv)))
                     scored.sort(key=lambda x: -x[1])
                     for rank, (fid, _s) in enumerate(scored[:20], 1):

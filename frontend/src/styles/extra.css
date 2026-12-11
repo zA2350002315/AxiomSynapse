@@ -676,7 +676,7 @@
 .slash-item.sel b{color:#c24572}
 
 /* ============ T3：触屏无 hover——消息操作条常显 + 触控目标达标 ============ */
-@media (hover: none) {
+@media (hover: none) and (pointer: coarse) and (max-width: 760px) {
   .msg-acts{opacity:1;gap:8px}
   .msg-acts .act-btn{min-height:40px;padding:6px 12px}
 }
@@ -4616,15 +4616,14 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{
   #sidebar{ width:min(86vw,280px); }
 }
 
-/* ---- 触控目标统一 >=44px（无鼠标 hover 的触屏设备） ---- */
-@media (hover: none){
-  .chat-top .ui-btn{ min-height:44px; min-width:44px; }
+/* ---- 触控目标统一 >=44px（仅移动端纯触屏，避免带触控屏的 Windows 桌面被放大） ---- */
+@media (hover: none) and (pointer: coarse) and (max-width: 760px){
+  .chat-top .ui-btn{ min-height:40px; min-width:40px; }
   .jump-bottom{ width:44px; height:44px; min-width:44px; min-height:44px; }
-  .chat-search-btn{ width:44px; height:44px; min-width:44px; min-height:44px; }
-  .s-pin-btn,.s-ren-btn,.s-del{ width:44px; height:44px; min-width:44px; min-height:44px; }
-  .msg-acts .ui-btn{ min-height:44px; }
-  .conn-retry{ min-height:44px; padding:8px 14px; }
-  .att-cancel{ width:44px; height:44px; min-width:44px; min-height:44px; }
+  .chat-search-btn{ width:40px; height:40px; min-width:40px; min-height:40px; }
+  .msg-acts .ui-btn{ min-height:40px; }
+  .conn-retry{ min-height:40px; padding:8px 14px; }
+  .att-cancel{ width:36px; height:36px; min-width:36px; min-height:36px; }
 }
 
 /* ---- 虚拟滚动：msg-wrapper 用 transform 定位，禁止过渡 transform 否则滚动插值卡顿；

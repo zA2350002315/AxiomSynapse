@@ -24,12 +24,30 @@ function _setStatus(s: ConnStatus) {
   }
 }
 
+let _consecutiveFailures = 0;
+
 async function _checkHealth(): Promise<boolean> {
   try {
-    const r = await fetch("/api/health", { signal: AbortSignal.timeout(8000) });
-    return r.ok;
+    const r = await fetch("/api/health", {
+      signal: AbortSignal.timeout(8000),
+      cache: "no-store",
+    });
+    // HTTP 429 表示后端在线但触发限流，不应误报为「后端正在重启」
+    return r.ok || r.status === 429;
   } catch {
     return false;
+  }
+}
+
+function _applyHealthResult(ok: boolean) {
+  if (ok) {
+    _consecutiveFailures = 0;
+    _setStatus("connected");
+    return;
+  }
+  _consecutiveFailures += 1;
+  if (_consecutiveFailures >= 2) {
+    _setStatus("disconnected");
   }
 }
 
@@ -39,7 +57,7 @@ function _ensurePoller() {
   if (_poller) return;
   _poller = setInterval(async () => {
     const ok = await _checkHealth();
-    _setStatus(ok ? "connected" : "disconnected");
+    _applyHealthResult(ok);
   }, 5000);
 }
 
@@ -61,7 +79,7 @@ export function useConnectionStatus(): {
     const fn = (s: ConnStatus) => setStatus(s);
     _listeners.add(fn);
     // 立即检查一次
-    _checkHealth().then((ok) => _setStatus(ok ? "connected" : "disconnected"));
+    _checkHealth().then(_applyHealthResult);
     return () => {
       _listeners.delete(fn);
     };
@@ -74,7 +92,13 @@ export function useConnectionStatus(): {
   const reconnect = useCallback(async () => {
     setStatus("checking");
     const ok = await _checkHealth();
-    _setStatus(ok ? "connected" : "disconnected");
+    if (ok) {
+      _consecutiveFailures = 0;
+      _setStatus("connected");
+    } else {
+      _consecutiveFailures = 2;
+      _setStatus("disconnected");
+    }
     return ok;
   }, []);
 

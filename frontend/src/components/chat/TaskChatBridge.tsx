@@ -17,15 +17,28 @@ import '../../styles/task-center.css';
 // Tasks share the message stream and composer. There is no workspace shell or task panel.
 export function TaskChatBridge(){
   const thread=useConsole(s=>s.active);
+  const tasksOpen=useUi(s=>s.tasksOpen);
   const [tasks,setTasks]=useState<WorkspaceTask[]>([]),[error,setError]=useState('');
   const refresh=async()=>{if(thread){const result=await listWorkspaceTasks(thread);if(useConsole.getState().active===thread)setTasks(result.tasks.filter(task=>task.metadata.workspace));}};
+  const hasActiveTask=tasks.some(task=>task.status==='pending' || task.status==='running');
   useEffect(()=>{
-    if(!thread)return;
+    if(!thread){setTasks([]);setError('');return;}
     let live=true,checking=false;
-    const poll=async()=>{if(checking)return;checking=true;try{const result=await listWorkspaceTasks(thread);if(live){setTasks(result.tasks.filter(task=>task.metadata.workspace));setError('');}}catch(reason){if(live)setError(String(reason instanceof Error?reason.message:reason));}finally{checking=false;}};
-    void poll();const timer=setInterval(()=>void poll(),2000);
+    const poll=async()=>{
+      if(checking)return;
+      checking=true;
+      try{
+        const result=await listWorkspaceTasks(thread);
+        if(live){setTasks(result.tasks.filter(task=>task.metadata.workspace));setError('');}
+      }catch(reason){
+        if(live)setError(String(reason instanceof Error?reason.message:reason));
+      }finally{checking=false;}
+    };
+    void poll();
+    if(!hasActiveTask && !tasksOpen)return()=>{live=false;};
+    const timer=setInterval(()=>{if(typeof document==='undefined' || !document.hidden)void poll();},3000);
     return()=>{live=false;clearInterval(timer);};
-  },[thread]);
+  },[thread,hasActiveTask,tasksOpen]);
   if(!tasks.length && !error)return null;
   return <div className="task-message-stream" aria-label="任务消息">
     {tasks.slice().reverse().map(task=><TaskMessages key={task.task_id} task={task} refresh={refresh}/>)}

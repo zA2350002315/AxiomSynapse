@@ -117,7 +117,10 @@ def estimate_token_reservation(messages: Any, options: Any = None,
     except (TypeError, ValueError, OverflowError):
         return None
     message_count = len(messages) if isinstance(messages, list) else 1
-    return len(payload) + message_count * 8 + output_limit + 32
+    # 混合 JSON Schema（ASCII 为主）与中文正文按 ~3 字符/token 估算，避免 87 个工具 schema 预扣膨胀 3~4 倍
+    est_input = (len(payload) + 2) // 3
+    est_output = min(output_limit, 16384)
+    return est_input + message_count * 8 + est_output + 32
 
 
 def reserve_daily_token_usage(owner_id: str, requested_tokens: Optional[int]) -> Optional[str]:

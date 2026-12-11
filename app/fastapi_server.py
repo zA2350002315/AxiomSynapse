@@ -162,6 +162,7 @@ _AUTH_WHITELIST = [
     "/api/auth/login",
     "/api/auth/register",
     "/api/auth/refresh",
+    "/api/health",
     "/api/health/live",
     "/api/health/ready",
     "/api/docs",

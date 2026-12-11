@@ -333,9 +333,10 @@ export const useConsole = create<ConsoleState>()(
             toast("清空失败，历史消息已保留，请重试");
             return;
           }
-          updateSession(t, (s) => ({ ...s, messages: [] }));
+          updateSession(t, (s) => ({ ...s, title: "新会话", messages: [] }));
           syncAndBroadcast(t, "clear");
-          void useTrace.getState().loadForThread(t);
+          useTrace.getState().clearThread(t);
+          useTrace.setState({ events: [], toolBuffer: [] });
           toast("已清空，开始新对话");
         },
 

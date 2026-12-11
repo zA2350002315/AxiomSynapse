@@ -111,6 +111,7 @@ export function EmptyState() {
       <p className="hello-description">描述你的目标，小 E 会和你一起推进。</p>
       <div className="task-composer">
         <textarea
+          id="msgInput"
           ref={taRef}
           disabled={taskSending}
           className="task-input"

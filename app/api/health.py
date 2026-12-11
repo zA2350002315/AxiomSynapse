@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import shutil
@@ -44,8 +45,10 @@ def check_database() -> Dict:
 
         try:
             conn = sqlite3.connect(str(db_path), timeout=2)
-            conn.execute("SELECT 1")
-            conn.close()
+            try:
+                conn.execute("SELECT 1")
+            finally:
+                conn.close()
             size_mb = db_path.stat().st_size / 1024 / 1024
             results[db_name] = {
                 "status": "ok",
@@ -152,8 +155,8 @@ async def liveness():
 
 @router.get("/ready")
 async def readiness():
-    """就绪探针 - 检查核心依赖是否可用。"""
-    db_check = check_database()
+    """就绪探针 - 检查核心依赖是否可用（线程池执行，不阻塞事件循环）。"""
+    db_check = await asyncio.to_thread(check_database)
 
     all_ok = db_check["status"] == "ok"
 
@@ -168,15 +171,22 @@ async def readiness():
 
 @router.get("/detailed")
 async def detailed():
-    """详细健康检查 - 所有依赖的详细状态。"""
+    """详细健康检查 - 并发在线程池执行阻塞探测，避免卡顿事件循环。"""
     start = time.perf_counter()
 
+    db_res, disk_res, redis_res, llm_res, auth_res = await asyncio.gather(
+        asyncio.to_thread(check_database),
+        asyncio.to_thread(check_disk_space),
+        asyncio.to_thread(check_redis),
+        asyncio.to_thread(check_llm_api),
+        asyncio.to_thread(check_auth),
+    )
     checks = {
-        "database": check_database(),
-        "disk": check_disk_space(),
-        "redis": check_redis(),
-        "llm_api": check_llm_api(),
-        "auth": check_auth(),
+        "database": db_res,
+        "disk": disk_res,
+        "redis": redis_res,
+        "llm_api": llm_res,
+        "auth": auth_res,
     }
 
     elapsed = (time.perf_counter() - start) * 1000

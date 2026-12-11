@@ -174,16 +174,20 @@ export default function App() {
         ui.toggleBottomLog();
         return;
       }
-      // Esc → 按浮层优先级从顶层向下关闭最上层一个；输入框内的 Esc 由组件自行处理
+      // Esc → 按浮层优先级从顶层向下关闭最上层一个；已被子组件处理或输入法组词中则跳过
       if (e.key === "Escape") {
-        const tag = (e.target as HTMLElement)?.tagName;
-        if (tag === "TEXTAREA" || tag === "INPUT") return;
+        if (e.defaultPrevented || e.isComposing) return;
+        if (ui.confirmMsg) { ui.confirmNo(); e.preventDefault(); return; }
         if (ui.lightboxSrc) { ui.closeLightbox(); e.preventDefault(); return; }
         if (ui.shortcutsHelpOpen) { ui.closeShortcutsHelp(); e.preventDefault(); return; }
         if (ui.dirPickerOpen) { ui.closeDirPicker(); e.preventDefault(); return; }
         if (ui.commandPaletteOpen) { ui.closeCommandPalette(); e.preventDefault(); return; }
         if (ui.settingsOpen) { ui.closeSettings(); e.preventDefault(); return; }
         if (ui.artifactsOpen) { ui.closeArtifacts(); e.preventDefault(); return; }
+        if (useCollabStore.getState().roomOpen) { useCollabStore.getState().setRoomOpen(false); e.preventDefault(); return; }
+        if (ui.executionOpen) { ui.setExecutionOpen(false); e.preventDefault(); return; }
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag === "TEXTAREA" || tag === "INPUT") return;
         if (ui.canvasOpen) { ui.closeCanvas(); e.preventDefault(); return; }
         if (ui.studioOpen) { ui.closeStudio(); e.preventDefault(); return; }
         if (ui.collabOpen) { ui.closeCollab(); e.preventDefault(); return; }

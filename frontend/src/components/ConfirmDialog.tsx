@@ -13,13 +13,19 @@ export default function ConfirmDialog() {
   // Esc 关闭（等同取消）
   useEffect(() => {
     if (!msg) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") no(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        no();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [msg, no]);
 
   return (
-    <div id="confirmMask" className={"confirm-mask" + (msg ? " show" : "")}>
+    <div id="confirmMask" className={"confirm-mask" + (msg ? " show" : "")} onClick={(e) => { if (e.target === e.currentTarget) no(); }}>
       <div className="confirm-box" ref={boxRef} role="dialog" aria-modal="true" aria-label="确认操作">
         <div id="confirmText" className="confirm-text">
           {msg}

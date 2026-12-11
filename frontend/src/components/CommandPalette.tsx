@@ -1,5 +1,5 @@
 ﻿import { useEffect, useMemo, useRef, useState } from "react";
-import { useUi } from "../store/ui";
+import { askConfirm, useUi } from "../store/ui";
 import { useConsole } from "../store/console";
 import { sessionsSorted } from "../store/console";
 import { useFocusTrap } from "../hooks/useFocusTrap";
@@ -50,17 +50,22 @@ export function CommandPalette() {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { e.preventDefault(); close(); }
+      if (e.key === "Escape" && !useUi.getState().confirmMsg) { e.preventDefault(); e.stopPropagation(); close(); }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [open, close]);
+
+  useEffect(() => {
+    if (!open) return;
+    modalRef.current?.querySelector<HTMLElement>(".cmdk-item.selected")?.scrollIntoView({ block: "nearest" });
+  }, [open, selected, query]);
 
   // 命令列表
   const commands = useMemo<CommandItem[]>(() => [
     // 会话
     { id: "new-session", label: "新建会话", icon: "💬", group: "会话", keywords: ["new", "新建", "会话", "chat"], action: () => { newSession(); close(); } },
-    { id: "clear-session", label: "清空当前会话", icon: "🧹", group: "会话", keywords: ["clear", "清空", "重置"], action: () => { clearThread(); close(); } },
+    { id: "clear-session", label: "清空当前会话", icon: "🧹", group: "会话", keywords: ["clear", "清空", "重置"], action: () => { close(); askConfirm("确定清空当前会话的全部消息吗？", () => void clearThread()); } },
     { id: "toggle-sidebar", label: "切换侧栏", icon: "📋", group: "会话", keywords: ["sidebar", "侧栏", "会话列表"], action: () => { toggleSb(); close(); } },
     // 设置
     { id: "settings-model", label: "设置 → 模型", icon: "🤖", group: "设置", keywords: ["model", "模型", "配置", "api", "key"], action: () => { openSettings(); switchTab("model"); close(); } },

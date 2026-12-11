@@ -1,6 +1,6 @@
-﻿import { memo, useState, type KeyboardEvent } from "react";
+﻿import { memo, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { sessionCost } from "../../lib/costStore";
-import { Pin, PinOff, Pencil, Trash2, Radio, Tag, ICON_SIZE_SM } from "../../lib/icons";
+import { MoreHorizontal, Pin, PinOff, Pencil, Trash2, Radio, ICON_SIZE_SM } from "../../lib/icons";
 import { SESSION_TAGS, getTag } from "../../lib/tags";
 import type { ChatMessage, Session } from "../../types";
 
@@ -13,9 +13,11 @@ function lastAssistant(s: Session): ChatMessage | undefined {
 
 type TaskStatus = "running" | "stopped" | "done" | "idle";
 
-function statusOf(s: Session): TaskStatus {
+function statusOf(s: Session, busy = false): TaskStatus {
+  if (busy) return "running";
   const m = lastAssistant(s);
   if (!m) return s.messages.length ? "done" : "idle";
+  if (m.streaming) return "running";
   // 刷新页面后不再显示"执行中"，只判断是否已停止
   if (typeof m.content === "string" && m.content.trim().startsWith("⏹")) return "stopped";
   return "done";
@@ -38,6 +40,7 @@ function SessionItem({
   id,
   session,
   active,
+  busy = false,
   selectMode,
   selected,
   renaming,
@@ -57,6 +60,7 @@ function SessionItem({
   id: string;
   session: Session;
   active: boolean;
+  busy?: boolean;
   selectMode: boolean;
   selected: boolean;
   renaming: boolean;
@@ -74,10 +78,33 @@ function SessionItem({
   onSetTag: (id: string, tag: string | null) => void;
 }) {
   const title = session.title || "新会话";
-  const [tagPickerOpen, setTagPickerOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuWrapRef = useRef<HTMLDivElement>(null);
   const tag = getTag(session.tag);
-  const status = statusOf(session);
+  const status = statusOf(session, busy);
   const cost = sessionCost(id);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onOutside = (e: PointerEvent) => {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onOutside, true);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("pointerdown", onOutside, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [menuOpen]);
 
   const handleKeyDown = (e: KeyboardEvent) => {
     if (e.target !== e.currentTarget) return;
@@ -114,7 +141,7 @@ function SessionItem({
               onBlur={onCommitRename}
               onKeyDown={(e) => {
                 e.stopPropagation();
-                if (e.key === "Enter") onCommitRename();
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) onCommitRename();
                 else if (e.key === "Escape") {
                   e.preventDefault();
                   onCancelRename();
@@ -131,61 +158,69 @@ function SessionItem({
                 {title}
               </span>
               {!selectMode && (
-                <>
-                  <div className="s-tag-wrap">
-                    <button
-                      className={"s-tag-btn" + (tag ? " on" : "")}
-                      title="设置标签"
-                      style={tag ? { color: tag.color } : undefined}
-                      onClick={(e) => { e.stopPropagation(); setTagPickerOpen(!tagPickerOpen); }}
-                    >
-                      <Tag size={ICON_SIZE_SM} />
-                    </button>
-                    {tagPickerOpen && (
-                      <div className="s-tag-picker" onClick={(e) => e.stopPropagation()}>
-                        <div className="s-tag-picker-title">选择标签</div>
-                        <div className="s-tag-picker-list">
+                <div className={"s-menu-wrap" + (menuOpen ? " open" : "")} ref={menuWrapRef} onClick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    className="s-more-btn"
+                    title="更多操作"
+                    aria-label="更多操作"
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen}
+                    onClick={() => setMenuOpen((v) => !v)}
+                  >
+                    <MoreHorizontal size={15} />
+                  </button>
+                  {menuOpen && (
+                    <div className="s-menu" role="menu" aria-label="会话操作">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="s-menu-item"
+                        onClick={() => { onTogglePin(id); setMenuOpen(false); }}
+                      >
+                        {session.pinned ? <PinOff size={ICON_SIZE_SM} /> : <Pin size={ICON_SIZE_SM} />}
+                        <span>{session.pinned ? "取消置顶" : "置顶会话"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="s-menu-item"
+                        onClick={() => { setMenuOpen(false); onStartRename(id, title); }}
+                      >
+                        <Pencil size={ICON_SIZE_SM} />
+                        <span>重命名</span>
+                      </button>
+                      <div className="s-menu-sep" />
+                      <div className="s-menu-tags">
+                        <span className="s-menu-tags-label">标签</span>
+                        <div className="s-menu-tags-dots">
                           {SESSION_TAGS.map((t) => (
                             <button
+                              type="button"
                               key={t.key}
-                              className={"s-tag-option" + (session.tag === t.key ? " active" : "")}
-                              onClick={() => { onSetTag(id, session.tag === t.key ? null : t.key); setTagPickerOpen(false); }}
-                            >
-                              <span className="s-tag-dot" style={{ background: t.color }} />
-                              {t.label}
-                            </button>
+                              title={t.label}
+                              aria-label={`标签：${t.label}`}
+                              aria-pressed={session.tag === t.key}
+                              className={"s-menu-tag-dot" + (session.tag === t.key ? " active" : "")}
+                              style={{ background: t.color }}
+                              onClick={() => { onSetTag(id, session.tag === t.key ? null : t.key); setMenuOpen(false); }}
+                            />
                           ))}
                         </div>
-                        {session.tag && (
-                          <button className="s-tag-clear" onClick={() => { onSetTag(id, null); setTagPickerOpen(false); }}>
-                            清除标签
-                          </button>
-                        )}
                       </div>
-                    )}
-                  </div>
-                  <button
-                    className={"s-pin-btn" + (session.pinned ? " on" : "")}
-                    title={session.pinned ? "取消置顶" : "置顶"}
-                    onClick={(e) => { e.stopPropagation(); onTogglePin(id); }}
-                  >
-                    {session.pinned ? <Pin size={ICON_SIZE_SM} /> : <PinOff size={ICON_SIZE_SM} />}
-                  </button>
-                  <button
-                    className="s-ren-btn"
-                    title="重命名"
-                    onClick={(e) => { e.stopPropagation(); onStartRename(id, title); }}
-                  >
-                    <Pencil size={ICON_SIZE_SM} />
-                  </button>
-                  <button
-                    className="s-del"
-                    title="删除会话"
-                    onClick={(e) => { e.stopPropagation(); onDelete(id, title); }}
-                  >
-                    <Trash2 size={ICON_SIZE_SM} />
-                  </button>
-                </>
+                      <div className="s-menu-sep" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="s-menu-item danger"
+                        onClick={() => { setMenuOpen(false); onDelete(id, title); }}
+                      >
+                        <Trash2 size={ICON_SIZE_SM} />
+                        <span>删除会话</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
             </>
           )}
