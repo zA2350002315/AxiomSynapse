@@ -10,17 +10,12 @@ import { ContextSettings } from "./input/ContextSettings";
 import { AttachmentBar } from "./input/AttachmentBar";
 import { SlashMenu, type SlashCmd } from "./input/SlashMenu";
 import { useConnectionStatus } from "../hooks/useConnectionStatus";
-import { submitTaskIntent,getWorkspaceTask } from "../lib/taskWorkspace";
-import { recordTaskRequest,startTaskRequest } from "../lib/taskConversation";
 
 /* ================= 底部输入区 =================
    文本框（Enter 发送 / Shift+Enter 换行）+ 附件 + 工作目录按钮 + 发送/停止 + 拖拽上传。
    模型快捷切换：点当前模型名 → 弹出所有连接的 chat 模型 → 点击即切（同步持久默认）。 */
 export default function InputArea() {
   const busy = useConsole((s) => (s.active ? s.busyThreads.has(s.active) : false));
-  const taskMode=useUi(s=>s.tasksOpen);
-  const [taskSending,setTaskSending]=useState(false);
-  const taskSendingRef=useRef(false);
   const attachments = useConsole((s) => s.attachments);
   const pendingUploads = useConsole((s) => s.pendingUploads);
   const send = useConsole((s) => s.send);
@@ -79,7 +74,7 @@ export default function InputArea() {
     { cmd: "/clear", desc: "清空当前会话", run: () => askConfirm("确定清空当前会话的全部消息吗？", () => clearThread()) },
     { cmd: "/model", desc: "切换模型", run: () => openModels() },
     { cmd: "/memory", desc: "打开记忆与人格设置", run: () => { openSettings(); switchTab("memory"); } },
-    { cmd: "/logs", desc: "打开运行健康面板", run: () => { openSettings(); switchTab("diagnosis"); } },
+    { cmd: "/logs", desc: "打开运行健康面板", run: () => { openSettings(); switchTab("system"); useUi.getState().setSettingsSub("logs"); } },
     { cmd: "/trace", desc: "打开执行轨迹", run: () => setRightView("trace") },
     { cmd: "/artifacts", desc: "打开产物面板", run: () => setRightView("artifacts") },
     { cmd: "/stop", desc: "停止当前生成", run: () => void stop() },
@@ -272,25 +267,6 @@ export default function InputArea() {
       return;
     }
     if (!isConnected) { return; }
-    if(taskMode){
-      if(taskSendingRef.current || !text.trim())return;
-      if(attachments.length || pendingUploads.length){toast("任务要求请使用文字，附件仍保留在输入区");return;}
-      if(!model){openSettings();toast("先配置并选择聊天模型，输入内容已保留");return;}
-      const target=useUi.getState().taskFocusId;
-      taskSendingRef.current=true;setTaskSending(true);
-      try{
-        if(target){
-          const {task}=await getWorkspaceTask(target);
-          await submitTaskIntent(target,task.metadata.workspace!.revision,text.trim());
-          if(active)recordTaskRequest(active,text.trim());
-          toast("新要求已保存，在对话中预览调整后继续");
-        }else{await startTaskRequest(text.trim());}
-        ta.value="";autoSize();setSlashDraft("");
-        try{localStorage.removeItem(draftKey());}catch{}
-      }catch(reason){toast(reason instanceof Error?reason.message:String(reason));}
-      finally{taskSendingRef.current=false;setTaskSending(false);}
-      return;
-    }
     if (text.trim().startsWith("/")) {
       runSlash(text);
       ta.value = "";
@@ -550,7 +526,6 @@ export default function InputArea() {
           onPick={(m) => void pickModel(m)}
         />
         <ContextSettings key={model} model={model} />
-        <button type="button" className="composer-task-mode" aria-pressed={taskMode} disabled={taskSending} onClick={()=>useUi.setState({tasksOpen:!taskMode})} title="任务模式">任务</button>
         <Button variant="ghost" size="sm" icon={<FolderOpen />} onClick={openDirPicker} className="composer-directory" title={`选择工作目录：${workdir || "默认 workspace"}`}>
           {workdir ? workdir.split(/[\\/]/).filter(Boolean).pop() || workdir : "工作目录"}
         </Button>
@@ -609,7 +584,6 @@ export default function InputArea() {
         />
         <textarea
           id="msgInput"
-          disabled={taskSending}
           ref={taRef}
           placeholder={isConnected ? "发消息…（Enter 发送，/ 命令，Ctrl+V 粘贴图片，拖文件到此处）" : "服务连接中…请稍候再发送"}
           aria-label="消息输入框"
@@ -622,7 +596,7 @@ export default function InputArea() {
         {busy ? (
           <Button variant="danger" size="icon" icon={<Square />} onClick={() => void stop()} title="停止" className="stop-btn" />
         ) : (
-          <Button variant="primary" size="icon" icon={<Send />} onClick={doSend} disabled={!isConnected || taskSending} title={isConnected ? "发送" : "服务未连接"} className="send-btn" />
+          <Button variant="primary" size="icon" icon={<Send />} onClick={doSend} disabled={!isConnected} title={isConnected ? "发送" : "服务未连接"} className="send-btn" />
         )}
       </div>
     </div>

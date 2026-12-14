@@ -1,12 +1,7 @@
 import type {
-  A2aInboxResponse,
-  A2aResponse,
   ArtifactsResponse,
-  AutomationList,
   BrowseResponse,
   ChatMessage,
-  LongTask,
-  MarketItem,
   McpServerInfo,
   MemoryItem,
   MsgContent,
@@ -15,20 +10,8 @@ import type {
   SkillMeta,
   TraceEvent,
   UploadedFile,
-  WorkerDef,
-  WorkersResponse,
 } from "../../types";
 import { delJson, getJson, invalidateCache, memoGet, postJson, safeGet } from "./client";
-
-/* ---------------- 子 Agent ---------------- */
-
-export const fetchWorkers = () =>
-  safeGet<WorkersResponse>("/api/workers", { workers: [], running: [], available_tools: [] });
-
-export const saveWorker = (w: WorkerDef) => postJson<{ ok?: boolean }>("/api/workers", w);
-
-export const deleteWorker = (id: string) =>
-  delJson<{ ok?: boolean }>(`/api/workers?id=${encodeURIComponent(id)}`);
 
 /* ---------------- 技能库 ---------------- */
 
@@ -50,34 +33,6 @@ export const deleteSkill = (name: string) =>
 export const importSkill = (url: string, name?: string) =>
   postJson<{ imported: string[] }>("/api/skills/import", { url, name: name || undefined }).then((r) => { invalidateCache("/api/skills"); return r; });
 
-/* ---------------- Agent Plugins 1.0 ---------------- */
-
-export interface PluginInfo {
-  name: string;
-  version: string;
-  description?: string;
-  license?: string;
-  source?: string;
-  skills?: string[];
-  mcp_servers?: string[];
-  skipped?: string[];
-}
-
-export const fetchPlugins = () => safeGet<{ plugins: PluginInfo[] }>("/api/plugins", { plugins: [] });
-
-export const importPlugin = (url: string) =>
-  postJson<{ ok: boolean; plugin: PluginInfo; hint?: string }>("/api/plugins", { url });
-
-export const deletePlugin = (name: string) =>
-  delJson<{ ok?: boolean }>(`/api/plugins?name=${encodeURIComponent(name)}`);
-
-/* ---------------- 长程任务 ---------------- */
-
-export const fetchTasks = () => safeGet<{ tasks: LongTask[] }>("/api/tasks", { tasks: [] });
-
-export const deleteTask = (id: string) =>
-  delJson<{ ok?: boolean }>(`/api/tasks?id=${encodeURIComponent(id)}`);
-
 /* ---------------- 记忆 ---------------- */
 
 export const fetchMemories = () =>
@@ -89,47 +44,6 @@ export const memFeedback = (id: number, delta: number) =>
 export const clearMemories = () => postJson<{ ok?: boolean }>("/api/memories", { action: "clear" });
 
 export const deleteMemory = (id: number) => delJson<{ ok?: boolean }>(`/api/memories?id=${id}`);
-
-
-/* ---------- 定时任务（automation） ---------- */
-
-export const fetchAutomations = () =>
-  safeGet<AutomationList>("/api/automations", { automations: [] });
-
-export const createAutomation = (name: string, prompt: string, schedule: string) =>
-  postJson<AutomationList>("/api/automations", { name, prompt, schedule });
-
-export const toggleAutomation = (name: string, enabled: boolean) =>
-  postJson<AutomationList>("/api/automations", { name, enabled });
-
-/** 立即执行：把 next_run 拨到现在，调度器下一轮扫描（≤20s）触发 */
-export const runAutomationNow = (name: string) =>
-  postJson<AutomationList>("/api/automations", { name, run: true });
-
-export const deleteAutomation = (name: string) =>
-  delJson<AutomationList>(`/api/automations?name=${encodeURIComponent(name)}`);
-
-/* ---------------- A2A 伙伴 ---------------- */
-
-export const fetchA2a = () =>
-  safeGet<A2aResponse>("/api/a2a", { agents: [], count: 0, self_id: "" });
-
-export const addA2aPartner = (card_url: string) =>
-  postJson<{ agent?: { name?: string } }>("/api/a2a", { card_url });
-
-export const deleteA2aPartner = (id: string) =>
-  delJson<{ ok?: boolean }>(`/api/a2a?id=${encodeURIComponent(id)}`);
-
-/* ---------------- A2A 收件箱 ---------------- */
-
-export const fetchA2aInbox = () =>
-  safeGet<A2aInboxResponse>("/api/a2a/inbox", { items: [], unread: 0, count: 0 });
-
-export const markA2aInboxRead = (id: string) =>
-  postJson<{ ok?: boolean }>(`/api/a2a/inbox/${encodeURIComponent(id)}/read`, {});
-
-export const deleteA2aInbox = (id: string) =>
-  delJson<{ ok?: boolean }>(`/api/a2a/inbox/${encodeURIComponent(id)}`);
 
 
 /* ---------------- 目录浏览 / 工作目录 ---------------- */
@@ -219,22 +133,6 @@ export const toggleMcpServer = (name: string, enabled: boolean) =>
 
 export const deleteMcpServer = (name: string) =>
   delJson<{ ok?: boolean }>("/api/mcp?name=" + encodeURIComponent(name));
-
-/* ---------------- 市场（P1） ---------------- */
-export const fetchMarket = (q = "", limit = 24) =>
-  getJson<{ items: MarketItem[]; count: number }>(
-    "/api/market?q=" + encodeURIComponent(q) + "&limit=" + limit);
-
-export const installMarket = (p: {
-  id: string;
-  env?: Record<string, string>;
-  placeholders?: Record<string, string>;
-  include_tools?: string[];
-}) => postJson<{ ok?: boolean; attached?: string[]; warn?: string; hint?: string }>(
-  "/api/market/install", p);
-
-export const uninstallMarket = (name: string) =>
-  delJson<{ ok?: boolean }>("/api/market?name=" + encodeURIComponent(name));
 
 /* ---------- Agent 即编译器：程序注册表 / 路由 / 摊销 ---------- */
 

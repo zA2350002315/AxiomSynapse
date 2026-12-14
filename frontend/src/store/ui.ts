@@ -3,18 +3,8 @@
 
 import { create } from "zustand";
 
-// 设置域 9 个（2026-09-07 产品化重构 v2）：连接器/知识库提升为一级，二级走左侧垂直导航
-export type SettingsTab =
-  | "model"
-  | "connectors"
-  | "extensions"
-  | "memory"
-  | "knowledge"
-  | "tasks"
-  | "multi-agent"
-  | "a2a"
-  | "system"
-  | "diagnosis";
+// 设置域 4 个核心面板（模型 / MCP 与技能 / 记忆 / 系统与日志）
+export type SettingsTab = "model" | "connectors" | "memory" | "system";
 
 interface UiState {
   /* toast */
@@ -66,11 +56,6 @@ interface UiState {
 
   /* 产物库（独立全屏视图） */
   artifactsOpen: boolean;
-  tasksOpen: boolean;
-  taskFocusId: string | null;
-  taskDraft: import("../lib/taskWorkspace").SteeringDraft | null;
-  openTasks: (id?: string,draft?: import("../lib/taskWorkspace").SteeringDraft) => void;
-  closeTasks: () => void;
   openArtifacts: () => void;
   closeArtifacts: () => void;
 
@@ -79,25 +64,8 @@ interface UiState {
   setExecutionOpen: (open: boolean) => void;
   openExecutionTab: (tab: "task-tools" | "task-files" | "task-programs") => void;
 
-  /* 工作流画布（与产物库/设置平级的顶层全屏视图） */
-  canvasOpen: boolean;
-  openCanvas: () => void;
-  closeCanvas: () => void;
-
-  /* 程序编排工作台（独立全屏视图） */
-  studioOpen: boolean;
-  studioProgramId: string | null;
-  studioMode: "program" | "workflow";
-  openStudio: (id: string | null) => void;
-  openWorkflow: () => void;
-  closeStudio: () => void;
   focusMode: boolean;
   toggleFocusMode: () => void;
-
-  /* 多智能体协作（独立全屏视图） */
-  collabOpen: boolean;
-  openCollab: () => void;
-  closeCollab: () => void;
 
   /* 运行时错误条（免开 F12 排查） */
   errMsg: string | null;
@@ -106,17 +74,10 @@ interface UiState {
   showErr: (msg: string, detail?: string) => void;
   clearErr: () => void;
 
-  /* 右栏视图：轨迹 / 运行日志 / 产物 / 程序 / 收件箱 */
-  rightView: "trace" | "artifacts" | "programs" | "inbox";
-  setRightView: (v: "trace" | "artifacts" | "programs" | "inbox") => void;
-  panelWidth: number;
-  setPanelWidth: (w: number) => void;
-
-  /* 底部日志面板 */
-  bottomLogOpen: boolean;
+  /* 视图跳转 */
+  rightView: "trace" | "artifacts" | "programs";
+  setRightView: (v: "trace" | "artifacts" | "programs") => void;
   toggleBottomLog: () => void;
-  bottomLogHeight: number;
-  setBottomLogHeight: (h: number) => void;
 
   /* 移动端会话抽屉（≤760px 时侧栏变抽屉，桌面端 CSS 忽略该状态） */
   sbOpen: boolean;
@@ -201,41 +162,22 @@ export const useUi = create<UiState>((set, get) => ({
   closeLightbox: () => set({ lightboxSrc: null }),
 
   artifactsOpen: false,
-  tasksOpen: false,
-  taskFocusId: null,
-  taskDraft: null,
-  openTasks: (id,draft) => set({ tasksOpen: true,taskFocusId:id || null,taskDraft:draft || null }),
-  closeTasks: () => set({ tasksOpen: false,taskFocusId:null,taskDraft:null }),
   openArtifacts: () => set({ artifactsOpen: true }),
   closeArtifacts: () => set({ artifactsOpen: false }),
   executionOpen: false,
   executionTab: "task-tools",
   setExecutionOpen: (open) => set({ executionOpen: open }),
   openExecutionTab: (tab) => set({ executionOpen: true, executionTab: tab }),
-  canvasOpen: false,
-  openCanvas: () => set({ canvasOpen: true }),
-  closeCanvas: () => set({ canvasOpen: false }),
-  studioOpen: false,
-  studioProgramId: null,
-  studioMode: "program",
-  openStudio: (id) => set({ studioOpen: true, studioProgramId: id, studioMode: "program" }),
-  openWorkflow: () => set({ studioOpen: true, studioProgramId: null, studioMode: "workflow" }),
-  closeStudio: () => set({ studioOpen: false, studioProgramId: null, studioMode: "program" }),
   focusMode: false,
   toggleFocusMode: () => set((s) => { const v = !s.focusMode; document.body.classList.toggle("focus-mode", v); return { focusMode: v }; }),
-
-  collabOpen: false,
-  openCollab: () => set({ collabOpen: true }),
-  closeCollab: () => set({ collabOpen: false }),
 
   errMsg: null,
   errDetail: null,
   showErr: (msg, detail) => set({ errMsg: msg, errDetail: detail ?? null }),
   clearErr: () => set({ errMsg: null, errDetail: null }),
 
-  rightView: (localStorage.getItem("axiom_rightView") as "trace" | "programs" | "inbox") || "trace",
+  rightView: "trace",
   setRightView: (v) => {
-    localStorage.setItem("axiom_rightView", v);
     set({ rightView: v });
     if (v === "artifacts") {
       set({ artifactsOpen: true });
@@ -243,26 +185,17 @@ export const useUi = create<UiState>((set, get) => ({
       set({ executionOpen: true, executionTab: "task-tools" });
     } else if (v === "programs") {
       set({ executionOpen: true, executionTab: "task-programs" });
-    } else if (v === "inbox") {
-      set({ settingsOpen: true, tab: "a2a", settingsSub: "a2a", footHint: "" });
-      _writeSettingsHash();
     }
   },
-  panelWidth: parseInt(localStorage.getItem("axiom_panelWidth") || "340", 10),
-  setPanelWidth: (w) => { localStorage.setItem("axiom_panelWidth", String(w)); set({ panelWidth: w }); },
-
-  bottomLogOpen: false,
   toggleBottomLog: () => {
     const s = get();
-    if (s.settingsOpen && s.tab === "diagnosis") {
+    if (s.settingsOpen && s.tab === "system" && s.settingsSub === "logs") {
       s.closeSettings();
     } else {
-      set({ settingsOpen: true, tab: "diagnosis", settingsSub: "logs", footHint: "" });
+      set({ settingsOpen: true, tab: "system", settingsSub: "logs", footHint: "" });
       _writeSettingsHash();
     }
   },
-  bottomLogHeight: parseInt(localStorage.getItem("axiom_bottomLogHeight") || "220", 10),
-  setBottomLogHeight: (h) => { localStorage.setItem("axiom_bottomLogHeight", String(h)); set({ bottomLogHeight: h }); },
 
   sbOpen: false,
   // 桌面端：body.sb-hidden 隐藏侧栏（CSS grid 列宽归 0）；移动端：抽屉开关。
@@ -293,14 +226,15 @@ export const askConfirm = (msg: string, onOk: () => void) =>
 export function syncSettingsFromHash() {
   const m = location.hash.match(/^#settings\/([a-z]+)(?:\/([^/]+))?/i);
   if (m) {
-    useUi.setState({
-      settingsOpen: true,
-      tab: m[1] as SettingsTab,
-      settingsSub: m[2] || "",
-      footHint: "",
-    });
+    const rawTab = m[1].toLowerCase();
+    const valid: Record<string, SettingsTab> = {
+      model: "model", connectors: "connectors", memory: "memory", system: "system",
+      diagnosis: "system",
+    };
+    const tab = valid[rawTab] ?? "model";
+    const sub = rawTab === "diagnosis" ? "logs" : (m[2] || "");
+    useUi.setState({ settingsOpen: true, tab, settingsSub: sub, footHint: "" });
   } else if (useUi.getState().settingsOpen) {
-    // 后退到无设置态的 URL：关闭浮层（直接 setState 不写 hash，避免循环）
     useUi.setState({ settingsOpen: false });
   }
 }

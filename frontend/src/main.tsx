@@ -5,7 +5,6 @@ import "./styles/style.css";
 import "./styles/extra.css";
 import "./styles/codex-variables.css";
 import "./styles/ui-polish.css";
-import "./styles/task-workspace.css";
 import { initializeTheme } from "./lib/theme";
 
 initializeTheme();

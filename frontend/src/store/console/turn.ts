@@ -187,7 +187,6 @@ export async function executeConsoleTurn(
         skills_used: result.skills_used,
         engine_warns: result.engine_warns,
         plan: result.plan,
-        a2a_delegations: result.a2a_delegations,
         total_tokens: result.total_tokens,
         input_tokens: result.input_tokens,
         cache_read_tokens: result.cache_read_tokens,

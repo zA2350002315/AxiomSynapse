@@ -1,5 +1,4 @@
 import type { PlanStep } from "./program";
-import type { A2aDelegation } from "./a2a";
 
 /* ================= 领域类型（与 app/server.py 的 JSON 契约一一对应） ================= */
 
@@ -83,8 +82,6 @@ export interface ChatMessage {
   /** 机制徽标：本轮注入的自我改进规则条数 */
   /** 机制徽标：引擎提醒（拒绝纠正/行为核实等触发记录） */
   engine_warns?: string[];
-  /** A2A 委派转录：本回合触发的远程 Agent 协作对话（内联展开块渲染） */
-  a2a_delegations?: A2aDelegation[];
   /** 用户反馈：点赞/点踩（同值再点取消；随会话持久化，toWireMessages 不带上） */
   fb?: "up" | "down";
   /** 执行计划（planner 产物，done 勾随轮次更新）——T5 计划卡片数据源 */
@@ -139,7 +136,6 @@ export interface TurnStats {
   skills_used?: string[];
   engine_warns?: string[];
   plan?: PlanStep[];
-  a2a_delegations?: A2aDelegation[];
   total_tokens?: number;
   input_tokens?: number;
   cache_read_tokens?: number;

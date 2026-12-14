@@ -8,23 +8,6 @@ export interface ToolsResponse {
   active_groups: "all" | string[];
 }
 
-/* ---------- 子 Agent ---------- */
-
-export interface WorkerDef {
-  id: string;
-  name: string;
-  prompt: string;
-  tools: string[];
-  model?: string;
-  enabled?: boolean;
-}
-
-export interface WorkersResponse {
-  workers: WorkerDef[];
-  running: string[];
-  available_tools: { name: string; desc: string }[];
-}
-
 /* ---------- 技能 ---------- */
 
 export interface SkillMeta {
@@ -111,27 +94,6 @@ export interface ImageConfig {
   default: string | null;
 }
 
-/* ---------- 定时任务（automation） ---------- */
-
-export interface Automation {
-  id: number;
-  name: string;
-  prompt: string;
-  /** "every:<N>m|<N>h" 或 "daily:HH:MM" */
-  schedule: string;
-  enabled: number;
-  created_at?: number;
-  last_run?: number | null;
-  next_run?: number | null;
-  last_status?: string | null;
-  last_result?: string | null;
-}
-
-export interface AutomationList {
-  automations: Automation[];
-}
-
-
 export interface BrowseResponse {
   path: string;
   parent?: string;
@@ -155,24 +117,11 @@ export interface McpServerInfo {
   kind: string;
   transport: string;
   enabled: boolean;
+  mounted?: boolean;
   live: boolean;
   description: string;
   tools: string[];
   include_tools: string[];
-}
-
-/** 市场条目（GET /api/market） */
-export interface MarketItem {
-  id: string;
-  title?: string;
-  description?: string;
-  source?: string;
-  registryType?: string;
-  identifier?: string;
-  transport?: string;
-  env_keys?: string[];
-  args?: string[];
-  installed?: boolean;
 }
 
 

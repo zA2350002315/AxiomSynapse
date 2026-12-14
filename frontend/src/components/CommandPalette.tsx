@@ -69,20 +69,15 @@ export function CommandPalette() {
     { id: "toggle-sidebar", label: "切换侧栏", icon: "📋", group: "会话", keywords: ["sidebar", "侧栏", "会话列表"], action: () => { toggleSb(); close(); } },
     // 设置
     { id: "settings-model", label: "设置 → 模型", icon: "🤖", group: "设置", keywords: ["model", "模型", "配置", "api", "key"], action: () => { openSettings(); switchTab("model"); close(); } },
-    { id: "settings-connectors", label: "设置 → 连接器", icon: "🔌", group: "设置", keywords: ["connectors", "连接器", "mcp", "工具", "能力", "ability", "市场", "安装"], action: () => { openSettings(); switchTab("connectors"); close(); } },
-    { id: "settings-extensions", label: "设置 → 扩展", icon: "🧩", group: "设置", keywords: ["extensions", "扩展", "技能", "skill", "插件", "plugin"], action: () => { openSettings(); switchTab("extensions"); close(); } },
+    { id: "settings-connectors", label: "设置 → MCP 与技能", icon: "🔌", group: "设置", keywords: ["connectors", "连接器", "mcp", "工具", "技能", "skill"], action: () => { openSettings(); switchTab("connectors"); close(); } },
     { id: "settings-memory", label: "设置 → 记忆", icon: "🧠", group: "设置", keywords: ["memory", "记忆", "偏好"], action: () => { openSettings(); switchTab("memory"); close(); } },
-    { id: "settings-knowledge", label: "设置 → 知识库", icon: "📚", group: "设置", keywords: ["knowledge", "知识库", "rag", "文档", "检索", "向量", "上传"], action: () => { openSettings(); switchTab("knowledge"); close(); } },
-    { id: "settings-tasks", label: "设置 → 任务", icon: "📋", group: "设置", keywords: ["task", "任务", "长程", "automation", "定时"], action: () => { openSettings(); switchTab("tasks"); close(); } },
-    { id: "settings-system", label: "设置 → 系统", icon: "⚙️", group: "设置", keywords: ["system", "系统", "通用", "general", "设置", "配置", "worker", "子agent", "api key", "密钥"], action: () => { openSettings(); switchTab("system"); close(); } },
-    { id: "settings-diagnosis", label: "设置 → 诊断", icon: "🩺", group: "设置", keywords: ["diagnosis", "诊断", "日志", "log", "评估", "eval", "回放", "replay", "用量", "usage"], action: () => { openSettings(); switchTab("diagnosis"); close(); } },
-    { id: "settings-multi-agent", label: "设置 → 多智能体", icon: "👥", group: "设置", keywords: ["multi-agent", "多智能体", "a2a", "伙伴", "编排", "orchestration"], action: () => { openSettings(); switchTab("multi-agent"); close(); } },
+    { id: "settings-system", label: "设置 → 系统与日志", icon: "⚙️", group: "设置", keywords: ["system", "系统", "通用", "general", "日志", "log", "快照"], action: () => { openSettings(); switchTab("system"); close(); } },
+    { id: "settings-logs", label: "设置 → 运行日志", icon: "🩺", group: "设置", keywords: ["diagnosis", "诊断", "日志", "log"], action: () => { openSettings(); switchTab("system"); setSettingsSub("logs"); close(); } },
     // 视图
-    { id: "view-trace", label: "右栏 → 轨迹", icon: "🔍", group: "视图", keywords: ["trace", "轨迹", "调用链"], action: () => { setRightView("trace"); close(); } },
-    { id: "view-artifacts", label: "右栏 → 产物", icon: "📦", group: "视图", keywords: ["artifact", "产物", "文件"], action: () => { setRightView("artifacts"); close(); } },
-    { id: "view-programs", label: "右栏 → 程序", icon: "💻", group: "视图", keywords: ["program", "程序", "代码"], action: () => { setRightView("programs"); close(); } },
-    { id: "view-inbox", label: "右栏 → 收件箱", icon: "📥", group: "视图", keywords: ["inbox", "收件箱", "消息", "a2a"], action: () => { setRightView("inbox"); close(); } },
-  ], [newSession, clearThread, toggleSb, openSettings, switchTab, setSettingsSub, setRightView]);
+    { id: "view-trace", label: "本轮任务 → 执行记录", icon: "🔍", group: "视图", keywords: ["trace", "轨迹", "执行"], action: () => { setRightView("trace"); close(); } },
+    { id: "view-artifacts", label: "产物库", icon: "📦", group: "视图", keywords: ["artifact", "产物", "文件"], action: () => { setRightView("artifacts"); close(); } },
+    { id: "view-programs", label: "本轮任务 → 自动复用程序", icon: "💻", group: "视图", keywords: ["program", "程序", "复用"], action: () => { setRightView("programs"); close(); } },
+  ], [newSession, clearThread, toggleSb, openSettings, switchTab, setSettingsSub, setRightView, close]);
 
   // 历史会话项
   const sessionItems = useMemo<CommandItem[]>(() =>

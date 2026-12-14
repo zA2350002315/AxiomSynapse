@@ -2,7 +2,7 @@
    /api/chat 与 /api/resume 在 Accept: text/event-stream 下按 `data: {...}\n\n`
    逐帧下发 token / pending / done / error；非 SSE 响应（旧端或降级）走 JSON 回退。 */
 
-import type { A2aDelegation, ChatJsonResponse, PendingToolCall, PlanStep, SseEvent, TraceEvent } from "../types";
+import type { ChatJsonResponse, PendingToolCall, PlanStep, SseEvent, TraceEvent } from "../types";
 
 /** 逐次工具调用明细（后端 tool_calls_log，用于工具成功率统计） */
 export interface ToolCallDetail {
@@ -27,7 +27,6 @@ export interface TurnDone {
   skills_used?: string[];
   engine_warns?: string[];
   plan?: PlanStep[];
-  a2a_delegations?: A2aDelegation[];
   /** 本轮命中的工具名称列表（去重） */
   tools_used?: string[];
   /** 逐次工具调用明细（成功/失败/错误，用于工具成功率统计） */
@@ -105,7 +104,6 @@ export async function runTurn(
       skills_used: data.skills_used || [],
       engine_warns: data.engine_warns || [],
       plan: data.plan || [],
-      a2a_delegations: data.a2a_delegations || [],
       total_tokens: data.total_tokens,
       input_tokens: data.input_tokens,
       cache_read_tokens: data.cache_read_tokens,
@@ -216,7 +214,7 @@ export async function runTurn(
     }
     // 用户主动停止：AbortError 不算错误，返回 stopped 结果
     if (e instanceof DOMException && e.name === "AbortError") {
-      return { kind: "done", reply: full, step_count: 0, degraded: false, memories_used: 0, images: [], stopped: true, thinking: rSegs, skills_used: [], engine_warns: [], plan: [], a2a_delegations: [], total_tokens: undefined };
+      return { kind: "done", reply: full, step_count: 0, degraded: false, memories_used: 0, images: [], stopped: true, thinking: rSegs, skills_used: [], engine_warns: [], plan: [], total_tokens: undefined };
     }
     throw e;
   }
@@ -239,7 +237,6 @@ export async function runTurn(
     skills_used: doneEvt?.skills_used || [],
     engine_warns: doneEvt?.engine_warns || [],
     plan: doneEvt?.plan || [],
-    a2a_delegations: doneEvt?.a2a_delegations || [],
     total_tokens: doneEvt?.total_tokens,
     input_tokens: doneEvt?.input_tokens,
     cache_read_tokens: doneEvt?.cache_read_tokens,

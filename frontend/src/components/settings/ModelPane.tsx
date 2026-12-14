@@ -5,7 +5,6 @@ import { useConsole } from "../../store/console";
 import type { ModelsConfig, ProviderDef } from "../../types";
 import ConnectionModal from "../ConnectionModal";
 import { Card, Chip, Empty, Skeleton } from "../ui";
-import { LocalLlmStatusBar, LocalLlmManager } from "./LocalLlmPane";
 
 /* ================= 模型设置 =================
    模型列表：已启用模型，设默认/删除
@@ -18,7 +17,6 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
   const [loadError, setLoadError] = useState("");
   const [connOpen, setConnOpen] = useState(false);
   const [connEditing, setConnEditing] = useState<ProviderDef | null>(null);
-  const [localMgrOpen, setLocalMgrOpen] = useState(false);
   const [defaultingId, setDefaultingId] = useState<string | null>(null);
   const [setDefaultErr, setSetDefaultErr] = useState("");
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -125,8 +123,6 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
       {loadError && <div role="alert" className="set-row">{loadError} <button type="button" onClick={load}>重试</button></div>}
       {view === "models" && (
         <>
-          {/* 本地推理紧凑状态栏 */}
-          <LocalLlmStatusBar onOpenManager={() => setLocalMgrOpen(true)} />
           {setDefaultErr && (
             <div style={{ color: "#c0392b", fontSize: 13, margin: "6px 2px" }}>{setDefaultErr}</div>
           )}
@@ -233,50 +229,6 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
             void load();
           }}
         />
-      )}
-
-      {/* 本地推理管理弹窗 */}
-      {localMgrOpen && (
-        <div
-          className="settings-dialog-mask"
-          onClick={() => setLocalMgrOpen(false)}
-        >
-          <div
-            className="settings-dialog"
-            style={{
-              width: "min(560px, 90vw)",
-              maxHeight: "85vh",
-              overflow: "hidden",
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              padding: "14px 18px",
-              borderBottom: "1px solid var(--border, #e5e7eb)",
-            }}>
-              <span style={{ fontWeight: 600, fontSize: 15 }}>本地推理管理</span>
-              <button
-                onClick={() => setLocalMgrOpen(false)}
-                style={{
-                  background: "none",
-                  border: "none",
-                  fontSize: 18,
-                  cursor: "pointer",
-                  opacity: 0.5,
-                  padding: "4px 8px",
-                }}
-              >
-                ✕
-              </button>
-            </div>
-            <div style={{ padding: "14px 18px", overflowY: "auto", maxHeight: "calc(85vh - 52px)" }}>
-              <LocalLlmManager />
-            </div>
-          </div>
-        </div>
       )}
     </div>
   );

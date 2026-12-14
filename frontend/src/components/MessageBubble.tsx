@@ -9,7 +9,6 @@ import { ExecutionTimeline } from "./message/ExecutionTimeline";
 import { ExecutionGraph } from "./chat/ExecutionGraph";
 import { ApprovalCard } from "./message/ApprovalCard";
 import { PlanCard } from "./message/PlanCard";
-import { A2aDelegationBlock } from "./message/A2aDelegationBlock";
 import { UserContent } from "./message/UserContent";
 import { generateFollowups } from "../lib/api";
 import { useThrottledValue } from "../hooks/useThrottledValue";
@@ -150,7 +149,6 @@ export default memo(function MessageBubble({
   const text = typeof msg.content === "string" ? msg.content : "";
   const hasImages = Array.isArray(msg.images) && msg.images.length > 0;
   const hasTools = Array.isArray(msg.tools) && msg.tools.length > 0;
-  const hasDelegations = Array.isArray(msg.a2a_delegations) && msg.a2a_delegations.length > 0;
 
   return (
     <div className={"msg bot" + (highlight ? " search-highlight" : "")} data-latest={isLast}>
@@ -202,14 +200,6 @@ export default memo(function MessageBubble({
                   <AlertTriangle size={11} /> {msg.engine_warns!.length} 条运行提示
                 </span>
               ) : null}
-            </div>
-          )}
-
-          {hasDelegations && (
-            <div className="a2a-dlgs">
-              {msg.a2a_delegations!.map((d) => (
-                <A2aDelegationBlock key={d.id} dlg={d} />
-              ))}
             </div>
           )}
         </div>

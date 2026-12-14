@@ -1,7 +1,6 @@
 import { useEffect } from "react";
 import { useUi } from "../store/ui";
 import { useConsole } from "../store/console";
-import { useCollabStore } from "../store/collab";
 
 /** 全局快捷键（P1）：
  *  - Ctrl/Cmd+B：切换侧栏显示 / 隐藏
@@ -43,8 +42,7 @@ export function useKeyboardShortcuts() {
           ui.settingsOpen ||
           ui.commandPaletteOpen ||
           ui.shortcutsHelpOpen ||
-          ui.executionOpen ||
-          useCollabStore.getState().roomOpen
+          ui.executionOpen
         ) return;
         const cst = useConsole.getState();
         if (cst.active && cst.busyThreads.has(cst.active)) {

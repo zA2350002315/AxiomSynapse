@@ -17,14 +17,11 @@ import DirPicker from "./components/DirPicker";
 import { Loading } from "./components/ui";
 import { CommandPalette } from "./components/CommandPalette";
 import { ShortcutsHelp } from "./components/ShortcutsHelp";
-import { CollabRoom } from "./components/collab-v2";
 
-import "./components/collab-v2/collab-v2.css";
 import { useConsole } from "./store/console";
 import { fetchTools, pushGroups } from "./lib/api";
 import { useTrace } from "./store/trace";
 import { useUi, syncSettingsFromHash, toast } from "./store/ui";
-import { useCollabStore } from "./store/collab";
 import { ws } from "./lib/ws";
 import { notify, requestNotifyPermission } from "./lib/notify";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
@@ -184,13 +181,9 @@ export default function App() {
         if (ui.commandPaletteOpen) { ui.closeCommandPalette(); e.preventDefault(); return; }
         if (ui.settingsOpen) { ui.closeSettings(); e.preventDefault(); return; }
         if (ui.artifactsOpen) { ui.closeArtifacts(); e.preventDefault(); return; }
-        if (useCollabStore.getState().roomOpen) { useCollabStore.getState().setRoomOpen(false); e.preventDefault(); return; }
         if (ui.executionOpen) { ui.setExecutionOpen(false); e.preventDefault(); return; }
         const tag = (e.target as HTMLElement)?.tagName;
         if (tag === "TEXTAREA" || tag === "INPUT") return;
-        if (ui.canvasOpen) { ui.closeCanvas(); e.preventDefault(); return; }
-        if (ui.studioOpen) { ui.closeStudio(); e.preventDefault(); return; }
-        if (ui.collabOpen) { ui.closeCollab(); e.preventDefault(); return; }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -218,8 +211,6 @@ export default function App() {
 
   const sbOpen = useUi((s) => s.sbOpen);
   const closeSb = useUi((s) => s.closeSb);
-  const collabRoomOpen = useCollabStore((s) => s.roomOpen);
-  const setCollabRoomOpen = useCollabStore((s) => s.setRoomOpen);
   const executionOpen = useUi((s) => s.executionOpen);
 
   return (
@@ -254,17 +245,6 @@ export default function App() {
       <Onboarding />
       <CommandPalette />
       <ShortcutsHelp />
-
-
-      {/* v2 多智能体协作弹出卡片（常驻挂载，关闭时 CSS 隐藏，保留会话状态） */}
-      <div
-        className={"collab-v2-overlay" + (collabRoomOpen ? "" : " collab-v2-overlay-hidden")}
-        onClick={(e) => { if (e.target === e.currentTarget) setCollabRoomOpen(false); }}
-      >
-        <div className="collab-v2-popup">
-          <CollabRoom onClose={() => setCollabRoomOpen(false)} />
-        </div>
-      </div>
     </ErrorBoundary>
   );
 }
