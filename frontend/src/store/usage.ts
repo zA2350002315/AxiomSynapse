@@ -1,9 +1,5 @@
-﻿import { create } from "zustand";
+import { create } from "zustand";
 import { persist } from "zustand/middleware";
-
-/* ================= 用量统计 Store =================
-   按天记录每轮对话的 token 用量和响应时间，持久化 localStorage。
-   数据来源：doTurn 完成后从 trace events 聚合本轮 usage。 */
 
 export interface UsageRecord {
   /** 日期 YYYY-MM-DD */
@@ -108,7 +104,6 @@ export const useUsage = create<UsageState>()(
         const now = Date.now();
         const cutoff = now - days * 24 * 60 * 60 * 1000;
         const filtered = get().records.filter((r) => r.ts >= cutoff);
-        // 按天分组
         const byDate: Record<string, UsageRecord[]> = {};
         for (const r of filtered) {
           if (!byDate[r.date]) byDate[r.date] = [];

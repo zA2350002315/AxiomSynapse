@@ -1,5 +1,5 @@
 ﻿import { useState, useRef, useMemo, useCallback } from "react";
-import { RefreshCw, Code, ExternalLink } from "../lib/icons";
+import { RefreshCw, Code, ExternalLink, Copy, Check } from "../lib/icons";
 
 interface AppRendererProps {
   html: string;
@@ -15,6 +15,7 @@ export function AppRenderer({ html, title }: AppRendererProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [loading, setLoading] = useState(true);
   const [showCode, setShowCode] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [height, setHeight] = useState(400);
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -67,6 +68,13 @@ ${html}
     }
   };
 
+  const handleCopy = () => {
+    navigator.clipboard.writeText(html).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    }).catch(() => {});
+  };
+
   return (
     <div className="app-renderer">
       <div className="app-renderer-header">
@@ -75,7 +83,15 @@ ${html}
           <span className="app-renderer-name" title={appTitle}>{appTitle}</span>
         </div>
         <div className="app-renderer-actions">
-          <button className="app-renderer-btn" onClick={() => setShowCode(!showCode)} title={showCode ? "隐藏源码" : "查看源码"}>
+          <button className="app-renderer-btn" onClick={handleCopy} title={copied ? "已复制源码" : "复制源码"}>
+            {copied ? <Check size={14} /> : <Copy size={14} />}
+          </button>
+          <button
+            className={"app-renderer-btn" + (showCode ? " active" : "")}
+            aria-pressed={showCode}
+            onClick={() => setShowCode(!showCode)}
+            title={showCode ? "返回应用预览" : "查看源码"}
+          >
             <Code size={14} />
           </button>
           <button className="app-renderer-btn" onClick={handleReload} title="刷新应用">
@@ -93,7 +109,7 @@ ${html}
         </div>
       )}
 
-      <div className="app-renderer-frame-wrap" style={{ height }}>
+      <div className="app-renderer-frame-wrap" style={{ height, display: showCode ? "none" : undefined }}>
         {loading && (
           <div className="app-renderer-loading">
             <div className="app-renderer-spinner" />

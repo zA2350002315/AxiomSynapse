@@ -10,7 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app import mcp_config  # noqa: E402
+from app.mcp import config as mcp_config# noqa: E402
 
 
 @pytest.fixture()
@@ -93,7 +93,7 @@ class TestHotPlugContract:
     """引擎层热插拔契约：add_mcp_adapter / remove_mcp_adapter 真实 stdio 往返。"""
 
     def test_attach_detach_roundtrip_with_real_stdio(self):
-        from app.mcp_adapter import MCPToolAdapter
+        from app.mcp.adapter import MCPToolAdapter
         from app.agent_engine import ToolAgent
         engine = ToolAgent(api_key="x", echo=False)
         engine.enable_synapse_routing = True

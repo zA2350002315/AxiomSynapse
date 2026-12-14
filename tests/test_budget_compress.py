@@ -61,7 +61,7 @@ class TestBudgetCompress:
         """摘要 LLM 抛错 → 原样返回（不阻塞）。"""
         from tests.test_memory import ScriptedLLM
         from app.agent_engine import ToolAgent
-        from app.memory_store import MemoryStore
+        from app.memory.store import MemoryStore
 
         class BoomLLM(ScriptedLLM):
             async def chat(self, messages, **kwargs):

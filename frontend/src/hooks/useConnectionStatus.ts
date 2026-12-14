@@ -16,7 +16,6 @@ function _setStatus(s: ConnStatus) {
   const wasDisconnected = _lastStatus === "disconnected" || _lastStatus === "checking";
   _lastStatus = s;
   _listeners.forEach((fn) => fn(s));
-  // 从断开恢复到连接时，触发重连成功事件
   if (wasDisconnected && s === "connected") {
     _reconnectListeners.forEach((fn) => {
       try { fn(); } catch { /* ignore */ }
@@ -24,22 +23,38 @@ function _setStatus(s: ConnStatus) {
   }
 }
 
+let _consecutiveFailures = 0;
+
 async function _checkHealth(): Promise<boolean> {
   try {
-    const r = await fetch("/api/health", { signal: AbortSignal.timeout(8000) });
-    return r.ok;
+    const r = await fetch("/api/health", {
+      signal: AbortSignal.timeout(8000),
+      cache: "no-store",
+    });
+    return r.ok || r.status === 429;
   } catch {
     return false;
   }
 }
 
-// 全局单例轮询：只启动一个定时器，所有组件共享状态
+function _applyHealthResult(ok: boolean) {
+  if (ok) {
+    _consecutiveFailures = 0;
+    _setStatus("connected");
+    return;
+  }
+  _consecutiveFailures += 1;
+  if (_consecutiveFailures >= 2) {
+    _setStatus("disconnected");
+  }
+}
+
 let _poller: ReturnType<typeof setInterval> | null = null;
 function _ensurePoller() {
   if (_poller) return;
   _poller = setInterval(async () => {
     const ok = await _checkHealth();
-    _setStatus(ok ? "connected" : "disconnected");
+    _applyHealthResult(ok);
   }, 5000);
 }
 
@@ -60,21 +75,22 @@ export function useConnectionStatus(): {
     _ensurePoller();
     const fn = (s: ConnStatus) => setStatus(s);
     _listeners.add(fn);
-    // 立即检查一次
-    _checkHealth().then((ok) => _setStatus(ok ? "connected" : "disconnected"));
+    _checkHealth().then(_applyHealthResult);
     return () => {
       _listeners.delete(fn);
     };
   }, []);
 
-  // 重连事件只在全局 _setStatus 中触发一次（disconnected/checking → connected
-  // 的边沿）。此处曾重复触发，导致 ChatArea 的 hydrate/loadForThread/清 busy
-  // 在后端重启恢复后执行两遍（2026-09-11 去重修复）。
-
   const reconnect = useCallback(async () => {
     setStatus("checking");
     const ok = await _checkHealth();
-    _setStatus(ok ? "connected" : "disconnected");
+    if (ok) {
+      _consecutiveFailures = 0;
+      _setStatus("connected");
+    } else {
+      _consecutiveFailures = 2;
+      _setStatus("disconnected");
+    }
     return ok;
   }, []);
 

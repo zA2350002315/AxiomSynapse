@@ -1,4 +1,4 @@
-﻿import React from "react";
+import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./styles/style.css";
@@ -10,7 +10,6 @@ import { initializeTheme } from "./lib/theme";
 
 initializeTheme();
 
-// PWA：注册轻量 Service Worker（仅离线兜底，不缓存应用代码）
 if ("serviceWorker" in navigator && import.meta.env.PROD) {
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("/sw.js").catch(() => {});

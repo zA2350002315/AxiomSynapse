@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import skills_lib  # noqa: E402
+from app.services import skills_lib# noqa: E402
 from app.agent_engine import find_skill, list_skills, load_skill, read_skill_file  # noqa: E402
 
 
@@ -145,7 +145,7 @@ class TestTools:
         assert "load_skill" in DEFAULT_SENSITIVE
 
     def test_skills_tools_registered_in_worker_avail(self):
-        from app.workers_mgr import AVAILABLE_TOOLS
+        from app.services.workers_mgr import AVAILABLE_TOOLS
         names = [t["name"] for t in AVAILABLE_TOOLS]
         assert {"find_skill", "load_skill", "list_skills", "read_skill_file"} <= set(names)
 
@@ -256,7 +256,7 @@ class TestImport:
         self._make_repo(repo, "git-skill")
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "init"], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "init"], check=True)
         imported = skills_lib.import_skill_from_git(str(repo), source="local-test")
         assert imported and imported[0]["name"] == "git-skill"
         assert imported[0]["trust"] == "thirdparty"
@@ -277,7 +277,7 @@ class TestImport:
 # ---------- A2A 卡片合并 ----------
 class TestA2ACard:
     def test_card_contains_skill_entry(self):
-        from app.a2a_server import build_agent_card
+        from app.a2a.server import build_agent_card
         card = build_agent_card(None, "http://127.0.0.1:8765")
         names = {s["name"] for s in card.get("skills", [])}
         assert "doc-coauthoring" in names

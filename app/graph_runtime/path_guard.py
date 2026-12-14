@@ -1,19 +1,10 @@
-"""graph_runtime/path_guard.py — 工具边界路径契约。
-
-模型有多套文件视角（code_exec 沙箱 / write 真实 FS / MCP 进程 CWD），
-工具边界没有统一裁决 → 相对路径/沙箱内文件落到外部工具眼里 = 文件不存在死胡同。
-
-契约：凡参数键是路径语义（*_path/paths/file/filename/dir/folder...），一律归一化到
-引擎真实文件系统的绝对路径；输入类动词的工具（run/read/load/upload/...）还做
-存在性前置检查并给可行动错误；输出类动词（write/save/create/export/...）豁免。
-"""
+"""graph_runtime/path_guard.py — 工具边界路径契约。"""
 from __future__ import annotations
 
 import os
 import re
 from typing import Any, Dict, Optional
 
-# Windows 风格绝对路径（C:/ 或 C:\），跨平台识别——Linux 上 os.path.isabs 不认 C: 盘
 _WIN_ABS_RE = re.compile(r'^[A-Za-z]:[\\/]')
 
 _PATH_ARG_SUFFIXES = ("path", "paths", "file", "filename", "filepath",
@@ -21,7 +12,6 @@ _PATH_ARG_SUFFIXES = ("path", "paths", "file", "filename", "filepath",
 _INPUT_VERBS = ("run", "validate", "read", "load", "open", "fetch", "get",
                 "upload", "check", "convert", "analyze", "execute", "play",
                 "render", "query", "search", "list")
-
 
 def normalize_path_args(action: str, args: Dict[str, Any]) -> Optional[str]:
     """归一化路径参数 → (绝对化后的 args 原地修改)；返回拒绝理由（None=放行）。"""

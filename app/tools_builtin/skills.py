@@ -7,14 +7,10 @@ from __future__ import annotations
 
 from typing import Dict, Optional
 
-from app import skills_lib
+from app.services import skills_lib
 
-# 技能文本全局缓存：skill_name -> 文本内容
-# 技能文本运行期基本静态；变更（create/update/delete/导入）时由
-# invalidate_caches 联动失效，全局缓存所有会话都能受益
 _SKILL_TEXT_CACHE: Dict[str, Optional[str]] = {}
 _SKILL_FILE_CACHE: Dict[str, Dict[str, Optional[str]]] = {}  # skill_name -> {path -> content}
-
 
 def invalidate_caches(skill_name: Optional[str] = None) -> None:
     """失效 L1/L2 文本缓存（2026-09-11 Bug：技能 create/update/delete 后缓存仍旧）。
@@ -31,7 +27,6 @@ def invalidate_caches(skill_name: Optional[str] = None) -> None:
     _SKILL_TEXT_CACHE.pop(skill_name, None)
     _SKILL_FILE_CACHE.pop(skill_name, None)
 
-
 def list_skills() -> str:
     """列出技能库全部技能（L0 索引，轻量）：每行 'name — description[:60]'，总长约 2KB，不触发离线化。"""
     items = skills_lib.list_skills()
@@ -43,7 +38,6 @@ def list_skills() -> str:
         out = out[:1800] + f"\n…(共 {len(items)} 个技能，余下用 find_skill 检索)"
     return out
 
-
 def find_skill(query: str) -> str:
     """按关键词检索技能（匹配 name/description），返回匹配技能摘要列表（每行 'name — description[:60]'）；query 为空则列全部。"""
     items = skills_lib.find_skills(query)
@@ -54,7 +48,6 @@ def find_skill(query: str) -> str:
     if len(out) > 1800:
         out = out[:1800] + f"\n…(共 {len(items)} 个匹配，余下请用更精确关键词)"
     return out
-
 
 def load_skill(skill_name: str) -> str:
     """加载指定技能的 SKILL.md 全文（指令正文）并注入上下文；未找到返回错误信息。
@@ -70,7 +63,6 @@ def load_skill(skill_name: str) -> str:
         return f"[skills] 未找到技能：{skill_name}。先 find_skill 检索可用技能。"
     skills_lib.note_skill_used(skill_name)  # 使用统计（生命周期：活跃度/淘汰排序）
     return body
-
 
 def read_skill_file(skill_name: str, path: str) -> str:
     """读取技能目录内的引用文件（references/ 等，L2 惰性加载）。path 为技能目录内相对路径。
@@ -90,7 +82,6 @@ def read_skill_file(skill_name: str, path: str) -> str:
     if text is None:
         return f"[skills] 未找到文件：{skill_name}/{path}（仅可读技能目录内文件）"
     return text
-
 
 def run_skill_script(skill_name: str, script: str, args: str = "") -> str:
     """执行技能目录内的脚本（scripts/ 等，行业 Run scripts 阶段）。

@@ -1,8 +1,5 @@
-/* ================= SSE 流式对话 =================
-   /api/chat 与 /api/resume 在 Accept: text/event-stream 下按 `data: {...}\n\n`
-   逐帧下发 token / pending / done / error；非 SSE 响应（旧端或降级）走 JSON 回退。 */
 
-import type { A2aDelegation, ChatJsonResponse, PendingToolCall, PlanStep, SseEvent, TraceEvent } from "../types";
+import type { ChatJsonResponse, PendingToolCall, PlanStep, SseEvent, TraceEvent } from "../types";
 
 /** 逐次工具调用明细（后端 tool_calls_log，用于工具成功率统计） */
 export interface ToolCallDetail {
@@ -27,7 +24,6 @@ export interface TurnDone {
   skills_used?: string[];
   engine_warns?: string[];
   plan?: PlanStep[];
-  a2a_delegations?: A2aDelegation[];
   /** 本轮命中的工具名称列表（去重） */
   tools_used?: string[];
   /** 逐次工具调用明细（成功/失败/错误，用于工具成功率统计） */
@@ -76,12 +72,8 @@ export async function runTurn(
 
   const ct = resp.headers.get("Content-Type") || "";
 
-  /* ---------- 非 SSE 回退：一次性 JSON ---------- */
   if (!resp.ok || !ct.includes("text/event-stream") || !resp.body) {
     const raw = (await resp.json()) as Record<string, unknown> | null;
-    // 统一成功信封 {"ok":true,"data":{...}}：/api/resume 等返回的字段嵌套在 data 下，
-    // 必须解包；fail() 为扁平 {ok:false,error}，保持原样。否则 reply 恒读成空，
-    // 最终误显示"模型未返回内容"（审批回执路径实测）。
     const data = (raw?.data && typeof raw.data === "object" ? raw.data : raw) as ChatJsonResponse | null;
     if (!resp.ok || !data) throw new Error(data?.error || `HTTP ${resp.status}`);
     const approvalFinished = url === "/api/resume" && typeof data.reply === "string";
@@ -105,7 +97,6 @@ export async function runTurn(
       skills_used: data.skills_used || [],
       engine_warns: data.engine_warns || [],
       plan: data.plan || [],
-      a2a_delegations: data.a2a_delegations || [],
       total_tokens: data.total_tokens,
       input_tokens: data.input_tokens,
       cache_read_tokens: data.cache_read_tokens,
@@ -114,7 +105,6 @@ export async function runTurn(
     };
   }
 
-  /* ---------- SSE 逐帧解析 ---------- */
   const reader = resp.body.getReader();
   const dec = new TextDecoder();
   let buf = "";
@@ -123,13 +113,8 @@ export async function runTurn(
   let doneEvt: Extract<SseEvent, { type: "done" }> | null = null;
   let errText: string | null = null;
 
-  // 心跳保活：SSE 流若超过 90s 无任何帧到达，判定连接静默断开，主动抛错而非无限挂起。
-  // 后端若发心跳帧（半帧或 :keepalive 注释行）会重置计时；正常 token 帧更会重置。
   const HEARTBEAT_MS = 90_000;
   let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
-  // 超时自 cancel 的区分标记：reader.cancel() 在部分浏览器上让 reader.read()
-  // 以 AbortError 拒绝，会与用户主动 abort(signal) 撞同一异常类型。靠此标记
-  // 优先判定为超时，抛错给上层显示"连接超时"，而不是误报"已停止生成"。
   let timedOut = false;
   const kickHeartbeat = () => {
     if (heartbeatTimer) clearTimeout(heartbeatTimer);
@@ -142,9 +127,6 @@ export async function runTurn(
   };
   kickHeartbeat();
 
-  // 实时思考段累积（2026-09-06）：reasoning delta 独立于 content 上抛。
-  // 惰性封段——reasoning_reset（新一轮 LLM 生成前）若当前段为空则不产生空段；
-  // 有内容的段才 push，保证与后端 thinking_logs（每轮一段）结构一致。
   let rSegs: string[] = [];
   let rCur = "";
   const emitThinking = () => {
@@ -162,7 +144,6 @@ export async function runTurn(
     while ((idx = buf.indexOf("\n\n")) >= 0) {
       const frame = buf.slice(0, idx);
       buf = buf.slice(idx + 2);
-      // SSE 规范：同帧内多行 data: 用换行符拼接后再 JSON.parse
       const dataLines: string[] = [];
       for (const line of frame.split("\n")) {
         if (line.startsWith(":")) continue; // SSE 注释/心跳行（:keepalive）
@@ -171,7 +152,6 @@ export async function runTurn(
       }
       if (dataLines.length === 0) continue;
       const payload = dataLines.join("\n");
-      // OpenAI 风格结束标记
       if (payload === "[DONE]") break readLoop;
       let ev: SseEvent;
       try {
@@ -183,14 +163,12 @@ export async function runTurn(
         full += ev.content;
         handlers.onToken?.(ev.content, full);
       } else if (ev.type === "token_reset") {
-        // 引擎声明新一轮 LLM 生成开始：清空累积（多轮 LLM 的增量不得叠加展示）
         full = "";
         handlers.onToken?.("", full);
       } else if (ev.type === "reasoning") {
         rCur += ev.content;
         emitThinking();
       } else if (ev.type === "reasoning_reset") {
-        // 新一轮 LLM 的思考段边界：封存旧段（惰性：空段不产生）
         if (rCur) {
           rSegs.push(rCur);
           rCur = "";
@@ -209,14 +187,11 @@ export async function runTurn(
   }
   } catch (e) {
     if (heartbeatTimer) clearTimeout(heartbeatTimer);
-    // 心跳超时主动 cancel：即便底层以 AbortError 拒绝也按超时抛错，
-    // 不能落到下方"用户停止"分支返回 stopped:true（2026-09-11）。
     if (timedOut) {
       throw new Error(errText || `流式连接超时（${HEARTBEAT_MS / 1000}s 无数据），网络可能已断开`);
     }
-    // 用户主动停止：AbortError 不算错误，返回 stopped 结果
     if (e instanceof DOMException && e.name === "AbortError") {
-      return { kind: "done", reply: full, step_count: 0, degraded: false, memories_used: 0, images: [], stopped: true, thinking: rSegs, skills_used: [], engine_warns: [], plan: [], a2a_delegations: [], total_tokens: undefined };
+      return { kind: "done", reply: full, step_count: 0, degraded: false, memories_used: 0, images: [], stopped: true, thinking: rSegs, skills_used: [], engine_warns: [], plan: [], total_tokens: undefined };
     }
     throw e;
   }
@@ -227,8 +202,6 @@ export async function runTurn(
 
   return {
     kind: "done",
-    // done 事件的 reply 是服务端权威最终回复（state.final_output）；流式累积 full
-    // 只是展示缓冲——多轮 LLM（工具轮/重写轮）的 token 曾被错误累加成复读串。
     reply: (doneEvt as { reply?: string })?.reply || full,
     step_count: doneEvt?.step_count || 0,
     degraded: !!doneEvt?.degraded,
@@ -239,7 +212,6 @@ export async function runTurn(
     skills_used: doneEvt?.skills_used || [],
     engine_warns: doneEvt?.engine_warns || [],
     plan: doneEvt?.plan || [],
-    a2a_delegations: doneEvt?.a2a_delegations || [],
     total_tokens: doneEvt?.total_tokens,
     input_tokens: doneEvt?.input_tokens,
     cache_read_tokens: doneEvt?.cache_read_tokens,

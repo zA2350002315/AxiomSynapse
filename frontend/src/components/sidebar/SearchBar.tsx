@@ -1,6 +1,5 @@
 import { CheckSquare } from "../../lib/icons";
 
-/* 会话搜索框 + 批量管理切换按钮 */
 export function SearchBar({
   query,
   onQueryChange,

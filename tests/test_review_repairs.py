@@ -9,7 +9,7 @@ import pytest
 
 @pytest.mark.parametrize("index_state", ["missing", "empty"])
 def test_missing_history_index_rebuilds_existing_shards(tmp_path, monkeypatch, index_state):
-    import app.chat_history as history
+    import app.memory.chat_history as history
     monkeypatch.setattr(history, "HISTORY_FILE", tmp_path / "legacy.json")
     monkeypatch.setattr(history, "INDEX_FILE", tmp_path / "index.json")
     monkeypatch.setattr(history, "SHARDS_DIR", tmp_path / "threads")
@@ -192,7 +192,8 @@ def test_restart_does_not_start_after_refused_stop(monkeypatch):
 
 @pytest.mark.parametrize("operation", ["recover", "discard"])
 def test_recovery_rejects_other_users(operation):
-    from app import api_session_recovery as api, session_checkpoint as sc
+    from app.api import session_recovery as api
+    from app.memory import session_checkpoint as sc
     from app.security.context import execution_owner
     token = execution_owner.set("alice")
     try:
@@ -206,7 +207,8 @@ def test_recovery_rejects_other_users(operation):
 
 
 def test_recovery_filters_owners_and_preserves_identity():
-    from app import api_session_recovery as api, session_checkpoint as sc
+    from app.api import session_recovery as api
+    from app.memory import session_checkpoint as sc
     from app.security.context import execution_owner
     state = SimpleNamespace(messages=[])
     token = execution_owner.set("alice")
@@ -231,7 +233,8 @@ def test_recovery_filters_owners_and_preserves_identity():
 
 
 def test_legacy_recovery_is_admin_only():
-    from app import api_session_recovery as api, session_checkpoint as sc
+    from app.api import session_recovery as api
+    from app.memory import session_checkpoint as sc
     store = sc.get_store()
     store.upsert(sc.SessionCheckpoint("legacy", status="interrupted"))
     with store._get_conn() as connection:

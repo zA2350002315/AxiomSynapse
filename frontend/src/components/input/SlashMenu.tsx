@@ -1,6 +1,5 @@
 export type SlashCmd = { cmd: string; desc: string; run: () => void };
 
-/* 斜杠命令弹层：/help 全量列表 或 输入 /xxx 时的匹配列表 */
 export function SlashMenu({
   helpOpen,
   slashMatches,

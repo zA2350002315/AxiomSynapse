@@ -1,8 +1,6 @@
 import { useEffect } from "react";
 import { useUi } from "../store/ui";
 
-/* 快捷键帮助面板：Ctrl+/ 唤起，列出全部全局快捷键。
- * 与命令面板同一视觉范式（遮罩 + 居中卡片），点遮罩或 Esc 关闭。 */
 interface ShortcutRow {
   keys: string[];
   desc: string;
@@ -23,7 +21,6 @@ export function ShortcutsHelp() {
   const open = useUi((s) => s.shortcutsHelpOpen);
   const close = useUi((s) => s.closeShortcutsHelp);
 
-  // Esc 关闭（输入框聚焦时不拦截，交由输入框自身处理）
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {

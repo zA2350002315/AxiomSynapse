@@ -8,8 +8,6 @@ import { MsgActions } from "./message/MsgActions";
 import { ExecutionTimeline } from "./message/ExecutionTimeline";
 import { ExecutionGraph } from "./chat/ExecutionGraph";
 import { ApprovalCard } from "./message/ApprovalCard";
-import { PlanCard } from "./message/PlanCard";
-import { A2aDelegationBlock } from "./message/A2aDelegationBlock";
 import { UserContent } from "./message/UserContent";
 import { generateFollowups } from "../lib/api";
 import { useThrottledValue } from "../hooks/useThrottledValue";
@@ -66,8 +64,6 @@ export default memo(function MessageBubble({
   isLast?: boolean;
   highlight?: boolean;
 }) {
-  // 所有 hooks 必须在条件分支之前调用（React Hooks 规则），
-  // 否则消息列表复用实例时会因 hooks 数量不一致触发 error #310。
   const openLightbox = useUi((s) => s.openLightbox);
   const editAndResend = useConsole((s) => s.editAndResend);
   const [editing, setEditing] = useState(false);
@@ -134,7 +130,6 @@ export default memo(function MessageBubble({
     );
   }
 
-  /* ---- bot ---- */
   if (msg.pending) {
     return (
       <div className={"msg bot" + (highlight ? " search-highlight" : "")}>
@@ -150,14 +145,12 @@ export default memo(function MessageBubble({
   const text = typeof msg.content === "string" ? msg.content : "";
   const hasImages = Array.isArray(msg.images) && msg.images.length > 0;
   const hasTools = Array.isArray(msg.tools) && msg.tools.length > 0;
-  const hasDelegations = Array.isArray(msg.a2a_delegations) && msg.a2a_delegations.length > 0;
 
   return (
     <div className={"msg bot" + (highlight ? " search-highlight" : "")} data-latest={isLast}>
       <div className="avatar">🌸</div>
       <div className="msg-col">
         <div className="bubble">
-          <PlanCard plan={Array.isArray(msg.plan) ? msg.plan : []} />
           <ExecutionGraph events={msg.execution_trace} streaming={!!msg.streaming} onOpenArtifacts={() => useUi.getState().openArtifacts()} />
           <ExecutionTimeline
             thinking={Array.isArray(msg.thinking) ? msg.thinking : []}
@@ -204,14 +197,6 @@ export default memo(function MessageBubble({
               ) : null}
             </div>
           )}
-
-          {hasDelegations && (
-            <div className="a2a-dlgs">
-              {msg.a2a_delegations!.map((d) => (
-                <A2aDelegationBlock key={d.id} dlg={d} />
-              ))}
-            </div>
-          )}
         </div>
         <div className="msg-meta">
           {msg.ts && <span className="msg-time" title={formatExactTime(msg.ts)}>{formatTimeAgo(msg.ts)}</span>}
@@ -225,9 +210,6 @@ export default memo(function MessageBubble({
   );
 });
 
-
-
-/* 后续问题建议：点击按钮生成，点击问题直接发送 */
 function FollowupQuestions({ threadId, context }: { threadId: string; context: string }) {
   const [questions, setQuestions] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
@@ -267,7 +249,6 @@ function FollowupQuestions({ threadId, context }: { threadId: string; context: s
         <div className="followup-list">
           {questions.map((q, i) => (
             <button key={i} className="followup-item" onClick={() => {
-              // 发送前清空输入框残留草稿（与 doSend 行为一致），避免建议问题发送后草稿仍留在框中
               const ta = document.getElementById("msgInput") as HTMLTextAreaElement | null;
               if (ta) { ta.value = ""; ta.dispatchEvent(new Event("input", { bubbles: true })); }
               void send(q);

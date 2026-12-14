@@ -1,14 +1,4 @@
-"""message_manager.py — 长会话消息列表硬上限 + 自动摘要（防 OOM）。
-
-与 ``session_io.trim_history``（按 token/轮次的滑窗，摘要存 scratchpad）不同，
-本模块是**条数维度的硬上限**：当 ``state.messages`` 超过阈值时，把最早的一批
-非系统消息压缩成一条 ``[会话摘要] `` 开头的 system 消息；超过硬上限则直接裁剪。
-
-配置（环境变量，运行期可读，测试可 monkeypatch）：
-- ``SA_MAX_MESSAGES``         消息条数硬上限，默认 0（不限）
-- ``SA_SUMMARY_THRESHOLD``   触发自动摘要的阈值，默认 0（关闭条数触发）
-- ``SA_AUTO_SUMMARY``        是否自动摘要，默认 1（设 0 关闭，仅硬裁剪）
-"""
+"""message_manager.py — 长会话消息列表硬上限 + 自动摘要（防 OOM）。"""
 from __future__ import annotations
 
 import logging
@@ -17,34 +7,27 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("synapse_agent.message_manager")
 
-# 摘要消息前缀（带此前缀的 system 消息本身不是"系统提示"，可被压缩/裁剪）
 SUMMARY_PREFIX = "[会话摘要] "
 
-# 单次摘要压缩的最早非系统消息条数
 _SUMMARIZE_BATCH = 50
-
 
 def _cfg_max_messages() -> int:
     return int(os.environ.get("SA_MAX_MESSAGES", "0"))
 
-
 def _cfg_summary_threshold() -> int:
     return int(os.environ.get("SA_SUMMARY_THRESHOLD", "0"))
 
-
 def _cfg_auto_summary() -> bool:
     return os.environ.get("SA_AUTO_SUMMARY", "1") != "0"
-
 
 def is_protected_system(m: Dict[str, Any]) -> bool:
     """系统提示（非摘要消息）始终保留，不参与压缩/裁剪。"""
     return m.get("role") == "system" and not str(m.get("content") or "").startswith(SUMMARY_PREFIX)
 
-
 async def _llm_summarize(agent: Any, msgs: List[Dict[str, Any]]) -> str:
     """调用当前活跃模型把一批对话消息压缩成简短中文摘要（≤600 字）。"""
     from app.tools_builtin import SUMMARY_PROMPT
-    from app.models_config import configured_default_model
+    from app.models.models_config import configured_default_model
 
     frag = "\n".join(
         f"[{m.get('role')}] {str(m.get('content') or '')[:300]}" for m in msgs
@@ -65,27 +48,20 @@ async def _llm_summarize(agent: Any, msgs: List[Dict[str, Any]]) -> str:
     )
     return (r.content or "").strip()[:600]
 
-
 def _fallback_summary(msgs: List[Dict[str, Any]]) -> str:
     """LLM 摘要失败时的降级：把最早几条消息拼成纯文本摘要，绝不崩溃。"""
     return "；".join(
         f"[{m.get('role')}] {str(m.get('content') or '')[:120]}" for m in msgs[:5]
     )
 
-
 def _hard_trim(msgs: List[Dict[str, Any]], max_n: int) -> List[Dict[str, Any]]:
-    """硬裁剪：保留全部受保护系统消息 + 最近的非系统消息。
-
-    保持原顺序：受保护 system 消息永远保留；非系统消息只保留最近
-    ``max_n - 受保护条数`` 条。
-    """
+    """硬裁剪：保留全部受保护系统消息 + 最近的非系统消息。"""
     protected_idx = [i for i, m in enumerate(msgs) if is_protected_system(m)]
     nonprot_idx = [i for i, m in enumerate(msgs) if not is_protected_system(m)]
     budget_nonprot = max(0, max_n - len(protected_idx))
     keep_nonprot = set(nonprot_idx[-budget_nonprot:]) if budget_nonprot > 0 else set()
     keep = set(protected_idx) | keep_nonprot
     return [m for i, m in enumerate(msgs) if i in keep]
-
 
 async def _summarize_oldest_async(
     agent: Any, msgs: List[Dict[str, Any]]
@@ -117,16 +93,8 @@ async def _summarize_oldest_async(
             out.append(m)
     return out
 
-
 async def enforce_message_cap(agent: Any, state: Any) -> Dict[str, Any]:
-    """消息列表硬上限 + 自动摘要主入口（每次用户/assistant 消息后调用）。
-
-    规则：
-    - 条数 ≤ 阈值：不动。
-    - 条数 > 硬上限 ``SA_MAX_MESSAGES``：直接裁剪（保留系统提示 + 最近消息）。
-    - 阈值 < 条数 ≤ 硬上限：把最早一批非系统消息 LLM 摘要成一条 system 消息。
-    - 摘要 LLM 调用期间置 ``_msg_cap_busy`` 标记防递归；LLM 失败降级为拼接。
-    """
+    """消息列表硬上限 + 自动摘要主入口（每次用户/assistant 消息后调用）。"""
     msgs = state.messages
     n = len(msgs)
     max_n = _cfg_max_messages()
@@ -138,11 +106,9 @@ async def enforce_message_cap(agent: Any, state: Any) -> Dict[str, Any]:
     if thresh > 0 and n <= thresh and (max_n <= 0 or n <= max_n):
         return stats
 
-    # 防递归：摘要 LLM 调用期间不再进入本函数
     if getattr(agent, "_msg_cap_busy", False):
         return stats
 
-    # 1) 硬上限：直接裁剪最早的非系统消息
     if max_n > 0 and n > max_n:
         kept = _hard_trim(msgs, max_n)
         state.messages = kept
@@ -150,7 +116,6 @@ async def enforce_message_cap(agent: Any, state: Any) -> Dict[str, Any]:
         stats.update(after=len(kept), action="hard_trim", removed=n - len(kept))
         return stats
 
-    # 2) 阈值摘要：把最早一批非系统消息压缩成一条摘要
     if thresh > 0 and n > thresh and _cfg_auto_summary():
         agent._msg_cap_busy = True
         try:

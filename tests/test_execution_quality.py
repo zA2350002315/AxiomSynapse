@@ -21,7 +21,7 @@ def test_backend_logging_does_not_use_print_flush_argument():
 
 
 def test_history_below_context_budget_is_kept():
-    from app.session_io import trim_history
+    from app.memory.session_io import trim_history
     state = SynapseState(thread_id="history", messages=[
         {"role": "user" if i % 2 == 0 else "assistant", "content": str(i)} for i in range(100)])
     before = copy.deepcopy(state.messages)
@@ -30,7 +30,7 @@ def test_history_below_context_budget_is_kept():
 
 
 def test_summary_sees_full_details_and_keeps_full_handoff():
-    from app.session_io import compress_history
+    from app.memory.session_io import compress_history
     detail = "x" * 7000 + "IMPORTANT_DETAIL_AT_THE_END"
     handoff = "完整交接" * 250
     agent = SimpleNamespace(router=SimpleNamespace(chat=AsyncMock(return_value=SimpleNamespace(content=handoff))),
@@ -62,7 +62,7 @@ def test_default_retrieval_has_no_total_count_cap():
 
 def test_failed_handoff_restores_original_history(monkeypatch):
     from app.agent_engine.run_mixin import RunMixin
-    from app import session_io
+    from app.memory import session_io
     monkeypatch.setattr(session_io, "effective_context_budget", lambda _: 1)
     state = SynapseState(thread_id="restore", messages=[{"role": "user", "content": str(i)} for i in range(100)])
     before = copy.deepcopy(state.messages)
@@ -120,7 +120,7 @@ def test_empty_searches_do_not_force_early_completion(tmp_path):
 
 
 def test_first_context_pressure_can_create_handoff(monkeypatch):
-    from app import session_io
+    from app.memory import session_io
     state = SynapseState(thread_id="context-pressure")
     messages = [{"role": "user", "content": "x" * 10000}]
     handoff = [{"role": "system", "content": "完整交接"}]

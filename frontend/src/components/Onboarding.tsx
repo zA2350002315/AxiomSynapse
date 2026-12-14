@@ -3,9 +3,6 @@ import { useFocusTrap } from "../hooks/useFocusTrap";
 import { XiaoE } from "./XiaoE";
 import { MessageSquare, Brain, Wrench, Command, X } from "../lib/icons";
 
-/* 首次使用引导：仅第一次访问时展示，介绍核心能力；可关闭、可"不再提示"。
-   标记存 localStorage，不依赖后端。 */
-
 const FLAG = "synapse_onboarded_v1";
 
 const TIPS = [
@@ -24,7 +21,6 @@ export default function Onboarding() {
   const cardRef = useRef<HTMLDivElement>(null);
   useFocusTrap(cardRef, open);
 
-  // Esc 关闭引导
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };

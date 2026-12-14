@@ -4,7 +4,6 @@ import { prettyJson } from "../../lib/format";
 import { Button } from "../ui";
 import { AlertTriangle } from "../../lib/icons";
 
-/* 审批卡：工具调用需要用户批准时显示 */
 export function ApprovalCard({ messageId, approvalId, toolCall }: {
   messageId: string;
   approvalId?: string;

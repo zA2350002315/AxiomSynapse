@@ -18,12 +18,12 @@ def _isolated_checkpoint(tmp_path, monkeypatch):
                  "TRANSCRIPTS_DB", "MEMORY_PATH", "DURABLE_TASKS_DB", "SESSION_CHECKPOINTS_DB",
                  "ORCHESTRATION_HISTORY_DB"):
         monkeypatch.setenv("SA_" + name, str(tmp_path / (name.lower() + ".db")))
-    from app import session_checkpoint, tasks, workers_mgr
+    from app.memory import session_checkpoint
+    from app.config import get_config
+    # 离线单测中的模拟 LLM 适配器通常返回空 usage，默认禁用每日额度拦截
+    monkeypatch.setattr(get_config().security, "daily_token_limit", 0)
     monkeypatch.setattr(session_checkpoint, "_store", session_checkpoint.SessionCheckpointStore(
         str(tmp_path / "session_checkpoints.db")))
-    monkeypatch.setattr(workers_mgr, "WORKERS_FILE", tmp_path / "workers.json")
-    monkeypatch.setattr(tasks, "DB_PATH", tmp_path / "legacy_tasks.db")
-    tasks._init(tasks.DB_PATH)
 
 
 @pytest.fixture(scope="session", autouse=True)

@@ -13,7 +13,7 @@ from tests.test_memory import ScriptedLLM  # noqa: E402
 
 def make_agent(tmp_path, script, **kw):
     from app.agent_engine import ToolAgent
-    from app.memory_store import MemoryStore
+    from app.memory.store import MemoryStore
 
     agent = ToolAgent(
         api_key="x", echo=False,
@@ -152,7 +152,7 @@ class TestSandboxEscape:
         '().__class__.__base__',                             # __base__ 单数
     ])
     def test_escape_blocked(self, code):
-        from app.sandbox import scan
+        from app.infra.sandbox import scan
         assert scan(code) is not None, f"应拦截: {code}"
 
     @pytest.mark.parametrize("code", [
@@ -164,5 +164,5 @@ class TestSandboxEscape:
         'obj.__class__',                                     # 单取类型本身（非逃逸末端）
     ])
     def test_legit_code_allowed(self, code):
-        from app.sandbox import scan
+        from app.infra.sandbox import scan
         assert scan(code) is None, f"应放行: {code}"

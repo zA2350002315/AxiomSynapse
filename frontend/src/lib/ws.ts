@@ -1,8 +1,3 @@
-/* ================= WebSocket 全局事件总线 =================
-   ws://127.0.0.1:8765/ws
-   服务端主动推送：logs / hitl / agent / sessions / settings / custom
-   客户端消息：subscribe / unsubscribe / broadcast / stop / hitl_decision / ping
-   自动重连 + 心跳 + 事件订阅 + 重连后自动重新订阅。 */
 
 export type WsEventData = Record<string, unknown>;
 export type WsEventHandler = (data: WsEventData) => void;
@@ -53,7 +48,6 @@ class WsClient {
       this.reconnectAttempts = 0;
       this.startHeartbeat();
       this.emit("connected", {});
-      // 重连后重新订阅所有已注册的 topic（除内置事件外）
       this.resubscribeAll();
     };
 
@@ -68,7 +62,6 @@ class WsClient {
         if (type === "connected") {
           this.connId = msg.conn_id || null;
         }
-        // 消息 ID 去重：服务端重连后可能重发历史推送，event_id 重复则跳过
         const eventId: unknown = msg.event_id ?? msg.data?.event_id;
         if (typeof eventId === "string" && eventId) {
           if (this.dedupWindow.has(eventId)) return;
@@ -80,7 +73,6 @@ class WsClient {
         }
         this.emit(type, (msg.data || msg) as Record<string, unknown>);
       } catch {
-        /* ignore malformed frames */
       }
     };
 
@@ -96,7 +88,6 @@ class WsClient {
     };
 
     this.ws.onerror = () => {
-      /* onclose will handle reconnect */
     };
   }
 
@@ -127,7 +118,6 @@ class WsClient {
     }
     const entry: ListenerEntry = { id: this.nextId++, handler };
     this.listeners.get(eventType)!.add(entry);
-    // 自动发送订阅（除了内置事件）
     if (!["connected", "disconnected"].includes(eventType)) {
       this.send({ type: "subscribe", topic: eventType });
     }
@@ -135,10 +125,6 @@ class WsClient {
       const set = this.listeners.get(eventType);
       if (!set) return;
       set.delete(entry);
-      // 本 topic 已无监听者：通知服务端退订，避免其继续空推（长生命周期 SPA 中
-      // 组件反复挂载/卸载会让服务端累积大量无效订阅，2026-09-11）。
-      // 同时摘除 map 键——重连后 resubscribeAll 不得把它重新订阅；
-      // send 在断连期静默 no-op，重连时本就无此键，语义一致。
       if (set.size === 0) {
         this.listeners.delete(eventType);
         if (!["connected", "disconnected"].includes(eventType)) {
@@ -176,7 +162,6 @@ class WsClient {
       try {
         entry.handler(data);
       } catch {
-        /* listener error 不影响其他 */
       }
     });
   }
@@ -215,7 +200,6 @@ class WsClient {
 
   private scheduleReconnect() {
     if (this.manuallyClosed || this.reconnectTimer) return;
-    // 超过上限后停止自动重连（用户可刷新页面手动恢复）
     if (this.reconnectAttempts >= MAX_AUTO_RECONNECT) {
       console.warn(`[ws] 自动重连已达上限 ${MAX_AUTO_RECONNECT} 次，停止自动重连`);
       return;

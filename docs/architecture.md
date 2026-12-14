@@ -95,21 +95,19 @@ planner_node → llm_node → (敏感工具) approval_node → tool_node → llm
 
 ### 2.2 Agent 引擎 (`app/agent_engine/`)
 
-`ToolAgent` 主类，采用 Mixin 模式拆分：
+`ToolAgent` 主类通过显式组合模式装配 8 个领域协作服务（`app/agent_engine/services/`），原有 Mixin 保留为薄委派门面以维持 100% 向后兼容：
 
 
 ```
 ToolAgent
-
-├── ProgramMixin    (程序管理：27个方法)
-
-├── SessionMixin    (会话管理：9个方法)
-
-├── ToolsMixin      (工具管理：6个方法+7个类常量)
-
-├── GuardMixin      (异常检测：3个方法)
-
-└── MemoryMixin     (记忆蒸馏：4个方法+4个类常量)
+├── ProgramRegistryService  (程序注册、扫描、持久化、验收门与会话收录)
+├── ProgramExecutionService (程序路由、执行、腐烂自愈、编译生产)
+├── AdapterService          (MCP 适配器热挂载、卸载、敏感标记与重连)
+├── GuardService            (客观校验、异常序列硬锁与语义循环防护)
+├── ApprovalService         (HITL 审批状态构建、超时判定与清理)
+├── SessionService          (会话清理、历史压缩与状态回滚)
+├── MemoryService           (对话记忆蒸馏、速览重生成与长任务存档)
+└── ToolCatalogService      (工具目录、Schema 构建、死组检测与线程锁)
 ```
 
 **核心能力：**
@@ -174,9 +172,9 @@ def my_tool(param1: str, param2: int = 0) -> str:
 - `DEFAULT_ACTIVE_GROUPS` 移除 `"filesystem"`，默认不再启动该 MCP server
 - 内建工具 `source=None` 始终可见，协作角色无需改配置自动获得文件能力
 
-### 2.4 记忆系统 (`app/memory_store.py`)
+### 2.4 记忆系统 (`app/memory/`)
 
-支持多种记忆类型：
+三层记忆存储按职责拆分为 `app/memory/{schema,vectors,graph_profile,store}.py`（`app/memory_store.py` 保留兼容别名），支持多种记忆类型：
 
 * **短期记忆**：当前会话的消息历史
 
@@ -195,7 +193,7 @@ def my_tool(param1: str, param2: int = 0) -> str:
 * **工具输出离线化**：超过 16000 字符的工具结果自动落盘到 `workspace/tool_outputs/`，消息中保留摘要 + `read_tool_output` 回读路径
 * **预算控制**：200K token 预算，前端实时用量进度条 + near_budget 预警
 
-### 2.6 LLM 适配层 (`app/llm_router.py`, `app/adapters/`)
+### 2.6 LLM 适配层 (`synapse_agent/llm_*.py`, `app/models/llm_registry.py`)
 
 支持多种 LLM 后端：
 

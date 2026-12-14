@@ -1,21 +1,13 @@
-import { useCallback, useMemo, useState, useEffect } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useConsole } from "../store/console";
 import { useUi, askConfirm } from "../store/ui";
 import { XiaoE, useXiaoEState } from "./XiaoE";
 import { Button, Empty } from "./ui";
-import { Plus, X, Pin, Settings, Archive, Trash2, ICON_SIZE_SM } from "../lib/icons";
+import { Plus, X, Pin, Settings, Archive, ICON_SIZE_SM } from "../lib/icons";
 import type { Session } from "../types";
 import { SessionItemMemo as SessionItem } from "./sidebar/SessionItem";
-import { collabV2Api } from "../lib/collabV2Api";
-import { useCollabStore } from "../store/collab";
-import { openCollabHistory } from "../hooks/useCollabV2";
 import { SearchBar } from "./sidebar/SearchBar";
 import { SidebarResizer } from "./sidebar/SidebarResizer";
-
-/* ================= 左侧会话栏 =================
-   顶部 Logo + 新建会话；搜索框；中部会话列表（置顶 + 今天/昨天/本周/更早分组、
-   切换 / 重命名 / 置顶 / 删除 / 批量管理）；每条显示最后消息预览与元信息
-   （消息数 · 本会话成本 · 模型）；底部设置入口。 */
 
 type Bucket = "pinned" | "today" | "yesterday" | "week" | "older";
 
@@ -56,6 +48,7 @@ function bucketOf(ts: number): Bucket {
 export default function Sidebar() {
   const sessions = useConsole((s) => s.sessions);
   const active = useConsole((s) => s.active);
+  const busyThreads = useConsole((s) => s.busyThreads);
   const model = useConsole((s) => s.settings.model);
   const modelLabel = useConsole((s) => s.modelLabel);
   const xeState = useXiaoEState();
@@ -76,18 +69,6 @@ export default function Sidebar() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [showAll, setShowAll] = useState(false);
   const RECENT_LIMIT = 8;
-  const [collabHistory, setCollabHistory] = useState<any[]>([]);
-  const openCollabRoom = useCollabStore((s) => s.setRoomOpen);
-  const collabRoomOpen = useCollabStore((s) => s.roomOpen);
-
-  // 加载协作历史
-  useEffect(() => {
-    let active = true;
-    collabV2Api.listHistory().then((data: any) => {
-      if (active && Array.isArray(data)) setCollabHistory(data.slice(0, 10));
-    }).catch(() => {});
-    return () => { active = false; };
-  }, [collabRoomOpen]);
 
   const entries = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -96,9 +77,7 @@ export default function Sidebar() {
       .sort((a, b) => b[1].ts - a[1].ts);
     if (!q) return visible;
     return visible.filter(([, s]) => {
-      // 搜标题
       if ((s.title || "新会话").toLowerCase().includes(q)) return true;
-      // 搜消息内容（最多搜最近 20 条，避免长会话卡顿）
       const msgs = s.messages ?? [];
       const recent = msgs.slice(-20);
       for (const m of recent) {
@@ -173,9 +152,7 @@ export default function Sidebar() {
   const hasSessions = entries.length > 0;
   const closeSb = useUi((s) => s.closeSb);
   const sbOpen = useUi((s) => s.sbOpen);
-  // 抽屉交互收口：任何"进入某处"的动作都顺手关抽屉（桌面端该状态无副作用）
   const tap = (fn: () => void) => () => {
-    useUi.getState().closeTasks();
     fn();
     closeSb();
   };
@@ -223,6 +200,7 @@ export default function Sidebar() {
                 id={id}
                 session={s}
                 active={id === active}
+                busy={busyThreads.has(id)}
                 selectMode={selectMode}
                 selected={selected.has(id)}
                 renaming={renaming === id}
@@ -242,7 +220,6 @@ export default function Sidebar() {
             ))}
           </div>
         ))}
-
 
       </div>
 
@@ -266,71 +243,6 @@ export default function Sidebar() {
           </div>
         </div>
       )}
-
-      {/* 智能体协作历史 */}
-      <div className="sb-group-wrap">
-        <div className="sb-group">
-          <span>🤝 智能体协作</span>
-          <button
-            className="sb-group-add"
-            title="新建协作"
-            aria-label="新建协作"
-            onClick={(e) => { e.stopPropagation(); openCollabRoom(true); }}
-          >+</button>
-        </div>
-        {collabHistory.length === 0 ? (
-          <div style={{ padding: "8px 14px", fontSize: 12, opacity: 0.5, textAlign: "center" }}>
-            暂无协作，点 + 新建
-          </div>
-        ) : collabHistory.map((item: any) => (
-            <div
-              key={item.session_id}
-              className="session"
-              role="button"
-              tabIndex={0}
-              aria-label={`打开协作：${item.user_request || "协作会话"}`}
-              onKeyDown={event => {
-                if (event.target !== event.currentTarget) return;
-                if (event.key === "Enter" || event.key === " ") { event.preventDefault(); event.currentTarget.click(); }
-              }}
-              onClick={tap(() => {
-                useCollabStore.getState().reset();
-                openCollabRoom(true);
-                void openCollabHistory(item.session_id);
-              })}
-            >
-              <span className="s-dot" style={{ background: "var(--pink)" }} />
-              <div className="s-body">
-                <div className="s-row1">
-                  <span className="s-name" title={item.user_request || "协作会话"}>
-                    {item.user_request?.slice(0, 20) || "协作会话"}
-                  </span>
-                  <button
-                    className="s-del"
-                    title="删除协作"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      askConfirm(`确定删除协作会话「${item.user_request?.slice(0, 20)}」吗？`, () => {
-                        collabV2Api.deleteSession(item.session_id).then(() => {
-                          setCollabHistory((prev) => prev.filter((h) => h.session_id !== item.session_id));
-                        }).catch(() => {});
-                      });
-                    }}
-                  >
-                    <Trash2 size={ICON_SIZE_SM} />
-                  </button>
-                </div>
-                <div className="s-meta">
-                  <span>{new Date(item.created_at * 1000).toLocaleDateString()}</span>
-                  <span>{item.message_count ?? 0} 条</span>
-                  <span className={"task-pill " + (item.status === "running" ? "running" : item.status === "completed" ? "done" : "stopped")}>
-                    {item.status === "running" ? "执行中" : item.status === "completed" ? "完成" : "已停止"}
-                  </span>
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
       </div>
       <div className="sb-foot">
         <Button variant="ghost" icon={<Archive />} onClick={tap(openArtifacts)}>产物库</Button>

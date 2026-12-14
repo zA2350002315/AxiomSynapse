@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.agent_engine import ToolAgent  # noqa: E402
 from app.tools_builtin import code_exec  # noqa: E402
-from app.memory_store import MemoryStore  # noqa: E402
+from app.memory.store import MemoryStore  # noqa: E402
 from tests.test_agent_engine import ScriptedLLM, tc  # noqa: E402
 
 

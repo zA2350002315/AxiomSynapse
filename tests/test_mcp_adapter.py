@@ -4,10 +4,10 @@ import sys
 
 import pytest
 
-from app.mcp_adapter import MCPRPCError, MCPToolAdapter
+from app.mcp.adapter import MCPRPCError, MCPToolAdapter
 from synapse_agent import ToolRegistry
 
-SERVER_CODE = "from app.mcp_adapter import mock_stdio_server; mock_stdio_server()"
+SERVER_CODE = "from app.mcp.adapter import mock_stdio_server; mock_stdio_server()"
 
 
 def run(coro):
@@ -194,7 +194,7 @@ def test_call_tool_raw_str_content_no_crash():
 def test_graph_parameter_coercion_preserves_omitted_mcp_optionals():
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
-    from app.tool_args import validate_and_coerce
+    from app.services.tool_args import validate_and_coerce
     adapter = make_adapter()
     schema = {"type": "object", "properties": {"path": {"type": "string"},
         "head": {"type": "integer"}, "tail": {"type": "integer"},

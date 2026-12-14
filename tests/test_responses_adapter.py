@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from app.llm_registry import _adapter_for_entry
+from app.models.llm_registry import _adapter_for_entry
 from synapse_agent import OpenAICompatibleAdapter
 
 

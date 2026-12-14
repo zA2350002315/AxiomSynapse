@@ -8,9 +8,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from app import api_session_recovery, session_checkpoint as checkpoints
-from app.memory_store import MemoryStore
-from app.transcript_store import TranscriptStore
+from app.api import session_recovery as api_session_recovery
+from app.memory import session_checkpoint as checkpoints
+from app.memory.store import MemoryStore
+from app.memory.transcript_store import TranscriptStore
 from app.program.lifecycle import capture_environment, environment_change, file_digest
 from app.program.schema import ProgramArtifact
 from synapse_agent import ToolRegistry
@@ -138,7 +139,8 @@ def test_local_graph_keeps_default_context_and_observes_approval_changes(tmp_pat
 
 @pytest.mark.parametrize("corrupt", [False, True])
 def test_durable_program_approval_keeps_artifact_acceptance(tmp_path, monkeypatch, corrupt):
-    from app import bootstrap, durable_execution, integration
+    from app.services import integration
+    from app import bootstrap, durable_execution
     from app.durable_execution.executor import TaskExecutor
     from app.durable_execution.task_manager import TaskManager
     engine, _, _, _, output = build_task_engine(tmp_path, monkeypatch)

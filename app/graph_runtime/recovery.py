@@ -5,9 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 
-from app.state_schema import sp
+from app.services.state_schema import sp
 from synapse_agent.tools import parse_tool_error
-
 
 def fingerprint(value) -> str:
     try:
@@ -15,7 +14,6 @@ def fingerprint(value) -> str:
     except (TypeError, ValueError):
         text = repr(value)
     return hashlib.sha256(text.encode()).hexdigest()
-
 
 def snapshot_outputs(paths) -> dict:
     from app.program.lifecycle import input_digest
@@ -30,7 +28,6 @@ def snapshot_outputs(paths) -> dict:
         except OSError:
             snapshots[str(path)] = "unavailable"
     return snapshots
-
 
 def recovery_for(entry: dict) -> dict:
     failure = parse_tool_error(entry.get("error")) or {}
@@ -56,7 +53,6 @@ def recovery_for(entry: dict) -> dict:
     if failure.get("retry_after") is not None:
         result["retry_after"] = failure["retry_after"]
     return result
-
 
 def assess_batch(state, start: int) -> None:
     strategy = sp.setdefault(state, "_execution_strategy", {
@@ -98,7 +94,6 @@ def assess_batch(state, start: int) -> None:
         if recovery:
             entry["recovery"] = recovery
             strategy["latest"].append(recovery)
-    # Program verification counts belong to the explicit verify node, across retries.
     if sp.get(state, "_program_current") is not None:
         return
     issues = [(entry.get("verification") or {}).get("issue") for entry in state.tool_calls_log[start:]]
@@ -109,7 +104,6 @@ def assess_batch(state, start: int) -> None:
     else:
         sp.pop(state, "_verify_issue", None)
         sp.set(state, "_verify_attempts", 0)
-
 
 def recovery_feedback(state) -> str:
     latest = (sp.get(state, "_execution_strategy") or {}).get("latest") or []
@@ -125,7 +119,6 @@ def recovery_feedback(state) -> str:
         + json.dumps(latest, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
         + "\n</untrusted_data>"
     )
-
 
 def execution_summary(state) -> dict:
     strategy = sp.get(state, "_execution_strategy") or {}

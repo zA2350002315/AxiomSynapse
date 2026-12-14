@@ -2,7 +2,7 @@
 # 生产部署配置
 
 # 副本数
-replicaCount: 2
+replicaCount: 1
 
 # 镜像配置
 image:
@@ -42,8 +42,8 @@ healthCheck:
 
 # 水平自动扩缩容（HPA）
 autoscaling:
-  enabled: true
-  minReplicas: 2
+  enabled: false
+  minReplicas: 1
   maxReplicas: 10
   targetCPUUtilizationPercentage: 70
   targetMemoryUtilizationPercentage: 80

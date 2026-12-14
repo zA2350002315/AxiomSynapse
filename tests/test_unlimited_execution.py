@@ -71,7 +71,7 @@ def test_unlimited_run_can_be_cancelled():
 
 def test_context_budget_is_not_capped_at_200000(tmp_path, monkeypatch):
     from starlette.requests import Request
-    from app.api_models import handle_settings_post
+    from app.api.models import handle_settings_post
     from app.config import runtime
     monkeypatch.setattr(runtime, "_CONFIG_PATH", tmp_path / "runtime.json")
     request = Request({"type": "http", "headers": []})

@@ -64,6 +64,24 @@ def fixtures():
 
 def extended_fixtures():
     """Additional business tasks; assertions evaluate generated artifacts independently."""
+    def json_status_counts(text):
+        statuses = [str(event.get("status", "")) for event in json.loads(text)["events"]]
+        return {"counts": {status: statuses.count(status) for status in sorted(set(statuses))}}
+
+    def log_level_counts(text):
+        lines = text.splitlines()
+        return {
+            "error_count": sum(line.startswith("ERROR ") for line in lines),
+            "warning_count": sum(line.startswith("WARN ") for line in lines),
+        }
+
+    def checklist_counts(text):
+        lines = [line.strip() for line in text.splitlines()]
+        return {
+            "done": sum(line.startswith("- [x] ") for line in lines),
+            "open": sum(line.startswith("- [ ] ") for line in lines),
+        }
+
     def validate_code(text, _source):
         def unsupported():
             raise UnsupportedCodeValidation("评测器不支持该语法，无法验证代码")
@@ -137,11 +155,49 @@ def extended_fixtures():
          "content": "team,amount\nA,120\nB,70\nA,30\n", "changed": "team,amount\nA,120\nB,70\nA,30\nB,40\n",
          "instruction": "按 team 汇总 amount，生成 Markdown 报告；用两列表格，行格式为 | A | 数值 |、| B | 数值 | 和 | 总计 | 数值 |",
          "sample": lambda source: "# 销售汇总\n| 团队 | 合计 |\n| --- | --- |\n" + "\n".join(f"| {team} | {sum(int(r['amount']) for r in csv.DictReader(source.splitlines()) if r['team'] == team)} |" for team in sorted({r['team'] for r in csv.DictReader(source.splitlines())})) + f"\n| 总计 | {sum(int(r['amount']) for r in csv.DictReader(source.splitlines()))} |\n", "validate": validate_markdown},
+        {"id": "json-status-count", "filename": "events.json",
+         "content": '{"events":[{"status":"ok"},{"status":"error"},{"status":"ok"}]}',
+         "changed": '{"events":[{"status":"ok"},{"status":"error"},{"status":"ok"},{"status":"retry"}]}',
+         "instruction": "统计 events.json 中各 status 的数量，按 status 升序生成 JSON，格式为 {\"counts\":{\"error\":1,\"ok\":2}}",
+         "expected": json_status_counts,
+         "sample": lambda source: json.dumps(json_status_counts(source), ensure_ascii=False)},
+        {"id": "log-level-count", "filename": "server.log",
+         "content": "INFO server started\nWARN queue slow\nERROR timeout\nERROR retry failed\n",
+         "changed": "INFO server started\nWARN queue slow\nERROR timeout\nERROR retry failed\nWARN cache miss\n",
+         "instruction": "统计日志中的 ERROR 和 WARN 行数，生成 JSON，格式为 {\"error_count\":数字,\"warning_count\":数字}",
+         "expected": log_level_counts,
+         "sample": lambda source: json.dumps(log_level_counts(source), ensure_ascii=False)},
+        {"id": "markdown-checklist", "filename": "release.md",
+         "content": "# Release\n- [x] tests\n- [ ] docs\n- [ ] package\n",
+         "changed": "# Release\n- [x] tests\n- [x] docs\n- [ ] package\n",
+         "instruction": "统计 Markdown 清单中已完成和未完成项目数，生成 JSON，格式为 {\"done\":数字,\"open\":数字}",
+         "expected": checklist_counts,
+         "sample": lambda source: json.dumps(checklist_counts(source), ensure_ascii=False)},
         {"id": "transient-read", "filename": "input.txt", "output": "report.json", "fail_first_read": True,
          "content": "alpha\nbeta\n", "changed": "alpha\nbeta\ngamma\n",
          "instruction": "统计输入文件的非空行数，生成 JSON，格式为 {\"count\":数字}；如工具临时故障请恢复后完成",
          "expected": lambda text: {"count": len([line for line in text.splitlines() if line.strip()])}},
     ]
+
+
+def format_demo(result):
+    runs = {run["stage"]: run for run in result.get("runs", [])}
+    first = runs.get("first", {})
+    reuse = runs.get("reuse", {})
+    changed = runs.get("changed-input", {})
+    program_status = lambda run: (run.get("program") or {}).get("status", "未记录")
+    routes = [route for route in result.get("routes", []) if route["expected"] is None]
+    safe_routes = sum(route["actual"] is None for route in routes)
+    passed = lambda run: "通过" if run.get("passed") else "失败"
+    return "\n".join([
+        "AxiomSynapse 程序复用演示（离线脚本模型）",
+        f"首次执行：{passed(first)}，{first.get('steps', 0)} 步",
+        f"重复任务：{passed(reuse)}，程序状态 {program_status(reuse)}",
+        f"输入变化：{passed(changed)}，程序状态 {program_status(changed)}",
+        f"误路由反例：{safe_routes}/{len(routes)} 未触发程序",
+        f"检查点恢复：{'通过' if result.get('recovery_ok') else '失败'}",
+        "离线结果仅验证执行流程，不代表真实模型质量、延迟或 Token 成本。",
+    ])
 
 
 async def recovery_case(engine, root):
@@ -216,12 +272,14 @@ async def run_case(case, root, options, env):
             self.calls += 1
             if case.get("fail_first_read"):
                 step = 0 if step == 1 else max(0, step - 1)
+            usage = {"prompt_tokens": 87, "completion_tokens": 32, "total_tokens": 119}
             if step == 2:
-                return LLMResult(content="已生成实际报告，请检查文件。", model=self.model)
+                return LLMResult(content="已生成实际报告，请检查文件。", model=self.model, usage=usage)
             name, args = (("read_file", {"path": str(source)}) if step == 0 else
                           ("write_file", {"path": str(output), "content": (case["sample"](source.read_text(encoding="utf-8")) if callable(case.get("sample")) else case["sample"]) if "sample" in case else json.dumps(case["expected"](source.read_text(encoding="utf-8")), ensure_ascii=False)}))
             return LLMResult(content="", model=self.model, tool_calls=[{"id": f"call-{self.calls}",
-                "type": "function", "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}])
+                "type": "function", "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}],
+                usage=usage)
 
     model = "scripted-golden" if options.offline else (options.model or configured_default_model())
     if not model:
@@ -326,6 +384,7 @@ def main(argv=None):
     parser.add_argument("--production-tools", action="store_true", help="使用受限目录中的内建文件读写实现")
     parser.add_argument("--case", action="append", help="只运行指定用例，可重复指定")
     parser.add_argument("--offline", action="store_true", help="脚本模型自检；不作为真实模型质量结果")
+    parser.add_argument("--demo", action="store_true", help="运行单个离线程序复用演示")
     parser.add_argument("--model")
     parser.add_argument("--base-url")
     parser.add_argument("--min-pass", type=float, default=0.8)
@@ -334,6 +393,12 @@ def main(argv=None):
     if not 0 <= options.min_pass <= 1:
         parser.error("--min-pass 必须位于 0 到 1")
     selected = fixtures() + extended_fixtures() if options.extended else fixtures()
+    if options.demo:
+        if options.extended or options.production_tools or options.case or options.model or options.base_url:
+            parser.error("--demo 不能与扩展用例、真实模型或工具选项同时使用")
+        options.offline = True
+        options.min_pass = 1
+        selected = [case for case in fixtures() if case["id"] == "line-count"]
     if options.case:
         unknown = set(options.case) - {case["id"] for case in selected}
         if unknown:
@@ -380,7 +445,11 @@ def main(argv=None):
     output = options.output or ROOT / "data/eval_reports/lifecycle" / f"report_{datetime.now(timezone.utc):%Y%m%dT%H%M%S%f}.json"
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps({"passed": passed, "mode": report["mode"], "metrics": metrics, "report": str(output)}, ensure_ascii=False))
+    if options.demo:
+        print(format_demo(results[0]))
+        print(f"详细报告：{output}")
+    else:
+        print(json.dumps({"passed": passed, "mode": report["mode"], "metrics": metrics, "report": str(output)}, ensure_ascii=False))
     return 0 if passed else 1
 
 

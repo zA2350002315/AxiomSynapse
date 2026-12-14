@@ -15,28 +15,23 @@ export function useThrottledValue<T>(value: T, delay = 150, active = true): T {
       setThrottled(value);
       return;
     }
-    // leading edge：如果没有待执行的定时器，立即更新
     if (!timer.current) {
       setThrottled(value);
       hasPending.current = false;
       timer.current = setTimeout(() => {
         timer.current = null;
-        // trailing edge：如果期间有新值，再更新一次
         if (hasPending.current) {
           setThrottled(latest.current);
           hasPending.current = false;
         }
       }, delay);
     } else {
-      // 已有定时器，标记有新值等待 trailing edge 同步
       hasPending.current = true;
     }
     return () => {
-      // 不清理定时器，让 trailing edge 正常执行
     };
   }, [value, delay, active]);
 
-  // 非流式立即同步
   useEffect(() => {
     if (!active) {
       setThrottled(value);
@@ -47,7 +42,6 @@ export function useThrottledValue<T>(value: T, delay = 150, active = true): T {
     }
   }, [active, value]);
 
-  // 组件卸载时清理
   useEffect(() => {
     return () => {
       if (timer.current) {

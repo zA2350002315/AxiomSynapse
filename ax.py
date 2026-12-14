@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import sys
@@ -28,6 +29,33 @@ BOLD = "\033[1m"
 RESET = "\033[0m"
 
 VERSION = "0.1.0"
+
+
+def _create_admin() -> int:
+    """Create an administrator directly in the local auth database."""
+    if not sys.stdin.isatty():
+        print("创建管理员需要交互式终端。", file=sys.stderr)
+        return 2
+    username = input("管理员用户名: ").strip()
+    password = getpass.getpass("管理员密码（至少 12 个字符）: ")
+    confirm = getpass.getpass("再次输入密码: ")
+    if not 3 <= len(username) <= 50:
+        print("用户名长度须为 3–50 个字符。", file=sys.stderr)
+        return 2
+    if len(password) < 12 or len(password.encode("utf-8")) > 72:
+        print("密码须至少 12 个字符且不超过 bcrypt 的 72 字节上限。", file=sys.stderr)
+        return 2
+    if password != confirm:
+        print("两次输入的密码不一致。", file=sys.stderr)
+        return 2
+    try:
+        from app.security.auth import get_auth_manager
+        user = get_auth_manager().create_user(username, password, role="admin")
+    except ValueError as exc:
+        print(f"管理员创建失败：{exc}", file=sys.stderr)
+        return 1
+    print(f"管理员已创建：{user.username}（{user.user_id}）")
+    return 0
 
 
 class AxiomCLI:
@@ -426,6 +454,7 @@ def main():
   ax --model glm-5.3-flash
   ax --session cli-12345678 "继续上次的任务"
   ax --list-sessions
+  ax --create-admin
   ax --version
         """,
     )
@@ -433,6 +462,7 @@ def main():
     parser.add_argument("--model", "-m", help="指定模型")
     parser.add_argument("--session", "--thread-id", dest="thread_id", help="继续指定会话")
     parser.add_argument("--list-sessions", action="store_true", help="列出最近会话并退出")
+    parser.add_argument("--create-admin", action="store_true", help="在本机交互式创建管理员")
     parser.add_argument("--version", "-v", action="store_true", help="查看版本")
 
     args = parser.parse_args()
@@ -440,6 +470,11 @@ def main():
     if args.version:
         print(f"AxiomSynapse CLI v{VERSION}")
         return 0
+
+    if args.create_admin:
+        if args.message is not None or args.thread_id or args.model or args.list_sessions:
+            parser.error("--create-admin 不能与对话、会话或模型参数同时使用")
+        return _create_admin()
 
     if args.list_sessions and (args.message is not None or args.thread_id):
         parser.error("--list-sessions 不能与消息或 --session 同时使用")

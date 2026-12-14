@@ -20,7 +20,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.memory_store import MemoryStore, capture_user_directive  # noqa: E402
+from app.memory.store import MemoryStore, capture_user_directive  # noqa: E402
 from app.agent_engine import ToolAgent  # noqa: E402
 from synapse_agent import BaseLLMAdapter, LLMResult, SynapseState  # noqa: E402
 
@@ -100,7 +100,7 @@ def test_finalize_pending_branch_returns_interrupt(agent):
 
 def test_server_guards_none_and_logs_traceback():
     """server 侧两道防线：None 结果兜底 + 异常全栈落盘（源码级契约）。"""
-    src = Path(__file__).resolve().parents[1] / "app" / "api_chat.py"
+    src = Path(__file__).resolve().parents[1] / "app" / "api" / "chat.py"
     text = src.read_text(encoding="utf-8")
     assert "task.result() or {}" in text, "SSE 结果必须兜底为 {}（防引擎返回 None）"
     assert "traceback.format_exc()" in text, "SSE 异常必须打印全栈，否则根因不可查"

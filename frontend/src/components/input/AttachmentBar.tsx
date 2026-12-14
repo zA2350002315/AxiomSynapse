@@ -2,7 +2,6 @@ import { X } from "../../lib/icons";
 import { ATTACH_ICON } from "../../lib/toolIcon";
 import type { PendingUpload, UploadedFile } from "../../types";
 
-/* 附件栏：显示上传中的文件和已上传的附件，可取消/移除 */
 export function AttachmentBar({
   pendingUploads,
   attachments,

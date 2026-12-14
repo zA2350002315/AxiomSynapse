@@ -1,13 +1,7 @@
-﻿import { useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Brain, Wrench, Check, X, ChevronDown, ChevronRight, Clock } from "../../lib/icons";
 import { useTrace } from "../../store/trace";
 import { currentExecution } from "../../lib/execution";
-
-/* ================= 执行过程（主流 Agent 风格） =================
-   折叠态：一行摘要「🔧 搜索2·文件1  🧠 思考2段  ⏱ 3.2s」
-   展开态：简洁步骤列表
-   参考：Claude / ChatGPT / Claude Code / v0 的共识设计
-*/
 
 type Step = {
   id: string;
@@ -86,13 +80,11 @@ export function ExecutionTimeline({
     return result;
   }, [thinkArr, toolArr, isLast, traceEvents, open]);
 
-  // 摘要统计（必须在提前 return 之前，保持 hooks 调用数量一致）
   const thinkCount = steps.filter((s) => s.type === "thinking").length;
   const toolSteps = steps.filter((s) => s.type === "tool");
   const failCount = steps.filter((s) => s.ok === false).length;
   const totalDur = toolSteps.reduce((sum, s) => sum + (s.dur || 0), 0);
 
-  // 按工具名分组统计（Claude Code 风格：搜索2·文件1）
   const toolGroups = useMemo(() => {
     const map = new Map<string, number>();
     for (const t of toolSteps) {
@@ -102,7 +94,6 @@ export function ExecutionTimeline({
     return Array.from(map.entries()).slice(0, 3);
   }, [toolSteps]);
 
-  // streaming 但还没有任何步骤时：显示"思考中…"占位，避免空气泡
   if (steps.length === 0) {
     if (!streaming) return null;
     return (
@@ -183,8 +174,6 @@ export function ExecutionTimeline({
   );
 }
 
-
-/* 单步友好标签：scan_disk_junk → 扫描磁盘（展开列表里替代裸露的原始函数名） */
 function friendlyToolLabel(name: string): string {
   const n = name.toLowerCase();
   if (n.includes("search") || n.includes("tavily") || n.includes("web") || n.includes("http")) return "联网搜索";

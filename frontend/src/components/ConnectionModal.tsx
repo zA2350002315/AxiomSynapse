@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ProviderDef } from "../types";
 import {
   saveConnection,
@@ -13,10 +13,6 @@ import { PROVIDER_PRESETS, findPreset, parseModelInput, selectedModels } from ".
 import { Button } from "./ui";
 import { Plug, X, Plus, RefreshCw, X as XIcon } from "../lib/icons";
 
-/* ================= 模型连接弹窗（单一表单版） =================
-   合并原「快速添加」和「批量接入」为一个表单：
-   厂商预设 → 连接名 → URL → Key → 模型配置（手动添加 / 拉取列表勾选）→ 显示名 → 测试 → 保存。
-   单模型走 saveQuickModel，多模型走 saveConnection；编辑模式回显已有模型为已选。 */
 function slug(s: string): string {
   return (
     s.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "conn"
@@ -33,7 +29,6 @@ export default function ConnectionModal({
   const isEdit = !!connection?.id;
   const editId = connection?.id as string | undefined;
 
-  // ---- 表单状态 ----
   const initialPreset = isEdit ? "custom" : "openrouter";
   const [presetId, setPresetId] = useState(initialPreset);
   const [name, setName] = useState(() => isEdit ? "" : findPreset(initialPreset)?.name || "");
@@ -41,24 +36,20 @@ export default function ConnectionModal({
   const [apiKey, setApiKey] = useState("");
   const [wireApi, setWireApi] = useState<"chat" | "responses" | "anthropic">("chat");
 
-  // ---- 模型配置 ----
   const [manualInput, setManualInput] = useState("");
   const [manualModels, setManualModels] = useState<string[]>([]);
   const [discovered, setDiscovered] = useState<string[]>([]);
   const [checked, setChecked] = useState<Record<string, boolean>>({});
   const [filter, setFilter] = useState("");
 
-  // ---- 显示名（仅单模型时可用） ----
   const [label, setLabel] = useState("");
 
-  // ---- 加载/测试状态 ----
   const [loading, setLoading] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   /** 刚测试通过 → 保存时跳过重复实测 */
   const [testedOk, setTestedOk] = useState(false);
 
-  // ---- 已有配置（编辑时回显模型列表） ----
   const [cfg, setCfg] = useState<ModelsConfig | null>(null);
   const [cfgError, setCfgError] = useState("");
   const loadCfg = () =>
@@ -70,7 +61,6 @@ export default function ConnectionModal({
     void loadCfg();
   }, []);
 
-  // 编辑模式：回显连接信息 + 已有模型
   useEffect(() => {
     if (!connection) return;
     setName(connection.name || connection.id || "");
@@ -85,7 +75,6 @@ export default function ConnectionModal({
   }, [connection]);
 
   useEffect(() => {
-    // 回显已有模型为已选
     if (cfg && connection?.id) {
       const existing = cfg.models
         .filter((m) => m.provider === connection.id && (m.purpose || "chat") !== "image")
@@ -97,7 +86,6 @@ export default function ConnectionModal({
     }
   }, [connection, cfg]);
 
-  // 切预设：自动填字段
   const onPresetChange = (id: string) => {
     setPresetId(id);
     const p = findPreset(id);
@@ -108,7 +96,6 @@ export default function ConnectionModal({
     }
   };
 
-  // 手动添加模型（支持逗号分隔批量）
   const addManual = () => {
     const parts = parseModelInput(manualInput);
     if (!parts.length) return;
@@ -124,7 +111,6 @@ export default function ConnectionModal({
     setManualInput("");
   };
 
-  // 移除一个模型（从手动列表 + checked）
   const removeModel = (m: string) => {
     setManualModels((prev) => prev.filter((x) => x !== m));
     setManualInput((prev) => parseModelInput(prev).filter((x) => x !== m).join(", "));
@@ -144,7 +130,6 @@ export default function ConnectionModal({
     try {
       const r = await discoverModels(baseUrl.trim(), apiKey.trim());
       const list = (r.models || []).filter(Boolean);
-      // 合并已有（手动添加的 + 编辑回显的），不重复
       const merged = Array.from(new Set([...discovered, ...list]));
       setDiscovered(merged);
       if (list.length === 0) toast("未发现模型（端点可能不支持 /models）");
@@ -156,7 +141,6 @@ export default function ConnectionModal({
     }
   };
 
-  // 所有已选模型（手动 + 拉取勾选）
   const selected = useMemo(() => selectedModels(manualModels, discovered, checked, manualInput),
     [manualModels, discovered, checked, manualInput]);
 
@@ -173,7 +157,6 @@ export default function ConnectionModal({
 
   const singleModel = selected.length === 1;
 
-  /* 测试连接：URL+Key+首个模型（模型留空退化为只验端点） */
   const testNow = async () => {
     if (!baseUrl.trim()) {
       toast("请先填 Base URL");
@@ -205,7 +188,6 @@ export default function ConnectionModal({
     }
   };
 
-  /* 表单字段变化后旧测试结果失效 */
   useEffect(() => {
     setTestResult(null);
     setTestedOk(false);
@@ -231,7 +213,6 @@ export default function ConnectionModal({
 
     setLoading(true);
     try {
-      // 保存前最小 chat 实测（fail-closed）；刚测试通过则跳过
       if (!testedOk) {
         const t = await testConnection({
           url: baseUrl.trim(),
@@ -245,7 +226,6 @@ export default function ConnectionModal({
         }
       }
       if (isEdit && editId) {
-        // 编辑：走 saveConnection（更新已有连接的模型列表）
         await saveConnection({
           id: editId,
           name: name.trim(),
@@ -256,7 +236,6 @@ export default function ConnectionModal({
         });
         toast(`已更新：${name}（${selected.length} 个模型）${selected.length > 1 ? "；仅第一个模型已测试" : ""}`);
       } else if (selected.length === 1) {
-        // 新增单模型：走 saveQuickModel
         const host = baseUrl.trim().replace(/^https?:\/\//, "").split("/")[0];
         const id = `${slug(host)}/${selected[0]}`;
         if (cfg.models.some((model) => model.id === id)) {
@@ -274,7 +253,6 @@ export default function ConnectionModal({
         });
         toast(`已添加：${label.trim() || selected[0]}`);
       } else {
-        // 新增多模型：走 saveConnection
         const baseId = slug(name);
         let id = baseId;
         for (let suffix = 2; cfg.providers[id]; suffix++) id = `${baseId}-${suffix}`;

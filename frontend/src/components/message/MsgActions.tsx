@@ -1,10 +1,9 @@
-﻿import { useConsole } from "../../store/console";
+import { useConsole } from "../../store/console";
 import { toast, askConfirm } from "../../store/ui";
 import { Button } from "../ui";
 import { Copy, ThumbsUp, ThumbsDown, RotateCcw, Trash2, Pencil } from "../../lib/icons";
 import type { ChatMessage } from "../../types";
 
-/* 提取消息纯文本（复制用）：user 的附件分段只取文字部分 */
 function msgText(m: ChatMessage): string {
   if (typeof m.content === "string") return m.content;
   return (m.content ?? [])
@@ -13,7 +12,6 @@ function msgText(m: ChatMessage): string {
     .join("\n");
 }
 
-/* 剪贴板写入：10.10.x 等非安全上下文没有 navigator.clipboard，走 execCommand 降级 */
 async function copyText(t: string) {
   try {
     if (navigator.clipboard && window.isSecureContext) {
@@ -34,7 +32,6 @@ async function copyText(t: string) {
   }
 }
 
-/* 消息操作条：复制 / 点赞 / 点踩 / 重新生成（悬停显现，有反馈时常驻） */
 export function MsgActions({
   msg,
   index,

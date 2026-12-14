@@ -1,15 +1,8 @@
-"""graph_runtime/program_bridge.py — 程序图桥接与预算护栏。
-
-包含：
-- 程序预算护栏（token/deadline）
-- 程序图拓扑查询（前驱/后继/节点配置/数据源）
-- 审批目标解析（程序感知）
-- 程序节点包裹器（注入 _node_cfg + 预算护栏 + token 累加）
-"""
+"""graph_runtime/program_bridge.py — 程序图桥接与预算护栏。"""
 from __future__ import annotations
 
 import logging
-from app.state_schema import sp
+from app.services.state_schema import sp
 import time
 from typing import Any, Dict, List, Optional
 
@@ -18,7 +11,6 @@ from synapse_agent.keys import LAST_USAGE_KEY
 
 logger = logging.getLogger("synapse_agent.graph_runtime.program_bridge")
 
-
 def trigger_program_budget(state: SynapseState, kind: str) -> None:
     """程序预算护栏命中：置 _budget_hit，交由 route_llm 收尾。"""
     sp.set(state, "_budget_hit", True)
@@ -26,14 +18,8 @@ def trigger_program_budget(state: SynapseState, kind: str) -> None:
     logger.warning("[program-budget:%s] 命中程序预算上限（%s），终止",
                    state.thread_id[-8:], kind)
 
-
 def program_predecessor(carrier, nid) -> Optional[str]:
-    """从 graph_spec 边里找指向 ``nid`` 的边起点（程序 verify 的前驱节点 id）。
-
-    ``carrier``：持有 ``graph_spec`` 的对象——默认 loop 传 agent，局部图（程序
-    运行）传 NodeContext（ctx.graph_spec 即本图拓扑）。2026-09-11 并发修复：
-    路由必须读本图 spec，读 agent 全局会被并发会话的程序拓扑/默认拓扑交错污染。
-    """
+    """从 graph_spec 边里找指向 ``nid`` 的边起点（程序 verify 的前驱节点 id）。"""
     if not nid:
         return None
     spec = getattr(carrier, "graph_spec", None) or {}
@@ -41,7 +27,6 @@ def program_predecessor(carrier, nid) -> Optional[str]:
         if isinstance(e, dict) and e.get("to") == nid:
             return e.get("from")
     return None
-
 
 def program_successor(carrier, nid) -> Optional[str]:
     """从 graph_spec 边里找 ``nid`` 出发的后继节点 id（carrier 见 predecessor）。"""
@@ -53,7 +38,6 @@ def program_successor(carrier, nid) -> Optional[str]:
             return e.get("to")
     return None
 
-
 def program_route_or(carrier, state, fallback) -> Optional[str]:
     """程序运行期路由：沿程序边找当前节点的后继；无后继则 fallback。"""
     cur = sp.get(state, "_program_current")
@@ -61,7 +45,6 @@ def program_route_or(carrier, state, fallback) -> Optional[str]:
         return None
     nxt = program_successor(carrier, cur)
     return nxt if nxt is not None else fallback
-
 
 def program_node_cfg(carrier, nid) -> Optional[Dict[str, Any]]:
     """按节点 id 取程序图 spec 配置（carrier 见 predecessor）。"""
@@ -73,12 +56,8 @@ def program_node_cfg(carrier, nid) -> Optional[Dict[str, Any]]:
             return n
     return None
 
-
 def program_data_sources(carrier, nid) -> List[str]:
-    """llm 节点的数据源上游节点集合（程序数据流）。
-
-    verify/approval 是"门"不是"源"（不产数据），遇到时上溯其前驱（一层）。
-    """
+    """llm 节点的数据源上游节点集合（程序数据流）。"""
     if not nid:
         return []
     spec = getattr(carrier, "graph_spec", None) or {}
@@ -104,14 +83,8 @@ def program_data_sources(carrier, nid) -> List[str]:
             _resolve(e.get("from"))
     return out
 
-
 def approval_target(carrier, state) -> str:
-    """审批挂起目标（程序感知）：程序图可能不含 approval_node 节点。
-
-    默认/手工图恒有 approval_node；程序图只有工件显式声明 kind=hitl 才有。
-    缺失时 fail-closed：置 error 走 final_node 降级收尾。
-    ``carrier`` 见 program_predecessor（agent 或 ctx）。
-    """
+    """审批挂起目标（程序感知）：程序图可能不含 approval_node 节点。"""
     spec = getattr(carrier, "graph_spec", None) or {}
     _nodes = [n for n in spec.get("nodes", []) or [] if isinstance(n, dict)]
     for node in _nodes:
@@ -128,14 +101,8 @@ def approval_target(carrier, state) -> str:
                    "请在工件中为含写类工具的程序声明 kind=hitl 节点，或调整 HITL 模式")
     return "final_node"
 
-
 def wrap_program_node(h, node_cfg: Dict[str, Any]):
-    """程序标记节点的统一包裹（仅程序运行期生效，默认节点零影响）。
-
-    - 注入 sp.get(state, "_node_cfg")：供 verify 节点读取 condition 契约；
-    - 对 llm 节点施加 token / 超时预算护栏；
-    - 调用后累加 token（emit-once，避免双记）。
-    """
+    """程序标记节点的统一包裹（仅程序运行期生效，默认节点零影响）。"""
 
     async def _w(state: SynapseState):
         pb = sp.get(state, "_program_budget")
@@ -178,3 +145,20 @@ def wrap_program_node(h, node_cfg: Dict[str, Any]):
         return out
 
     return _w
+
+_PROG_TMPL_RE = __import__("re").compile(r"\{\{\s*([^{}]+?)\s*\}\}")
+
+def _render_program_args(value, node_out: dict):
+    """程序工具节点参数渲染：把 ``{{node.output}} / {{node}}`` 替换为上游节点产出。"""
+    if isinstance(value, str):
+        def _sub(m):
+            key = m.group(1).strip()
+            if key.endswith(".output"):
+                key = key[: -len(".output")]
+            return str(node_out.get(key, m.group(0)))
+        return _PROG_TMPL_RE.sub(_sub, value)
+    if isinstance(value, dict):
+        return {k: _render_program_args(x, node_out) for k, x in value.items()}
+    if isinstance(value, list):
+        return [_render_program_args(x, node_out) for x in value]
+    return value

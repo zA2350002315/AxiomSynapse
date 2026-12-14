@@ -27,7 +27,7 @@ from app.graph_runtime import (  # noqa: E402
     _program_data_sources,
     _program_node_cfg,
 )
-from app.models_config import model_for_tier  # noqa: E402
+from app.models.models_config import model_for_tier  # noqa: E402
 from app.program.runner import ProgramRunner  # noqa: E402
 from app.program.schema import ProgramArtifact  # noqa: E402
 from synapse_agent import BaseLLMAdapter, LLMResult  # noqa: E402
@@ -49,7 +49,8 @@ class ScriptedLLM(BaseLLMAdapter):
     async def chat(self, messages, **kwargs):
         self.calls.append(messages)
         item = self._script.pop(0) if self._script else "（脚本用尽）"
-        return LLMResult(content=item, model=self.model)
+        return LLMResult(content=item, model=self.model,
+                         usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2})
 
 
 def _make_engine(script):
@@ -153,7 +154,7 @@ def test_model_for_tier_env_wins(monkeypatch):
 def test_model_for_tier_purpose_fallback(monkeypatch, tmp_path):
     monkeypatch.delenv("SA_TIER_CHEAP", raising=False)
     monkeypatch.setenv("MODELS_FILE", str(tmp_path / "none.json"))
-    import app.models_config as mc
+    import app.models.models_config as mc
     monkeypatch.setattr(mc, "MODELS_FILE", tmp_path / "none.json")
     monkeypatch.setattr(mc, "load_models",
                         lambda: {"models": [{"id": "m-fast", "purpose": "cheap"}]})
@@ -168,7 +169,7 @@ def test_tool_entry_program_runs_without_llm_round(monkeypatch):
     """tool 入口程序：声明工具/参数直接执行，全程仅 llm 槽位一轮（修死节点）。
 
     tier 解析 monkeypatch 为 None——离线纪律：测试不得因 tiers 表命中而打真网络。"""
-    monkeypatch.setattr("app.models_config.model_for_tier", lambda t: None)
+    monkeypatch.setattr("app.config.models.model_for_tier", lambda t: None)
     eng, llm = _make_engine(["好的喵"])
     art = _art(
         [{"id": "fetch", "kind": "tool", "tool": "get_weather", "args": {"city": "深圳"}},

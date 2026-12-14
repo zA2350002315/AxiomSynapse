@@ -1,7 +1,7 @@
 """tests/test_errors.py — 错误处理与可恢复性单元测试。"""
 import asyncio
 import pytest
-from app.errors import (
+from app.infra.errors import (
     SynapseError, TransientError, PermanentError, StateError,
     ErrorCategory, ErrorCode, ErrorContext,
     classify_error, is_retryable, make_error_response,

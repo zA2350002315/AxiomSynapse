@@ -1,6 +1,6 @@
 import asyncio
 from app.agent_engine import ToolAgent
-from app.memory_store import MemoryStore
+from app.memory.store import MemoryStore
 from synapse_agent import BaseLLMAdapter
 from synapse_agent.core import NonRetryableError
 from synapse_agent.core import LLMError

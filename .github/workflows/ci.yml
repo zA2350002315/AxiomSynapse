@@ -73,7 +73,7 @@ jobs:
         run: npm ci
 
       - name: Type check
-        run: npm run typecheck || echo "::warning::Type errors found"
+        run: npm run typecheck
 
       - name: Build
         run: npm run build
@@ -85,7 +85,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: frontend-dist
-          path: frontend/dist/
+          path: web/
           retention-days: 7
 
   docker-build:

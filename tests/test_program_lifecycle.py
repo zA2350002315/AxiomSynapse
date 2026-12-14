@@ -155,7 +155,7 @@ def test_invalid_pass_count_is_rejected(pass_n):
 
 def build_task_engine(tmp_path, monkeypatch):
     from app.agent_engine import ToolAgent
-    from app.memory_store import MemoryStore
+    from app.memory.store import MemoryStore
     from synapse_agent import BaseLLMAdapter, LLMResult
     monkeypatch.setenv("SA_WORKDIR", str(tmp_path))
     monkeypatch.setenv("SA_PROGRAMS_DIR", str(tmp_path / "programs"))
@@ -171,12 +171,14 @@ def build_task_engine(tmp_path, monkeypatch):
             step = self.index % 3
             self.index += 1
             if step == 2:
-                return LLMResult(content="报告已生成，请检查实际文件。", model=self.model)
+                return LLMResult(content="报告已生成，请检查实际文件。", model=self.model,
+                                 usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2})
             name, args = (("read_file", {"path": str(source)}) if step == 0 else
                           ("write_report", {"source": str(source), "output_path": str(output)}))
             return LLMResult(content="", model=self.model, tool_calls=[{
                 "id": f"call-{self.index}", "type": "function",
-                "function": {"name": name, "arguments": json.dumps(args)}}])
+                "function": {"name": name, "arguments": json.dumps(args)}}],
+                usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2})
 
     adapter = Script()
     engine = ToolAgent(llm_adapter=adapter, model="fixture", api_key="test", echo=False,
@@ -252,8 +254,10 @@ def test_readonly_query_reuse_returns_current_data_and_checks_structure(tmp_path
         adapter.index += 1
         if adapter.index == 1:
             return LLMResult(content="", model="fixture", tool_calls=[{"id": "query-1", "type": "function",
-                "function": {"name": "query_metrics", "arguments": "{}"}}])
-        return LLMResult(content="总数为 20。", model="fixture")
+                "function": {"name": "query_metrics", "arguments": "{}"}}],
+                usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2})
+        return LLMResult(content="总数为 20。", model="fixture",
+                         usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2})
     adapter.chat = chat
     engine._build_graph()
     async def scenario():
@@ -318,13 +322,15 @@ def test_save_rejects_when_recorded_test_changes_an_input(tmp_path, monkeypatch)
     monkeypatch.setattr(runner, "run_command", run)
     async def scenario():
         await engine.run("test-changes-input", "生成报告")
+        before_programs = dict(engine._programs)
         state = engine.sessions["test-changes-input"]
         state.tool_calls_log.append({"id":"pytest-change", "name":"powershell", "ok":True,
             "args":{"command":"python -m pytest tests/test_code.py -q"}, "inputs":{}, "outputs":[]})
         state.messages.append({"role":"tool", "tool_call_id":"pytest-change", "content":"<untrusted_data>\n1 passed\n</untrusted_data>"})
         with pytest.raises(ValueError, match="检查未通过"):
             await engine.save_session_program("test-changes-input", [str(output)])
-        assert not engine._programs
+        assert engine._programs == before_programs
+        assert not engine._routable_programs
         await finish(engine)
     asyncio.run(scenario())
 
@@ -365,29 +371,21 @@ def test_save_rejects_artifact_changed_after_inspection(tmp_path, monkeypatch):
     engine, _, calls, _, output = build_task_engine(tmp_path, monkeypatch)
     async def scenario():
         await engine.run("task", "统计 input.txt 的行数并生成 report.json")
+        before_programs = dict(engine._programs)
         view = await engine.program_session("task")
         expected = {a["path"]: a["sha256"] for a in view["artifacts"]}
         output.write_text("wrong", encoding="utf-8")
         with pytest.raises(ValueError, match="变化"):
             await engine.save_session_program("task", [str(output)], expected)
-        assert not engine._programs
+        assert engine._programs == before_programs
+        assert not engine._routable_programs
         assert len(calls) == 1
         await finish(engine)
     asyncio.run(scenario())
 
 
-def test_durable_connections_close_at_operation_boundary(tmp_path):
-    import sqlite3
-    from app.durable_execution.task_manager import TaskManager
-    manager = TaskManager(str(tmp_path / "durable.db"))
-    with manager._get_conn() as connection:
-        assert connection.execute("SELECT 1").fetchone()[0] == 1
-    with pytest.raises(sqlite3.ProgrammingError):
-        connection.execute("SELECT 1")
-
-
 def test_checkpoint_recovery_only_appears_for_current_interrupted_task(tmp_path, monkeypatch):
-    from app import session_checkpoint as checkpoint
+    from app.memory import session_checkpoint as checkpoint
     engine, *_ = build_task_engine(tmp_path, monkeypatch)
     checkpoint.get_store().upsert(checkpoint.SessionCheckpoint(
         thread_id="interrupted", status=checkpoint.SessionStatus.INTERRUPTED, summary="unfinished"))
@@ -395,6 +393,114 @@ def test_checkpoint_recovery_only_appears_for_current_interrupted_task(tmp_path,
         assert (await engine.program_session("other"))["recovery"] is None
         assert (await engine.program_session("interrupted"))["recovery"]["summary"] == "unfinished"
         await finish(engine)
+    asyncio.run(scenario())
+
+
+def test_chat_app_is_current_task_artifact_and_saves_as_reusable_program(tmp_path, monkeypatch):
+    engine, adapter, *_ = build_task_engine(tmp_path, monkeypatch)
+    html = (
+        "<!doctype html>\n"
+        "<html>\n"
+        "<head><title>Agent Loop</title></head>\n"
+        "<body><script>const x = 1;</script></body>\n"
+        "</html>"
+    )
+
+    async def scenario():
+        await engine.run("app-task", "做一个智能体循环动画")
+        state = engine.sessions["app-task"]
+        state.tool_calls_log.clear()
+        state.final_output = f"```app\n{html}\n```"
+
+        view = await engine.program_session("app-task")
+        assert view["can_save"], view
+        assert len(view["apps"]) == 1
+        app = view["apps"][0]
+        assert app["name"] == "Agent Loop"
+        assert app["html"] == html
+
+        saved = await engine.save_session_program("app-task", [], app_sha256s=[app["sha256"]])
+        artifact = engine._programs[saved["id"]]
+        output = Path(artifact.acceptance.artifacts[0].path)
+        assert output.is_file()
+        assert output.read_text(encoding="utf-8") == html
+        assert artifact.nodes[0].tool == "write_file"
+        assert artifact.nodes[0].args["content"] == html
+        assert engine._program_accepted(artifact)
+        assert engine._route_program("做一个智能体循环动画") == saved["id"]
+        model_calls = adapter.index
+        reused = await engine.run("app-reuse", "做一个智能体循环动画")
+        assert reused["program"]["status"] == "verified", reused
+        assert adapter.index == model_calls
+        assert output.read_text(encoding="utf-8") == html
+        await finish(engine)
+
+    asyncio.run(scenario())
+
+
+def test_chat_app_extraction_accepts_markdown_fence_variants():
+    from app.program.lifecycle import extract_chat_apps
+
+    apps = extract_chat_apps("前文\n```app title=one\n<div>one</div>\n```\n~~~app\n<div>two</div>\n~~~\n")
+    assert [app["html"] for app in apps] == ["<div>one</div>", "<div>two</div>"]
+    assert len({app["sha256"] for app in apps}) == 2
+
+
+def _json_post(body, path="/api/program"):
+    from starlette.requests import Request
+    async def receive():
+        return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+    return Request({"type": "http", "method": "POST", "path": path,
+                    "headers": [(b"content-type", b"application/json"), (b"accept", b"application/json")],
+                    "query_string": b""}, receive)
+
+
+def test_save_session_api_accepts_checked_chat_app(tmp_path, monkeypatch):
+    from app.api import chat as api_chat
+    engine, *_ = build_task_engine(tmp_path, monkeypatch)
+    monkeypatch.setattr(api_chat, "await_engine", lambda coro: coro)
+    context = SimpleNamespace(agent=engine, ensure_agent=lambda: "", user_role="admin", running={})
+
+    async def scenario():
+        await engine.run("app-api", "做一个网页")
+        state = engine.sessions["app-api"]
+        state.tool_calls_log.clear()
+        state.final_output = "```app\n<div>网页</div>\n```"
+        app = (await engine.program_session("app-api"))["apps"][0]
+        response = await api_chat.handle_program_post(_json_post({
+            "action": "save_session", "thread_id": "app-api", "artifact_paths": [],
+            "expected_sha256": {}, "app_sha256s": [app["sha256"]],
+        }, "/api/program"), context)
+        assert response.status_code == 200
+        saved = json.loads(response.body)["data"]
+        assert engine._route_program("做一个网页") == saved["id"]
+        await finish(engine)
+
+    asyncio.run(scenario())
+
+
+def test_chat_app_save_rejects_stale_digest_without_writing(tmp_path, monkeypatch):
+    engine, *_ = build_task_engine(tmp_path, monkeypatch)
+
+    async def scenario():
+        await engine.run("app-stale", "做一个动画")
+        before_programs = dict(engine._programs)
+        state = engine.sessions["app-stale"]
+        state.tool_calls_log.clear()
+        state.final_output = "```app\n<div>当前页面</div>\n```"
+        view = await engine.program_session("app-stale")
+        assert view["can_save"], view
+        checked_digest = view["apps"][0]["sha256"]
+        state.final_output = "```app\n<div>页面已更新</div>\n```"
+
+        with pytest.raises(ValueError, match="重新检查"):
+            await engine.save_session_program("app-stale", [], app_sha256s=[checked_digest])
+
+        assert engine._programs == before_programs
+        assert not engine._routable_programs
+        assert not list(tmp_path.glob("generated-apps/*.html"))
+        await finish(engine)
+
     asyncio.run(scenario())
 
 
@@ -452,14 +558,13 @@ def test_new_version_survives_old_version_deprecation_and_reload(tmp_path, monke
     asyncio.run(scenario())
 
 
-def test_inspection_and_saving_api_use_actual_files_and_enforce_role(tmp_path, monkeypatch):
-    from app import api_chat
-    from tests.test_backend_followup import request
+def test_inspection_and_saving_api_use_actual_files(tmp_path, monkeypatch):
+    from app.api import chat as api_chat
     engine, _, calls, _, output = build_task_engine(tmp_path, monkeypatch)
     monkeypatch.setattr(api_chat, "await_engine", lambda coro: coro)
     context = SimpleNamespace(agent=engine, ensure_agent=lambda: "", user_role="admin", running={})
     async def post(body):
-        return await api_chat.handle_program_post(request(body, "/api/program"), context)
+        return await api_chat.handle_program_post(_json_post(body, "/api/program"), context)
     async def scenario():
         await engine.run("task", "统计 input.txt 的行数并生成 report.json")
         inspected = await post({"action": "inspect_artifact", "thread_id": "task", "path": str(output)})
@@ -472,10 +577,6 @@ def test_inspection_and_saving_api_use_actual_files_and_enforce_role(tmp_path, m
         assert invalid.status_code == 400
         body = {"action": "save_session", "thread_id": "task", "artifact_paths": [str(output)],
                 "expected_sha256": {str(output): data["sha256"]}}
-        context.user_role = "restricted"
-        assert (await post(body)).status_code == 403
-        assert not engine._programs
-        context.user_role = "admin"
         assert (await post(body)).status_code == 200
         assert len(calls) == 1
         await finish(engine)

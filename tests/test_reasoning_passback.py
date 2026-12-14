@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from synapse_agent import DeepSeekAdapter
 from synapse_agent.llm import _REASONING_FALLBACK
-from app.session_io import repair_tool_pairs
+from app.memory.session_io import repair_tool_pairs
 
 
 def test_toolcall_assistant_missing_reasoning_gets_fallback():

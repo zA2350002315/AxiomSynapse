@@ -1,4 +1,4 @@
-﻿import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useConsole } from "../store/console";
 import { askConfirm, toast, useUi } from "../store/ui";
 import { fetchModelsConfig, fetchSettings, saveDefaultModel } from "../lib/api";
@@ -10,17 +10,9 @@ import { ContextSettings } from "./input/ContextSettings";
 import { AttachmentBar } from "./input/AttachmentBar";
 import { SlashMenu, type SlashCmd } from "./input/SlashMenu";
 import { useConnectionStatus } from "../hooks/useConnectionStatus";
-import { submitTaskIntent,getWorkspaceTask } from "../lib/taskWorkspace";
-import { recordTaskRequest,startTaskRequest } from "../lib/taskConversation";
 
-/* ================= 底部输入区 =================
-   文本框（Enter 发送 / Shift+Enter 换行）+ 附件 + 工作目录按钮 + 发送/停止 + 拖拽上传。
-   模型快捷切换：点当前模型名 → 弹出所有连接的 chat 模型 → 点击即切（同步持久默认）。 */
 export default function InputArea() {
   const busy = useConsole((s) => (s.active ? s.busyThreads.has(s.active) : false));
-  const taskMode=useUi(s=>s.tasksOpen);
-  const [taskSending,setTaskSending]=useState(false);
-  const taskSendingRef=useRef(false);
   const attachments = useConsole((s) => s.attachments);
   const pendingUploads = useConsole((s) => s.pendingUploads);
   const send = useConsole((s) => s.send);
@@ -35,8 +27,6 @@ export default function InputArea() {
   const modelLabel = useConsole((s) => s.modelLabel);
   const { isConnected } = useConnectionStatus();
 
-  /* ---------- 斜杠命令（2026-09-04，对标 Codex/CC 的效率入口） ----------
-     产品判据：命令是"动作的名字"，不是新按钮——全部映射到已有能力。 */
   const clearThread = useConsole((s) => s.clearThread);
   const switchTab = useUi((s) => s.switchTab);
   const setRightView = useUi((s) => s.setRightView);
@@ -79,7 +69,7 @@ export default function InputArea() {
     { cmd: "/clear", desc: "清空当前会话", run: () => askConfirm("确定清空当前会话的全部消息吗？", () => clearThread()) },
     { cmd: "/model", desc: "切换模型", run: () => openModels() },
     { cmd: "/memory", desc: "打开记忆与人格设置", run: () => { openSettings(); switchTab("memory"); } },
-    { cmd: "/logs", desc: "打开运行健康面板", run: () => { openSettings(); switchTab("diagnosis"); } },
+    { cmd: "/logs", desc: "打开运行健康面板", run: () => { openSettings(); switchTab("system"); useUi.getState().setSettingsSub("logs"); } },
     { cmd: "/trace", desc: "打开执行轨迹", run: () => setRightView("trace") },
     { cmd: "/artifacts", desc: "打开产物面板", run: () => setRightView("artifacts") },
     { cmd: "/stop", desc: "停止当前生成", run: () => void stop() },
@@ -111,9 +101,9 @@ export default function InputArea() {
   };
 
   const openModels = () => {
-    // 每次打开时刷新配置（设置页添加新模型后能立即看到）
     if (!mOpen) {
       loadModels();
+      setTplOpen(false);
     }
     setMOpen(!mOpen);
   };
@@ -131,15 +121,12 @@ export default function InputArea() {
     try {
       await saveDefaultModel(m.id); // 持久默认（与设置页行为一致）
     } catch {
-      // 本会话切换已生效，但下次刷新会回退——必须提示用户
       toast("已切换本会话模型，但保存默认配置失败");
     }
     useConsole.getState().setModel(m.id, m.label);
     setMOpen(false);
   };
 
-  // 统一取 store 的 modelLabel（启动时由配置解析、切换时由 selection 透传），
-  // 不再依赖本地 mCfg 是否已加载——避免未点开🧠前显示原始 id、点开后显示标签的不一致。
   const currentLabel = modelLabel || model || "选择模型";
 
   const taRef = useRef<HTMLTextAreaElement>(null);
@@ -167,7 +154,6 @@ export default function InputArea() {
     ta.style.height = Math.min(ta.scrollHeight, 260) + "px";
   };
 
-  /* 快捷指令 chips（空状态欢迎屏）预填：订阅 ui store 的 prefillText */
   const prefillText = useUi((s) => s.prefillText);
   const prefillSeq = useUi((s) => s.prefillSeq);
   useEffect(() => {
@@ -180,14 +166,12 @@ export default function InputArea() {
   }, [prefillSeq, prefillText]);
   useEffect(() => () => { if (autoSizeRaf.current !== null) cancelAnimationFrame(autoSizeRaf.current); }, []);
 
-  /* ---------- 键盘层（T6）：slash 弹层键盘导航 + Esc 停止/关弹层 + 输入历史 ---------- */
   const [slashIdx, setSlashIdx] = useState(0);
   const histRef = useRef<string[]>([]);
   const histIdxRef = useRef(-1);
   const draftTimerRef = useRef<number | null>(null);
   const prevActiveRef = useRef<string | null>(null);
 
-  /* ---------- 草稿自动保存：按会话 ID 存 localStorage，切换会话恢复 ---------- */
   const draftKey = () => "axiom_draft_" + (active || "new");
   const saveDraft = (text: string) => {
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
@@ -205,11 +189,13 @@ export default function InputArea() {
       const d = localStorage.getItem(draftKey());
       if (d) {
         ta.value = d;
+        setSlashDraft(d);
         autoSize();
         setFootHint("已恢复上次未发送的内容");
         setTimeout(() => setFootHint(""), 3000);
       } else {
         ta.value = "";
+        setSlashDraft("");
         autoSize();
       }
     } catch { /* ignore */ }
@@ -219,8 +205,6 @@ export default function InputArea() {
     catch { histRef.current = []; }
   }, []);
 
-  /* 切换会话时：先把当前 textarea 内容立即 flush 到旧会话草稿（500ms 防抖未触发的部分），
-     再恢复新会话草稿，避免快速切走丢失最后输入 */
   useEffect(() => {
     const prev = prevActiveRef.current;
     if (prev && prev !== active) {
@@ -255,6 +239,7 @@ export default function InputArea() {
     else i = i === -1 ? -1 : (i + 1 >= h.length ? -1 : i + 1);
     histIdxRef.current = i;
     ta.value = i === -1 ? "" : h[i];
+    setSlashDraft(ta.value);
     ta.setSelectionRange(ta.value.length, ta.value.length);
     autoSize();
   };
@@ -268,25 +253,6 @@ export default function InputArea() {
       return;
     }
     if (!isConnected) { return; }
-    if(taskMode){
-      if(taskSendingRef.current || !text.trim())return;
-      if(attachments.length || pendingUploads.length){toast("任务要求请使用文字，附件仍保留在输入区");return;}
-      if(!model){openSettings();toast("先配置并选择聊天模型，输入内容已保留");return;}
-      const target=useUi.getState().taskFocusId;
-      taskSendingRef.current=true;setTaskSending(true);
-      try{
-        if(target){
-          const {task}=await getWorkspaceTask(target);
-          await submitTaskIntent(target,task.metadata.workspace!.revision,text.trim());
-          if(active)recordTaskRequest(active,text.trim());
-          toast("新要求已保存，在对话中预览调整后继续");
-        }else{await startTaskRequest(text.trim());}
-        ta.value="";autoSize();setSlashDraft("");
-        try{localStorage.removeItem(draftKey());}catch{}
-      }catch(reason){toast(reason instanceof Error?reason.message:String(reason));}
-      finally{taskSendingRef.current=false;setTaskSending(false);}
-      return;
-    }
     if (text.trim().startsWith("/")) {
       runSlash(text);
       ta.value = "";
@@ -300,17 +266,40 @@ export default function InputArea() {
     pushHistory(text);
     try { localStorage.removeItem(draftKey()); } catch { /* ignore */ }
     ta.value = "";
+    setSlashDraft("");
     autoSize();
   };
 
   const [slashDraft, setSlashDraft] = useState("");
 
-  /* ---------- Prompt 模板库（P1，2026-09-06） ---------- */
   const [tplOpen, setTplOpen] = useState(false);
+  const tplRef = useRef<HTMLDivElement>(null);
   const [customTpls, setCustomTpls] = useState<{ name: string; content: string }[]>([]);
   const [showAddTpl, setShowAddTpl] = useState(false);
   const [newTplName, setNewTplName] = useState("");
   const [newTplContent, setNewTplContent] = useState("");
+
+  useEffect(() => {
+    if (!tplOpen) return;
+    const onOutside = (e: PointerEvent) => {
+      if (tplRef.current && !tplRef.current.contains(e.target as Node)) {
+        setTplOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setTplOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onOutside, true);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("pointerdown", onOutside, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [tplOpen]);
 
   useEffect(() => {
     try {
@@ -343,6 +332,8 @@ export default function InputArea() {
     const before = ta.value.slice(0, start);
     const after = ta.value.slice(end);
     ta.value = before + content + after;
+    setSlashDraft(ta.value);
+    histIdxRef.current = -1;
     ta.focus();
     ta.setSelectionRange(before.length + content.length, before.length + content.length);
     autoSize();
@@ -368,16 +359,15 @@ export default function InputArea() {
   const pickSlash = (c: SlashCmd) => {
     if (taRef.current) {
       taRef.current.value = c.cmd;
+      setSlashDraft(c.cmd);
       taRef.current.focus();
       autoSize();
     }
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // 中文输入法组词中：Enter/方向键属于候选操作，不劫持（否则选词即误发送）
     if (e.nativeEvent.isComposing) return;
     const ta = e.currentTarget;
-    // slash 弹层开着：↑↓ 选择 / Tab 补全 / Enter 直接执行
     if (slashMatches.length > 0 && !helpOpen) {
       if (e.key === "ArrowDown") { e.preventDefault(); setSlashIdx((i) => (i + 1) % slashMatches.length); return; }
       if (e.key === "ArrowUp") { e.preventDefault(); setSlashIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length); return; }
@@ -390,20 +380,25 @@ export default function InputArea() {
       }
     }
     if (e.key === "Escape") {
-      // busy 状态下 Esc 优先停止生成，同时关闭弹层
-      if (busy) {
+      if (slashMatches.length > 0 || tplOpen || mOpen || helpOpen) {
         e.preventDefault();
-        void stop();
+        e.stopPropagation();
+        setSlashDraft("");
+        setTplOpen(false);
         setMOpen(false);
         setHelpOpen(false);
+        return;
+      }
+      if (busy) {
+        e.preventDefault();
+        e.stopPropagation();
+        void stop();
         setFootHint("已停止生成");
         setTimeout(() => setFootHint(""), 2500);
         return;
       }
-      if (mOpen || helpOpen) { setMOpen(false); setHelpOpen(false); e.preventDefault(); return; }
       return;
     }
-    // 输入历史：↑ 召回（空输入或已在导航中），↓ 前进到末尾回空
     if (e.key === "ArrowUp" && !e.shiftKey && slashMatches.length === 0 &&
         (ta.value === "" || histIdxRef.current !== -1)) {
       e.preventDefault();
@@ -512,23 +507,14 @@ export default function InputArea() {
           onPick={(m) => void pickModel(m)}
         />
         <ContextSettings key={model} model={model} />
-        <button type="button" className="composer-task-mode" aria-pressed={taskMode} disabled={taskSending} onClick={()=>useUi.setState({tasksOpen:!taskMode})} title="任务模式">任务</button>
         <Button variant="ghost" size="sm" icon={<FolderOpen />} onClick={openDirPicker} className="composer-directory" title={`选择工作目录：${workdir || "默认 workspace"}`}>
           {workdir ? workdir.split(/[\\/]/).filter(Boolean).pop() || workdir : "工作目录"}
         </Button>
-        <Button variant="ghost" size="sm" icon={<Sparkles />} onClick={() => setTplOpen(!tplOpen)} title="Prompt 模板" ariaExpanded={tplOpen}>
-          模板
-        </Button>
-        <SlashMenu
-          helpOpen={helpOpen}
-          slashMatches={slashMatches}
-          slashIdx={slashIdx}
-          allCmds={SLASH_CMDS}
-          onPickHelp={(c) => { c.run(); setHelpOpen(false); }}
-          onPickSlash={(c) => { if (taRef.current) taRef.current.value = c.cmd; doSend(); }}
-          onHoverSlash={setSlashIdx}
-        />
-        {tplOpen && (
+        <div ref={tplRef} style={{ display: "contents" }}>
+          <Button variant="ghost" size="sm" icon={<Sparkles />} onClick={() => { if (!tplOpen) setMOpen(false); setTplOpen(!tplOpen); }} title="Prompt 模板" ariaExpanded={tplOpen}>
+            模板
+          </Button>
+          {tplOpen && (
           <div className="prompt-tpl-panel">
             <div className="tpl-section-title">内置模板</div>
             <div className="tpl-grid">
@@ -566,21 +552,30 @@ export default function InputArea() {
               </div>
             )}
           </div>
-        )}
+          )}
+        </div>
+        <SlashMenu
+          helpOpen={helpOpen}
+          slashMatches={slashMatches}
+          slashIdx={slashIdx}
+          allCmds={SLASH_CMDS}
+          onPickHelp={(c) => { c.run(); setHelpOpen(false); }}
+          onPickSlash={(c) => { if (taRef.current) taRef.current.value = c.cmd; doSend(); }}
+          onHoverSlash={setSlashIdx}
+        />
         <textarea
           id="msgInput"
-          disabled={taskSending}
           ref={taRef}
           placeholder={isConnected ? "发消息…（Enter 发送，/ 命令，Ctrl+V 粘贴图片，拖文件到此处）" : "服务连接中…请稍候再发送"}
           aria-label="消息输入框"
-          onInput={(e) => { const v = (e.target as HTMLTextAreaElement).value; setSlashDraft(v); setSlashIdx(0); autoSize(); saveDraft(v); }}
+          onInput={(e) => { const v = (e.target as HTMLTextAreaElement).value; histIdxRef.current = -1; setSlashDraft(v); setSlashIdx(0); autoSize(); saveDraft(v); }}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
           rows={1}
         />
         <Button variant="ghost" size="icon" icon={<Paperclip />} onClick={() => fileRef.current?.click()} title="添加附件" />
         {busy ? (
-          <Button variant="danger" size="icon" icon={<Square />} onClick={() => void stop()} title="停止" />
+          <Button variant="danger" size="icon" icon={<Square />} onClick={() => void stop()} title="停止" className="stop-btn" />
         ) : (
           <Button variant="primary" size="icon" icon={<Send />} onClick={doSend} disabled={!isConnected} title={isConnected ? "发送" : "服务未连接"} className="send-btn" />
         )}

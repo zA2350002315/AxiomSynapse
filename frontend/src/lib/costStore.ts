@@ -1,6 +1,3 @@
-/* ================= 跨会话成本累积（localStorage 持久） =================
-   每轮对话结束（run_end）记一笔，提供「今日汇总」。纯前端、重启浏览器仍在，
-   对接你最在意的「跨会话 / 今日成本监控」。 */
 
 export interface CostEntry {
   ts: number;
@@ -27,7 +24,6 @@ function save(log: CostEntry[]) {
   try {
     localStorage.setItem(KEY, JSON.stringify(log.slice(-MAX)));
   } catch {
-    /* 隐私模式 / 配额满：忽略，内存态仍可用 */
   }
 }
 

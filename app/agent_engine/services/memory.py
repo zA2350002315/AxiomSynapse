@@ -1,0 +1,221 @@
+"""memory_mixin.py — 记忆蒸馏、会话提炼、长任务存档相关方法。"""
+from __future__ import annotations
+from app.config import get_config
+from app.services.state_schema import sp
+
+import asyncio
+import json
+import logging
+import os
+import re
+import time
+from typing import Any, Dict, Optional
+
+from synapse_agent import SynapseState
+from app.models.models_config import configured_default_model
+
+logger = logging.getLogger("synapse_agent.agent_engine.memory")
+
+class MemoryService:
+    """显式组合的记忆蒸馏、速览重生成与长任务自动存档服务（依赖注入 agent）。"""
+
+    _CONV_DISTILL_TRIGGER = re.compile(
+        r"(我在|我是|我用|我有|我们|我的|项目|仓库|代码库|技术栈|框架|平台|环境|"
+        r"住在|喜欢|习惯|偏好|不喜欢|讨厌|需要|不需要|不用|别|不要|以后|正在|"
+        r"最近|已经|打算|换到|切到|迁移|部署|开发|上线|记得|我的电脑|这台机器)", re.S)
+
+    _CONV_DISTILL_PROMPT = (
+        "你是记忆提炼器。从一段对话中抽取值得长期记住的用户信息，最多 2 条。\n"
+        "规则：\n"
+        "① 只提炼用户陈述的持久信息（身份/环境/项目/使用习惯/风格偏好/决策）；\n"
+        "② 当轮一次性任务请求（帮我查/给我写/把 X 做成 Y）不是记忆，禁止提炼；\n"
+        "③ 禁止把 AI 回复内容、工具执行结果或注入的系统上下文当作记忆；禁止推断未明说内容；\n"
+        "④ content 不超过 60 字，须直接可追溯到用户原话；\n"
+        "⑤ 宁缺毋滥：无把握返回空数组。\n"
+        "输出 JSON 数组："
+        '[{"kind":"fact|preference","content":"…","asserted":true,"quote":"用户原话片段"}]。\n'
+        "asserted=true 仅当该信息是用户明确断言（quote 必须能在用户消息原文中找到）；"
+        "基于对话的合理推断则 asserted=false。只输出 JSON。")
+
+    _DISTILL_PROMPT = (
+        "你是记忆整理器。把零散记忆按主题合并成更少的条目："
+        "只压缩改写，严禁新增或推断信息；保持原意；每条内容不超过 40 字。"
+        "输出 JSON 数组（最多 5 条）："
+        '[{"ids": [原编号...], "topic": "主题词", "content": "合并后内容"}]。'
+        "无法归类的条目放进 topic=\"未归档\" 并保留原内容。只输出 JSON。")
+
+    _BRIEF_PROMPT = (
+        "你是档案管理员。把用户的长期记忆整理成一份主题化档案摘要（Markdown）。"
+        "要求：① 按「项目与环境 / 偏好 / 待办」等主题分小节；"
+        "② 多条零散事实合并成理解句，只压缩不新增不推断；"
+        "③ 只使用给定材料里的信息；④ 全文不超过 300 字。"
+        "只输出 Markdown 正文。")
+
+    def __init__(self, agent) -> None:
+        self._agent = agent
+
+    def _autosave_long_task(self, thread_id: str, state: SynapseState) -> None:
+        """长程任务模块已精简移除，保留空方法兼容旧调用。"""
+        return
+
+    @staticmethod
+    def _distill_log(msg: str) -> None:
+        """蒸馏调试日志——写文件，pythonw 无 stdout 也能看到。"""
+        try:
+            import os as _os
+            _path = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))), "data", "distill_debug.log")
+            _ts = __import__("datetime").datetime.now().strftime("%H:%M:%S")
+            with open(_path, "a", encoding="utf-8") as _f:
+                _f.write("[" + _ts + "] " + msg + "\n")
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning("写蒸馏调试日志失败: %s", e)
+
+    async def _maybe_distill_conversation(self, thread_id: str, user_text: str,
+                                          reply: str) -> None:
+        """会话提炼（P0 记忆漏斗·治"记不住"）：收尾后台抽 0~2 条事实/偏好。"""
+        _agent = self._agent
+        if not get_config().memory.mem_conv_distill:
+            _agent._distill_log(f"SKIP config_off thread={thread_id[-8:]}")
+            return
+        text = (user_text or "").strip()
+        if len(text) < 8 or not _agent._CONV_DISTILL_TRIGGER.search(text):
+            _agent._distill_log(f"SKIP no_trigger len={len(text)} thread={thread_id[-8:]} text={text[:50]!r}")
+            return
+        ts = getattr(_agent, "_distill_ts", None)
+        if ts is None:
+            ts = _agent._distill_ts = {}
+        now = time.time()
+        if len(ts) > 100:
+            cutoff = now - 600.0
+            for _k in [k for k, v in ts.items() if v < cutoff]:
+                ts.pop(_k, None)
+        if now - ts.get(thread_id, 0.0) < 300.0:  # 同线程 5 分钟内不重复提炼
+            _agent._distill_log(f"SKIP throttle thread={thread_id[-8:]} elapsed={now - ts.get(thread_id,0):.0f}s")
+            return
+        ts[thread_id] = now
+        _agent._distill_log(f"TRIGGER thread={thread_id[-8:]} text={text[:80]!r}")
+        material = (f"用户消息：{text[:600]}\n"
+                    f"AI 回复：{(reply or '').strip()[:400]}")
+        try:
+            r = await _agent.router.chat(
+                [{"role": "system", "content": _agent._CONV_DISTILL_PROMPT},
+                 {"role": "user", "content": material}],
+                model=_agent._active_model() or configured_default_model())
+            raw = (r.content or "").strip()
+            _agent._distill_log(f"LLM_RAW thread={thread_id[-8:]} resp={raw[:300]!r}")
+            m = re.search(r"\[.*\]", raw, re.S)
+            items = json.loads(m.group(0)) if m else []
+            _agent._distill_log(f"PARSE thread={thread_id[-8:]} items={len(items) if items else 0}")
+        except Exception as exc:  # noqa: BLE001 - 提炼失败静默（后台零损害）
+            _agent._distill_log(f"ERROR thread={thread_id[-8:]} {type(exc).__name__}: {exc}")
+            logger.debug("conv distill skipped: %s", exc)
+            return
+        added = cand = 0
+        for it in (items or [])[:2]:
+            if not isinstance(it, dict):
+                continue
+            kind = str(it.get("kind") or "")
+            if kind not in ("fact", "preference"):
+                continue
+            content = str(it.get("content") or "").strip()[:80]
+            quote = str(it.get("quote") or "").strip()[:200]
+            if not content:
+                continue
+            asserted = bool(it.get("asserted"))
+            if asserted and quote and len(quote) >= 8 and quote[:40] not in text:
+                asserted = False
+            try:
+                if asserted:
+                    _agent._memory.add(kind, content, importance=3, source="user",
+                                     evidence=quote or text[:120])
+                    added += 1
+                else:
+                    _agent._memory.note_candidate(kind, content, importance=3,
+                                                evidence=quote or text[:120])
+                    cand += 1
+            except Exception as exc:  # noqa: BLE001 - 单条落库失败不影响其余
+                logger.debug("conv distill store: %s", exc)
+        if added or cand:
+            _agent._distill_log(f"RESULT thread={thread_id[-8:]} added={added} cand={cand}")
+            logger.info("[conv-distill:%s] 提炼 %d 条直入 + %d 条候选", thread_id[-8:], added, cand)
+        else:
+            _agent._distill_log(f"RESULT thread={thread_id[-8:]} added=0 cand=0 (LLM returned nothing usable)")
+
+    async def _distill_memories(self) -> None:
+        """记忆主题归档（M5.5）：闲置 user 事实 → 主题条目（consolidate 同频）。"""
+        _agent = self._agent
+        if not get_config().memory.memory_distill:
+            return
+        try:
+            cands = _agent._memory.idle_user_facts(min_idle_days=14.0,
+                                                 kinds=("fact",), limit=40)
+        except Exception:  # noqa: BLE001
+            return
+        if len(cands) < 6:  # 没有足够素材就不花 token
+            return
+        listing = "\n".join(f"{c['id']}: {c['content'][:80]}" for c in cands)
+        try:
+            r = await _agent.router.chat(
+                [{"role": "system", "content": _agent._DISTILL_PROMPT},
+                 {"role": "user", "content": listing}],
+                model=_agent._active_model() or configured_default_model())
+            raw = (r.content or "").strip()
+            m = re.search(r"\[.*\]", raw, re.S)
+            merged = json.loads(m.group(0)) if m else []
+        except Exception as exc:  # noqa: BLE001 - 蒸馏失败静默跳过
+            logger.debug("memory distill skipped: %s", exc)
+            return
+        valid_ids = {c["id"] for c in cands}
+        n_new = n_old = 0
+        try:
+            for item in merged[:5]:
+                if not isinstance(item, dict):
+                    continue
+                src_ids = [int(i) for i in (item.get("ids") or [])
+                           if int(i) in valid_ids]
+                content = str(item.get("content") or "").strip()
+                topic = str(item.get("topic") or "未归档").strip()[:20]
+                if not content or not src_ids:
+                    continue
+                new_id = _agent._memory.add(
+                    "fact", f"[{topic}] {content}"[:200],
+                    importance=3, source="user")
+                for sid in src_ids:
+                    _agent._memory.retract(sid, superseded_by=new_id)
+                    n_old += 1
+                n_new += 1
+        except Exception as exc:  # noqa: BLE001 - 半途失败不回滚（retreat 留痕可查）
+            logger.debug("memory distill partial: %s", exc)
+        if n_new:
+            logger.info("[memory-distill] 主题归档：%d 条闲置事实 → %d 条主题条目", n_old, n_new)
+        try:
+            await _agent._regen_brief_doc()
+        except Exception as exc:  # noqa: BLE001 - 摘要刷新失败不影响归档成果
+            logger.debug("brief regen skipped: %s", exc)
+
+    async def _regen_brief_doc(self) -> str:
+        """从 user 事实蒸馏生成记忆摘要文档（MEMORY.md 层），落库并返回。"""
+        _agent = self._agent
+        facts = [mm for mm in _agent._memory.all()
+                 if mm.get("source") == "user" and mm.get("status") == "active"]
+        if not facts:
+            try:
+                _agent._memory.set_doc("")
+            except Exception as e:
+                    logger.warning("操作失败: %s", e)
+            return ""
+        facts.sort(key=lambda mm: mm.get("score") or 0, reverse=True)
+        listing = "\n".join(
+            f"- [{mm.get('kind')}] {mm.get('content','')[:100]}"
+            for mm in facts[:30])
+        model = _agent._active_model() or configured_default_model()
+        r = await _agent.router.chat(
+            [{"role": "system", "content": _agent._BRIEF_PROMPT},
+             {"role": "user", "content": listing}],
+            model=model)
+        doc = (r.content or "").strip().strip("`")
+        if doc:
+            _agent._memory.set_doc(doc)
+            logger.info("[memory-brief] 摘要已更新（%d 字）", len(doc))
+        return doc

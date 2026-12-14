@@ -13,7 +13,7 @@ from tests.test_memory import ScriptedLLM  # noqa: E402
 
 def make_agent(tmp_path, script, **kw):
     from app.agent_engine import ToolAgent
-    from app.memory_store import MemoryStore
+    from app.memory.store import MemoryStore
 
     agent = ToolAgent(
         api_key="x", echo=False,
@@ -91,7 +91,7 @@ class TestCompressHistory:
             seen.append(msgs)
 
         from app.agent_engine import ToolAgent
-        from app.memory_store import MemoryStore
+        from app.memory.store import MemoryStore
 
         agent = ToolAgent(
             api_key="x", echo=False,

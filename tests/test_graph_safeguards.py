@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.graph_runtime import _verify_circuit_break  # noqa: E402
-from app.session_io import trim_history  # noqa: E402
+from app.memory.session_io import trim_history  # noqa: E402
 
 
 class _St:

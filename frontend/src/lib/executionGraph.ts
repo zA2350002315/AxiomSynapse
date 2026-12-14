@@ -31,7 +31,6 @@ export function executionNodes(events: TraceEvent[], thread: string, after = 0) 
   const nodes = new Map<string, TraceEvent>();
   for (const event of scoped.slice(Math.max(0,start))) {
     if (!event.node || !["node_start","node_end"].includes(event.event)) continue;
-    // GraphTracer emits start before step_count increments and end after it.
     const visit = event.step == null ? "" : event.step - (event.event === "node_end" ? 1 : 0);
     const key = event.node + ":" + visit;
     const previous = nodes.get(key);

@@ -55,7 +55,6 @@ export default function ErrorBar() {
     };
   }, [showErr]);
 
-  // 错误更换时重置展开/复制态
   useEffect(() => {
     setExpanded(false);
     setCopied(false);

@@ -19,14 +19,14 @@ from synapse_agent.keys import INTERRUPT_KEY, TOOL_CALL_KEY
 
 from app.agent_engine import ToolAgent, DEFAULT_SENSITIVE
 from app.graph_runtime.nodes import route_approval
-from app.state_schema import (
+from app.services.state_schema import (
     sp,
     KEY_DEFERRED_CALLS,
     KEY_PENDING_APPROVAL_NODE,
     KEY_PROGRAM_CALL_PENDING,
 )
-from app.mcp_adapter import MCPToolAdapter
-from app import mcp_config
+from app.mcp.adapter import MCPToolAdapter
+from app.mcp import config as mcp_config
 
 
 def run(coro):

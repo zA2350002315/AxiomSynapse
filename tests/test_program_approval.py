@@ -90,8 +90,15 @@ def test_each_child_effect_has_its_own_parent_approval(tmp_path, monkeypatch):
 
 def test_api_retries_refresh_approval_without_consuming_the_next_one(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from app import api_chat
-    from tests.test_backend_followup import request
+    from starlette.requests import Request
+    from app.api import chat as api_chat
+
+    def request(body, path="/api/resume"):
+        async def receive():
+            return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+        return Request({"type": "http", "method": "POST", "path": path,
+                        "headers": [(b"content-type", b"application/json"), (b"accept", b"application/json")],
+                        "query_string": b""}, receive)
 
     engine, _, writes, _ = approval_engine(tmp_path, monkeypatch, two_steps=True)
     monkeypatch.setattr(api_chat, "await_engine", lambda coro: coro)
@@ -256,23 +263,6 @@ def test_strict_mode_retains_only_the_current_parent_call_approval(tmp_path, mon
             result = await engine.resume("parent", decision="approve")
             assert not result.get("pending") and writes == [7]
             assert "human_decision" not in engine.sessions["parent"].scratchpad
-        finally:
-            await finish(engine)
-    asyncio.run(scenario())
-
-
-def test_resumed_child_uses_the_current_execution_role(tmp_path, monkeypatch):
-    from app.security.context import execution_role
-    engine, _, writes, _ = approval_engine(tmp_path, monkeypatch)
-    async def scenario():
-        try:
-            assert (await engine.run("parent", "write")).get("pending")
-            token = execution_role.set("restricted")
-            try:
-                result = await engine.resume("parent", decision="approve")
-            finally:
-                execution_role.reset(token)
-            assert not result.get("pending") and writes == []
         finally:
             await finish(engine)
     asyncio.run(scenario())

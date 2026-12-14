@@ -85,7 +85,7 @@ def test_parallel_validation_checks_every_result(tmp_path):
     assert result["execution"]["verification"]["status"] == "failed"
     assert "缺少验收字段" in agent.sessions["parallel-acceptance"].scratchpad["_verify_issue"]
     assert agent.sessions["parallel-acceptance"].scratchpad.get("_truncated") is True
-    from app import session_checkpoint
+    from app.memory import session_checkpoint
     assert session_checkpoint.get_store().get("parallel-acceptance").status == session_checkpoint.SessionStatus.INTERRUPTED
 
 
@@ -219,7 +219,8 @@ def test_program_acceptance_updates_status_and_memory_once(monkeypatch, status, 
     from unittest.mock import Mock
     from synapse_agent import SynapseState
     from app.agent_engine.program_mixin import ProgramMixin
-    from app import session_io, session_checkpoint
+    from app.memory import session_io
+    from app.memory import session_checkpoint
     state = SynapseState(thread_id="accepted", scratchpad={"_program_artifact": {"id": "p"}})
     state.used_memories = [7]
     engine = SimpleNamespace(sessions={state.thread_id: state}, _memory=Mock())
@@ -245,7 +246,8 @@ def test_cancellation_marks_checkpoint_interrupted_and_unregisters_active_state(
     from types import SimpleNamespace
     from synapse_agent import SynapseState
     from app.agent_engine.run_mixin import RunMixin
-    from app import session_checkpoint, session_io
+    from app.memory import session_checkpoint
+    from app.memory import session_io
     state = SynapseState(thread_id="cancelled-strategy", scratchpad={"_execution_strategy": {"progress_events": 1}})
     session_checkpoint.register_active_session(state.thread_id, state)
     session_checkpoint.mark_running(state.thread_id, state)
@@ -285,7 +287,7 @@ def test_failed_write_keeps_evidence_for_inspection_without_replaying(tmp_path, 
 
 
 def test_interrupted_write_records_pending_effect_before_side_effect(tmp_path, monkeypatch):
-    from app import session_checkpoint as checkpoints
+    from app.memory import session_checkpoint as checkpoints
     monkeypatch.setenv("SA_WORKDIR", str(tmp_path))
     target = tmp_path / "sent.txt"
     agent = make_agent(tmp_path, [tc("write_then_interrupt", {"path": str(target)})], hitl_mode="full")
@@ -315,7 +317,7 @@ def test_interrupted_write_records_pending_effect_before_side_effect(tmp_path, m
 
 
 def test_write_does_not_run_if_pending_effect_cannot_be_recorded(tmp_path, monkeypatch):
-    from app import session_checkpoint as checkpoints
+    from app.memory import session_checkpoint as checkpoints
     agent = make_agent(tmp_path, [tc("write_guarded", {}), "未执行"], hitl_mode="full")
     writes = []
     def write_guarded() -> str:
@@ -330,7 +332,7 @@ def test_write_does_not_run_if_pending_effect_cannot_be_recorded(tmp_path, monke
 
 
 def test_stale_running_checkpoint_cannot_clear_pending_write(tmp_path):
-    from app.session_checkpoint import SessionCheckpoint, SessionCheckpointStore
+    from app.memory.session_checkpoint import SessionCheckpoint, SessionCheckpointStore
     store = SessionCheckpointStore(str(tmp_path / "effects.db"))
     stale = SessionCheckpoint(thread_id="race", summary="working")
     store.upsert(stale)
@@ -346,7 +348,7 @@ def test_process_killed_after_write_retains_recovery_warning(tmp_path):
     import site
     import time
     from pathlib import Path
-    from app.session_checkpoint import SessionCheckpointStore
+    from app.memory.session_checkpoint import SessionCheckpointStore
     marker = tmp_path / "crash-output.txt"
     store = SessionCheckpointStore(str(tmp_path / "session_checkpoints.db"))
     script = r'''
@@ -388,7 +390,7 @@ asyncio.run(agent.run("crashed-writer", "写入"))
         assert checkpoint.status == "interrupted" and checkpoint.has_pending_effects is True
         assert marker.read_text(encoding="utf-8") == "written once"
         from types import SimpleNamespace
-        from app.api_session_recovery import handle_recover_session
+        from app.api.session_recovery import handle_recover_session
         response = asyncio.run(handle_recover_session(
             None, "crashed-writer", SimpleNamespace(running={}, user_id="local", user_role="admin")))
         assert json.loads(response.body)["data"]["needs_confirmation"] is True
@@ -400,7 +402,7 @@ asyncio.run(agent.run("crashed-writer", "写入"))
 
 
 def test_tool_cancellation_does_not_become_normal_completion(tmp_path):
-    from app import session_checkpoint as checkpoints
+    from app.memory import session_checkpoint as checkpoints
     agent = make_agent(tmp_path, [tc("cancel_mid_write", {})], hitl_mode="full")
     async def cancel_mid_write() -> str:
         raise asyncio.CancelledError()
@@ -412,7 +414,7 @@ def test_tool_cancellation_does_not_become_normal_completion(tmp_path):
 
 
 def test_pending_write_can_create_recovery_record_for_direct_graph(tmp_path):
-    from app.session_checkpoint import SessionCheckpointStore
+    from app.memory.session_checkpoint import SessionCheckpointStore
     store = SessionCheckpointStore(str(tmp_path / "direct.db"))
     store.mark_pending_effects("direct-graph")
     cp = store.get("direct-graph")
@@ -420,7 +422,7 @@ def test_pending_write_can_create_recovery_record_for_direct_graph(tmp_path):
 
 
 def test_pending_write_reopens_completed_recovery_record(tmp_path):
-    from app.session_checkpoint import SessionCheckpoint, SessionCheckpointStore
+    from app.memory.session_checkpoint import SessionCheckpoint, SessionCheckpointStore
     store = SessionCheckpointStore(str(tmp_path / "direct.db"))
     store.upsert(SessionCheckpoint(thread_id="direct-graph", status="completed"))
     store.mark_pending_effects("direct-graph")

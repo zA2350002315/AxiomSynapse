@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +39,27 @@ def daily_report(db_path: str | Path, day: str) -> dict[str, Any]:
         connection.row_factory = sqlite3.Row
         row = connection.execute(DAILY_SQL, [day, day]).fetchone()
     return {key: row[key] for key in REPORT_KEYS}
+
+
+def create_demo_ledger(db_path: str | Path, day: str) -> None:
+    """Create a small deterministic ledger for the public, synthetic A/B example."""
+    report_day = date.fromisoformat(day)
+    path = Path(db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path) as connection:
+        connection.execute("DROP TABLE IF EXISTS ledger_events")
+        connection.execute(
+            "CREATE TABLE ledger_events (ts TEXT, thread_id TEXT, status TEXT, "
+            "duration_ms INTEGER, total_tokens INTEGER)"
+        )
+        statuses = ["ok", "ok", "error", "ok", "ok", "error", "ok", "ok", "ok", "ok", "ok", "ok"]
+        start = datetime.combine(report_day, datetime.min.time()).replace(hour=9)
+        connection.executemany(
+            "INSERT INTO ledger_events VALUES (?, ?, ?, ?, ?)",
+            [(f"{(start + timedelta(minutes=index)).isoformat()}",
+              f"demo-thread-{index % 3 + 1}", status, (index + 1) * 10, index * 5)
+             for index, status in enumerate(statuses)],
+        )
 
 
 def summarize_runs(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -219,16 +240,20 @@ def _write_svg(path: Path, loop: dict[str, Any], program: dict[str, Any]) -> Non
 
 
 def _write_markdown(path: Path, report: dict[str, Any]) -> None:
+    title = ("AxiomSynapse 合成账本 A/B 基准" if report.get("dataset_kind") == "synthetic"
+             else "AxiomSynapse 真实运行质量日报 A/B 基准")
     if report.get("fatal_error"):
-        text = f"# AxiomSynapse 真实运行质量日报 A/B 基准\n\n实验失败：`{report['fatal_error']}`\n"
+        text = f"# {title}\n\n实验失败：`{report['fatal_error']}`\n"
         path.write_text(text, encoding="utf-8")
         return
     loop, program, comparison = report["summary"]["loop"], report["summary"]["program"], report["comparison"]
     verdict = "支持" if report["verdict"]["claim_supported"] else "不完全支持"
     lines = [
-        "# AxiomSynapse 真实运行质量日报 A/B 基准", "",
+        f"# {title}", "",
         f"**结论：{verdict}“程序复用更快、更省、且运行表现更可预测”。**", "",
-        f"数据源：真实 `ledger.db`，封账日期 `{report['day']}`，共 {report['expected']['event_count']} 条事件。", "",
+        (f"数据源：合成账本，日期 `{report['day']}`，共 {report['expected']['event_count']} 条事件。"
+         if report.get("dataset_kind") == "synthetic" else
+         f"数据源：真实 `ledger.db`，封账日期 `{report['day']}`，共 {report['expected']['event_count']} 条事件。"), "",
         "| 指标 | 普通 Agent | 程序复用 |", "|---|---:|---:|",
         f"| 正确率 | {loop['success_rate']:.0%} | {program['success_rate']:.0%} |",
         f"| 中位耗时 | {loop['median_latency_s']:.3f}s | {program['median_latency_s']:.3f}s |",
@@ -243,7 +268,9 @@ def _write_markdown(path: Path, report: dict[str, Any]) -> None:
         f"- 变更日期参数后仍返回正确结果：{'通过' if report['probes']['changed_day']['correct'] else '失败'}",
         f"- 非法参数被拒绝且未伪装成功：{'通过' if report['probes']['invalid_input_rejected'] else '失败'}", "",
         "## 边界", "",
-        "- 这是单机、单模型、单个只读 SQLite 日报任务的 10+10 次对比，不代表所有业务。",
+        ("- 这是合成数据上的单机、单模型、单个只读 SQLite 任务对比，不代表真实业务。"
+         if report.get("dataset_kind") == "synthetic" else
+         "- 这是单机、单模型、单个只读 SQLite 日报任务的 10+10 次对比，不代表所有业务。"),
         "- Token 来自模型响应中的用量字段，不是服务商账单金额。",
         "- 正确性由同一封账数据的直接只读 SQL 独立计算。",
     ]
@@ -255,19 +282,28 @@ def main() -> int:
     parser.add_argument("--day", required=True)
     parser.add_argument("--rounds", type=int, default=10)
     parser.add_argument("--base", default="http://127.0.0.1:8765")
-    parser.add_argument("--db", type=Path, default=ROOT / "data" / "ledger.db")
+    parser.add_argument("--db", type=Path)
+    parser.add_argument("--demo-data", action="store_true", help="使用可公开复现的合成账本；仍会调用真实模型并产生费用")
     parser.add_argument("--out-dir", type=Path, default=ROOT / "data" / "eval_reports" / "real-business")
     options = parser.parse_args()
     date.fromisoformat(options.day)
     if options.rounds < 2:
         parser.error("--rounds must be at least 2")
-
     run_id = datetime.now().strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8]
+    if options.demo_data and options.db is not None:
+        parser.error("--demo-data 会在 build/ 中创建合成数据，不可与 --db 同用")
+    if options.demo_data:
+        options.db = ROOT / "build" / f"ledger-demo-{run_id}.db"
+        create_demo_ledger(options.db, options.day)
+    else:
+        options.db = options.db or ROOT / "data" / "ledger.db"
+
     options.out_dir.mkdir(parents=True, exist_ok=True)
     report: dict[str, Any] = {
         "run_id": run_id,
         "day": options.day,
         "rounds_per_arm": options.rounds,
+        "dataset_kind": "synthetic" if options.demo_data else "real",
         "source_db": str(options.db.resolve()),
         "expected": daily_report(options.db, options.day),
         "runs": {"loop": [], "program": []},

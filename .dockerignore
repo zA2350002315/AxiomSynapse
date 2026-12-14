@@ -50,5 +50,6 @@ a2a_inbox.jsonl
 a2a_delegations.jsonl
 app/programs/task-*.json
 app/programs/*.json.tmp
+generated-apps/
 .run/
 mcp-runtime/

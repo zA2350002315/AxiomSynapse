@@ -23,7 +23,7 @@ from synapse_agent import (
 @pytest.fixture
 def isolated_models(tmp_path, monkeypatch):
     """把 models.json 重定向到临时文件，避免 seed_defaults 污染真实配置 / 跨测试串味。"""
-    import app.models_config as mc
+    import app.models.models_config as mc
 
     p = tmp_path / "models.json"
     monkeypatch.setattr(mc, "MODELS_FILE", p)
@@ -207,7 +207,7 @@ def test_active_model_override_precedence():
 # ---------------------------------------------------------------------------
 def test_resolve_default_adapter_routing():
     """_resolve_default_adapter 必须按模型名选对适配器（含 openrouter/ 前缀与兜底）。"""
-    from app.llm_registry import _resolve_default_adapter
+    from app.models.llm_registry import _resolve_default_adapter
     from synapse_agent import (
         ClaudeAdapter, DeepSeekAdapter, GLMAdapter, OpenAIAdapter,
         OpenAICompatibleAdapter, QwenAdapter,
@@ -230,7 +230,7 @@ def test_resolve_default_adapter_routing():
 def test_build_router_from_env_openrouter_and_factories():
     """build_router_from_env 必须：注册 OpenRouter 生图通道 + 聊天中继 + 厂商 key。"""
     from synapse_agent import LLMRouter
-    from app.llm_registry import build_router_from_env
+    from app.models.llm_registry import build_router_from_env
     env = {
         "DEEPSEEK_API_KEY": "ds", "OPENROUTER_API_KEY": "or",
         "OPENROUTER_CHAT_MODEL": "deepseek/deepseek-chat",
@@ -259,7 +259,7 @@ def test_worker_assigns_specified_model():
     os.environ["DEEPSEEK_API_KEY"] = "ds-key"
     try:
         from synapse_agent import DeepSeekAdapter, OpenAICompatibleAdapter
-        from app.agent_worker import AgentWorker
+        from app.services.agent_worker import AgentWorker
         # coder 走 OpenRouter 中转站
         coder = AgentWorker(name="代码工", system_prompt="x", tool_id="coder",
                             model="openrouter/deepseek-chat")

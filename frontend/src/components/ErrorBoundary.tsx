@@ -11,10 +11,6 @@ interface State {
   error: Error | null;
 }
 
-/* ================= React 错误边界 =================
-   捕获子树渲染期 throw，避免整页白屏；显示优雅 fallback + 重试 + 错误详情展开。
-   注：window.onerror / unhandledrejection 由 ErrorBar 兜，但 React 渲染
-   错误不会冒泡到 window，必须由错误边界接住——这是产品化防白屏的硬缺口。 */
 export default class ErrorBoundary extends Component<Props, State> {
   state: State = { error: null };
 
@@ -23,7 +19,6 @@ export default class ErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error) {
-    // 留痕便于排查；不重复上抛到 ErrorBar（避免与 fallback 双显示）
     console.error(`[ErrorBoundary${this.props.name ? `:${this.props.name}` : ""}]`, error);
   }
 
@@ -39,7 +34,6 @@ export default class ErrorBoundary extends Component<Props, State> {
   }
 }
 
-/* 错误 fallback UI：独立函数组件，可用 hooks（详情展开状态） */
 function ErrorFallback({
   error,
   onReset,

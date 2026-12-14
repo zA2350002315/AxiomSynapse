@@ -1,12 +1,3 @@
-/* ================= 执行轨迹状态 =================
-   后端 /api/trace 返回进程级全量事件（跨轮累积）。这里按 thread 过滤后整体覆盖，
-   同时用指纹去重地把 node_end 里的工具调用抽进 toolBuffer（供消息 meta 行统计）。
-
-   2026-09-06 会话隔离：events/toolBuffer 是全局单例，而 SSE（onTrace）与 1s 轮询
-   两条通道都可能送来「非当前会话」的事件——典型场景是 A 会话生成中切到 B 查看，
-   此时 A 的 SSE 与后台轮询仍在推送。故以 activeThread 作为唯一目标会话，所有摄入
-   路径统一按它过滤；切会话时先停表再清空，避免旧线程快照覆盖新会话面板（串线
-   会污染轨迹展示与 ChatArea/TracePanel 的成本聚合）。 */
 
 import { create } from "zustand";
 import { fetchTrace } from "../lib/api";
@@ -99,7 +90,6 @@ export const useTrace = create<TraceState>((set, get) => {
   };
 
   const pull = async (threadId: string) => {
-    // 会话已切走：丢弃本次结果，否则旧线程快照会覆盖新会话面板
     const active = get().activeThread;
     if (threadId !== active) return;
     const d = await fetchTrace();
@@ -110,8 +100,6 @@ export const useTrace = create<TraceState>((set, get) => {
   /** SSE 增量推送：按指纹去重后追加到现有事件流（顺序由推送方保证） */
   const ingestTrace = (batch: TraceEvent[]) => {
     if (!batch.length) return;
-    // SSE 回调只给事件数组、不带 threadId（console.ts onTrace）：按事件自身的
-    // thread_id 与当前目标会话比对，非本会话事件一律丢弃
     const tid = get().activeThread;
     const scoped = forActiveThread(batch);
     if (!scoped.length) return;
@@ -148,20 +136,16 @@ export const useTrace = create<TraceState>((set, get) => {
     /** 切换会话 / 刷新页面：重建该 thread 的历史轨迹（后端进程级留存） */
     loadForThread: async (threadId) => {
       set({ loading: true });
-      // 先停表：A 会话生成中切走时，A 的 1s 轮询不得继续向面板写入
       if (timer !== null) {
         clearInterval(timer);
         timer = null;
       }
-      // 只重建**目标会话**的指纹桶（历史快照要整体重灌 toolBuffer）；
-      // 绝不清空全局——否则与异步到达的旧会话 SSE 回调竞态，会误过滤新会话事件。
       if (threadId) seenByThread.delete(threadId);
       set({ activeThread: threadId, events: [], toolBuffer: [] });
       if (!threadId) { set({ loading: false }); return; }
       try {
         await pull(threadId);
       } catch {
-        /* 保留空面板 */
       } finally {
         if (get().activeThread === threadId) set({ loading: false });
       }
@@ -172,7 +156,6 @@ export const useTrace = create<TraceState>((set, get) => {
         clearInterval(timer);
         timer = null;
       }
-      // 绑定轮询目标会话：旧线程的轮询/补拉据此被丢弃
       set({ activeThread: threadId });
       timer = window.setInterval(() => void pull(threadId), POLL_MS);
     },
@@ -185,12 +168,10 @@ export const useTrace = create<TraceState>((set, get) => {
       }
       const tid = threadId ?? get().activeThread;
       if (!tid) return;
-      // 会话已切走（A 生成中切到 B）：不再用 A 的最终快照覆盖 B 的面板
       if (get().activeThread && tid !== get().activeThread) return;
       try {
         await pull(tid);
       } catch {
-        /* 保留现有快照 */
       }
     },
   };

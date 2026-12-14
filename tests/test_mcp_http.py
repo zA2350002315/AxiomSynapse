@@ -19,7 +19,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.mcp_adapter import MCPToolAdapter, MCPRPCError  # noqa: E402
+from app.mcp.adapter import MCPToolAdapter, MCPRPCError  # noqa: E402
 
 _ROOT = Path(__file__).resolve().parents[1]
 

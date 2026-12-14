@@ -5,12 +5,11 @@
 from __future__ import annotations
 
 import json
-from app.state_schema import sp
+from app.services.state_schema import sp
 from typing import Dict, Optional
 
 _HTTP_MAX_BYTES = 8000  # 响应体截断保护
 _ALLOWED_SCHEMES = ("http", "https")
-
 
 def _validate_url_scheme(url: str) -> None:
     """校验 URL scheme，仅允许 http/https，防止 file:// 读本地文件 / gopher:// 等 SSRF。"""
@@ -19,7 +18,6 @@ def _validate_url_scheme(url: str) -> None:
     if scheme not in _ALLOWED_SCHEMES:
         from synapse_agent.core import NonRetryableError
         raise NonRetryableError(f"不支持的 URL scheme（{scheme or '空'}），仅允许 http/https")
-
 
 def _http_request(
     method: str,
@@ -39,7 +37,6 @@ def _http_request(
         sep = "&" if "?" in url else "?"
         url = f"{url}{sep}{urllib.parse.urlencode(params)}"
     elif not all(ord(c) < 128 for c in url):
-        # URL 直含非 ASCII（如中文路径/query）→ 统一百分号编码，避免 urlopen 报错
         url = urllib.parse.quote(url, safe=";/?:@&=+$,#%")
     req_headers = {"User-Agent": "axiom-synapse/0.1"}
     if headers:
@@ -64,11 +61,8 @@ def _http_request(
             "truncated": False,
         }
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        # 网络错误不可重试（没网重试还是没网），改抛 NonRetryableError 让引擎跳过重试分支，
-        # 避免「15s 超时→退避重试→耗尽→模型又发请求」的假死循环。
         from synapse_agent.core import NonRetryableError
         raise NonRetryableError(f"HTTP 请求失败: {exc}") from exc
-
 
 def http_get(
     url: str,
@@ -81,7 +75,6 @@ def http_get(
     何时不用：读取本地文件用 read_file_lines；查最新框架文档用 Context7；
     需要实时资讯/搜索用 Tavily——不要用裸 GET 硬抓搜索引擎结果页。"""
     return _http_request("GET", url, params=params, headers=headers, timeout=timeout)
-
 
 def http_post(
     url: str,

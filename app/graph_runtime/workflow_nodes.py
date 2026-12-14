@@ -1,16 +1,4 @@
-"""graph_runtime/workflow_nodes.py — Dify 风格通用工作流节点（纯增量）。
-
-节点配置统一从 sp.get(state,"_node_cfg") 读取（由 wrap_program_node 注入，
-仅工作流/程序运行期存在；默认 agent loop 不会走到这些 handler）。
-
-节点：
-  start_node     开始：声明输入，暴露 sys.query
-  llm_call_node  单次确定性 LLM（prompt 模板，不自主调工具）
-  knowledge_node 知识检索（复用集成态 RAGPipeline）
-  code_node      代码（默认关闭，受限执行）
-  branch_node    IF/ELSE 条件分支（择一，配合 branch_router）
-  answer_node    输出：模板渲染并收尾
-"""
+"""graph_runtime/workflow_nodes.py — Dify 风格通用工作流节点（纯增量）。"""
 from __future__ import annotations
 
 import asyncio
@@ -19,17 +7,15 @@ from typing import Any, Dict, List, Optional
 
 from synapse_agent import SynapseState
 from synapse_agent.keys import LAST_USAGE_KEY, NODE_DETAIL_KEY
-from app.state_schema import sp
+from app.services.state_schema import sp
 from app.config import get_config
 from app.graph_runtime.context import NodeContext
 from app.graph_runtime import variables
 
 _BRANCH_CHOICE_KEY = "_branch_choice"
 
-
 def _cfg(state: SynapseState) -> Dict[str, Any]:
     return sp.get(state, "_node_cfg") or {}
-
 
 def _as_str(v: Any) -> str:
     if v is None:
@@ -42,8 +28,6 @@ def _as_str(v: Any) -> str:
     except (TypeError, ValueError):
         return str(v)
 
-
-# ---------------- 开始 ----------------
 async def start_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     cfg = _cfg(state)
     variables.set_outputs(state, cfg.get("id", "start"), {
@@ -51,8 +35,6 @@ async def start_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     })
     return state
 
-
-# ---------------- 单次 LLM ----------------
 async def llm_call_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     cfg = _cfg(state)
     nid = cfg.get("id")
@@ -72,65 +54,22 @@ async def llm_call_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     sp.set(state, NODE_DETAIL_KEY, {"type": "llm_call", "chars": len(text)})
     return state
 
-
-# ---------------- 知识检索 ----------------
 async def knowledge_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     cfg = _cfg(state)
     nid = cfg.get("id")
-    q = _as_str(variables.render(cfg.get("query") or "", state)).strip() \
-        or variables.sys_query(state)
-    top_k = int(cfg.get("top_k") or 4)
-    contexts: List[str] = []
-    note = ""
-    try:
-        from app.integration import get_integration_state
-        rag = get_integration_state().get("rag_pipeline")
-        if rag is None:
-            note = "未配置知识库（集成态无 RAGPipeline）"
-        else:
-            res = await asyncio.to_thread(rag.search, q, top_k=top_k)
-            contexts = list(res.contexts or [])
-    except Exception as e:  # noqa: BLE001
-        note = f"知识检索异常：{type(e).__name__}: {e}"
-    joined = "\n\n".join(contexts)
-    variables.set_outputs(state, nid, {
-        "result": contexts, "contexts": contexts, "text": joined, "note": note,
-    })
-    sp.set(state, NODE_DETAIL_KEY, {"type": "knowledge", "hits": len(contexts), "note": note})
+    note = "knowledge 节点已废弃（RAG 知识库模块已精简移除）"
+    variables.set_outputs(state, nid, {"result": [], "contexts": [], "text": "", "note": note})
+    sp.set(state, NODE_DETAIL_KEY, {"type": "knowledge", "hits": 0, "note": note})
     return state
-
-
-# ---------------- 代码（默认关闭） ----------------
-_SAFE_BUILTINS = {
-    "len": len, "range": range, "enumerate": enumerate, "zip": zip,
-    "min": min, "max": max, "sum": sum, "sorted": sorted, "abs": abs,
-    "round": round, "list": list, "dict": dict, "set": set, "str": str,
-    "int": int, "float": float, "bool": bool, "map": map, "filter": filter,
-    "any": any, "all": all, "print": print,
-}
-
 
 async def code_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     cfg = _cfg(state)
     nid = cfg.get("id")
-    if not get_config().program.allow_code_node:
-        err = "code 节点默认关闭（program.allow_code_node=true 才允许执行）"
-        variables.set_outputs(state, nid, {"result": None, "error": err})
-        return state
-    code = cfg.get("code") or ""
-    params = variables.render(cfg.get("params") or {}, state)
-    ns: Dict[str, Any] = {"params": params}
-    try:
-        exec(code, {"__builtins__": _SAFE_BUILTINS}, ns)  # noqa: S102 受限内置 + 门控
-        result = ns.get("result")
-        variables.set_outputs(state, nid, {"result": result, "error": None})
-    except Exception as e:  # noqa: BLE001
-        variables.set_outputs(state, nid, {"result": None,
-                                          "error": f"{type(e).__name__}: {e}"})
+    err = "code 节点已废弃（工作流代码节点已精简移除，请改用 shell 工具）"
+    variables.set_outputs(state, nid, {"result": None, "error": err})
+    sp.set(state, NODE_DETAIL_KEY, {"type": "code", "error": err})
     return state
 
-
-# ---------------- 条件分支 ----------------
 _COND_OPS = {
     "eq": operator.eq, "neq": operator.ne,
     "contains": lambda a, b: _as_str(b) in _as_str(a),
@@ -141,13 +80,11 @@ _COND_OPS = {
     "not_empty": lambda a, b=None: bool(_as_str(a).strip()),
 }
 
-
 def _num(v: Any) -> float:
     try:
         return float(v)
     except (TypeError, ValueError):
         return 0.0
-
 
 def _match_one(cond: Dict[str, Any], state: SynapseState) -> bool:
     left = variables.render(cond.get("left"), state)
@@ -159,7 +96,6 @@ def _match_one(cond: Dict[str, Any], state: SynapseState) -> bool:
         return bool(opfn(left, right))
     except Exception:  # noqa: BLE001
         return False
-
 
 async def branch_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     cfg = _cfg(state)
@@ -175,7 +111,6 @@ async def branch_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     sp.set(state, NODE_DETAIL_KEY, {"type": "branch", "choice": chosen})
     return state
 
-
 def branch_router(case_targets: Dict[str, Optional[str]],
                   default_target: Optional[str]):
     """构造 branch 节点路由器：按命中的 case id 选对应目标节点。"""
@@ -185,8 +120,6 @@ def branch_router(case_targets: Dict[str, Optional[str]],
         return target
     return _route
 
-
-# ---------------- 输出 ----------------
 async def answer_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     cfg = _cfg(state)
     nid = cfg.get("id")

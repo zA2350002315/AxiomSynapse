@@ -109,6 +109,56 @@ def test_run_failed_variants():
     assert eng._program_run_failed({"reply": "ok"}, "t5") is None          # 通过
 
 
+def test_program_feedback_keeps_business_and_structure_evidence_separate(monkeypatch, tmp_path):
+    from app.program.runner import ProgramRegistry
+
+    monkeypatch.setenv("SA_ARTIFACT_DB", str(tmp_path / "programs.db"))
+    eng = SimpleNamespace(sessions={})
+    record = _bind(eng, ToolAgent._record_program_result)
+    record("t1", {}, {"id": "p1", "version": 1, "status": "verified", "reused": True,
+                       "acceptance": {"passed": True, "scope": "query_structure"}})
+    record("t2", {}, {"id": "p1", "version": 1, "status": "failed", "reused": True})
+    assert ProgramRegistry().feedback("p1", 1)["business"]["runs"] == 0
+    assert ProgramRegistry().feedback("p1", 1)["structure"]["runs"] == 1
+
+    record("t3", {}, {"id": "p1", "version": 1, "status": "verified", "reused": True,
+                       "acceptance": {"passed": True, "scope": "artifacts"}})
+    record("t4", {}, {"id": "p1", "version": 1, "status": "failed", "reused": True,
+                       "acceptance": {"passed": False, "scope": "artifacts"}})
+    feedback = ProgramRegistry().feedback("p1", 1)
+    assert feedback["business"] == {
+        "verified": 1, "failed": 1, "runs": 2,
+        "success_rate": None, "sample_sufficient": False,
+    }
+    assert feedback["structure"]["verified"] == 1
+
+
+def test_program_catalog_exposes_capability_and_measured_feedback(monkeypatch, tmp_path):
+    from app.agent_engine.program_mixin import ProgramMixin
+    from app.program.runner import ProgramRegistry
+
+    monkeypatch.setenv("SA_ARTIFACT_DB", str(tmp_path / "programs.db"))
+    art = _art(tool="filesystem_write")
+    art.capability = "生成并检查报告"
+    art.preconditions = ["来源数据已确定"]
+    art.outputs = ["日报文件"]
+    eng = SimpleNamespace(
+        _programs={"p1": art}, _routable_programs={"p1"},
+        registry=SimpleNamespace(get=lambda name: SimpleNamespace(read_only=False)),
+        _artifact_on_disk=lambda pid: None,
+    )
+    registry = ProgramRegistry()
+    for passed in (True, True, True, True, False):
+        registry.record_feedback("p1", 1, passed=passed)
+
+    summary = _bind(eng, ProgramMixin.list_programs)()[0]
+    assert summary["capability"] == "生成并检查报告"
+    assert summary["preconditions"] == ["来源数据已确定"]
+    assert summary["outputs"] == ["日报文件"]
+    assert summary["side_effects"] == ["filesystem_write"]
+    assert summary["feedback"]["business"]["success_rate"] == 0.8
+
+
 # ---------------- 件2+3：_exec_program 闭环 ----------------
 
 def _make_exec_eng(art, *, rot_side_effect=None, run_side_effect=None, produce_stub=None):
@@ -161,6 +211,8 @@ def _make_exec_eng(art, *, rot_side_effect=None, run_side_effect=None, produce_s
         eng._check_program_rot = lambda a: None
 
     eng._exec_program = _bind(eng, ToolAgent._exec_program)
+    eng._exec_program_inner = _bind(eng, ToolAgent._exec_program_inner)
+    eng._record_program_result = _bind(eng, ToolAgent._record_program_result)
     eng._recompile_program = _bind(eng, ToolAgent._recompile_program)
     eng._program_run_failed = _bind(eng, ToolAgent._program_run_failed)
     eng._verify_program_run = _bind(eng, ToolAgent._verify_program_run)
