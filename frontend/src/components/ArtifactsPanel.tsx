@@ -7,8 +7,6 @@ import { AppRenderer } from "./AppRenderer";
 import { Skeleton } from "./ui";
 import { Layers, ListTodo, Download, Trash2, X, Copy, Check, Clock, CheckSquare, Square, XCircle } from "../lib/icons";
 
-/* ================= 产物面板（精致版 + 批量操作） ================= */
-
 const TYPE_META: Record<string, { icon: string; label: string; color: string }> = {
   image: { icon: "🖼", label: "图片", color: "#e07aa0" },
   file:  { icon: "📄", label: "文档", color: "#7c9eff" },
@@ -37,7 +35,6 @@ function fmtSize(bytes?: number): string {
   return (bytes / 1024 / 1024).toFixed(1) + "MB";
 }
 
-/* ===== 产物卡片 ===== */
 function ArtifactCard({ a, view, selectMode, selected, onToggleSelect, onOpen, onDelete, deleting }: {
   a: Artifact; view: "grid" | "list"; selectMode: boolean; selected: boolean;
   onToggleSelect: () => void; onOpen: () => void; onDelete: () => void; deleting: boolean;
@@ -145,7 +142,6 @@ function ArtifactCard({ a, view, selectMode, selected, onToggleSelect, onOpen, o
   );
 }
 
-/* ===== 详情抽屉 ===== */
 function DetailDrawer({ a, onClose }: { a: Artifact; onClose: () => void }) {
   const meta = TYPE_META[a.type] || TYPE_META.text;
   const [copied, setCopied] = useState(false);
@@ -204,7 +200,6 @@ function DetailDrawer({ a, onClose }: { a: Artifact; onClose: () => void }) {
   );
 }
 
-/* ===== 主面板 ===== */
 export default function ArtifactsPanel() {
   const [data, setData] = useState<ArtifactsResponse>({ items: [], categories: [], threads: [] });
   const [loading, setLoading] = useState(false);

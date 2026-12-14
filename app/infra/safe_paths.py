@@ -1,7 +1,6 @@
 """Validate single path components before writing beneath an application directory."""
 from pathlib import Path, PureWindowsPath
 
-
 def child_path(root, *parts):
     base = Path(root).resolve()
     target = base

@@ -6,14 +6,12 @@ from typing import Any, Optional
 from synapse_agent import SynapseState
 from app.agent_engine.services.approval import ApprovalService
 
-
 def _appr(owner: Any) -> ApprovalService:
     svc = owner.__dict__.get("_approval_service")
     if svc is None:
         svc = ApprovalService(owner)
         owner.__dict__["_approval_service"] = svc
     return svc
-
 
 class ApprovalMixin:
     @property

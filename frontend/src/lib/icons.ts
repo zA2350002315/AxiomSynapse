@@ -1,8 +1,3 @@
-﻿/* ================= 统一图标系统 =================
-   所有组件从这里 import 图标，不直接 import lucide-react。
-   好处：换图标库只需改这一个文件；统一尺寸/颜色语义。
-   用法：import { Menu, Send, Trash2 } from "../lib/icons";
-         <Icon size={14} /> */
 
 export {
   Menu,

@@ -1,17 +1,4 @@
-"""工件执行器 + 登记处（编译范式运行期）。
-
-执行器：把工件（ProgramArtifact）直接喂给现有引擎——
-  materialize(agent) -> build_graph(agent, spec=artifact.to_graph_spec())
-  execute(agent, ...) -> agent.run(...)
-interrupt/resume、命令熔断、写承诺门、预算机制**全部继承**，零 handler 改动。
-
-验收门（防毒回路的全部所在）：程序能否登记，只看它过不过确定性测试
-（acceptance.tests 跑 pass^N）。信号源是测试通过与否，不是模型自述——和
-你们砍掉的 distill.py（回流模型自述 = 毒回路）正好相反。
-
-登记处：synapse_artifacts.db 记录每个程序的状态（candidate/active/deprecated）
-+ 运行统计。程序从「提示词包」升级成「带守卫的执行形状」，可组合、可被调用。
-"""
+"""工件执行器 + 登记处（编译范式运行期）。"""
 
 from __future__ import annotations
 
@@ -36,12 +23,9 @@ from app.infra.storage import db_path as _db_path
 _ARTIFACT_DB = str(_db_path("artifacts"))
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
-
 class ProgramRunner:
     def __init__(self, artifact: Optional[ProgramArtifact] = None) -> None:
         self.artifact = artifact
-
-    # ---------- 加载 / 校验 ----------
 
     @classmethod
     def load(cls, path: str | Path) -> "ProgramRunner":
@@ -59,14 +43,8 @@ class ProgramRunner:
             errs.append("artifact has no nodes")
         return errs
 
-    # ---------- 物化 / 执行（复用现有引擎）----------
-
     def materialize(self, agent) -> None:
-        """把工件翻译成引擎拓扑并重建图。不改任何 handler。
-
-        2026-09-11 并发修复：拓扑经 ``spec=`` 参数显式传入，不再改写
-        ``agent.graph_spec`` 全局——否则并发会话的默认 loop 会读到程序拓扑。
-        """
+        """把工件翻译成引擎拓扑并重建图。不改任何 handler。"""
         if self.artifact is None:
             raise RuntimeError("no artifact loaded")
         from app.graph_runtime import build_graph
@@ -77,14 +55,11 @@ class ProgramRunner:
                       materialize: bool = True) -> Dict[str, Any]:
         if materialize:
             self.materialize(agent)
-        # 把 program_id 标进 thread meta，供账本按程序聚合摊销
         state = agent.sessions.get(thread_id)
         if state is not None:
             (getattr(state, "meta", None) or {}).setdefault(
                 "program_id", self.artifact.id if self.artifact else thread_id)
         return await agent.run(thread_id, user_message, model=model)
-
-    # ---------- 验收门（确定性测试是裁判）----------
 
     def accept(self, thread_id: Optional[str] = None,
                timeout_s: int = 120) -> Dict[str, Any]:
@@ -138,7 +113,6 @@ class ProgramRunner:
         passed = passed_rounds == acceptance.pass_n
         return {"passed": passed, "met": passed, "details": details,
                 "pass_n": acceptance.pass_n, "passed_rounds": passed_rounds}
-
 
 class ProgramRegistry:
     """登记处：程序状态机 + 运行统计。"""
@@ -201,12 +175,7 @@ class ProgramRegistry:
     def register(self, artifact: ProgramArtifact,
                  status: str = "candidate", note: str = "",
                  acceptance_passed: int = 0) -> None:
-        """登记一个工件版本（best-effort，状态库不可用不影响内存路由）。
-
-        状态保留语义：已非 candidate 的行（active/deprecated——用户曾 promote/
-        deprecate 过）在重注册（升级/重启 scan 恢复）时**不被重置**，保证
-        「下线」等用户管理动作跨重启仍生效；candidate 行可被新 status 覆盖。
-        """
+        """登记一个工件版本（best-effort，状态库不可用不影响内存路由）。"""
         try:
             with self._lock, sqlite3.connect(self._db) as c:
                 c.execute(

@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { onUpdateAvailable, startWatch } from "../lib/versionWatch";
 
-/* 新版本提示：检测到后端部署了新前端时，右下角弹一条可刷新提示（可关闭）。 */
 export default function UpdatePrompt() {
   const [show, setShow] = useState(false);
 

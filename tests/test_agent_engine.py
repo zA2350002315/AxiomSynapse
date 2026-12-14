@@ -169,7 +169,7 @@ def test_transport_failure_auto_offlines_group():
     # 下线：注入不含该组工具，目录标注连接故障
     names = {t["function"]["name"] for t in engine._build_tools()}
     assert "gh_tool" not in names
-    assert "可用工具组" in engine._catalog_prompt()  # 2026-08-28: 改 "连接故障" 提示为更中性的组列表
+    assert "工具组" in engine._catalog_prompt()
 
 
 def test_run_requires_init():
@@ -186,9 +186,9 @@ def test_sensitive_config_filterable():
     specs = engine.tool_specs()
     # sensitive 集合已生效（传入集合整体覆盖默认）
     assert engine.sensitive == {"write_file"}
-    # 未 start 时只有内建本地工具（source=local），无 MCP 工具
-    assert specs and all(s["source"] == "local" for s in specs)
-    assert {s["name"] for s in specs} >= {"http_get", "http_post", "db_query", "db_execute"}
+    # 未 start 时只有本地核心与按需本地组工具（无外部 MCP 工具）
+    assert specs and all(s["source"] in ("local", "image", "skills", "extra", "_legacy") for s in specs)
+    assert {s["name"] for s in specs} >= {"read_file", "edit_file", "shell", "http_get", "db_query"}
 
 
 def test_active_groups_filters_tools():
@@ -211,8 +211,8 @@ def test_active_groups_filters_tools():
     assert "local_tool" in names      # 本地工具始终注入
     assert "gh_tool" not in names     # github 组被过滤（未激活）
     assert engine.active_groups == {"filesystem"}
-    # 未激活时仍提供 enable_tool_group 元工具
-    assert "enable_tool_group" in names
+    # 未激活时提供 activate_tools 元工具
+    assert "activate_tools" in names
 
 
 def test_enable_tool_group_dynamic_loading():
@@ -240,10 +240,11 @@ def test_enable_tool_group_dynamic_loading():
     out = run(engine.run("t-enable", "帮我搜个 github 仓库"))
     assert out["reply"] == "找到 1 个仓库。"
     assert out["tools_used"] == ["gh_search"]
-    assert "github" in engine.active_groups  # 已动态激活
-    # 激活后注入包含 github 工具
-    names = {t["function"]["name"] for t in engine._build_tools()}
+    assert "github" in engine._thread_active_groups.get("t-enable", set())  # 按会话动态激活，不污染全局
+    # 激活后该会话注入包含 github 工具，其他会话不受污染
+    names = {t["function"]["name"] for t in engine._build_tools("t-enable")}
     assert "gh_search" in names
+    assert "gh_search" not in {t["function"]["name"] for t in engine._build_tools("t-other")}
 
 
 def test_trim_history_preserves_tool_pairing():

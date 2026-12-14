@@ -5,14 +5,12 @@ import asyncio
 from typing import Any, Dict, List, Optional
 from app.agent_engine.services.tools import ToolCatalogService, logger  # noqa: F401
 
-
 def _tools(owner: Any) -> ToolCatalogService:
     svc = owner.__dict__.get("_tool_catalog_service")
     if svc is None:
         svc = ToolCatalogService(owner)
         owner.__dict__["_tool_catalog_service"] = svc
     return svc
-
 
 class ToolsMixin:
     SLOW_TOOL_HINT = ToolCatalogService.SLOW_TOOL_HINT

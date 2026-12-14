@@ -167,7 +167,7 @@ class TestToolOffload:
         from app.models.prompts import SYSTEM_PROMPT
         # V3 提示词（2026-09-07）：包含环境事实和新能力说明
         assert "环境事实" in SYSTEM_PROMPT or "上下文" in SYSTEM_PROMPT
-        assert "RAG" in SYSTEM_PROMPT or "多智能体" in SYSTEM_PROMPT  # V3 新增能力
+        assert "subagent" in SYSTEM_PROMPT and "activate_tools" in SYSTEM_PROMPT
 
 
 # ---------------------------------------------------------------------------
@@ -193,11 +193,11 @@ def test_prompts_never_guide_to_unregistered_file_tools():
 
 
 def test_grep_code_guides_to_real_tool():
-    """grep_code 的返回头与 docstring 引导 read_file_lines（真实注册），而非幽灵。"""
+    """grep_code 兼容别名指向真实的 grep 原语，不引导已移除幽灵工具。"""
     import inspect
     from app.tools_builtin import grep_code
     doc = inspect.getdoc(grep_code) or ""
-    assert "read_file_lines" in doc
+    assert "grep" in doc
     for ghost in _GHOST_FILE_TOOLS:
         assert ghost not in doc, f"grep_code docstring 仍引导幽灵工具 {ghost}"
 

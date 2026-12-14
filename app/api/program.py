@@ -27,7 +27,6 @@ def _await_engine(coro):
         from app.bootstrap import await_engine as fn
     return fn(coro)
 
-
 async def handle_program(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/program —— 程序注册表 + 路由状态/预览。"""
     if ctx.ensure_agent():
@@ -61,7 +60,6 @@ async def handle_program(request: Request, ctx=Depends(get_auth_ctx)):
             return fail(400, str(exc), "INVALID_PARAM")
         return FileResponse(path, filename=path.name)
     return ok(out)
-
 
 async def handle_program_post(request: Request, ctx=Depends(get_auth_ctx)):
     """POST /api/program —— register/set_routing/route/run/baseline/amortize/produce。"""

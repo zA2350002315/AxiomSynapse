@@ -8,9 +8,7 @@ import {
 import type { MemoryItem } from "../../types";
 import { toast, askConfirm } from "../../store/ui";
 import { Segmented, Skeleton, EmptyGuide, ErrorState } from "../ui";
-import MemoryGraph from "./MemoryGraph";
 
-/* ===== 后端操作 ===== */
 const retractMemory = (id: number) =>
   fetch("/api/memory/retract", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
 const reinstateMemory = (id: number) =>
@@ -20,7 +18,6 @@ const rebuildLinks = () =>
 const synthesize = () =>
   fetch("/api/memory/synthesize", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
 
-/* ===== 元数据映射 ===== */
 const KIND_META: Record<string, { label: string; icon: string; color: string }> = {
   preference: { label: "偏好", icon: "💖", color: "#ff5c9e" },
   fact:       { label: "事实", icon: "📌", color: "#4a9bff" },
@@ -36,15 +33,12 @@ const STATUS_LABEL: Record<string, string> = {
 
 const CLAMP_LEN = 100;
 
-/* ================= 记忆面板（按 view 拆分） ================= */
-export default function MemoriesPane({ view = "memories" }: { view?: "memories" | "brief" | "advanced" | "graph" }) {
+export default function MemoriesPane({ view = "memories" }: { view?: "memories" | "brief" | "advanced" }) {
   if (view === "brief") return <MemoryBrief />;
   if (view === "advanced") return <MemoryAdvanced />;
-  if (view === "graph") return <MemoryGraph />;
   return <MemoryList />;
 }
 
-/* ================= 长期记忆列表 ================= */
 function MemoryList() {
   const [data, setData] = useState<{ memories: MemoryItem[]; link_count?: number } | null>(null);
   const [query, setQuery] = useState("");
@@ -202,7 +196,6 @@ function MemoryList() {
   );
 }
 
-/* ================= 记忆摘要 ================= */
 function MemoryBrief() {
   const [briefDoc, setBriefDoc] = useState("");
   const [briefMeta, setBriefMeta] = useState("");
@@ -270,7 +263,6 @@ function MemoryBrief() {
   );
 }
 
-/* ================= 高级操作 ================= */
 function MemoryAdvanced() {
   const [busy, setBusy] = useState<string | null>(null);
 

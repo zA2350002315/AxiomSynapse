@@ -1,10 +1,4 @@
-"""app/api_health.py — 增强健康检查端点。
-
-提供：
-  GET /api/health/detailed  - 详细健康检查（数据库/Redis/磁盘/外部依赖）
-  GET /api/health/live       - 存活探针（简单，不检查依赖）
-  GET /api/health/ready     - 就绪探针（检查所有依赖）
-"""
+"""app/api_health.py — 增强健康检查端点。"""
 from __future__ import annotations
 
 import asyncio
@@ -21,9 +15,6 @@ from fastapi import APIRouter
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/health", tags=["health"])
-
-
-# ===== 检查函数 =====
 
 def check_database() -> Dict:
     """检查 SQLite 数据库连通性。"""
@@ -61,7 +52,6 @@ def check_database() -> Dict:
 
     return {"status": "ok" if all_ok else "degraded", "databases": results}
 
-
 def check_disk_space() -> Dict:
     """检查磁盘空间。"""
     try:
@@ -87,7 +77,6 @@ def check_disk_space() -> Dict:
     except Exception as e:
         return {"status": "error", "error": str(e)}
 
-
 def check_redis() -> Dict:
     """检查 Redis 连通性（如果配置了的话）。"""
     try:
@@ -101,14 +90,12 @@ def check_redis() -> Dict:
     except Exception as e:
         return {"status": "error", "error": str(e)}
 
-
 def check_llm_api() -> Dict:
     """检查 LLM API 连通性（轻量级检查）。"""
     try:
         from app.config import get_config
         cfg = get_config().api
 
-        # 检查是否配置了任何 API Key
         has_any_key = any([
             cfg.deepseek_api_key,
             cfg.openai_api_key,
@@ -118,7 +105,6 @@ def check_llm_api() -> Dict:
         if not has_any_key:
             return {"status": "not_configured", "message": "未配置 LLM API Key"}
 
-        # 只做配置检查，不实际调用 API（避免消耗额度）
         return {
             "status": "configured",
             "providers": {
@@ -130,9 +116,6 @@ def check_llm_api() -> Dict:
     except Exception as e:
         return {"status": "error", "error": str(e)}
 
-
-# ===== 端点 =====
-
 @router.get("/live")
 async def liveness():
     """存活探针 - 简单检查，服务是否在运行。"""
@@ -141,7 +124,6 @@ async def liveness():
         "ts": time.time(),
         "pid": os.getpid(),
     }
-
 
 @router.get("/ready")
 async def readiness():
@@ -157,7 +139,6 @@ async def readiness():
             "database": db_check["status"],
         },
     }
-
 
 @router.get("/detailed")
 async def detailed():
@@ -179,7 +160,6 @@ async def detailed():
 
     elapsed = (time.perf_counter() - start) * 1000
 
-    # 总体状态
     statuses = [c.get("status", "unknown") for c in checks.values()]
     if "critical" in statuses:
         overall = "critical"

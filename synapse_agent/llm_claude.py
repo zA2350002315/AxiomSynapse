@@ -25,22 +25,13 @@ from .llm_base import (
 
 logger = logging.getLogger(__name__)
 
-
 class ClaudeAdapter(BaseLLMAdapter):
-    """Anthropic Claude（Messages API）适配器 —— 标准库 urllib 实现，零第三方依赖。
-
-    将 Anthropic 协议与框架内部 OpenAI 格式规范互转：
-    - 请求：``role=system`` 消息抽为顶层 ``system``；``tool_calls`` 转 ``tool_use`` 内容块；
-      ``role=tool`` 转 ``tool_result`` 内容块。
-    - 响应：``content`` 块中的 ``text`` / ``tool_use`` 聚合成 LLMResult（tool_calls 统一为
-      OpenAI 格式 ``{"id","type":"function","function":{"name","arguments"}}``）。
-    """
+    """Anthropic Claude（Messages API）适配器 —— 标准库 urllib 实现，零第三方依赖。"""
 
     def __init__(
         self,
         api_key: str,
         *,
-        # 与基类同律：默认模型不硬编码，由调用方从 models.json 显式传入。
         model: Optional[str] = None,
         base_url: str = "https://api.anthropic.com",
         timeout: float = float(os.environ.get("SA_LLM_TIMEOUT", "180")),
@@ -58,7 +49,6 @@ class ClaudeAdapter(BaseLLMAdapter):
         self.anthropic_version = anthropic_version
         self._reasoning = reasoning
 
-    # ---------- 协议互转 ----------
     def _to_anthropic(self, messages: List[Dict[str, Any]]):
         """返回 (system_text, anthropic_messages)。"""
         system_parts: List[str] = []
@@ -97,19 +87,11 @@ class ClaudeAdapter(BaseLLMAdapter):
                 })
             else:  # user
                 conv.append({"role": "user", "content": content})
-        # 空内容且无工具调用的 assistant 不携带任何信息——它是 normalize_input 剥掉
-        # 全畸形 tool_calls 后的退化产物（正文也为空）。Anthropic 拒收空文本块，
-        # 补占位反而污染上下文，直接剔除。必须在合并前剔除，否则会把两条 user
-        # 挤成相邻（合并随后会处理，但顺序上先剔更干净）。
         conv = [
             mm for mm in conv
             if not (mm["role"] == "assistant" and not mm.get("content"))
         ]
 
-        # Anthropic 要求 role 严格交替：**所有**相邻同 role 都要合并（原实现只合 user）。
-        # 相邻 assistant 是可达的：上面剔除空 assistant 后，前一条 assistant 可能与
-        # 后一条 assistant 直接相邻（外部注入 / 历史恢复的空 id 消息即可触发，
-        # 引擎自产消息已被 _ensure_tool_call_ids 兜底）。
         def _as_blocks(c: Any) -> List[Dict[str, Any]]:
             """content 归一为内容块列表（user 可能是裸字符串，assistant 已是块列表）。"""
             if isinstance(c, list):
@@ -177,9 +159,6 @@ class ClaudeAdapter(BaseLLMAdapter):
             "messages": conv,
             "stream": False,
         }
-        # temperature 透传：此前本适配器完全忽略该参数，Anthropic 侧默认 1.0 会
-        # 盖掉全局配置的低温（如 0.2），导致 Claude 与 OpenAI 系适配器的输出随机性
-        # 不一致。未指定则不写入字段，仍沿用服务端默认。
         _temp = kwargs.get("temperature", getattr(self, "temperature", None))
         if _temp is not None:
             payload["temperature"] = float(_temp)
@@ -322,9 +301,6 @@ class ClaudeAdapter(BaseLLMAdapter):
         if tools:
             payload["tools"] = self._convert_tools(tools)
         agg = await asyncio.to_thread(self._stream_post, payload, on_token, on_reasoning)
-        # 流式 tool 调用不得丢弃（2026-09-02 修复）：_stream_post 已把 tool_use 增量聚合成
-        # agg["tool_calls"]，组装 raw 时必须还原为 Anthropic tool_use 内容块——否则
-        # parse_output 解析不出 tool_calls，Claude 流式工具轮整轮丢失（回复为空/错失工具调用）。
         content_blocks: List[Dict[str, Any]] = []
         if agg["content"]:
             content_blocks.append({"type": "text", "text": agg["content"]})

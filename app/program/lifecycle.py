@@ -12,7 +12,6 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 from synapse_agent import SynapseError
 
-
 def extract_chat_apps(output: str) -> list[dict]:
     """Extract rendered app fences from the latest assistant response."""
     apps = []
@@ -38,7 +37,6 @@ def extract_chat_apps(output: str) -> list[dict]:
                      "html": html, "size": len(html.encode("utf-8")), "sha256": digest})
     return apps
 
-
 def query_arguments_safe(value):
     """Avoid persisting credentials embedded in saved query arguments."""
     def sensitive(key):
@@ -54,7 +52,6 @@ def query_arguments_safe(value):
     if isinstance(value, str) and value.lower().startswith("bearer "):
         return False
     return True
-
 
 def query_result_contract(result):
     """Build a value-independent contract for a complete JSON query result."""
@@ -83,7 +80,6 @@ def query_result_contract(result):
     except (ValueError, TypeError, RecursionError):
         return None
 
-
 def check_query_result(result, contract):
     try:
         value = json.loads(result) if isinstance(result, str) else result
@@ -100,7 +96,6 @@ def check_query_result(result, contract):
         return bool(contract) and matches(value, contract)
     except (ValueError, TypeError, KeyError, RecursionError):
         return False
-
 
 def recorded_tool_output(state, call):
     """Find a complete, non-offloaded output for the recorded tool call."""
@@ -121,11 +116,9 @@ def recorded_tool_output(state, call):
         return value
     return None
 
-
 def query_tool_output(state, call):
     value = recorded_tool_output(state, call)
     return value if value is not None and query_result_contract(value) else None
-
 
 def recorded_pytest_command(call, output):
     """Recognize a direct pytest run with at least one passing test."""
@@ -143,7 +136,6 @@ def recorded_pytest_command(call, output):
     if not re.search(r"\b[1-9]\d*\s+passed\b", output, re.IGNORECASE):
         return None
     return command.strip()
-
 
 _WRITE_CONTENT_KEYS = frozenset({
     "content", "text", "body", "html", "markdown",
@@ -168,7 +160,6 @@ _WRITE_TOOL_HINTS = (
     "write", "save", "create", "edit", "append", "export", "replace", "patch",
 )
 
-
 def _is_read_tool(tool_name: str, spec) -> bool:
     if spec is not None and getattr(spec, "read_only", False):
         return True
@@ -176,7 +167,6 @@ def _is_read_tool(tool_name: str, spec) -> bool:
     return any(hint in low for hint in _READ_TOOL_HINTS) and not any(
         low.startswith(w) for w in _WRITE_TOOL_HINTS
     )
-
 
 def _write_content_key(tool_name: str, args: dict, spec) -> str | None:
     low = (tool_name or "").lower()
@@ -191,7 +181,6 @@ def _write_content_key(tool_name: str, args: dict, spec) -> str | None:
         if str(key).lower() in _WRITE_CONTENT_KEYS and isinstance(val, str) and "{{" not in val:
             return key
     return None
-
 
 def _semantic_param_name(key: str, tool_name: str, spec, used_names: set[str], node_id: str) -> str:
     low_key = key.lower()
@@ -209,17 +198,8 @@ def _semantic_param_name(key: str, tool_name: str, spec, used_names: set[str], n
     candidate = f"{node_id}_{key}"
     return candidate
 
-
 def extract_parameterizable_schema(nodes, registry) -> tuple[dict, list[dict]]:
-    """从工具节点中提取安全的原始类型参数为 input_schema，并返回参数化后的节点副本。
-
-    设计约束：
-    - 仅提取工具 schema 中无凭据风险的业务参数（跳过 timeout/encoding 等运行期机械参数）；
-    - 相同值跨节点自动去重复用同一个参数名（避免 write_file + read_file 校验生成重复必填参）；
-    - 仅对真实文件写工具（不含 code_exec/powershell）识别「上游读取 → 写文件含硬编码正文」链路，
-      并在写节点前插入确定性 ``llm_call`` 合成节点，避免复用时静默把旧正文写入新文件；
-    - 无上游读取源的静态写正文（如先创建测试夹具或独立 HTML 页）拒绝误参数化其路径，避免覆盖新输入。
-    """
+    """从工具节点中提取安全的原始类型参数为 input_schema，并返回参数化后的节点副本。"""
     import copy
 
     raw_nodes = [
@@ -271,8 +251,6 @@ def extract_parameterizable_schema(nodes, registry) -> tuple[dict, list[dict]]:
                 })
                 node["args"][content_key] = "{{" + synth_id + ".output}}"
             else:
-                # 无上游读取源的硬编码写文件（如先造测试数据或静态 HTML 页面）：
-                # 不应错误参数化成会覆盖目标文件的通用流程
                 return {}, raw_nodes
 
         tool_params = copy.deepcopy(getattr(spec, "parameters", None) or {}) if spec else {}
@@ -296,7 +274,6 @@ def extract_parameterizable_schema(nodes, registry) -> tuple[dict, list[dict]]:
             if not query_arguments_safe({key: value}):
                 continue
 
-            # 跨节点相同路径或相同参数值复用同一入参，不造重复必填参
             is_path_key = key.lower() == "path" or key.lower().endswith("_path")
             reused_param = (
                 path_value_to_param.get(value)
@@ -348,11 +325,9 @@ def extract_parameterizable_schema(nodes, registry) -> tuple[dict, list[dict]]:
         schema["$defs"] = defs
     return schema, new_nodes
 
-
 def file_digest(path) -> str:
     with Path(path).open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
-
 
 def workspace_file(path, root) -> Path:
     base = Path(root).resolve()
@@ -362,7 +337,6 @@ def workspace_file(path, root) -> Path:
     if target.stat().st_size == 0:
         raise ValueError(f"产物文件为空：{path}")
     return target
-
 
 def check_artifacts(checks) -> list[dict]:
     details = []
@@ -378,7 +352,6 @@ def check_artifacts(checks) -> list[dict]:
             good, reason = False, str(exc)
         details.append({"test": check.path, "ok": good, "output": reason, "kind": "artifact"})
     return details
-
 
 def output_paths(name, args, result, root, *, include_missing=False) -> list[str]:
     from app.graph_runtime.artifacts import PATH_RE, WRITE_ACTIONS
@@ -403,7 +376,6 @@ def output_paths(name, args, result, root, *, include_missing=False) -> list[str
                 continue
     return sorted(paths)
 
-
 def tool_signature(spec) -> str:
     payload = {"parameters": spec.parameters, "source": spec.source, "read_only": spec.read_only,
                "source_version": spec.source_version}
@@ -416,9 +388,7 @@ def tool_signature(spec) -> str:
         payload["implementation"] = f"{getattr(spec.func, '__module__', '')}:{getattr(spec.func, '__qualname__', '')}"
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
-
 def input_paths(name, args, root) -> list[Path]:
-    # Only explicit file/directory reads are tracked. External services need their own acceptance tests.
     if not any(word in name.lower() for word in ("read", "list", "grep", "search_files", "directory_tree", "glob_files", "find_files")):
         return []
     paths = []
@@ -436,7 +406,6 @@ def input_paths(name, args, root) -> list[Path]:
                 except (OSError, ValueError):
                     continue
     return paths
-
 
 def input_digest(path, outputs=(), recursive=False) -> str:
     path = Path(path)
@@ -473,7 +442,6 @@ def input_digest(path, outputs=(), recursive=False) -> str:
     entries = sorted((p.name, p.is_dir()) for p in path.iterdir() if p.resolve() not in excluded)
     return hashlib.sha256(json.dumps(entries, ensure_ascii=False).encode()).hexdigest()
 
-
 def capture_environment(registry, calls, root, outputs) -> dict:
     tools, inputs, recursive_inputs = {}, {}, set()
     checked_outputs = {str(Path(path).resolve()) for path in outputs}
@@ -483,7 +451,6 @@ def capture_environment(registry, calls, root, outputs) -> dict:
         for path in input_paths(call["name"], call["args"], root):
             if str(path) in generated and str(path) not in inputs:
                 continue
-            # In-place edits depend on the checked output too; later user edits must invalidate replay.
             if path.is_dir() and any(term in call["name"].lower() for term in ("grep", "search_files", "directory_tree", "glob_files", "find_files")):
                 recursive_inputs.add(str(path))
             inputs[str(path)] = input_digest(path, outputs, recursive=str(path) in recursive_inputs)
@@ -500,7 +467,6 @@ def capture_environment(registry, calls, root, outputs) -> dict:
                         generated.add(path)
     return {"workdir": str(Path(root).resolve()), "tools": tools, "inputs": inputs,
             "recursive_inputs": sorted(recursive_inputs)}
-
 
 def environment_change(artifact, registry, root) -> str | None:
     environment = artifact.provenance.environment

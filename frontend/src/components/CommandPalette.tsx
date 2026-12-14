@@ -1,10 +1,9 @@
-﻿import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { askConfirm, useUi } from "../store/ui";
 import { useConsole } from "../store/console";
 import { sessionsSorted } from "../store/console";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 
-/* 命令项定义 */
 interface CommandItem {
   id: string;
   label: string;
@@ -15,7 +14,6 @@ interface CommandItem {
   action: () => void;
 }
 
-/* 命令面板：Cmd+K 唤起，搜索命令和历史会话 */
 export function CommandPalette() {
   const open = useUi((s) => s.commandPaletteOpen);
   const close = useUi((s) => s.closeCommandPalette);
@@ -37,7 +35,6 @@ export function CommandPalette() {
   const modalRef = useRef<HTMLDivElement>(null);
   useFocusTrap(modalRef, open, { initialFocus: false });
 
-  // 打开时重置搜索并聚焦
   useEffect(() => {
     if (open) {
       setQuery("");
@@ -46,7 +43,6 @@ export function CommandPalette() {
     }
   }, [open]);
 
-  // 全局快捷键：Esc 关闭
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -61,25 +57,20 @@ export function CommandPalette() {
     modalRef.current?.querySelector<HTMLElement>(".cmdk-item.selected")?.scrollIntoView({ block: "nearest" });
   }, [open, selected, query]);
 
-  // 命令列表
   const commands = useMemo<CommandItem[]>(() => [
-    // 会话
     { id: "new-session", label: "新建会话", icon: "💬", group: "会话", keywords: ["new", "新建", "会话", "chat"], action: () => { newSession(); close(); } },
     { id: "clear-session", label: "清空当前会话", icon: "🧹", group: "会话", keywords: ["clear", "清空", "重置"], action: () => { close(); askConfirm("确定清空当前会话的全部消息吗？", () => void clearThread()); } },
     { id: "toggle-sidebar", label: "切换侧栏", icon: "📋", group: "会话", keywords: ["sidebar", "侧栏", "会话列表"], action: () => { toggleSb(); close(); } },
-    // 设置
     { id: "settings-model", label: "设置 → 模型", icon: "🤖", group: "设置", keywords: ["model", "模型", "配置", "api", "key"], action: () => { openSettings(); switchTab("model"); close(); } },
     { id: "settings-connectors", label: "设置 → MCP 与技能", icon: "🔌", group: "设置", keywords: ["connectors", "连接器", "mcp", "工具", "技能", "skill"], action: () => { openSettings(); switchTab("connectors"); close(); } },
     { id: "settings-memory", label: "设置 → 记忆", icon: "🧠", group: "设置", keywords: ["memory", "记忆", "偏好"], action: () => { openSettings(); switchTab("memory"); close(); } },
     { id: "settings-system", label: "设置 → 系统与日志", icon: "⚙️", group: "设置", keywords: ["system", "系统", "通用", "general", "日志", "log", "快照"], action: () => { openSettings(); switchTab("system"); close(); } },
     { id: "settings-logs", label: "设置 → 运行日志", icon: "🩺", group: "设置", keywords: ["diagnosis", "诊断", "日志", "log"], action: () => { openSettings(); switchTab("system"); setSettingsSub("logs"); close(); } },
-    // 视图
     { id: "view-trace", label: "本轮任务 → 执行记录", icon: "🔍", group: "视图", keywords: ["trace", "轨迹", "执行"], action: () => { setRightView("trace"); close(); } },
     { id: "view-artifacts", label: "产物库", icon: "📦", group: "视图", keywords: ["artifact", "产物", "文件"], action: () => { setRightView("artifacts"); close(); } },
     { id: "view-programs", label: "本轮任务 → 自动复用程序", icon: "💻", group: "视图", keywords: ["program", "程序", "复用"], action: () => { setRightView("programs"); close(); } },
   ], [newSession, clearThread, toggleSb, openSettings, switchTab, setSettingsSub, setRightView, close]);
 
-  // 历史会话项
   const sessionItems = useMemo<CommandItem[]>(() =>
     sessions
       .filter(([id]) => id !== active)
@@ -96,7 +87,6 @@ export function CommandPalette() {
     [sessions, active, switchSession, close]
   );
 
-  // 搜索过滤
   const allItems = useMemo(() => [...commands, ...sessionItems], [commands, sessionItems]);
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -107,7 +97,6 @@ export function CommandPalette() {
     );
   }, [allItems, query]);
 
-  // 按分组排序
   const grouped = useMemo(() => {
     const groups: Record<string, CommandItem[]> = {};
     for (const item of filtered) {
@@ -117,7 +106,6 @@ export function CommandPalette() {
     return Object.entries(groups);
   }, [filtered]);
 
-  // 扁平化列表用于键盘导航
   const flatList = useMemo(() => filtered, [filtered]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {

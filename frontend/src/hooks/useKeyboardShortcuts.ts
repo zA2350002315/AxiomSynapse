@@ -19,19 +19,16 @@ export function useKeyboardShortcuts() {
         (e.target as HTMLElement)?.tagName === "TEXTAREA" ||
         (e.target as HTMLElement)?.tagName === "INPUT";
 
-      // Ctrl/Cmd + B → 切换侧栏
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
         e.preventDefault();
         ui.toggleSb();
         return;
       }
-      // Ctrl/Cmd + / → 快捷键帮助
       if ((e.metaKey || e.ctrlKey) && e.key === "/") {
         e.preventDefault();
         ui.toggleShortcutsHelp();
         return;
       }
-      // Esc → 停止生成。输入框内 / 有任意弹窗或抽屉打开时不拦截（由对应组件处理）
       if (e.key === "Escape") {
         if (e.defaultPrevented || e.isComposing || inField) return;
         if (

@@ -21,7 +21,6 @@ _OFFLOAD_THRESHOLD = 8000
 _HEAD_PREVIEW = 2500
 _TAIL_PREVIEW = 1500
 
-
 def _decode_bytes(raw: bytes) -> str:
     if not raw:
         return ""
@@ -40,7 +39,6 @@ def _decode_bytes(raw: bytes) -> str:
         text = re.sub(r"\n{3,}", "\n\n", text)
     return text
 
-
 def _maybe_offload(text: str, workdir: Path) -> str:
     if len(text) <= _OFFLOAD_THRESHOLD:
         return text
@@ -58,7 +56,6 @@ def _maybe_offload(text: str, workdir: Path) -> str:
         f"请用 read_file(path={str(fp)!r}, start_line=1, end_line=200) 按行精读]...\n\n"
         f"{tail}"
     )
-
 
 def shell(command: str, cwd: str = "", timeout: int = 60, python: bool = False) -> str:
     """在当前工作区执行本机 Shell 命令（Windows PowerShell / POSIX bash）或 Python 沙箱代码。

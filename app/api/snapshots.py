@@ -13,15 +13,12 @@ from app.bootstrap import AppContext
 
 logger = logging.getLogger("synapse_agent.api_snapshots")
 
-
 def _ok(data) -> JSONResponse:
     return JSONResponse({"ok": True, "data": data})
-
 
 def _fail(message: str, error_code: str = "SNAPSHOT_ERROR") -> JSONResponse:
     return JSONResponse({"ok": False, "error": message, "error_code": error_code,
                          "message": message}, status_code=400)
-
 
 async def handle_snapshots_list(request: Request,
                                 ctx: AppContext = Depends(get_auth_ctx)):
@@ -30,7 +27,6 @@ async def handle_snapshots_list(request: Request,
     thread_id = (q.get("thread_id") or [""])[0]
     from app.memory.file_snapshot import list_snapshots
     return _ok(await asyncio.to_thread(list_snapshots, thread_id))
-
 
 async def handle_snapshot_restore(request: Request,
                                   ctx: AppContext = Depends(get_auth_ctx)):

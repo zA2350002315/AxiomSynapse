@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional
 
-
 def db_query(
     db_path: str,
     sql: str,
@@ -20,7 +19,6 @@ def db_query(
     """
     import sqlite3
 
-    # SQL 安全校验：只允许 SELECT 语句
     sql_stripped = sql.strip().upper()
     if not sql_stripped.startswith("SELECT"):
         return {"columns": [], "rows": [], "row_count": 0,
@@ -35,7 +33,6 @@ def db_query(
         return {"columns": cols, "rows": rows, "row_count": len(rows)}
     finally:
         conn.close()
-
 
 def db_execute(
     db_path: str,

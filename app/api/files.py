@@ -8,7 +8,6 @@ from fastapi import Depends, Request
 
 from app.infra.http_utils import fail, get_auth_ctx, ok
 
-
 async def handle_browse(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/browse?path=... —— 目录浏览器（盘符 / 子目录 / 上级）。"""
     raw = request.query_params.get("path", "").strip().strip('"').strip("'")
@@ -36,7 +35,6 @@ async def handle_browse(request: Request, ctx=Depends(get_auth_ctx)):
             return fail(500, f"读取目录失败：{exc}", "INTERNAL_ERROR")
     return await asyncio.to_thread(_browse)
 
-
 async def handle_browse_post(request: Request, ctx=Depends(get_auth_ctx)):
     """POST /api/browse —— {action:"mkdir", path} 新建文件夹。"""
     from app.infra.http_utils import body_json
@@ -53,7 +51,6 @@ async def handle_browse_post(request: Request, ctx=Depends(get_auth_ctx)):
         except OSError as exc:
             return fail(500, f"创建失败：{exc}", "INTERNAL_ERROR")
     return fail(400, "未知操作（仅支持 mkdir）", "INVALID_PARAM")
-
 
 async def handle_upload(request: Request, ctx=Depends(get_auth_ctx)):
     """POST /api/upload（multipart/form-data: file + thread_id）—— 保存到工作目录 + 提取预览。"""
@@ -74,7 +71,6 @@ async def handle_upload(request: Request, ctx=Depends(get_auth_ctx)):
                 return fail(400,
                             f"超过 {file_ingest.MAX_BYTES // 1024 // 1024}MB 上限",
                             "INVALID_PARAM")
-            # 路径遍历防护：只取文件名部分
             safe_name = Path(up.filename).name if up.filename else "uploaded_file"
             ing = await asyncio.to_thread(file_ingest.ingest_file,
                                           data, safe_name, thread_id)

@@ -4,7 +4,6 @@ from fastapi import Depends, Request
 
 from app.infra.http_utils import body_json, fail, get_admin_ctx, ok
 
-
 async def handle_skills_list(request: Request, ctx=Depends(get_admin_ctx)):
     """GET /api/skills —— 技能库索引 + 使用统计。"""
     from app.services import skills_lib
@@ -14,7 +13,6 @@ async def handle_skills_list(request: Request, ctx=Depends(get_admin_ctx)):
         s["usage"] = usage.get(s["name"], {})
     return ok({"skills": sk, "count": len(sk)})
 
-
 async def handle_skill_detail(request: Request, name: str,
                               ctx=Depends(get_admin_ctx)):
     """GET /api/skills/<name> —— 技能详情（含 SKILL.md 全文）。"""
@@ -23,7 +21,6 @@ async def handle_skill_detail(request: Request, name: str,
     if s is None:
         return fail(404, f"未找到技能：{name}", "NOT_FOUND")
     return ok(s.summary() | {"body": s.body})
-
 
 async def handle_skill_create(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/skills —— 新建技能（body 为完整 SKILL.md 含 frontmatter）。"""
@@ -38,7 +35,6 @@ async def handle_skill_create(request: Request, ctx=Depends(get_admin_ctx)):
     except ValueError as exc:
         return fail(400, str(exc), "INVALID_PARAM")
 
-
 async def handle_skill_update(request: Request, name: str,
                               ctx=Depends(get_admin_ctx)):
     """POST /api/skills/<name> —— 覆盖技能 SKILL.md 全文。"""
@@ -52,7 +48,6 @@ async def handle_skill_update(request: Request, name: str,
     except ValueError as exc:
         return fail(400, str(exc), "INVALID_PARAM")
 
-
 async def handle_skill_delete(request: Request, name: str,
                               ctx=Depends(get_admin_ctx)):
     """DELETE /api/skills/<name> —— 删除技能。"""
@@ -61,7 +56,6 @@ async def handle_skill_delete(request: Request, name: str,
     if deleted:
         return ok()
     return fail(404, "未找到技能", "NOT_FOUND")
-
 
 async def handle_skill_import(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/skills/import —— 从 git 导入技能（trust=thirdparty）。"""

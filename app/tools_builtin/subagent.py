@@ -14,7 +14,6 @@ from typing import Any, Dict, List
 from app.services.state_schema import sp
 from synapse_agent import SynapseGraph, SynapseState
 
-
 def subagent_needs_approval(args: Dict[str, Any]) -> bool:
     """判断一次 subagent 调用是否包含 write 模式子任务（供父层 HITL 一次性门控）。"""
     tasks = args.get("tasks") if isinstance(args, dict) else None
@@ -24,7 +23,6 @@ def subagent_needs_approval(args: Dict[str, Any]) -> bool:
         isinstance(t, dict) and str(t.get("mode", "readonly")).strip().lower() == "write"
         for t in tasks
     )
-
 
 def _extract_files_touched(state: SynapseState) -> List[str]:
     touched: List[str] = []
@@ -46,7 +44,6 @@ def _extract_files_touched(state: SynapseState) -> List[str]:
                     seen.add(p)
                     touched.append(p)
     return touched
-
 
 async def _run_one_subtask(
     agent: Any,
@@ -128,7 +125,6 @@ async def _run_one_subtask(
             "files_touched": [],
         }
 
-
 def make_subagent_tool(agent: Any):
     """绑定到指定 ToolAgent 实例的 subagent 工具函数。"""
 
@@ -176,7 +172,6 @@ def make_subagent_tool(agent: Any):
 
         results_by_idx: Dict[int, Dict[str, Any]] = {}
 
-        # 只读子任务并发执行
         if readonly_items:
             ro_results = await asyncio.gather(*(
                 _run_one_subtask(agent, parent_id, t, eff_steps, eff_timeout)
@@ -185,7 +180,6 @@ def make_subagent_tool(agent: Any):
             for (idx, _), r in zip(readonly_items, ro_results):
                 results_by_idx[idx] = r
 
-        # 写子任务按声明顺序串行执行，避免工作区并发写冲突
         for idx, t in write_items:
             results_by_idx[idx] = await _run_one_subtask(agent, parent_id, t, eff_steps, eff_timeout)
 

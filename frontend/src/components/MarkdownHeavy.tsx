@@ -7,8 +7,6 @@ import { useUi } from "../store/ui";
 import { AppRenderer } from "./AppRenderer";
 import { Copy, Check, Download } from "../lib/icons";
 
-/* mermaid 懒加载：仅当消息真正包含 ```mermaid 代码块时才动态下载（数百 KB），
-   不进首屏/Markdown 基础 chunk。模块级缓存 Promise，多个图表块共享一次加载。 */
 let mermaidPromise: Promise<any> | null = null;
 function loadMermaid(): Promise<any> {
   if (!mermaidPromise) {
@@ -37,10 +35,8 @@ function MermaidBlock({ code }: { code: string }) {
 
   const render = useCallback(() => {
     if (!ref.current) return;
-    // 按需加载 mermaid（首次出现图表块时才下载），加载完成后再初始化 + 渲染
     loadMermaid().then((mermaid) => {
       if (!ref.current) return;
-      // 按当前主题切换 mermaid 主题（暗色用 dark，亮色用 default）
       mermaid.initialize({
         startOnLoad: false,
         theme: isDarkTheme() ? "dark" : "default",
@@ -65,7 +61,6 @@ function MermaidBlock({ code }: { code: string }) {
 
   useEffect(() => {
     render();
-    // 监听主题切换，自动重渲染图表
     const observer = new MutationObserver(() => render());
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     return () => observer.disconnect();
@@ -242,7 +237,6 @@ export default memo(function MarkdownHeavy({ text }: { text: string }) {
       return;
     }
     let cancelled = false;
-    // katex CSS 也走动态 import：Vite 会把它拆成独立 CSS chunk，仅在含数学公式时加载
     Promise.all([
       import("remark-math"),
       import("rehype-katex"),

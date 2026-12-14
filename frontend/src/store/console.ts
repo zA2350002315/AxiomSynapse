@@ -1,6 +1,3 @@
-﻿/* ================= 控制台主状态（会话 / 消息 / 发送流程） =================
-   localStorage 键沿用旧版 synapse_console_v2 且保持完全相同的 JSON 形状，
-   老用户刷新后历史会话可直接继承。 */
 
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
@@ -213,7 +210,6 @@ export const useConsole = create<ConsoleState>()(
             try {
               ctrl.abort();
             } catch {
-              /* 已 abort 过则忽略 */
             }
           }
           set((st) => {
@@ -233,7 +229,6 @@ export const useConsole = create<ConsoleState>()(
           try {
             useTrace.getState().clearThread(id);
           } catch {
-            /* 旧 store 无该方法时忽略 */
           }
           addTombstone(id);
           deleteOnServer(id)
@@ -412,7 +407,6 @@ export const useConsole = create<ConsoleState>()(
               }));
             }
           } catch {
-            /* 后端不可达时静默降级，沿用已持久化/硬编码默认值 */
           }
         },
 
@@ -524,7 +518,6 @@ export const useConsole = create<ConsoleState>()(
           try {
             if (t) await stopGeneration(t);
           } catch {
-            /* 后端可能因流已断开而报错，忽略 */
           }
           toast("已发送停止信号");
         },
@@ -654,7 +647,6 @@ export const useConsole = create<ConsoleState>()(
               toast("当前会话已不可用（可能已在其他标签页/设备删除），已切换到最近会话");
             }
           } catch {
-            /* 后端不可达：静默降级为 localStorage */
           }
         },
       };

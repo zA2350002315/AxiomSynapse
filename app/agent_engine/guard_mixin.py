@@ -15,14 +15,12 @@ from app.agent_engine.services.guard import (  # noqa: F401 - 向后兼容导出
     logger,
 )
 
-
 def _guard(owner: Any) -> GuardService:
     svc = owner.__dict__.get("_guard_service")
     if svc is None:
         svc = GuardService(owner)
         owner.__dict__["_guard_service"] = svc
     return svc
-
 
 class GuardMixin:
     @property

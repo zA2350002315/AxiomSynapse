@@ -13,14 +13,12 @@ logger = logging.getLogger(__name__)
 
 _ENCRYPTED_PREFIX = "enc::"
 
-
 def _get_encryption_key() -> Optional[bytes]:
     key = os.getenv("SA_SECURITY__ENCRYPTION_KEY", "").strip()
     if not key:
         return None
     key_bytes = hashlib.sha256(key.encode()).digest() if len(key) < 32 else key.encode()[:32]
     return base64.urlsafe_b64encode(key_bytes)
-
 
 def encrypt_value(plaintext: str) -> str:
     if not plaintext:
@@ -33,7 +31,6 @@ def encrypt_value(plaintext: str) -> str:
     except Exception as exc:
         logger.warning("加密失败，返回原文: %s", exc)
         return plaintext
-
 
 def decrypt_value(ciphertext: str) -> str:
     if not ciphertext or not ciphertext.startswith(_ENCRYPTED_PREFIX):

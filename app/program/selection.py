@@ -50,14 +50,12 @@ _REUSE_INTENT_RE = re.compile(
     re.IGNORECASE,
 )
 
-
 def _expand_synonyms(text: str) -> str:
     extras: List[str] = []
     for group in _SYNONYM_GROUPS:
         if any(term in text for term in group):
             extras.extend(group)
     return " ".join(extras)
-
 
 def _schema_terms(schema: Any) -> List[str]:
     if not isinstance(schema, dict):
@@ -71,7 +69,6 @@ def _schema_terms(schema: Any) -> List[str]:
             terms.extend(_schema_terms(field))
     return terms
 
-
 def _candidate_text(program: Dict[str, Any]) -> str:
     base = " ".join([
         str(program.get("capability", "")),
@@ -83,7 +80,6 @@ def _candidate_text(program: Dict[str, Any]) -> str:
     ])
     synonyms = _expand_synonyms(base)
     return f"{base} {synonyms}".strip() if synonyms else base
-
 
 def program_prompt_entry(program: Dict[str, Any]) -> Dict[str, Any]:
     """Return the exact program fields shown in the model's capability directory."""
@@ -97,7 +93,6 @@ def program_prompt_entry(program: Dict[str, Any]) -> Dict[str, Any]:
         "side_effects": program.get("side_effects") or [],
     }
 
-
 def _contract_key(program: Dict[str, Any]) -> tuple:
     capability = "".join(sorted(
         char.lower() for char in str(program.get("capability", "")) if char.isalnum()))
@@ -106,7 +101,6 @@ def _contract_key(program: Dict[str, Any]) -> tuple:
     schema = json.dumps(program.get("input_schema") or {}, sort_keys=True, ensure_ascii=False)
     side_effects = tuple(sorted(str(item) for item in program.get("side_effects") or []))
     return capability, preconditions, outputs, schema, side_effects
-
 
 def _quality_speed_rank(program: Dict[str, Any], order: int) -> tuple:
     business = (program.get("feedback") or {}).get("business") or {}
@@ -123,20 +117,13 @@ def _quality_speed_rank(program: Dict[str, Any], order: int) -> tuple:
         order,
     )
 
-
 def select_program_candidates(
     query: str,
     programs: List[Dict[str, Any]],
     *,
     include_candidates: bool = False,
 ) -> List[Dict[str, Any]]:
-    """Keep up to eight relevant programs and one representative per contract.
-
-    By default only ``routed=True`` programs are selected. When ``include_candidates=True``
-    (used by the LLM main loop), active auto-learned candidates (``automatic_candidate=True``
-    without ``invalid_reason``) are also included so the model can autonomously decide
-    whether to reuse them without requiring manual promotion.
-    """
+    """Keep up to eight relevant programs and one representative per contract."""
     groups: Dict[tuple, tuple[tuple, float, Dict[str, Any], int]] = {}
     fallback_groups: Dict[tuple, tuple[tuple, float, Dict[str, Any], int]] = {}
     reuse_intent = bool(_REUSE_INTENT_RE.search(query or ""))
@@ -151,7 +138,6 @@ def select_program_candidates(
         if not is_routed and not is_auto:
             continue
         key = _contract_key(program)
-        # Prefer verified/routed programs over auto-learned candidates on equal contract.
         rank = (0 if is_routed else 1, *_quality_speed_rank(program, order))
         score = relevance(query, _candidate_text(program))
         if score >= _MIN_RELEVANCE:

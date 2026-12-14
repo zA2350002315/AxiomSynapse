@@ -1,7 +1,5 @@
 import { getJson, postJson } from "./client";
 
-/* ---------------- 会话异常恢复 ---------------- */
-
 export interface InterruptedSession {
   thread_id: string;
   status: string;
@@ -22,8 +20,6 @@ export const recoverSession = (threadId: string) =>
 export const discardSession = (threadId: string) =>
   postJson<{ thread_id: string; discarded: boolean }>(
     `/api/sessions/${encodeURIComponent(threadId)}/discard`, {});
-
-/* ---------------- AI 建议后续问题 ---------------- */
 
 export async function generateFollowups(threadId: string, lastMessage: string): Promise<string[]> {
   if (!lastMessage.trim()) return [];

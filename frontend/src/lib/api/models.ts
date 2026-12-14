@@ -9,16 +9,12 @@ import type {
 } from "../../types";
 import { delJson, getJson, invalidateCache, memoGet, postJson, safeGet } from "./client";
 
-/* ---------------- 工具组 ---------------- */
-
 export const fetchTools = () =>
   memoGet<ToolsResponse>("/api/tools", { tools: [], total: 0, active_groups: "all" });
 
 /** groups=null 表示放开全部工具组；数组则是白名单 */
 export const pushGroups = (groups: string[] | null) =>
   postJson<{ active_groups: "all" | string[] }>("/api/groups", { groups }).then((r) => { invalidateCache("/api/tools"); return r; });
-
-/* ---------------- 模型 ---------------- */
 
 export const fetchModels = () => memoGet<{ models: string[] }>("/api/models", { models: [] }, 30000);
 
@@ -71,8 +67,6 @@ export const testConnection = (p: {
     p,
   );
 
-/* ---------------- 运行时设置（步数 / HITL / 工作目录） ---------------- */
-
 export const fetchSettings = async () => {
   const previousWorkdir = useUi.getState().workdir;
   const settings = await getJson<RuntimeSettings>("/api/settings");
@@ -87,8 +81,6 @@ export const saveSettings = (patch: Partial<RuntimeSettings>) =>
     useUi.setState({ workdir: r.workdir || "" });
     return r;
   });
-
-/* ---------------- 上下文统计 ---------------- */
 
 export interface ContextStats {
   thread_id: string;
@@ -112,9 +104,6 @@ export const getContextStats = (threadId: string, model = "") =>
     compress_history: [], near_budget: false,
   });
 
-
-/* ---------------- 生图后端 ---------------- */
-
 export const fetchImageConfig = () =>
   safeGet<ImageConfig>("/api/image-config", { backends: {}, default: null });
 
@@ -127,8 +116,6 @@ export const setImageDefault = (id: string) =>
 export const deleteImageBackend = (id: string) =>
   delJson<{ ok?: boolean }>(`/api/image-config?id=${encodeURIComponent(id)}`);
 
-
-/* ================= 第三方服务 key ================= */
 export interface ServiceKeyDef {
   id: string;
   label: string;

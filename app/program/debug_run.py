@@ -1,9 +1,4 @@
-"""program/debug_run.py — 画布内「试运行」：物化局部工作流 → 跑一遍 → 回收逐节点产出。
-
-- 不改全局图 / 默认 loop（局部 build_graph + assign_global=False）
-- 返回：执行顺序 order、逐节点产出 outputs、分支选择、最终输出 final、错误 error
-- 标记 _subgraph：禁用 HITL 挂起，避免试运行卡在等待审批
-"""
+"""program/debug_run.py — 画布内「试运行」：物化局部工作流 → 跑一遍 → 回收逐节点产出。"""
 from __future__ import annotations
 
 import uuid
@@ -12,7 +7,6 @@ from typing import Any
 from synapse_agent import SynapseState
 from app.services.state_schema import sp
 from app.graph_runtime import variables
-
 
 def _json_safe(v: Any) -> Any:
     """尽力转成可 JSON 序列化的结构（节点产出可能含自定义对象）。"""
@@ -24,14 +18,9 @@ def _json_safe(v: Any) -> Any:
         return [_json_safe(x) for x in v]
     return str(v)
 
-
 async def run_workflow_debug(agent, artifact_dict: dict[str, Any], query: str,
                              max_steps: int = 0) -> dict[str, Any]:
-    """对一份工作流 artifact（dict）做试运行。
-
-    :param artifact_dict: ProgramArtifact.model_dump 同构的 dict
-    :param query: 模拟的用户输入（sys.query）
-    """
+    """对一份工作流 artifact（dict）做试运行。"""
     from app.graph_runtime import build_graph
     from app.program.schema import ProgramArtifact
 
@@ -56,7 +45,6 @@ async def run_workflow_debug(agent, artifact_dict: dict[str, Any], query: str,
 
     store = sp.get(final_state, variables._STORE_KEY)
     store = store if isinstance(store, dict) else {}
-    # dict 保留插入顺序 = 节点实际执行顺序（分支未走的节点不在其中）
     order = list(store.keys())
     outputs = {nid: _json_safe(fields) for nid, fields in store.items()}
     branch_choice = sp.get(final_state, "_branch_choice")

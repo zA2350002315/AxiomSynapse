@@ -1,13 +1,4 @@
-"""app/errors.py — 统一错误处理与可恢复性。
-
-建立错误分类体系：
-- TransientError：可重试（网络/限流/超时）
-- PermanentError：不可重试（参数/鉴权/未找到）
-- StateError：状态不一致（需恢复/回滚）
-
-统一错误响应格式：{error_code, message, retryable, details}
-错误日志带 trace_id、thread_id、node_name，可追溯。
-"""
+"""app/errors.py — 统一错误处理与可恢复性。"""
 from __future__ import annotations
 
 import logging
@@ -18,13 +9,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, Optional
 
-
 logger = logging.getLogger("synapse_agent.errors")
-
-
-# ============================================================================
-# 错误分类
-# ============================================================================
 
 class ErrorCategory(str, Enum):
     """错误分类。"""
@@ -33,16 +18,13 @@ class ErrorCategory(str, Enum):
     STATE = "state"              # 状态不一致（需恢复/回滚）
     UNKNOWN = "unknown"          # 未知错误
 
-
 class ErrorCode(str, Enum):
     """错误码。"""
-    # Transient errors
     NETWORK_ERROR = "NETWORK_ERROR"
     TIMEOUT_ERROR = "TIMEOUT_ERROR"
     RATE_LIMIT_ERROR = "RATE_LIMIT_ERROR"
     SERVICE_UNAVAILABLE = "SERVICE_UNAVAILABLE"
 
-    # Permanent errors
     INVALID_ARGUMENT = "INVALID_ARGUMENT"
     AUTHENTICATION_ERROR = "AUTHENTICATION_ERROR"
     PERMISSION_DENIED = "PERMISSION_DENIED"
@@ -50,18 +32,11 @@ class ErrorCode(str, Enum):
     ALREADY_EXISTS = "ALREADY_EXISTS"
     VALIDATION_ERROR = "VALIDATION_ERROR"
 
-    # State errors
     STATE_INCONSISTENT = "STATE_INCONSISTENT"
     CHECKPOINT_ERROR = "CHECKPOINT_ERROR"
     SESSION_ERROR = "SESSION_ERROR"
 
-    # Unknown
     INTERNAL_ERROR = "INTERNAL_ERROR"
-
-
-# ============================================================================
-# 自定义异常类
-# ============================================================================
 
 class SynapseError(Exception):
     """AxiomSynapse 基础异常类。"""
@@ -98,7 +73,6 @@ class SynapseError(Exception):
     def __str__(self) -> str:
         return f"[{self.error_code.value}] {self.message} (trace_id={self.trace_id})"
 
-
 class TransientError(SynapseError):
     """可重试错误（网络/限流/超时）。"""
 
@@ -122,7 +96,6 @@ class TransientError(SynapseError):
         self.max_retries = max_retries
         self.backoff_seconds = backoff_seconds
 
-
 class PermanentError(SynapseError):
     """不可重试错误（参数/鉴权/未找到）。"""
 
@@ -141,7 +114,6 @@ class PermanentError(SynapseError):
             details=details,
             cause=cause,
         )
-
 
 class StateError(SynapseError):
     """状态不一致错误（需恢复/回滚）。"""
@@ -164,11 +136,6 @@ class StateError(SynapseError):
         )
         self.recoverable = recoverable
 
-
-# ============================================================================
-# 错误上下文（带 thread_id/node_name）
-# ============================================================================
-
 @dataclass
 class ErrorContext:
     """错误上下文：带 trace_id、thread_id、node_name，可追溯。"""
@@ -187,17 +154,11 @@ class ErrorContext:
             "step_count": self.step_count,
         }
 
-
-# ============================================================================
-# 错误分类器
-# ============================================================================
-
 def classify_error(exc: Exception) -> ErrorCategory:
     """将异常分类为 Transient/Permanent/State/Unknown。"""
     if isinstance(exc, SynapseError):
         return exc.category
 
-    # 常见瞬态错误
     transient_exceptions = (
         TimeoutError,
         ConnectionError,
@@ -208,7 +169,6 @@ def classify_error(exc: Exception) -> ErrorCategory:
     if isinstance(exc, transient_exceptions):
         return ErrorCategory.TRANSIENT
 
-    # 常见永久错误
     permanent_exceptions = (
         ValueError,
         TypeError,
@@ -219,7 +179,6 @@ def classify_error(exc: Exception) -> ErrorCategory:
     if isinstance(exc, permanent_exceptions):
         return ErrorCategory.PERMANENT
 
-    # 状态错误
     state_exceptions = (
         RuntimeError,
     )
@@ -228,17 +187,11 @@ def classify_error(exc: Exception) -> ErrorCategory:
 
     return ErrorCategory.UNKNOWN
 
-
 def is_retryable(exc: Exception) -> bool:
     """判断错误是否可重试。"""
     if isinstance(exc, SynapseError):
         return exc.retryable
     return classify_error(exc) == ErrorCategory.TRANSIENT
-
-
-# ============================================================================
-# 错误日志
-# ============================================================================
 
 def log_error(
     exc: Exception,
@@ -261,11 +214,6 @@ def log_error(
 
     logger.log(level, log_msg)
 
-
-# ============================================================================
-# 统一错误响应
-# ============================================================================
-
 def make_error_response(
     exc: Exception,
     context: Optional[ErrorContext] = None,
@@ -286,14 +234,8 @@ def make_error_response(
             "trace_id": ctx.trace_id,
         }
 
-    # 添加上下文信息
     response["context"] = ctx.to_dict()
     return response
-
-
-# ============================================================================
-# 降级策略与兜底
-# ============================================================================
 
 @dataclass
 class FallbackStrategy:
@@ -303,7 +245,6 @@ class FallbackStrategy:
     backoff_seconds: float = 1.0
     fallback_value: Any = None
     fallback_message: Optional[str] = None
-
 
 def with_fallback(
     func,
@@ -325,7 +266,6 @@ def with_fallback(
                 import time
                 time.sleep(strategy.backoff_seconds * (2 ** attempt))
 
-        # 降级兜底
         log_error(last_exc, context)
         if strategy.fallback_value is not None:
             return strategy.fallback_value
@@ -335,11 +275,6 @@ def with_fallback(
 
     return wrapper
 
-
-# ============================================================================
-# 便捷函数
-# ============================================================================
-
 def transient_error(
     message: str,
     error_code: ErrorCode = ErrorCode.NETWORK_ERROR,
@@ -347,7 +282,6 @@ def transient_error(
 ) -> TransientError:
     """创建瞬态错误。"""
     return TransientError(message=message, error_code=error_code, details=details)
-
 
 def permanent_error(
     message: str,
@@ -357,7 +291,6 @@ def permanent_error(
     """创建永久错误。"""
     return PermanentError(message=message, error_code=error_code, details=details)
 
-
 def state_error(
     message: str,
     error_code: ErrorCode = ErrorCode.STATE_INCONSISTENT,
@@ -366,26 +299,18 @@ def state_error(
     """创建状态错误。"""
     return StateError(message=message, error_code=error_code, details=details)
 
-
 def friendly_error_message(exc) -> str:
-    """将技术异常翻译为用户友好的提示（2026-09-22 安全止血）。
-
-    原则：用户看到可操作的友好提示，日志保留完整技术异常。
-    入参可以是 Exception 对象或错误字符串（如 "BadRequestError: ..."）。
-    """
+    """将技术异常翻译为用户友好的提示（2026-09-22 安全止血）。"""
     if isinstance(exc, Exception):
         err_text = f"{type(exc).__name__}: {exc}"
     else:
         err_text = str(exc or "")
     _low = err_text.lower()
 
-    # 上下文过长 / token 超限
     if any(k in _low for k in ("context length", "context_length", "maximum context",
                                 "token limit", "too many tokens", "context window",
                                 "contextoverflow", "context overflow")):
         return "上下文过长，建议开启摘要压缩或删除早期消息后重试"
-    # 限流 / 429
-    # Match explicit HTTP statuses; request IDs are not status codes.
     status = getattr(exc, "status_code", None)
     if status is None:
         match = re.search(r"\b(?:http(?:/\d(?:\.\d)?)?\s+|status(?:_code)?\s*[=:]\s*)([45]\d{2})\b", _low)
@@ -403,23 +328,17 @@ def friendly_error_message(exc) -> str:
     if status == 429 or (status is None and (re.fullmatch(r"429", _low.strip()) or
             any(k in _low for k in ("rate limit", "ratelimit", "too many requests")))):
         return "模型限流中，请稍后重试"
-    # 认证失败 / 401
     if status == 401 or any(k in _low for k in ("authentication", "unauthorized", "invalid api key",
                                 "incorrect api key", "no api key")):
         return "API Key 无效，请检查模型配置"
-    # 超时
     if any(k in _low for k in ("timeout", "timed out", "apitimeouterror", "readtimeout")):
         return "模型响应超时，请检查网络或稍后重试"
-    # 连接错误
     if any(k in _low for k in ("connectionerror", "connection error", "connection refused",
                                 "name or service not known", "dns", "could not connect",
                                 "api connection error", "proxy error")):
         return "无法连接模型服务，请检查网络、代理端口和模型接口地址，然后重试"
-    # 权限/禁止
     if status == 403 or any(k in _low for k in ("forbidden", "permission denied", "access denied")):
         return "模型服务拒绝访问，请检查账号权限或 API Key 额度"
-    # 模型不存在
     if status == 404 or any(k in _low for k in ("model not found", "no such model", "model does not exist")):
         return "模型不存在，请在模型配置中选择可用的模型"
-    # 兜底
     return "模型调用失败，请查看日志详情"

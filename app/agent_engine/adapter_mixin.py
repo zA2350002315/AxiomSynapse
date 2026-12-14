@@ -9,14 +9,12 @@ from app.mcp.adapter import MCPToolAdapter
 
 logger = logging.getLogger("synapse_agent.agent_engine")
 
-
 def _adp(owner: Any) -> AdapterService:
     svc = owner.__dict__.get("_adapter_service")
     if svc is None:
         svc = AdapterService(owner)
         owner.__dict__["_adapter_service"] = svc
     return svc
-
 
 class AdapterMixin:
     @property

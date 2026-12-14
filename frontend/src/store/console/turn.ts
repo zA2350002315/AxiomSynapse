@@ -37,8 +37,6 @@ export async function executeConsoleTurn(
 ) {
   if (!helpers.requireModel()) return;
   const trace = useTrace.getState();
-  // P2-2：本轮事件就地缓冲——切会话后 trace.events 会被清空重灌，
-  // 不能再用「全局 events.length」当切片起点，否则本轮用量静默丢失。
   const turnEvents: TraceEvent[] = [];
   const turnTrace: TraceEvent[] = [];
   const turnStart = Date.now();
@@ -52,8 +50,6 @@ export async function executeConsoleTurn(
     messages: wire,
     thread_id: threadId,
   };
-  // 未选模型时不发字段：后端按 models.json 的 default_model 解析（配置唯一真源，
-  // 两者皆无则后端返回 400 + hint，前端原样呈现指引）
   const model = helpers.getModel();
   if (model) body.model = model;
   if (resumeOpt) {
@@ -65,7 +61,6 @@ export async function executeConsoleTurn(
   body.mode = mode;
   const url = resumeOpt ? "/api/resume" : "/api/chat";
 
-  // 流式占位气泡：token 到达后原地增长，不重排整个列表
   const placeholderId = helpers.pushMsg(threadId, {
     role: "assistant",
     content: "",
@@ -82,8 +77,6 @@ export async function executeConsoleTurn(
       rafId = null;
     }
   };
-  // 实时思考（2026-09-06）：reasoning delta 独立通道 rAF 节流 patch msg.thinking，
-  // 与 content 通道同构——思考字逐帧长进折叠块，不必等整轮结束
   let rafThinking: number | null = null;
   let flushThinking: string[] | null = null;
   const cancelThinking = () => {
@@ -100,7 +93,6 @@ export async function executeConsoleTurn(
       body,
       {
         onToken: (_chunk, full) => {
-          // 每渲染帧至多 patch 一次，且始终携带最新 full：不跳字、不触发整列表重排
           flushText = full;
           if (rafId !== null) return;
           rafId = requestAnimationFrame(() => {
@@ -108,7 +100,6 @@ export async function executeConsoleTurn(
             helpers.patchLast(threadId, { content: flushText });
           });
         },
-        // 思考实时：段数组直落 msg.thinking（ThinkingBlock 折叠块内展开跳动）
         onThinking: (segs) => {
           flushThinking = segs;
           if (rafThinking !== null) return;
@@ -117,8 +108,6 @@ export async function executeConsoleTurn(
             helpers.patchLast(threadId, { thinking: flushThinking ?? [] });
           });
         },
-        // 轨迹真·实时：SSE 推送的事件直接进 trace store（轮询降为兜底）；
-        // 同时并入本轮本地缓冲（与 activeThread 解耦，切会话后用量仍可聚合）
         onTrace: (evs) => {
           turnEvents.push(...evs);
           useTrace.getState().ingestTrace(evs);
@@ -167,7 +156,6 @@ export async function executeConsoleTurn(
       const finalContent = result.stopped
         ? (partial ? `${partial}\n\n⏹ 已停止生成` : "⏹ 已停止生成")
         : result.reply || flushText;
-      // 防御：模型未产出任何文本时，给用户明确提示而非空气泡
       const displayContent =
         finalContent ||
         (result.step_count > 0
@@ -193,7 +181,6 @@ export async function executeConsoleTurn(
         cache_hit_rate: result.cache_hit_rate,
         duration_s: result.duration_s,
       });
-      // 记录本轮用量（从本轮本地 trace events 聚合，与是否切会话无关）
       try {
         let promptTok = 0,
           compTok = 0,
@@ -223,7 +210,6 @@ export async function executeConsoleTurn(
           });
         }
       } catch {
-        /* 用量记录失败不影响主流程 */
       }
       if (!result.stopped) notify("done", result.reply);
     }
@@ -238,7 +224,6 @@ export async function executeConsoleTurn(
       }));
       toast("未收到审批回执，可以在审批卡上重试");
     } else if (err instanceof DOMException && err.name === "AbortError") {
-      // 用户主动点击停止：保留已生成的流式内容，不清空已有输出
       const partial = typeof flushText === "string" ? flushText.trimEnd() : "";
       helpers.replaceLast(threadId, {
         role: "assistant",
@@ -254,7 +239,6 @@ export async function executeConsoleTurn(
           : raw.includes("timeout") || raw.includes("超时")
           ? "响应超时，服务可能繁忙"
           : raw;
-      // 断线 UX：保留已生成的部分，明确告知连接中断
       const partial = typeof flushText === "string" ? flushText : "";
       helpers.replaceLast(threadId, {
         role: "assistant",

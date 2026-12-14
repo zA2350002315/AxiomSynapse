@@ -1,23 +1,4 @@
-"""AxiomSynapse 全局状态初始化 —— 从 server.py 抽离（2026-09-08）。
-
-所有全局状态（AGENT / _LOOP / 配置等）统一在这里初始化，
-server.py 和 fastapi_server.py 从这里导入，避免重复初始化。
-
-2026-09-11 bootstrap 显式化：init() 产物收敛进 ``AppContext`` dataclass，
-新代码经 ``get_context()`` / FastAPI ``Depends(get_ctx)`` 显式获取；
-模块级 ``AGENT`` / ``_SVC`` / ``HOST`` 等全局保留作过渡别名（旧 handler 仍读）。
-
-_SVC 和路由表注册仍在 server.py 中（依赖 Handler 类，避免循环依赖）。
-
-初始化顺序（敏感，不能乱）：
-1. 加载 .env 配置
-2. 配置和环境变量（HOST / PORT / WEB_DIR / ...）
-3. 日志环初始化（sys.stdout/stderr 拦截）
-4. 事件循环初始化（_LOOP / _IO_WORKERS）
-5. 并发状态（_RUNNING / _REQUEST_CACHE）
-6. AGENT 初始化（_RT_SETTINGS / AGENT / WORKERS）
-7. 集成模块初始化
-"""
+"""AxiomSynapse 全局状态初始化 —— 从 server.py 抽离（2026-09-08）。"""
 from __future__ import annotations
 
 import asyncio
@@ -42,11 +23,6 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-# ============================================================================
-# 全局变量声明（初始化为 None / 空值，由 init() 赋值）
-# ============================================================================
-
-# 配置和环境变量
 HOST: str = "127.0.0.1"
 PORT: int = 8765
 _SELF_IPS: set = set()
@@ -56,7 +32,6 @@ DEEPSEEK_BASE_URL: str = "https://api.deepseek.com/v1"
 SA_A2A_TOKEN: str = ""
 FALLBACK_PROMPT: str = ""
 
-# 事件循环和并发
 _LOOP: Optional[asyncio.AbstractEventLoop] = None
 _IO_WORKERS: int = 8
 _RUNNING: Dict[str, Any] = {}
@@ -67,7 +42,6 @@ _REQUEST_CACHE_TTL: float = 900.0
 _REQUEST_CACHE_ORDER: OrderedDict[tuple[str, str], float] = OrderedDict()
 _REQUEST_CACHE_LOCK = threading.RLock()
 
-# AGENT 相关
 _RT_SETTINGS: Dict[str, Any] = {}
 AGENT = None  # ToolAgent 实例
 WORKERS = None  # WorkerManager 实例
@@ -75,19 +49,11 @@ AGENT_STARTED: bool = False
 AGENT_START_ERROR: Optional[str] = None
 _AGENT_LOCK = threading.Lock()
 
-# 静态文件 Content-Type
 _STATIC_CTYPE: Dict[str, str] = {}
 
-# 服务容器（在 init() 中初始化）
 _SVC = None
 
-# 初始化标记
 _initialized: bool = False
-
-
-# ============================================================================
-# 工具函数
-# ============================================================================
 
 def _get_self_ips() -> set:
     """获取本机全部网卡 IP（用于自访问鉴权豁免）。"""
@@ -98,7 +64,6 @@ def _get_self_ips() -> set:
     except Exception as e:
             logger.warning("操作失败: %s", e)
     return ips
-
 
 def _init_static_ctype() -> Dict[str, str]:
     """初始化静态文件 Content-Type 映射。"""
@@ -114,11 +79,6 @@ def _init_static_ctype() -> Dict[str, str]:
         ".txt": "text/plain; charset=utf-8",
         ".webmanifest": "application/manifest+json; charset=utf-8",
     }
-
-
-# ============================================================================
-# 配置热加载监听
-# ============================================================================
 
 def start_config_watcher():
     """后台监听 models.json / runtime_settings.json，变更即热加载，无需整进程重启。"""
@@ -162,30 +122,16 @@ def start_config_watcher():
 
     threading.Thread(target=loop, daemon=True).start()
 
-
-# 主初始化函数
-# ============================================================================
-
 def init(force: bool = False) -> None:
-    """初始化全部全局状态（不含 _SVC 和路由表，那些在 server.py 中）。
-
-    Args:
-        force: 强制重新初始化（默认只初始化一次）
-    """
+    """初始化全部全局状态（不含 _SVC 和路由表，那些在 server.py 中）。"""
     global _initialized
     if _initialized and not force:
         return
 
-    # ------------------------------------------------------------------
-    # 1. 加载 .env 配置
-    # ------------------------------------------------------------------
     from app.mcp.servers import load_env
     for _k, _v in load_env().items():
         os.environ.setdefault(_k, _v)
 
-    # ------------------------------------------------------------------
-    # 2. 配置和环境变量
-    # ------------------------------------------------------------------
     global HOST, PORT, _SELF_IPS, WEB_DIR, DEEPSEEK_API_KEY, DEEPSEEK_BASE_URL
     global SA_A2A_TOKEN, FALLBACK_PROMPT
 
@@ -198,15 +144,10 @@ def init(force: bool = False) -> None:
     DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com/v1"
     SA_A2A_TOKEN = os.environ.get("SA_A2A_TOKEN", "")
 
-    # 降级纯聊天用 prompt
     from app.models.prompts import build_fallback_prompt as _build
     FALLBACK_PROMPT = _build()
 
-    # ------------------------------------------------------------------
-    # 3. 日志环初始化（sys.stdout/stderr 拦截）
-    # ------------------------------------------------------------------
     from app.infra.log_ring import _TeeStream
-    # windowed 冻结（console=False）下 stdout/stderr 为 None：落盘到日志文件
     if sys.stdout is None:
         from app.app_paths import LOG_DIR
         sys.stdout = open(LOG_DIR / 'backend_stdout.log', 'a', encoding='utf-8', buffering=1)
@@ -218,17 +159,12 @@ def init(force: bool = False) -> None:
     if not isinstance(sys.stderr, _TeeStream):
         sys.stderr = _TeeStream(sys.stderr)
 
-    # 统一日志格式（SA_LOG_FORMAT=json|text，默认 text）：在 stdout 包装后初始化，
-    # 保证 handler 落到 TeeStream（可落盘可回显）。
     try:
         from app.infra.logging_config import setup_service_logging
         setup_service_logging()
     except Exception as _le:  # noqa: BLE001 - 日志配置失败不阻塞启动
         logger.info(f"[bootstrap] 日志配置初始化失败: {_le}")
 
-    # ------------------------------------------------------------------
-    # 4. 事件循环初始化
-    # ------------------------------------------------------------------
     global _LOOP, _IO_WORKERS
 
     _LOOP = asyncio.new_event_loop()
@@ -237,13 +173,6 @@ def init(force: bool = False) -> None:
         max_workers=_IO_WORKERS, thread_name_prefix="synapse-io"))
     threading.Thread(target=_LOOP.run_forever, name="synapse-loop", daemon=True).start()
 
-    # ------------------------------------------------------------------
-    # 5. 并发状态（已在全局声明时初始化为空，这里无需额外操作）
-    # ------------------------------------------------------------------
-
-    # ------------------------------------------------------------------
-    # 6. AGENT 初始化
-    # ------------------------------------------------------------------
     global _RT_SETTINGS, AGENT, WORKERS, AGENT_STARTED, AGENT_START_ERROR
 
     from app.services.settings_store import load_runtime_settings
@@ -254,8 +183,6 @@ def init(force: bool = False) -> None:
 
     _RT_SETTINGS = load_runtime_settings()
 
-    # trace echo：环境变量 SA_TRACE_ECHO 保持权威（既有契约），同时让配置项
-    # misc.trace_echo（SA_MISC__TRACE_ECHO）生效（2026-09-11：原为死配置）。
     from app.config import get_config
     _trace_echo = os.environ.get("SA_TRACE_ECHO") == "1" or bool(get_config().misc.trace_echo)
 
@@ -277,17 +204,9 @@ def init(force: bool = False) -> None:
     AGENT_STARTED = False
     AGENT_START_ERROR = None
 
-    # ------------------------------------------------------------------
-    # 7. 静态文件 Content-Type
-    # ------------------------------------------------------------------
     global _STATIC_CTYPE
     _STATIC_CTYPE = _init_static_ctype()
 
-    # ------------------------------------------------------------------
-    # 8. 集成模块初始化在 ensure_agent() 中调用（需要 AGENT.registry）
-    # ------------------------------------------------------------------
-
-    # 初始化服务容器
     global _SVC, _CTX
     _SVC = _Services()
     _CTX = AppContext(svc=_SVC, host=HOST, port=PORT,
@@ -295,7 +214,6 @@ def init(force: bool = False) -> None:
 
     _initialized = True
 
-    # 数据库维护：TTL 清理旧 transcripts/ledger/checkpoints + VACUUM
     try:
         from app.infra.db_maintenance import run_all_maintenance
         _maint = run_all_maintenance()
@@ -303,16 +221,12 @@ def init(force: bool = False) -> None:
     except Exception as _e:
         logger.info(f"[bootstrap] 数据库维护跳过: {_e}")
 
-    # ------------------------------------------------------------------
-    # 9. 会话恢复检测（任务5）：把上次标记为 running 的会话标记为 interrupted
-    # ------------------------------------------------------------------
     try:
         from app.memory import session_checkpoint as _sc
         _sc.setup_shutdown_hooks()
         _n = _sc.mark_interrupted_on_startup()
         if _n > 0:
             logger.info(f"[bootstrap] 检测到 {_n} 个未完成会话，已标记为 interrupted")
-        # 自动恢复：SA_AUTO_RECOVERY=true（默认）时列出最近 interrupted 会话
         _auto = os.environ.get("SA_AUTO_RECOVERY", "true").lower() != "false"
         if _auto and _n > 0:
             _interrupted = _sc.list_interrupted_sessions()
@@ -328,21 +242,14 @@ def init(force: bool = False) -> None:
 
     logger.info(f"[bootstrap] 全局状态初始化完成（{HOST}:{PORT}）")
 
-
 def is_initialized() -> bool:
     """检查是否已初始化。"""
     return _initialized
-
-
-# ============================================================================
-# 工具函数（从 server.py 迁移）
-# ============================================================================
 
 def build_fallback_prompt(model_name: str = "") -> str:
     """兼容转发：真身在 app/prompts.py（提示词唯一真源）。"""
     from app.models.prompts import build_fallback_prompt as _build
     return _build(model_name)
-
 
 def _get_request_id(body: dict) -> str:
     """生成请求幂等 ID：优先用 message_id，否则用 user_msg 的 hash。"""
@@ -359,7 +266,6 @@ def _get_request_id(body: dict) -> str:
             break
     return f"hash:{hashlib.md5(user_msg.encode('utf-8')).hexdigest()[:16]}"
 
-
 def _get_cached_request(thread_id: str, request_id: str) -> Optional[dict]:
     """获取缓存的请求结果（正在进行或已完成）。"""
     now = time.monotonic()
@@ -374,7 +280,6 @@ def _get_cached_request(thread_id: str, request_id: str) -> Optional[dict]:
         thread_cache.move_to_end(request_id)
         return thread_cache[request_id]
 
-
 def _drop_cached_request(thread_id: str, request_id: str) -> None:
     thread_cache = _REQUEST_CACHE.get(thread_id)
     if thread_cache:
@@ -383,12 +288,10 @@ def _drop_cached_request(thread_id: str, request_id: str) -> None:
             _REQUEST_CACHE.pop(thread_id, None)
     _REQUEST_CACHE_ORDER.pop((thread_id, request_id), None)
 
-
 def _request_is_active(key: tuple[str, str]) -> bool:
     entry = _REQUEST_CACHE.get(key[0], {}).get(key[1])
     event = (entry or {}).get("async_event")
     return event is not None and not event.is_set()
-
 
 def _prune_request_cache(now: float) -> None:
     for key, cached_at in list(_REQUEST_CACHE_ORDER.items()):
@@ -400,7 +303,6 @@ def _prune_request_cache(now: float) -> None:
         else:
             _drop_cached_request(*key)
 
-
 def _evict_oldest_completed(thread_id: Optional[str] = None) -> bool:
     for key in list(_REQUEST_CACHE_ORDER):
         if thread_id is not None and key[0] != thread_id:
@@ -409,7 +311,6 @@ def _evict_oldest_completed(thread_id: Optional[str] = None) -> bool:
             _drop_cached_request(*key)
             return True
     return False
-
 
 def _cache_request(thread_id: str, request_id: str, entry: dict) -> Optional[dict]:
     """缓存请求结果。"""
@@ -437,12 +338,10 @@ def _cache_request(thread_id: str, request_id: str, entry: dict) -> Optional[dic
         _REQUEST_CACHE_ORDER[(thread_id, request_id)] = now
         return entry
 
-
 def _clear_request_cache(thread_id: str) -> None:
     with _REQUEST_CACHE_LOCK:
         for request_id in list(_REQUEST_CACHE.get(thread_id, ())):
             _drop_cached_request(thread_id, request_id)
-
 
 def run_async(coro, timeout: float = 300.0):
     """在常驻事件循环上执行协程并同步等待结果。
@@ -467,31 +366,22 @@ def run_async(coro, timeout: float = 300.0):
         finished.wait(timeout=5)
         raise
 
-
 async def await_engine(coro):
     """Await and cancel engine work on the loop that owns its MCP transports."""
     if _LOOP is None or asyncio.get_running_loop() is _LOOP:
         return await coro
     return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(coro, _LOOP))
 
-
 class _ClientGone(Exception):
     """SSE 客户端提前断开：写入 wfile 失败。"""
-
 
 def _sse_frame(payload: dict) -> bytes:
     """SSE 事件帧：data: {json}\n\n"""
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
 
-
 def _static_ctype(file: Path) -> str:
     """按扩展名返回静态文件 Content-Type。"""
     return _STATIC_CTYPE.get(file.suffix.lower(), "application/octet-stream")
-
-
-# ============================================================================
-# 服务容器 / Agent 懒启动 / 降级直连（从 server.py 迁移）
-# ============================================================================
 
 class _Services:
     """server 共享服务 / 全局状态快照，供外置路由处理器访问。"""
@@ -513,21 +403,9 @@ class _Services:
         self.get_cached_request = _get_cached_request
         self.cache_request = _cache_request
 
-
-# ============================================================================
-# AppContext —— 显式应用上下文（2026-09-11 bootstrap 显式化）
-# ============================================================================
-
 @dataclass
 class AppContext:
-    """bootstrap 产物的唯一显式持有者。
-
-    替代散落的全局单例：FastAPI 路由经 ``Depends(get_ctx)`` 注入，
-    测试可直接构造/替换，不再 monkeypatch 模块级变量。
-
-    过渡期兼容：模块级 ``AGENT`` / ``_SVC`` / ``HOST`` 等全局仍保留并由
-    ``init()`` 赋值，``get_context()`` 返回默认实例；新代码面向 ctx 编程。
-    """
+    """bootstrap 产物的唯一显式持有者。"""
     svc: "_Services"
     host: str
     port: int
@@ -555,9 +433,7 @@ class AppContext:
     def run_async(self, coro, timeout: float = 300.0):
         return self.svc.run_async(coro, timeout=timeout)
 
-
 _CTX: Optional[AppContext] = None
-
 
 def get_context() -> AppContext:
     """获取默认 AppContext（未初始化时先执行 init()）。"""
@@ -568,13 +444,8 @@ def get_context() -> AppContext:
         raise RuntimeError("bootstrap.init() 未产生 AppContext")
     return _CTX
 
-
 def ensure_agent() -> str:
-    """确保 Agent 引擎就绪；失败返回错误信息（调用方降级纯聊天）。
-
-    线程安全：ThreadingHTTPServer 下多请求并发首调时，用锁保证
-    start + 子 Agent sync 只执行一次（否则 worker 的 delegate 工具会重复注册）。
-    """
+    """确保 Agent 引擎就绪；失败返回错误信息（调用方降级纯聊天）。"""
     global AGENT_STARTED, AGENT_START_ERROR
     if AGENT_STARTED:
         return ""
@@ -594,7 +465,6 @@ def ensure_agent() -> str:
                 bus.publish("agent", {"status": "ready", "tools": len(names), "ts": time.time()})
             except Exception as e:
                 logger.warning("发布 agent ready WS 事件失败: %s", e)
-            # 启动扫描程序目录（重启不丢注册表）
             try:
                 AGENT.scan_programs_dir()
             except Exception as exc:  # noqa: BLE001 - 程序扫描失败不影响主引擎
@@ -609,7 +479,6 @@ def ensure_agent() -> str:
             except Exception as e:
                     logger.warning("操作失败: %s", e)
             return AGENT_START_ERROR
-
 
 def call_deepseek(messages: list, model: str, temperature: float = 0.7) -> str:
     """降级路径：同步调用 DeepSeek /chat/completions。"""

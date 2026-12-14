@@ -1,15 +1,5 @@
 # -*- coding: utf-8 -*-
-"""原生 FastAPI 公共辅助层（替代旧 Handler / HandlerAdapter）。
-
-提供：
-- 统一响应：``ok`` / ``fail``（与旧 ``_success`` / ``_error`` 线格式一致）
-- 请求体解析：``body_json``
-- 查询参数：``qfirst``
-- SSE 帧：``sse_frame``
-- 消息扁平化：``flatten_msg``
-- 工作目录：``current_workdir`` / ``set_workdir`` / ``persist_env_key``
-- 鉴权依赖：``get_auth_ctx``
-"""
+"""原生 FastAPI 公共辅助层（替代旧 Handler / HandlerAdapter）。"""
 from __future__ import annotations
 
 import json
@@ -25,11 +15,6 @@ from fastapi.responses import JSONResponse
 
 logger = logging.getLogger("synapse_agent.http_utils")
 
-
-# ============================================================================
-# 统一响应（线格式与旧 _success/_error 完全一致，前端无感）
-# ============================================================================
-
 def ok(data: Any = None, request_id: Optional[str] = None, **extra) -> JSONResponse:
     """成功响应：{"ok": true, "data": ...}。"""
     resp: dict = {"ok": True}
@@ -39,7 +24,6 @@ def ok(data: Any = None, request_id: Optional[str] = None, **extra) -> JSONRespo
         resp["data"] = data
     resp.update(extra)
     return _dump(200, resp)
-
 
 def fail(code: int, message: str, error_code: str = "UNKNOWN_ERROR",
          details: Optional[dict] = None, request_id: Optional[str] = None) -> JSONResponse:
@@ -56,7 +40,6 @@ def fail(code: int, message: str, error_code: str = "UNKNOWN_ERROR",
         resp["details"] = details
     return _dump(code, resp)
 
-
 def _dump(code: int, resp: dict) -> JSONResponse:
     try:
         return JSONResponse(status_code=code, content=resp)
@@ -67,11 +50,6 @@ def _dump(code: int, resp: dict) -> JSONResponse:
             content={"error": "响应序列化失败",
                      "detail": f"{type(exc).__name__}: {exc}"},
         )
-
-
-# ============================================================================
-# 请求体 / 查询参数
-# ============================================================================
 
 async def body_json(request: Request, default: Optional[dict] = None) -> dict:
     """读取并解析 JSON 请求体；空体返回 default。"""
@@ -84,29 +62,17 @@ async def body_json(request: Request, default: Optional[dict] = None) -> dict:
     except (ValueError, UnicodeDecodeError) as exc:
         raise HTTPException(status_code=400, detail=f"bad request body: {exc}") from exc
 
-
 def qfirst(request: Request, key: str, default: str = "") -> str:
     """取首个同名查询参数。"""
     return request.query_params.get(key, default)
-
 
 def qlist(request: Request) -> dict:
     """全量查询参数（多值保留为列表）。"""
     return parse_qs(request.url.query)
 
-
-# ============================================================================
-# SSE 帧
-# ============================================================================
-
 def sse_frame(payload: dict) -> bytes:
     """SSE 事件帧：data: {json}\\n\\n。"""
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
-
-
-# ============================================================================
-# 消息扁平化（原 Handler._flatten_msg）
-# ============================================================================
 
 def flatten_msg(m: dict) -> str:
     """消息 content：纯字符串 或 OpenAI 风格数组 [{type:text},{type:attachment}] → 文本。"""
@@ -129,15 +95,9 @@ def flatten_msg(m: dict) -> str:
         return "\n".join(parts)
     return ""
 
-
-# ============================================================================
-# 工作目录（原 Handler._current_workdir / _set_workdir / _persist_env_key）
-# ============================================================================
-
 def current_workdir() -> str:
     from app.infra import sandbox
     return str(sandbox._workdir())
-
 
 def persist_env_key(key: str, value: str) -> None:
     """把 KEY=value 写入 .env（存在则替换该行，保持其它内容）。"""
@@ -154,16 +114,10 @@ def persist_env_key(key: str, value: str) -> None:
         lines.append(new_line)
     ENV_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-
 def set_workdir(raw: str) -> Optional[str]:
-    """校验并设置工作目录，返回错误信息（None=成功）。
-
-    任意绝对路径（自动创建）；空值恢复默认 <项目>/workspace。同步更新
-    MCP_FILESYSTEM_ALLOW_LIST 并运行时重启 filesystem MCP adapter。
-    """
+    """校验并设置工作目录，返回错误信息（None=成功）。"""
     from app.infra import sandbox
     raw = raw.strip().strip('"').strip("'")
-    # mojibake 兜底：UTF-8 被误读为 GBK 时转回
     try:
         raw = raw.encode("gbk", errors="strict").decode("utf-8", errors="strict")
     except (UnicodeEncodeError, UnicodeDecodeError, ValueError):
@@ -184,11 +138,6 @@ def set_workdir(raw: str) -> Optional[str]:
         return f"已即时生效但写入 .env 失败：{exc}"
     return None
 
-
-# ============================================================================
-# 轻量单人本机安全与限流（默认本机免登录；配置 SA_API_TOKEN 时启用 Bearer 校验）
-# ============================================================================
-
 from collections import deque
 from contextvars import ContextVar
 import threading
@@ -196,7 +145,6 @@ import threading
 execution_owner: ContextVar[str] = ContextVar("execution_owner", default="local")
 _RATE_BUCKETS: dict[str, deque[float]] = {}
 _RATE_LOCK = threading.Lock()
-
 
 def allow_request(key: str, limit_per_minute: int) -> bool:
     """进程内滑动窗口限流；limit <= 0 表示关闭。"""
@@ -212,7 +160,6 @@ def allow_request(key: str, limit_per_minute: int) -> bool:
             return False
         q.append(now)
         return True
-
 
 def authenticate(connection):
     """单人本机身份解析：本机回环放行；若配置 SA_API_TOKEN 则要求 Bearer 匹配。"""
@@ -240,7 +187,6 @@ def authenticate(connection):
         return ctx
     raise HTTPException(401, "非本机访问需配置 SA_API_TOKEN")
 
-
 async def get_auth_ctx(request: Request):
     ctx = getattr(request.state, "auth_ctx", None)
     if ctx is None:
@@ -249,10 +195,8 @@ async def get_auth_ctx(request: Request):
     execution_owner.set(ctx.user_id)
     return ctx
 
-
 async def get_admin_ctx(request: Request):
     return await get_auth_ctx(request)
-
 
 async def authenticate_websocket(websocket):
     from urllib.parse import urlsplit

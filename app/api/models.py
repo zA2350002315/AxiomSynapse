@@ -7,7 +7,6 @@ from app.infra.http_utils import (body_json, current_workdir, fail, get_auth_ctx
 from app.models.models_config import configured_default_model
 from app.bootstrap import await_engine
 
-
 async def handle_models(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/models —— 可用模型列表。"""
     agent = ctx.agent
@@ -15,7 +14,6 @@ async def handle_models(request: Request, ctx=Depends(get_auth_ctx)):
         "models": agent.router.available_models() if agent and agent.router else [],
         "default": configured_default_model() or None,
     })
-
 
 def _sanitize_providers(providers: dict) -> dict:
     """脱敏：返回前端的 providers 不回传明文 api_key，仅以 "***" 占位。"""
@@ -26,7 +24,6 @@ def _sanitize_providers(providers: dict) -> dict:
             pc["api_key"] = "***"
         safe[pid] = pc
     return safe
-
 
 def _models_config_payload(data: dict, agent) -> dict:
     from app.models.models_config import model_context_window, WIRE_APIS
@@ -43,7 +40,6 @@ def _models_config_payload(data: dict, agent) -> dict:
         "allow_edit": get_config().security.allow_model_config_edit,
     }
 
-
 async def handle_models_config_get(request: Request, ctx=Depends(get_admin_ctx)):
     """GET /api/models-config —— 自定义模型配置。"""
     err = ctx.ensure_agent()
@@ -56,14 +52,12 @@ async def handle_models_config_get(request: Request, ctx=Depends(get_admin_ctx))
     except Exception as exc:  # noqa: BLE001
         return fail(500, str(exc), "INTERNAL_ERROR")
 
-
 async def handle_models_config_post(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/models-config —— 增改模型 / 厂商（即时重注册进路由器）。"""
     err = ctx.ensure_agent()
     if err:
         return fail(503, "agent 未就绪", "SERVICE_UNAVAILABLE",
                     details={"detail": err})
-    # 生产环境只读检查
     from app.config import get_config
     if not get_config().security.allow_model_config_edit:
         return fail(403, "生产环境不允许修改模型配置，请通过环境变量配置",
@@ -105,7 +99,6 @@ async def handle_models_config_post(request: Request, ctx=Depends(get_admin_ctx)
     except Exception as exc:  # noqa: BLE001
         return fail(500, str(exc), "INTERNAL_ERROR")
 
-
 async def handle_models_discover(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/models/discover —— 调 /v1/models 自动发现模型列表。"""
     body = await body_json(request)
@@ -119,7 +112,6 @@ async def handle_models_discover(request: Request, ctx=Depends(get_admin_ctx)):
         return fail(400, str(exc), "INVALID_PARAM")
     except Exception as exc:  # noqa: BLE001
         return fail(500, str(exc), "INTERNAL_ERROR")
-
 
 async def handle_models_test(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/models/test —— 保存前最小 chat 实测（fail-closed）。"""
@@ -140,7 +132,6 @@ async def handle_models_test(request: Request, ctx=Depends(get_admin_ctx)):
         return fail(400, str(exc), "INVALID_PARAM")
     except Exception as exc:  # noqa: BLE001
         return ok({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
-
 
 async def handle_models_config_delete(request: Request, ctx=Depends(get_admin_ctx)):
     """DELETE /api/models-config?kind=&id= —— 删除模型 / 厂商（级联卸载）。"""
@@ -179,7 +170,6 @@ async def handle_models_config_delete(request: Request, ctx=Depends(get_admin_ct
     except Exception as exc:  # noqa: BLE001
         return fail(500, str(exc), "INTERNAL_ERROR")
 
-
 async def handle_image_config_get(request: Request, ctx=Depends(get_admin_ctx)):
     """GET /api/image-config —— 生图配置（读取即脱敏）。"""
     from app.models.image_config import load_config
@@ -188,7 +178,6 @@ async def handle_image_config_get(request: Request, ctx=Depends(get_admin_ctx)):
         if isinstance(_b, dict) and _b.get("api_key"):
             _b["api_key"] = "***"
     return ok(data)
-
 
 async def handle_image_config_post(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/image-config —— 增改生图后端。"""
@@ -209,7 +198,6 @@ async def handle_image_config_post(request: Request, ctx=Depends(get_admin_ctx))
     except Exception as exc:  # noqa: BLE001
         return fail(500, str(exc), "INTERNAL_ERROR")
 
-
 async def handle_image_config_delete(request: Request, ctx=Depends(get_admin_ctx)):
     """DELETE /api/image-config?id= —— 删除生图后端。"""
     bid = request.query_params.get("id", "")
@@ -222,7 +210,6 @@ async def handle_image_config_delete(request: Request, ctx=Depends(get_admin_ctx
                    "default": data.get("default")})
     except Exception as exc:  # noqa: BLE001
         return fail(500, str(exc), "INTERNAL_ERROR")
-
 
 def _settings_payload(agent) -> dict:
     from app.services.settings_store import load_runtime_settings
@@ -239,7 +226,6 @@ def _settings_payload(agent) -> dict:
         "tool_lock_presets": _LOCK_TIER_PRESETS,
     }
 
-
 async def handle_settings_get(request: Request, ctx=Depends(get_admin_ctx)):
     """GET /api/settings —— 运行设置。"""
     err = ctx.ensure_agent()
@@ -247,7 +233,6 @@ async def handle_settings_get(request: Request, ctx=Depends(get_admin_ctx)):
         return fail(503, "agent 未就绪", "SERVICE_UNAVAILABLE",
                     details={"detail": err})
     return ok(_settings_payload(ctx.agent))
-
 
 async def handle_settings_post(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/settings —— 运行设置（即时生效 + 落盘）。"""
@@ -292,11 +277,6 @@ async def handle_settings_post(request: Request, ctx=Depends(get_admin_ctx)):
             return fail(400, werr, "INVALID_PARAM")
     return ok(_settings_payload(agent))
 
-
-# ============================================================================
-# 第三方服务 key（Tavily 等）
-# ============================================================================
-
 async def handle_service_keys_get(request: Request, ctx=Depends(get_admin_ctx)):
     """GET /api/service-keys —— 列出第三方服务 key 配置状态。"""
     err = ctx.ensure_agent()
@@ -317,7 +297,6 @@ async def handle_service_keys_get(request: Request, ctx=Depends(get_admin_ctx)):
         return ok({"services": services})
     except Exception as exc:
         return fail(500, str(exc), "INTERNAL_ERROR")
-
 
 async def handle_service_keys_post(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/service-keys —— 设置第三方服务 key。body: {name, key}"""

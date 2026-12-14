@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Skeleton, Button, Chip, Empty, ErrorState, Segmented } from "../ui";
 import { fetchSettings, saveSettings, fetchSnapshots, restoreSnapshot, fetchServiceKeys, saveServiceKey, type FileSnapshot, type ServiceKeyDef } from "../../lib/api";
 import { useUsage, fmtTokens, estimateCost } from "../../store/usage";
@@ -26,7 +26,6 @@ export default function GeneralPane() {
   const openDir = useUi((s) => s.openDirPicker);
   const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
-  // ===== 文件快照 =====
   const [snaps, setSnaps] = useState<FileSnapshot[]>([]);
   const [snapsLoading, setSnapsLoading] = useState(true);
   const [snapsError, setSnapsError] = useState<string | null>(null);
@@ -43,7 +42,6 @@ export default function GeneralPane() {
   const fmtSnapTime = (iso: string) => { const d = new Date(iso); return isNaN(d.getTime()) ? iso : d.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }); };
   const SNAP_KIND: Record<string, string> = { file: "文件", dir: "目录", missing: "新建" };
 
-  // ===== 用量统计 =====
   const [usageRange, setUsageRange] = useState<"today" | "week" | "month">("today");
   const usage = useUsage();
   const usageStats = useMemo(() => {
@@ -54,7 +52,6 @@ export default function GeneralPane() {
   const usageCost = useMemo(() => estimateCost(usageStats.promptTokens, usageStats.completionTokens), [usageStats]);
   const usageHasData = usageStats.turns > 0 || usage.records.length > 0;
 
-  // ===== 第三方服务 key =====
   const [svcKeys, setSvcKeys] = useState<ServiceKeyDef[]>([]);
   const [svcKeyVals, setSvcKeyVals] = useState<Record<string, string>>({});
   const [svcSaving, setSvcSaving] = useState<string | null>(null);
@@ -295,7 +292,6 @@ export default function GeneralPane() {
           </button>
         </div>
       </div>
-
 
       {/* ===== 文件快照 ===== */}
       <div className="grp-card plain">

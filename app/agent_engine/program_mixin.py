@@ -10,7 +10,6 @@ from app.agent_engine.services.program_registry import ProgramRegistryService
 
 logger = logging.getLogger("synapse_agent.agent_engine.program")
 
-
 def _reg(owner: Any) -> ProgramRegistryService:
     svc = owner.__dict__.get("_program_registry_service")
     if svc is None:
@@ -18,14 +17,12 @@ def _reg(owner: Any) -> ProgramRegistryService:
         owner.__dict__["_program_registry_service"] = svc
     return svc
 
-
 def _exe(owner: Any) -> ProgramExecutionService:
     svc = owner.__dict__.get("_program_execution_service")
     if svc is None:
         svc = ProgramExecutionService(owner)
         owner.__dict__["_program_execution_service"] = svc
     return svc
-
 
 class ProgramMixin:
     _AC_STOP = ProgramExecutionService._AC_STOP

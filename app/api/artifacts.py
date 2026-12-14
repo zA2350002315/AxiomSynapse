@@ -1,11 +1,5 @@
 # -*- coding: utf-8 -*-
-"""产物登记册 HTTP 路由（原生 FastAPI）。
-
-GET    /api/artifacts              -> 列表（type/thread_id/q 筛选 + 搜索）
-GET    /api/artifacts/categories   -> 分类
-GET    /api/artifacts/file/<id>    -> 安全流出文件
-DELETE /api/artifacts/<id>         -> 删除登记项 + 按需删磁盘副本
-"""
+"""产物登记册 HTTP 路由（原生 FastAPI）。"""
 import asyncio
 import os
 import urllib.parse
@@ -15,7 +9,6 @@ from fastapi.responses import Response
 
 from app.services import artifacts
 from app.infra.http_utils import fail, get_auth_ctx, ok
-
 
 async def handle_list(request: Request, ctx=Depends(get_auth_ctx)):
     t = request.query_params.get("type") or None
@@ -35,13 +28,11 @@ async def handle_list(request: Request, ctx=Depends(get_auth_ctx)):
     except Exception as exc:  # noqa: BLE001
         return fail(500, str(exc), "INTERNAL_ERROR")
 
-
 async def handle_categories(request: Request, ctx=Depends(get_auth_ctx)):
     try:
         return ok({"categories": await asyncio.to_thread(artifacts.categories)})
     except Exception as exc:  # noqa: BLE001
         return fail(500, str(exc), "INTERNAL_ERROR")
-
 
 async def handle_file(request: Request, aid: str, ctx=Depends(get_auth_ctx)):
     """GET /api/artifacts/file/<id> —— 安全流出文件（仅限统一产物目录）。"""
@@ -67,7 +58,6 @@ async def handle_file(request: Request, aid: str, ctx=Depends(get_auth_ctx)):
     except Exception as exc:  # noqa: BLE001
         return fail(500, str(exc), "INTERNAL_ERROR")
 
-
 def _remove_under_artifacts(ap) -> bool:
     """在统一产物目录内删除文件，绕过宿主对 server 注入的 SAFE_DELETE 拦截。"""
     try:
@@ -84,7 +74,6 @@ def _remove_under_artifacts(ap) -> bool:
     except Exception:  # noqa: BLE001
         pass
     return False
-
 
 async def handle_delete(request: Request, aid: str, ctx=Depends(get_auth_ctx)):
     """DELETE /api/artifacts/<id> —— 删除登记项，按需删除磁盘副本。"""

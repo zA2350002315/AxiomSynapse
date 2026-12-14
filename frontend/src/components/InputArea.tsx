@@ -1,4 +1,4 @@
-﻿import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useConsole } from "../store/console";
 import { askConfirm, toast, useUi } from "../store/ui";
 import { fetchModelsConfig, fetchSettings, saveDefaultModel } from "../lib/api";
@@ -11,9 +11,6 @@ import { AttachmentBar } from "./input/AttachmentBar";
 import { SlashMenu, type SlashCmd } from "./input/SlashMenu";
 import { useConnectionStatus } from "../hooks/useConnectionStatus";
 
-/* ================= 底部输入区 =================
-   文本框（Enter 发送 / Shift+Enter 换行）+ 附件 + 工作目录按钮 + 发送/停止 + 拖拽上传。
-   模型快捷切换：点当前模型名 → 弹出所有连接的 chat 模型 → 点击即切（同步持久默认）。 */
 export default function InputArea() {
   const busy = useConsole((s) => (s.active ? s.busyThreads.has(s.active) : false));
   const attachments = useConsole((s) => s.attachments);
@@ -30,8 +27,6 @@ export default function InputArea() {
   const modelLabel = useConsole((s) => s.modelLabel);
   const { isConnected } = useConnectionStatus();
 
-  /* ---------- 斜杠命令（2026-09-04，对标 Codex/CC 的效率入口） ----------
-     产品判据：命令是"动作的名字"，不是新按钮——全部映射到已有能力。 */
   const clearThread = useConsole((s) => s.clearThread);
   const switchTab = useUi((s) => s.switchTab);
   const setRightView = useUi((s) => s.setRightView);
@@ -106,7 +101,6 @@ export default function InputArea() {
   };
 
   const openModels = () => {
-    // 每次打开时刷新配置（设置页添加新模型后能立即看到）
     if (!mOpen) {
       loadModels();
       setTplOpen(false);
@@ -127,15 +121,12 @@ export default function InputArea() {
     try {
       await saveDefaultModel(m.id); // 持久默认（与设置页行为一致）
     } catch {
-      // 本会话切换已生效，但下次刷新会回退——必须提示用户
       toast("已切换本会话模型，但保存默认配置失败");
     }
     useConsole.getState().setModel(m.id, m.label);
     setMOpen(false);
   };
 
-  // 统一取 store 的 modelLabel（启动时由配置解析、切换时由 selection 透传），
-  // 不再依赖本地 mCfg 是否已加载——避免未点开🧠前显示原始 id、点开后显示标签的不一致。
   const currentLabel = modelLabel || model || "选择模型";
 
   const taRef = useRef<HTMLTextAreaElement>(null);
@@ -163,7 +154,6 @@ export default function InputArea() {
     ta.style.height = Math.min(ta.scrollHeight, 260) + "px";
   };
 
-  /* 快捷指令 chips（空状态欢迎屏）预填：订阅 ui store 的 prefillText */
   const prefillText = useUi((s) => s.prefillText);
   const prefillSeq = useUi((s) => s.prefillSeq);
   useEffect(() => {
@@ -176,14 +166,12 @@ export default function InputArea() {
   }, [prefillSeq, prefillText]);
   useEffect(() => () => { if (autoSizeRaf.current !== null) cancelAnimationFrame(autoSizeRaf.current); }, []);
 
-  /* ---------- 键盘层（T6）：slash 弹层键盘导航 + Esc 停止/关弹层 + 输入历史 ---------- */
   const [slashIdx, setSlashIdx] = useState(0);
   const histRef = useRef<string[]>([]);
   const histIdxRef = useRef(-1);
   const draftTimerRef = useRef<number | null>(null);
   const prevActiveRef = useRef<string | null>(null);
 
-  /* ---------- 草稿自动保存：按会话 ID 存 localStorage，切换会话恢复 ---------- */
   const draftKey = () => "axiom_draft_" + (active || "new");
   const saveDraft = (text: string) => {
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
@@ -217,8 +205,6 @@ export default function InputArea() {
     catch { histRef.current = []; }
   }, []);
 
-  /* 切换会话时：先把当前 textarea 内容立即 flush 到旧会话草稿（500ms 防抖未触发的部分），
-     再恢复新会话草稿，避免快速切走丢失最后输入 */
   useEffect(() => {
     const prev = prevActiveRef.current;
     if (prev && prev !== active) {
@@ -286,7 +272,6 @@ export default function InputArea() {
 
   const [slashDraft, setSlashDraft] = useState("");
 
-  /* ---------- Prompt 模板库（P1，2026-09-06） ---------- */
   const [tplOpen, setTplOpen] = useState(false);
   const tplRef = useRef<HTMLDivElement>(null);
   const [customTpls, setCustomTpls] = useState<{ name: string; content: string }[]>([]);
@@ -381,10 +366,8 @@ export default function InputArea() {
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // 中文输入法组词中：Enter/方向键属于候选操作，不劫持（否则选词即误发送）
     if (e.nativeEvent.isComposing) return;
     const ta = e.currentTarget;
-    // slash 弹层开着：↑↓ 选择 / Tab 补全 / Enter 直接执行
     if (slashMatches.length > 0 && !helpOpen) {
       if (e.key === "ArrowDown") { e.preventDefault(); setSlashIdx((i) => (i + 1) % slashMatches.length); return; }
       if (e.key === "ArrowUp") { e.preventDefault(); setSlashIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length); return; }
@@ -406,7 +389,6 @@ export default function InputArea() {
         setHelpOpen(false);
         return;
       }
-      // busy 状态下 Esc 停止生成
       if (busy) {
         e.preventDefault();
         e.stopPropagation();
@@ -417,7 +399,6 @@ export default function InputArea() {
       }
       return;
     }
-    // 输入历史：↑ 召回（空输入或已在导航中），↓ 前进到末尾回空
     if (e.key === "ArrowUp" && !e.shiftKey && slashMatches.length === 0 &&
         (ta.value === "" || histIdxRef.current !== -1)) {
       e.preventDefault();

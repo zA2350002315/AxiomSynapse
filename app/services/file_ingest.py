@@ -1,15 +1,4 @@
-"""文件摄取：类型识别 + 安全保存 + 文本提取（供上传附件与 agent 分析使用）。
-
-覆盖：
-- 文本类（txt/md/csv/json/代码/日志等）：UTF-8 读取，超长截断；
-- Office（docx/xlsx/pptx）：**标准库 zipfile + XML 提取**（不依赖第三方库）：
-  docx 取 document.xml 的 <w:t>；xlsx 取 sharedStrings + sheet 单元格；pptx 取 slide 的 <a:t>；
-- PDF：pypdf 提取文本（分页）；
-- 图片（png/jpg/gif/webp/bmp）：头部解析宽高/格式（不装 PIL）；
-- 其它二进制：只给元信息，不提取内容。
-
-保存路径：<工作目录>/uploads/<thread_id>/<文件名>（与自定义工作目录闭环，用户可直接看到文件）。
-"""
+"""文件摄取：类型识别 + 安全保存 + 文本提取（供上传附件与 agent 分析使用）。"""
 from __future__ import annotations
 
 import io
@@ -36,13 +25,11 @@ OFFICE_EXTS = {".docx", ".xlsx", ".pptx"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"}
 PDF_EXTS = {".pdf"}
 
-# docx/xlsx/pptx 内嵌 XML 的 namespace 前缀映射（标准 office 命名）
 _NS = {
     "w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
     "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
     "sst": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
 }
-
 
 @dataclass
 class IngestedFile:
@@ -56,13 +43,11 @@ class IngestedFile:
     note: str = ""       # 补充说明（如"图片无视觉/PDF 无文本层"）
     meta: Dict[str, object] = field(default_factory=dict)
 
-
 def _safe_name(name: str) -> str:
     """文件名清洗：只保留 basename，防路径穿越；空名兜底。"""
     name = Path(name or "file").name
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip()
     return name[:120] or "file"
-
 
 def _head_bytes(data: bytes) -> str:
     """图片头部解析 → 格式/宽高（PNG/JPEG/GIF/WebP/BMP）。"""
@@ -96,11 +81,9 @@ def _head_bytes(data: bytes) -> str:
         pass
     return "图片"
 
-
 def _extract_docx(data: bytes, limit: int) -> str:
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         xml = z.read("word/document.xml").decode("utf-8", "replace")
-    # 段落按 </w:p> 分行，取 <w:t> 文本
     paras = re.findall(r"<w:p[ >].*?</w:p>", xml, re.S)
     texts = []
     for p in paras:
@@ -108,7 +91,6 @@ def _extract_docx(data: bytes, limit: int) -> str:
         if t.strip():
             texts.append(t)
     return "\n".join(texts)[:limit]
-
 
 def _extract_xlsx(data: bytes, limit: int) -> str:
     import xml.etree.ElementTree as ET
@@ -138,7 +120,6 @@ def _extract_xlsx(data: bytes, limit: int) -> str:
                     rows_out.append(" | ".join(cells))
         return "\n".join(rows_out)[:limit]
 
-
 def _extract_pptx(data: bytes, limit: int) -> str:
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         texts = []
@@ -148,7 +129,6 @@ def _extract_pptx(data: bytes, limit: int) -> str:
             if t.strip():
                 texts.append(t)
     return "\n".join(texts)[:limit]
-
 
 def _extract_pdf(data: bytes, limit: int) -> str:
     from pypdf import PdfReader
@@ -163,26 +143,21 @@ def _extract_pdf(data: bytes, limit: int) -> str:
                 break
     return "\n".join(pages)[:limit]
 
-
 def ingest_file(data: bytes, name: str, thread_id: str = "default",
                 workdir: Optional[Path] = None) -> IngestedFile:
     """保存 + 提取。返回 IngestedFile；超限抛 ValueError。"""
     with _INGEST_LOCK:
         return _ingest_file(data, name, thread_id, workdir)
 
-
 def _ingest_file(data: bytes, name: str, thread_id: str,
                  workdir: Optional[Path]) -> IngestedFile:
     if len(data) > MAX_BYTES:
         raise ValueError(f"文件超过 {MAX_BYTES // 1024 // 1024}MB 上限")
     wd = workdir or _upload_root()
-    # thread_id 直接来自 HTTP 入参（/api/upload 表单字段）：未净化会被 ../../ 穿越出
-    # 上传根目录，进而在任意位置 mkdir + 写文件
     sub = wd / "uploads" / (_safe_name(thread_id or "default") or "default")
     sub.mkdir(parents=True, exist_ok=True)
 
     safe = _safe_name(name)
-    # 重名加时间戳，避免覆盖
     final = sub / safe
     n = 0
     while final.exists():
@@ -236,17 +211,14 @@ def _ingest_file(data: bytes, name: str, thread_id: str,
         path=str(final), preview=preview, note=note,
     )
 
-
 def upload_root(workdir: Optional[Path] = None) -> Path:
     return _upload_root(workdir)
-
 
 def _upload_root(workdir: Optional[Path] = None) -> Path:
     if workdir is not None:
         return workdir
     from app.infra import sandbox
     return sandbox._workdir()
-
 
 def attachment_to_prompt(att: Dict) -> str:
     """把附件信息转成注入 agent 上下文的提示文本。"""

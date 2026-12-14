@@ -13,7 +13,6 @@ export function resolveModelLabel(cfg: ModelsConfig | null, id: string): string 
   return m?.label || m?.model || id;
 }
 
-/* 上传中占位：key 自增 + AbortController 映射（模块级，不进 store，避免 persist 序列化） */
 let _uploadKey = 0;
 export const uploadCtrls = new Map<number, AbortController>();
 export function nextUploadKey(): number {
@@ -42,14 +41,12 @@ function _flushLsWrite() {
   try {
     localStorage.setItem(_lsPendingWrite.name, JSON.stringify(_lsPendingWrite.value));
   } catch {
-    /* 隐私模式 / 配额满：忽略，内存态仍可用 */
   }
   _lsPendingWrite = null;
 }
 
 if (typeof window !== "undefined") {
   window.addEventListener("beforeunload", _flushLsWrite);
-  // pagehide 比 beforeunload 在移动端/刷新场景更可靠，双保险
   window.addEventListener("pagehide", _flushLsWrite);
 }
 
@@ -65,7 +62,6 @@ export const legacyStorage: PersistStorage<PersistedState> = {
     }
   },
   setItem: (name, value) => {
-    // 防抖合并：流式输出时每秒数十次写入，只保留最新一次，300ms 后落盘
     _lsPendingWrite = { name, value: value.state as PersistedState };
     if (_lsWriteTimer !== null) return;
     _lsWriteTimer = window.setTimeout(() => {
@@ -74,7 +70,6 @@ export const legacyStorage: PersistStorage<PersistedState> = {
     }, 300);
   },
   removeItem: (name) => {
-    // 移除前先 flush 待写数据，避免 remove 被后续防抖写覆盖
     _flushLsWrite();
     localStorage.removeItem(name);
   },

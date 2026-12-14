@@ -18,7 +18,6 @@ const QUICK_STARTS = [
     prompt: "我想和你一起讨论一个想法：\n\n请帮我梳理目标、可选方案和下一步。" },
 ];
 
-/* 空状态：Codex 风格居中任务编排器（大输入框 + 模型/目录胶囊 + 对话/执行切换） */
 export function EmptyState() {
   const [text, setText] = useState("");
   const [mode, setMode] = useState<"ask" | "code">("code");

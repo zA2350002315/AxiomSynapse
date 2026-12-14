@@ -9,7 +9,6 @@ logger = logging.getLogger("synapse.db-maintenance")
 
 from app.app_paths import WRITABLE_DIR as _PROJECT_ROOT
 
-
 def prune_checkpoints(db_path: str | None = None, max_age_days: float = 30.0, keep_recent: int = 20) -> int:
     """清理旧会话检查点：超过 max_age_days 的删除；超 keep_recent 个时删最旧的。"""
     from app.infra.storage import db_path as _resolve
@@ -20,10 +19,8 @@ def prune_checkpoints(db_path: str | None = None, max_age_days: float = 30.0, ke
     deleted = 0
     try:
         with sqlite3.connect(path) as c:
-            # 按时间删
             cur = c.execute("DELETE FROM checkpoints WHERE updated_at < ?", (cutoff,))
             deleted += cur.rowcount
-            # 超数量时删最旧的
             cnt = c.execute("SELECT COUNT(*) FROM checkpoints").fetchone()[0]
             if cnt > keep_recent:
                 cur = c.execute(
@@ -37,7 +34,6 @@ def prune_checkpoints(db_path: str | None = None, max_age_days: float = 30.0, ke
     except Exception as e:
         logger.warning("checkpoint prune failed: %s", e)
     return deleted
-
 
 def run_all_maintenance() -> dict:
     """启动时执行所有数据库维护。返回各库清理条数。"""

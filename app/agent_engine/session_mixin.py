@@ -4,14 +4,12 @@ from __future__ import annotations
 from typing import Any, List
 from app.agent_engine.services.session import SessionService
 
-
 def _sess(owner: Any) -> SessionService:
     svc = owner.__dict__.get("_session_service")
     if svc is None:
         svc = SessionService(owner)
         owner.__dict__["_session_service"] = svc
     return svc
-
 
 class SessionMixin:
     @property

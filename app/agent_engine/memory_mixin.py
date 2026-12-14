@@ -4,14 +4,12 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 from app.agent_engine.services.memory import MemoryService, logger  # noqa: F401
 
-
 def _mem(owner: Any) -> MemoryService:
     svc = owner.__dict__.get("_memory_service")
     if svc is None:
         svc = MemoryService(owner)
         owner.__dict__["_memory_service"] = svc
     return svc
-
 
 class MemoryMixin:
     _CONV_DISTILL_TRIGGER = MemoryService._CONV_DISTILL_TRIGGER

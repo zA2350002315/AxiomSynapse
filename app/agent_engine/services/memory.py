@@ -1,14 +1,4 @@
-"""memory_mixin.py — 记忆蒸馏、会话提炼、长任务存档相关方法。
-
-从 agent_engine.py 拆分，包含 4 个方法 + 4 个类常量：
-- 长任务自动存档（_autosave_long_task）
-- 会话提炼（_maybe_distill_conversation）
-- 记忆主题归档（_distill_memories）
-- 记忆摘要文档生成（_regen_brief_doc）
-- 类常量（_CONV_DISTILL_TRIGGER / _CONV_DISTILL_PROMPT / _DISTILL_PROMPT / _BRIEF_PROMPT）
-
-注意：_finalize 方法因复杂度较高（约 130 行，引用大量模块级常量），保留在 __init__.py 中。
-"""
+"""memory_mixin.py — 记忆蒸馏、会话提炼、长任务存档相关方法。"""
 from __future__ import annotations
 from app.config import get_config
 from app.services.state_schema import sp
@@ -25,8 +15,6 @@ from synapse_agent import SynapseState
 from app.models.models_config import configured_default_model
 
 logger = logging.getLogger("synapse_agent.agent_engine.memory")
-
-
 
 class MemoryService:
     """显式组合的记忆蒸馏、速览重生成与长任务自动存档服务（依赖注入 agent）。"""
@@ -85,18 +73,7 @@ class MemoryService:
 
     async def _maybe_distill_conversation(self, thread_id: str, user_text: str,
                                           reply: str) -> None:
-        """会话提炼（P0 记忆漏斗·治"记不住"）：收尾后台抽 0~2 条事实/偏好。
-
-        触发闸：信号正则命中（宽，宁多勿漏）+ 同线程 300s 节流（防每轮都烧 token）；
-        提炼 prompt 自带宁缺毋滥 + quote 可溯源约束，不中即空数组零落库。
-
-        落库分流（信任阶梯不破）：
-        - asserted=true 且 quote 可在用户原文找到 → add(source=user, evidence=quote)
-          直入 active——这是用户亲口断言，与 capture_user_directive 同级可信；
-        - quote 校验不过（模型声称断言但原话对不上）→ 降级 note_candidate 防幻觉；
-        - asserted=false（模型推断）→ note_candidate，同内容 2 次出现自动转正。
-        任何失败静默——后台任务，提炼失败绝不影响主流程。
-        """
+        """会话提炼（P0 记忆漏斗·治"记不住"）：收尾后台抽 0~2 条事实/偏好。"""
         _agent = self._agent
         if not get_config().memory.mem_conv_distill:
             _agent._distill_log(f"SKIP config_off thread={thread_id[-8:]}")
@@ -109,7 +86,6 @@ class MemoryService:
         if ts is None:
             ts = _agent._distill_ts = {}
         now = time.time()
-        # 防内存泄漏：每次触发时清理超过 10 分钟的过期条目（已结束会话的时间戳）
         if len(ts) > 100:
             cutoff = now - 600.0
             for _k in [k for k, v in ts.items() if v < cutoff]:
@@ -147,8 +123,6 @@ class MemoryService:
             if not content:
                 continue
             asserted = bool(it.get("asserted"))
-            # quote 校验：声称 user 断言但原话在用户消息里找不到 → 降级推断（防幻觉造假）
-            # 取 quote 前 40 字（比 24 字更严格），且要求 quote 长度 ≥ 8（太短无校验意义）
             if asserted and quote and len(quote) >= 8 and quote[:40] not in text:
                 asserted = False
             try:
@@ -169,11 +143,7 @@ class MemoryService:
             _agent._distill_log(f"RESULT thread={thread_id[-8:]} added=0 cand=0 (LLM returned nothing usable)")
 
     async def _distill_memories(self) -> None:
-        """记忆主题归档（M5.5）：闲置 user 事实 → 主题条目（consolidate 同频）。
-
-        只压缩不新增；preference 不参与；原条目 retract(superseded_by) 留痕；
-        任何失败静默跳过——记忆原样保留，零损害。
-        """
+        """记忆主题归档（M5.5）：闲置 user 事实 → 主题条目（consolidate 同频）。"""
         _agent = self._agent
         if not get_config().memory.memory_distill:
             return
@@ -219,26 +189,17 @@ class MemoryService:
             logger.debug("memory distill partial: %s", exc)
         if n_new:
             logger.info("[memory-distill] 主题归档：%d 条闲置事实 → %d 条主题条目", n_old, n_new)
-        # 归档完成后链式刷新摘要文档（MEMORY.md 层），保持注入内容不过期
         try:
             await _agent._regen_brief_doc()
         except Exception as exc:  # noqa: BLE001 - 摘要刷新失败不影响归档成果
             logger.debug("brief regen skipped: %s", exc)
 
     async def _regen_brief_doc(self) -> str:
-        """从 user 事实蒸馏生成记忆摘要文档（MEMORY.md 层），落库并返回。
-
-        修复（2026-09-05）：蒸馏按钮在非聊天上下文触发时 `_active_model()` 为 None，
-        会回落到 router 默认模型（= models.json 首个注册模型 `deepseek/deepseek-v4-flash`，
-        该 key 余额不足 402），LLM 调用抛错被 `run_coroutine_threadsafe` 静默吞掉、
-        摘要永远空白。现显式回落到 `configured_default_model()`（用户设定的可用默认模型）。
-        LLM 失败则向上抛，由 api_memory 的 done_callback 记录，不本地兜底。
-        """
+        """从 user 事实蒸馏生成记忆摘要文档（MEMORY.md 层），落库并返回。"""
         _agent = self._agent
         facts = [mm for mm in _agent._memory.all()
                  if mm.get("source") == "user" and mm.get("status") == "active"]
         if not facts:
-            # 无 active user 事实时清掉旧摘要，避免过期内容残留
             try:
                 _agent._memory.set_doc("")
             except Exception as e:

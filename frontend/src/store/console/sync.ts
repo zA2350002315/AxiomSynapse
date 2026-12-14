@@ -2,10 +2,6 @@ import { delJson, postJson } from "../../lib/api";
 import { ws } from "../../lib/ws";
 import type { Session } from "../../types";
 
-/* ---------- syncThread 失败重试队列 ----------
-   网络抖动/后端重启瞬间 syncThread 失败时，消息只存在 localStorage。
-   失败的会话进入重试队列，指数退避（2s/4s/8s）最多重试 3 次；
-   网络恢复（onReconnected）时立即冲刷全部待重试项。 */
 interface SyncRetryItem {
   session: Session;
   action: string;
@@ -66,7 +62,6 @@ export function readSyncMeta(): SyncMeta {
       };
     }
   } catch {
-    /* 损坏按空处理，下次写入自愈 */
   }
   return { pending: [], tombstones: [] };
 }
@@ -75,7 +70,6 @@ export function writeSyncMeta(m: SyncMeta) {
   try {
     localStorage.setItem(SYNC_META_KEY, JSON.stringify(m));
   } catch {
-    /* 配额满：重试队列仍在内存兜底 */
   }
 }
 

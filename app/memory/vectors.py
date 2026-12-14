@@ -8,10 +8,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 _VEC_CACHE_MAX = 4096
 
-
 def _vec_norm(vec: Tuple[float, ...] | List[float]) -> float:
     return math.sqrt(sum(v * v for v in vec)) or 1.0
-
 
 class _MemoryVectorMixin:
     def _vec_cache_store(self) -> Dict[Tuple[str, int, int], Tuple[Tuple[float, ...], float]]:
@@ -36,7 +34,6 @@ class _MemoryVectorMixin:
             return None
         entry = (vec, _vec_norm(vec))
         if len(cache) >= _VEC_CACHE_MAX:
-            # 简单淘汰最旧的 1/4，避免长跑内存膨胀
             for old_k in list(cache)[: _VEC_CACHE_MAX // 4]:
                 cache.pop(old_k, None)
         cache[key] = entry

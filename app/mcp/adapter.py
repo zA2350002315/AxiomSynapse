@@ -1,19 +1,4 @@
-"""MCPToolAdapter — 官方 mcp SDK 客户端，将 stdio / Streamable HTTP MCP Server 的工具动态接入 AxiomSynapse ToolRegistry。
-
-实现基于官方 ``mcp`` SDK（ClientSession + stdio_client / streamablehttp_client），不再手写 JSON-RPC 协议。
-对外接口与旧版保持一致：``initialize()`` / ``close()`` / ``list_tools()`` /
-``call_tool()`` / ``register_to_synapse()``，上层（agent_engine / mcp_servers）零改动。
-
-两种传输模式（2026-08-28 起）::
-
-    MCPToolAdapter(command=["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"])  # stdio 子进程
-    MCPToolAdapter(url="http://host:port/mcp")                                               # Streamable HTTP（常驻 HTTP MCP 服务）
-
-运行 Demo::
-
-    python mcp_adapter.py            # 客户端模式：启动 mock MCP Server 子进程并完整演示
-    python mcp_adapter.py --mcp-server   # 子进程模式：作为 mock stdio MCP Server 运行（官方 MCPServer）
-"""
+"""MCPToolAdapter — 官方 mcp SDK 客户端，将 stdio / Streamable HTTP MCP Server 的工具动态接入 AxiomSynapse ToolRegistry。"""
 from __future__ import annotations
 
 import asyncio
@@ -26,7 +11,6 @@ import sys
 import importlib.metadata as _im
 from dataclasses import dataclass
 from pathlib import Path
-
 
 from typing import Any, Dict, List, Optional, Union
 
@@ -42,10 +26,6 @@ import logging
 logger = logging.getLogger(__name__)
 from mcp.server.mcpserver import Image, MCPServer
 
-# 版本护栏：本适配层按 mcp 2.x 编写（FastMCP→MCPServer、字段 snake_case、
-# read_timeout_seconds 收 float、streamable_http_client yield 二元组）。
-# requirements.txt 已声明 mcp>=2；若环境被降级（pip 副作用），此处立刻给出
-# 可读报错——否则失败会延迟到深层 import/请求时才炸，极难定位（2026-09-03 事故）。
 try:
     _mcp_v = _im.version("mcp")
     if int(_mcp_v.split(".")[0]) < 2:
@@ -61,18 +41,11 @@ from synapse_agent import SynapseError, ToolRegistry
 from synapse_agent.keys import TOOL_CALL_KEY
 import logging
 
-# ============================================================================
-# 适配器层异常与结果包装
-# ============================================================================
-
-
 class MCPRPCError(SynapseError):
     """MCP 传输层错误（RPC error / 超时 / 协议异常）。"""
 
-
 class MCPToolError(SynapseError):
     """MCP 工具执行层错误（服务端 isError=true）。"""
-
 
 @dataclass
 class MCPToolResult:
@@ -87,11 +60,7 @@ class MCPToolResult:
         return "\n".join(parts)
 
     def to_dict(self) -> Dict[str, Any]:
-        """转换为可安全 JSON 序列化的 Dict（供 ToolRegistry 的 result 使用）。
-
-        mcp 2.x：ImageContent 字段 mimeType → mime_type；对外键名保持
-        "mimeType" 不变（消费方为测试与前端展示）。
-        """
+        """转换为可安全 JSON 序列化的 Dict（供 ToolRegistry 的 result 使用）。"""
         return {
             "is_error": self.is_error,
             "text": self.text(),
@@ -105,25 +74,8 @@ class MCPToolResult:
             "structured": self.structured,
         }
 
-
-# ============================================================================
-# stdio MCP 客户端适配器（官方 mcp SDK）
-# ============================================================================
-
-
 class MCPToolAdapter:
-    """MCP Server 客户端（stdio / Streamable HTTP 双传输）：握手 → tools/list → 动态注册 → tools/call 透传。
-
-    用法::
-
-        # stdio 子进程模式（原有用法，完全兼容）
-        adapter = MCPToolAdapter(command=["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"])
-        # Streamable HTTP 模式（常驻 HTTP MCP 服务）
-        adapter = MCPToolAdapter(url="http://host:port/mcp", name="remote", timeout=200.0)
-        async with adapter:
-            names = adapter.register_to_synapse(registry)   # 自动注册全部 MCP 工具
-            result = await registry.acall("read_file", path="/tmp/x.txt")
-    """
+    """MCP Server 客户端（stdio / Streamable HTTP 双传输）：握手 → tools/list → 动态注册 → tools/call 透传。"""
 
     def __init__(
         self,
@@ -139,26 +91,12 @@ class MCPToolAdapter:
         sensitive_all: bool = False,
         tool_prefix: str = "",
     ) -> None:
-        """``include_tools``：只注册白名单内的工具（None=全量）。
-
-        大工具面 MCP（如官方 comfy-mcp 39 个工具）全量注入会把 wire schema 从
-        ~28k 撑到 ~89k 字符，直接压垮 prompt 缓存命中率与弱模型选择质量；
-        连接仍拉全量清单，仅注册阶段过滤——用不到的工具不进上下文。
-
-        ``sensitive_tools`` / ``sensitive_all``（2026-09-11 Bug4）：自定义 MCP
-        的写操作（如用户自接的数据库写入工具）不在硬编码 DEFAULT_SENSITIVE 里，
-        default 审批模式下不会挂起。经 mcp.json 显式标记：
-        ``"sensitive_tools": ["db_insert", ...]`` 或 ``"sensitive_all": true``
-        （整 server 全部工具视为敏感）；实际生效名以注册成功的为准。
-        """
+        """``include_tools``：只注册白名单内的工具（None=全量）。"""
         self._include: Optional[List[str]] = list(include_tools) if include_tools else None
         self._sensitive_tools: set = {str(t) for t in sensitive_tools} if sensitive_tools else set()
         self.sensitive_all: bool = bool(sensitive_all)
         self._tool_prefix: str = tool_prefix or ""
-        # 最近一次注册后实际应标记为敏感的工具名（由 effective_sensitive_names 计算，
-        # 引擎据此维护 self.sensitive；含 sensitive_all 展开结果）
         self.sensitive_applied: set = set()
-        # 传输模式二选一：url（Streamable HTTP，常驻服务）或 command（stdio 子进程）
         if not url and not command:
             raise ValueError("command 与 url 必须二选一")
         if url and command:
@@ -189,8 +127,6 @@ class MCPToolAdapter:
         self._tools: Dict[str, Dict[str, Any]] = {}
         self._server_info: Dict[str, Any] = {}
         self._initialized = False
-
-    # ---------- 生命周期 ----------
 
     @staticmethod
     def _resolve_npx(cmd: List[str]) -> List[str]:
@@ -232,10 +168,6 @@ class MCPToolAdapter:
     async def _initialize_once(self) -> "MCPToolAdapter":
         try:
             if self._url:
-                # Streamable HTTP 模式：常驻服务（任意 Streamable HTTP MCP），无子进程生命周期。
-                # mcp 2.x：streamable_http_client 不再收 timeout、只 yield (read, write)
-                # 二元组；超时经自建 http client 传入，且传入的 client 由调用方负责
-                # 关闭（见 close() 的 _http_client.aclose）。
                 self._http_client = create_mcp_http_client(
                     timeout=httpx2.Timeout(max(self.timeout, 30.0))
                 )
@@ -244,7 +176,6 @@ class MCPToolAdapter:
                 )
                 read, write = await self._client_ctx.__aenter__()
             else:
-                # stdio 模式：启动子进程（env 全量继承 + 覆盖）
                 env = dict(os.environ)
                 if self._env:
                     env.update(self._env)
@@ -254,12 +185,6 @@ class MCPToolAdapter:
                     env=env,
                     cwd=self._cwd,
                 )
-                # pythonw.exe 无控制台，sys.stderr 可能为 None，必须显式传 errlog
-                # 否则 server 子进程 stderr 写入失败会导致进程异常退出
-                # 按 adapter 名分文件，避免多 server 日志交错；超过 1MB 做一代轮转
-                # （现文件改名 .log.1 后新建，旧 .1 覆盖）——总占用上限约 2MB/adapter，
-                # 且不像直接 unlink 那样丢掉全部历史。轮转失败（句柄占用/权限）退回
-                # 追加写，绝不阻断建连。
                 errlog_dir = Path("data")
                 errlog_dir.mkdir(parents=True, exist_ok=True)
                 errlog_path = errlog_dir / f"mcp_stderr_{self.name}.log"
@@ -274,7 +199,6 @@ class MCPToolAdapter:
                 self._errlog = open(errlog_path, "a", encoding="utf-8")
                 self._client_ctx = stdio_client(params, errlog=self._errlog)
                 read, write = await self._client_ctx.__aenter__()
-            # 以下握手 / tools/list / call_tool 两种传输完全复用
             self._session_ctx = ClientSession(read, write, read_timeout_seconds=max(self.timeout, 60.0))
             self._session = await self._session_ctx.__aenter__()
             init = await self._session.initialize()
@@ -305,9 +229,6 @@ class MCPToolAdapter:
             await self.close()
             raise MCPRPCError(f"MCP request 'initialize' 超时（>{self.timeout}s）") from exc
         except BaseException as exc:  # noqa: BLE001 - 统一包装为可读错误
-            # 控制流信号不是 MCP 故障：必须原样穿透。否则 Ctrl+C 触发的
-            # KeyboardInterrupt（以及 SystemExit）会被包装成 MCPRPCError，
-            # 表现为「Ctrl+C 杀不掉进程」。CancelledError 仍按原逻辑归类为连接中断。
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                 raise
             await self.close()
@@ -321,9 +242,6 @@ class MCPToolAdapter:
                 isinstance(exc, asyncio.CancelledError)
                 or "connect" in lowered or "refused" in lowered or "10061" in detail
             ):
-                # Streamable HTTP 连不上时 task group 取消 scope，裸 CancelledError
-                # 无信息量——归类为「服务未启动」并带上 url（真外层取消场景极少且
-                # 异常仍会向上抛，只是文案更可读）。
                 detail = f"HTTP 连接失败（服务未启动？）：{self._url}"
             raise MCPRPCError(f"MCP initialize 失败: {detail}") from exc
 
@@ -347,7 +265,6 @@ class MCPToolAdapter:
         self._http_client = None
         self._session = None
         self._initialized = False
-        # 关闭 stderr 日志文件
         errlog = getattr(self, "_errlog", None)
         if errlog is not None:
             try:
@@ -357,9 +274,6 @@ class MCPToolAdapter:
             self._errlog = None
 
     async def reconnect(self) -> bool:
-        # Reconnect after runtime crash: close old connection, then re-initialize.
-        # Used by dead-group auto-recovery. On success, caller re-registers tools
-        # and clears failure counters.
         try:
             await self.close()
             await self.initialize()
@@ -370,10 +284,7 @@ class MCPToolAdapter:
             return False
 
     def is_alive(self) -> bool:
-        # Connection alive (initialized and session non-null).
         return self._initialized and self._session is not None
-
-    # ---------- 工具查询 / 调用 ----------
 
     async def list_tools(self) -> List[Dict[str, Any]]:
         """返回服务端工具清单（含 name / description / inputSchema）。"""
@@ -384,9 +295,6 @@ class MCPToolAdapter:
         if name not in self._tools:
             raise MCPRPCError(f"未知 MCP 工具 '{name}'（可用: {sorted(self._tools)}）")
         if self._session is None:
-            # 文案须含 transport closed 特征：死组分类器（_is_transport_failure）
-            # 据此把"重连窗口/已关闭"期间的调用计入传输故障，组保持下线直至恢复，
-            # 而不是被当成普通业务错误反复空转（2026-09-11 Bug5）
             raise MCPRPCError("MCP 连接不可用（transport closed：server 已关闭或重连中）")
         from jsonschema import Draft202012Validator
         schema = self._tools[name].get("inputSchema") or {}
@@ -395,11 +303,6 @@ class MCPToolAdapter:
             path = ".".join(str(part) for part in issue.path) or "arguments"
             return MCPToolResult(is_error=True, content=[{
                 "type": "text", "text": f"参数校验失败（MCP {name}.{path}）：{issue.message}"}])
-        # 独立调用超时（2026-09-11）：不能只依赖 ClientSession 的 read_timeout——
-        # server 半开/死锁时 read_timeout 口径依赖 SDK 实现，且 node 级超时触发后
-        # 无法表达"取消这次 RPC"。wait_for 到点会 cancel 底层调用，异常归类为
-        # 传输层故障（_is_transport_failure 命中 "timeout"），死组检测据此下线+重连。
-        # 超时口径与握手一致（timeout 下限 30s；comfyui 这类慢工具用 timeout=300）。
         call_timeout = max(float(self.timeout), 15.0)
         try:
             result = await asyncio.wait_for(
@@ -409,8 +312,6 @@ class MCPToolAdapter:
         except MCPRPCError:
             raise
         except asyncio.TimeoutError as exc:
-            # wait_for 取消底层调用后，MCP SDK 的 pending request 状态可能损坏，
-            # 导致后续调用同一 session 永久挂起。立即销毁 session，让死组检测+重连建新的。
             try:
                 if self._session is not None:
                     await self._session.close()
@@ -423,9 +324,6 @@ class MCPToolAdapter:
             ) from exc
         except Exception as exc:  # noqa: BLE001
             detail = f"{type(exc).__name__}: {exc}"
-            # 参数不匹配类失败（服务端 rejected / TypeError）必须回传正确 schema——
-            # 否则模型只能对着裸 "TypeError" 瞎猜重试 → 死循环（2026-09-03 实测：
-            # fetch_template 被传成 template= 而正确是 name=，模型复读 6 轮）。
             schema = (self._tools.get(name) or {}).get("inputSchema") or {}
             props = list((schema.get("properties") or {}).keys())
             _low = detail.lower()
@@ -444,9 +342,6 @@ class MCPToolAdapter:
             elif isinstance(c, dict):
                 content.append(c)
             else:
-                # 兜底：非结构化原始文本（如 comfy-mcp 偶发失败返回 raw str 而非 Content 对象）
-                # 包装成标准 text content 避免 AttributeError: 'str' has no 'model_dump'
-                # 这修复了 get_template/fetch_template 的 TypeError 崩溃（session 记录里的 34414/34416 就是这个错）
                 content.append({"type": "text", "text": str(c)})
         return MCPToolResult(
             content=content,
@@ -454,15 +349,8 @@ class MCPToolAdapter:
             structured=getattr(result, "structuredContent", None),
         )
 
-    # ---------- 动态注册到 AxiomSynapse ----------
-
     def register_to_synapse(self, registry: ToolRegistry) -> List[str]:
-        """把拉取到的全部 MCP 工具注册进 ToolRegistry，返回注册的工具名列表。
-
-        同名跳过：本地内建工具（source=None）优先——MCP server 同名工具（如
-        filesystem 的 edit_file 撞内建 edit_file）跳过注册即可；曾因抛
-        SynapseError 导致整个 server 被容错跳过、平白丢失该 server 全部工具。
-        """
+        """把拉取到的全部 MCP 工具注册进 ToolRegistry，返回注册的工具名列表。"""
         adapter = self
         names: List[str] = []
         skipped: List[str] = []
@@ -494,28 +382,14 @@ class MCPToolAdapter:
             names.append(reg_name)
         if skipped:
             logger.info(f"[mcp:{self.name}] 跳过与内建工具同名的 MCP 工具: {skipped}")
-        # 敏感标记实际生效集（2026-09-11 Bug4）：sensitive_all 展开为本次注册的
-        # 全部工具，再与 sensitive_tools 取并集；只保留真正注册成功的名字
-        # （撞名跳过/白名单过滤掉的不算）。引擎据此更新 self.sensitive。
         _want = set(self._sensitive_tools)
         if self.sensitive_all:
             _want |= set(names)
         self.sensitive_applied = _want & set(names)
         return names
 
-
-# ============================================================================
-# Mock MCP Server（官方 MCPServer 实现，stdio）—— 供 Demo 与测试使用
-# ============================================================================
-
-
 def mock_stdio_server() -> None:
-    """mock stdio MCP Server（官方 MCPServer）：echo / add / cat_image 三个工具。
-
-    用法::
-
-        python mcp_adapter.py --mcp-server
-    """
+    """mock stdio MCP Server（官方 MCPServer）：echo / add / cat_image 三个工具。"""
     mcp = MCPServer("mock-stdio-server")
 
     @mcp.tool()
@@ -539,15 +413,10 @@ def mock_stdio_server() -> None:
 
     mcp.run(transport="stdio")
 
-
-# ============================================================================
-# Demo：启动 mock MCP Server → MCPToolAdapter 自动注册 → AxiomSynapse tool_executor 调用
-# ============================================================================
 if __name__ == "__main__":
 
     async def main() -> None:
         registry = ToolRegistry()
-        # 子进程启动 mock MCP Server（本文件 --mcp-server 模式）
         adapter = MCPToolAdapter(
             command=[sys.executable, os.path.abspath(__file__), "--mcp-server"],
             name="mock-stdio",
@@ -568,7 +437,6 @@ if __name__ == "__main__":
             for spec in registry.list_tools():
                 print(f"    - {spec.name}: {spec.description}")
 
-            # ---- AxiomSynapse 图：tool_executor 节点调用 MCP 工具 ----
             from synapse_agent import SynapseGraph, SynapseState
 
             app = SynapseGraph(state_schema=SynapseState)

@@ -13,8 +13,6 @@ import type {
 } from "../../types";
 import { delJson, getJson, invalidateCache, memoGet, postJson, safeGet } from "./client";
 
-/* ---------------- 技能库 ---------------- */
-
 export const fetchSkills = () =>
   memoGet<{ skills: SkillMeta[]; count: number }>("/api/skills", { skills: [], count: 0 });
 
@@ -33,8 +31,6 @@ export const deleteSkill = (name: string) =>
 export const importSkill = (url: string, name?: string) =>
   postJson<{ imported: string[] }>("/api/skills/import", { url, name: name || undefined }).then((r) => { invalidateCache("/api/skills"); return r; });
 
-/* ---------------- 记忆 ---------------- */
-
 export const fetchMemories = () =>
   safeGet<{ memories: MemoryItem[] }>("/api/memories", { memories: [] });
 
@@ -45,23 +41,15 @@ export const clearMemories = () => postJson<{ ok?: boolean }>("/api/memories", {
 
 export const deleteMemory = (id: number) => delJson<{ ok?: boolean }>(`/api/memories?id=${id}`);
 
-
-/* ---------------- 目录浏览 / 工作目录 ---------------- */
-
 export const browseDir = (path: string) =>
   getJson<BrowseResponse>(`/api/browse?path=${encodeURIComponent(path)}`);
 
 export const mkdirPath = (path: string) =>
   postJson<BrowseResponse>("/api/browse", { action: "mkdir", path });
 
-/* ---------------- 执行轨迹 ---------------- */
-
 export function fetchTrace(): Promise<{ events: TraceEvent[] }> {
   return safeGet<{ events: TraceEvent[] }>("/api/trace", { events: [] });
 }
-
-
-/* ---------------- 产物登记册 ---------------- */
 
 export function fetchArtifacts(params?: {
   type?: string | null;
@@ -87,8 +75,6 @@ export async function deleteArtifact(id: string): Promise<boolean> {
   }
 }
 
-/* ---------------- 上传 ---------------- */
-
 export async function uploadFile(file: File, threadId: string, signal?: AbortSignal): Promise<UploadedFile[]> {
   const fd = new FormData();
   fd.append("file", file);
@@ -98,8 +84,6 @@ export async function uploadFile(file: File, threadId: string, signal?: AbortSig
   if (!r.ok || !d.ok) throw new Error(d.error || "上传失败");
   return d.data?.files || [];
 }
-
-/* ---------------- 对话 ---------------- */
 
 export const stopGeneration = (thread_id: string | null) =>
   postJson<{ ok?: boolean }>("/api/stop", { thread_id });
@@ -114,7 +98,6 @@ export function toWireMessages(msgs: ChatMessage[]): { role: string; content: Ms
     .map((m) => ({ role: m.role, content: m.content ?? "" }));
 }
 
-/* ---------------- MCP 连接器中心（插件化 P0） ---------------- */
 export const fetchMcpServers = () => getJson<{ servers: McpServerInfo[] }>("/api/mcp");
 
 export const addMcpServer = (s: {
@@ -133,8 +116,6 @@ export const toggleMcpServer = (name: string, enabled: boolean) =>
 
 export const deleteMcpServer = (name: string) =>
   delJson<{ ok?: boolean }>("/api/mcp?name=" + encodeURIComponent(name));
-
-/* ---------- Agent 即编译器：程序注册表 / 路由 / 摊销 ---------- */
 
 export const fetchPrograms = () =>
   safeGet<{
@@ -205,9 +186,6 @@ export const debugRunWorkflow = (artifact: Record<string, unknown>, message: str
   postJson<WorkflowDebugResult>("/api/program",
     { action: "debug_run", artifact, message });
 
-
-
-/* ================= 文件级快照 ================= */
 export interface FileSnapshot {
   id: string;
   ts: string;
@@ -224,5 +202,4 @@ export const fetchSnapshots = (thread_id = "") =>
 
 export const restoreSnapshot = (snapshot_id: string) =>
   postJson<{ ok: boolean; id: string; target: string; kind: string }>("/api/snapshots/restore", { snapshot_id });
-
 

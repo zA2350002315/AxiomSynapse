@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useRef, useState, useDeferredValue } from "react";
+import { useEffect, useMemo, useRef, useState, useDeferredValue } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useConsole, _flushSyncRetry } from "../store/console";
 import { useTrace } from "../store/trace";
@@ -14,20 +14,14 @@ import { useConnectionStatus, onReconnected } from "../hooks/useConnectionStatus
 import { toast } from "../store/ui";
 import { applyTheme } from "../lib/theme";
 
-
-/* ================= 中间聊天区 =================
-   顶栏（小E 状态 + 会话标题 + 当前模型 + 清空）、消息流（自动滚到底）、底部输入区。 */
 export default function ChatArea() {
   const active = useConsole((s) => s.active);
   const busy = useConsole((s) => (s.active ? s.busyThreads.has(s.active) : false));
   const selectedModel = useConsole((s) => s.settings.model);
-  // 「其他正在生成」的会话 id：用于切走后顶栏指示器跳回（当前会话生成中不显示）
   const otherBusyId = useConsole((s) => {
     for (const id of s.busyThreads) if (id !== s.active) return id;
     return null;
   });
-  // 只订阅当前会话对象：其他会话更新时其引用稳定（updateSession 用 spread 保留），
-  // 避免整个 sessions 变更导致 ChatArea 为无关会话也重渲染
   const session = useConsole((s) => (s.active ? s.sessions[s.active] : null));
   const busySessionTitle = useConsole((s) => (otherBusyId ? s.sessions[otherBusyId]?.title ?? null : null));
   const switchSession = useConsole((s) => s.switchSession);
@@ -36,24 +30,17 @@ export default function ChatArea() {
   const xeState = useXiaoEState();
   const { isConnected, status, reconnect } = useConnectionStatus();
 
-  /* ---------- 后端重连恢复 ----------
-     后端重启后：重新加载会话列表 + 当前会话 trace，
-     清除卡住的 busy 状态，标记中断的流式输出。 */
   useEffect(() => {
     const off = onReconnected(() => {
       const st = useConsole.getState();
       const wasBusy = st.busyThreads.size > 0;
-      // 网络恢复：先冲刷断连期间积压的同步重试，再拉服务端列表
       _flushSyncRetry();
-      // 重新加载会话列表和当前会话
       void st.hydrate();
       if (st.active) {
         void useTrace.getState().loadForThread(st.active);
       }
-      // 后端重启后进行中的任务已丢失，清除 busy 状态
       if (wasBusy) {
         useConsole.setState({ busyThreads: new Set<string>(), abortControllers: {} });
-        // 给当前会话最后一条 assistant 消息标记"已中断"
         if (st.active && st.sessions[st.active]) {
           const msgs = st.sessions[st.active].messages;
           const lastIdx = msgs.length - 1;
@@ -88,12 +75,6 @@ export default function ChatArea() {
   const scrollLayout = useRef({ width: 0, progress: 1, restoring: false, user: false });
   const [unreadCount, setUnreadCount] = useState(0);  // 未读新消息数
 
-  /* ---------- 消息列表虚拟滚动 ----------
-     原先把消息"分页 slice"成最近 100 条一次性全渲染（含代码高亮/图片），长会话卡顿。
-     改为 @tanstack/react-virtual 只挂载视口内 ±overscan 条：
-     - measureElement 实测每条高度（代码块/图片/长文本动态高度）
-     - 所有消息已在内存中，无需前端分批渲染，天然保留滚动位置
-     - getItemKey 用消息 id，切会话不串测量缓存 */
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: allMsgs.length,
     getScrollElement: () => msgAreaRef.current,
@@ -102,17 +83,14 @@ export default function ChatArea() {
     getItemKey: (i: number) => allMsgs[i]?.id ?? i,
     measureElement: (el: Element) => el.getBoundingClientRect().height,
   });
-  // 其他会话生成中：显示可点击指示器跳回；当前会话生成中不显示（xe-state-label 已体现）
   const busyTitle = otherBusyId ? (busySessionTitle ?? "会话") : null;
   const jumpToBusy = () => { if (otherBusyId) switchSession(otherBusyId); };
 
-  /* ---------- 会话内搜索 ---------- */
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchIdx, setSearchIdx] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  /* ---------- 上下文用量统计（按需拉取，仅生成中低频轮询，避免空闲 429） ---------- */
   const [ctxStats, setCtxStats] = useState<ContextStats | null>(null);
   useEffect(() => {
     if (!active || allMsgs.length === 0) { setCtxStats(null); return; }
@@ -141,7 +119,6 @@ export default function ChatArea() {
   }, [searchQuery, allMsgs]);
 
   const scrollToMsg = (idx: number) => {
-    // 虚拟列表中屏外消息未挂载，不能 getElementById；用 scrollToIndex 居中定位
     virtualizer.scrollToIndex(idx, { align: "center", behavior: "smooth" });
   };
 
@@ -158,7 +135,6 @@ export default function ChatArea() {
     scrollToMsg(matches[next]);
   };
 
-  /* Ctrl+F 打开搜索，Esc 关闭（排除 Ctrl+Shift+F 专注模式冲突） */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "f") {
@@ -177,27 +153,8 @@ export default function ChatArea() {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [searchOpen]);
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
   const prevMsgCountRef = useRef(allMsgs.length);
 
-  // 切换会话或清空为空会话时重置未读计数、滚动位置与「回到底部」按钮
   useEffect(() => {
     setUnreadCount(0);
     setShowJump(false);
@@ -242,7 +199,6 @@ export default function ChatArea() {
     const prevCount = prevMsgCountRef.current;
     prevMsgCountRef.current = allMsgs.length;
     if (!el || allMsgs.length === 0) return;
-    // 只有用户在底部时才自动滚动；否则仅在消息数量增长时计数未读
     if (isAtBottomRef.current) {
       el.scrollTop = el.scrollHeight;
     } else if (allMsgs.length > prevCount) {
@@ -250,7 +206,6 @@ export default function ChatArea() {
     }
   }, [allMsgs.length, active]);
 
-  // Follow actual rendered height changes, rather than forcing layout for every token.
   useEffect(() => {
     const el = msgAreaRef.current;
     const content = msgContentRef.current;
@@ -265,7 +220,6 @@ export default function ChatArea() {
       else if (scrollLayout.current.restoring) {
         el.scrollTop = scrollLayout.current.progress * Math.max(0, el.scrollHeight - el.clientHeight);
         cancelAnimationFrame(settleFrame);
-        // Virtual rows can finish measuring one frame after the pane width changes.
         settleFrame = requestAnimationFrame(() => {
           settleFrame = requestAnimationFrame(() => { scrollLayout.current.restoring = false; });
         });
@@ -276,7 +230,6 @@ export default function ChatArea() {
     return () => { observer.disconnect(); cancelAnimationFrame(settleFrame); };
   }, [active, allMsgs.length > 0]);
 
-  // 主题切换（暗色/亮色）：持久化 localStorage，配合 index.html 防 FOUC 脚本
   const [theme, setTheme] = useState<'light' | 'dark'>(() =>
     document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
   const toggleTheme = () => {
@@ -328,10 +281,7 @@ export default function ChatArea() {
     URL.revokeObjectURL(url);
   };
 
-  /* T9 成本水印：本轮 LLM 消耗（从 trace 事件流聚合，右栏收起也可见）。
-     usage 由 tracer emit-once 下发（仅 llm 节点携带），聚合无重复计数。 */
   const traceEvents = useTrace((s) => s.events);
-  // 流式输出时 traceEvents 高频变化，useDeferredValue 让成本聚合在空闲时计算，不阻塞渲染
   const deferredEvents = useDeferredValue(traceEvents);
   const cost = useMemo(() => {
     if (allMsgs.length === 0) return { tok: 0, rounds: 0, pct: null };

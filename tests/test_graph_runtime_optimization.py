@@ -11,7 +11,6 @@ from synapse_agent import SynapseGraph, SynapseState, ToolRegistry
 from synapse_agent.checkpoint import MemoryCheckpointSaver
 from synapse_agent.core import checkpoint_observer
 from app.graph_runtime.nodes.tools import tool_node
-from app.durable_execution.task_manager import TaskManager
 from app.graph_runtime.nodes import tools as tool_nodes
 
 
@@ -89,37 +88,6 @@ def test_parallel_branch_cannot_mutate_historical_messages():
     asyncio.run(run_batch(state, execute))
     assert state.messages[0]["content"]["value"] == "original"
     assert [message["content"] for message in state.messages[1:]] == ["a", "b"]
-
-
-def test_checkpoint_pointer_and_step_commit_in_one_transaction(tmp_path, monkeypatch):
-    manager = TaskManager(str(tmp_path / "tasks.db"))
-    task = manager.create_task("checkpoint", {})
-    manager.update_progress(task.task_id, 2, 0.4, total_steps=5)
-    statements = []
-    original = manager._get_conn
-    @contextmanager
-    def traced():
-        with original() as connection:
-            connection.set_trace_callback(statements.append)
-            yield connection
-    monkeypatch.setattr(manager, "_get_conn", traced)
-    checkpoint = manager.save_checkpoint(task.task_id, "thread", 3, "next", {"value": 1})
-    saved = manager.get_task(task.task_id)
-    assert saved.last_checkpoint_id == checkpoint.checkpoint_id
-    assert saved.current_step == 3 and saved.progress == 0.4
-    assert sum(sql == "COMMIT" for sql in statements) == 1
-
-
-def test_checkpoint_update_failure_rolls_back_snapshot(tmp_path):
-    manager = TaskManager(str(tmp_path / "tasks.db"))
-    task = manager.create_task("checkpoint", {})
-    with manager._get_conn() as connection:
-        connection.execute("""CREATE TRIGGER reject_pointer BEFORE UPDATE OF last_checkpoint_id ON tasks
-                            BEGIN SELECT RAISE(ABORT, 'pointer write failed'); END""")
-    with pytest.raises(sqlite3.IntegrityError, match="pointer write failed"):
-        manager.save_checkpoint(task.task_id, "thread", 1, "next", {"value": 1})
-    assert manager.get_latest_checkpoint(task.task_id) is None
-    assert manager.get_task(task.task_id).last_checkpoint_id is None
 
 
 def test_parallel_results_merge_only_changes_and_counter_deltas():

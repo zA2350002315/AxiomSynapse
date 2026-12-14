@@ -1,8 +1,4 @@
-"""AxiomSynapse FastAPI 服务入口（原生路由，无 legacy Handler / Adapter 兼容层）。
-
-运行::
-    python -m app.fastapi_server   # http://127.0.0.1:8765
-"""
+"""AxiomSynapse FastAPI 服务入口（原生路由，无 legacy Handler / Adapter 兼容层）。"""
 import asyncio
 import json
 import logging
@@ -18,7 +14,6 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 
 from app.infra.ws_manager import bus, ws_manager
 
-# 全局状态从 bootstrap.py 导入（统一初始化入口）
 import app.bootstrap
 app.bootstrap.init()
 from app.bootstrap import (  # noqa: E402
@@ -27,7 +22,6 @@ from app.bootstrap import (  # noqa: E402
 )
 from app.app_paths import GEN_DIR  # noqa: E402
 
-# 原生 API 模块（位于 app/api/ 子包）
 from app.api import (  # noqa: E402
     artifacts as api_artifacts,
     chat as api_chat,
@@ -45,40 +39,24 @@ from app.api.health import router as health_router  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
-
-# ============================================================================
-# 生命周期 / 中间件
-# ============================================================================
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     bus.init(asyncio.get_running_loop())
     logger.info("[ws] 事件总线已初始化")
-    # 开机即初始化引擎（否则 ensure_agent 惰性到首个请求，本地模型自动恢复也被推迟）
     import threading
     def _boot_agent():
         from app.bootstrap import ensure_agent
         _err = ensure_agent()
         logger.info(f"[boot] ensure_agent -> {'ok' if not _err else _err}")
     threading.Thread(target=_boot_agent, daemon=True).start()
-    # N 卡按需启用 GPU 组件（后台、fail-safe，绝不拖慢启动/影响云端模式）
-    def _boot_gpu():
-        from app.models.gpu_runtime import ensure_gpu_runtime
-        st = ensure_gpu_runtime(auto=True)
-        if st.get('enabled'):
-            logger.info(f'[gpu] GPU 加速已启用（{st.get("action")} {st.get("detail")}）')
-    threading.Thread(target=_boot_gpu, daemon=True).start()
     try:
         yield
     finally:
         logger.info("[server] shutting down…")
 
-
-# 从配置读取安全设置
 from app.config import get_config
 _security_cfg = get_config().security
 
-# API 文档开关：生产环境可关闭
 _docs_url = "/api/docs" if _security_cfg.enable_docs else None
 
 app = FastAPI(
@@ -88,7 +66,6 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# 安全中间件配置
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=_security_cfg.allowed_hosts_list)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(
@@ -106,7 +83,6 @@ logger.info(
     "on" if _security_cfg.enable_docs else "off",
 )
 
-
 @app.middleware("http")
 async def request_timing(request: Request, call_next):
     import uuid
@@ -117,12 +93,10 @@ async def request_timing(request: Request, call_next):
         response = await call_next(request)
     except Exception as e:
         elapsed = (time.perf_counter() - start) * 1000
-        # SSE 流式响应客户端断开时 starlette 抛 EndOfStream，不是真错误
         if e.__class__.__name__ == "EndOfStream" or "EndOfStream" in str(type(e).__name__):
             logger.debug(f"[req] {request.method} {request.url.path} "
                          f"{elapsed:.0f}ms client disconnected (SSE)",
                          extra={"request_id": req_id})
-            # 返回空响应避免 "No response returned"
             from starlette.responses import Response
             return Response(status_code=204)
         logger.error(f"[req] {request.method} {request.url.path} "
@@ -140,8 +114,6 @@ async def request_timing(request: Request, call_next):
                          f"{elapsed:.0f}ms status={response.status_code}")
     return response
 
-
-# ===== 轻量本机鉴权与限流中间件 =====
 _AUTH_WHITELIST = {
     "/api/health",
     "/api/health/live",
@@ -150,7 +122,6 @@ _AUTH_WHITELIST = {
     "/openapi.json",
     "/redoc",
 }
-
 
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
@@ -169,11 +140,6 @@ async def auth_middleware(request: Request, call_next):
         return JSONResponse({"ok": False, "error": exc.detail}, status_code=exc.status_code, headers=exc.headers)
     return await call_next(request)
 
-
-# ============================================================================
-# 全局异常处理器
-# ============================================================================
-
 @app.exception_handler(404)
 async def not_found_handler(request: Request, exc):
     if request.url.path.startswith("/api/"):
@@ -187,7 +153,6 @@ async def not_found_handler(request: Request, exc):
         return FileResponse(index)
     return JSONResponse({"ok": False, "error": "not found"}, status_code=404)
 
-
 @app.exception_handler(500)
 async def server_error_handler(request: Request, exc):
     logger.error(f"[500] {request.method} {request.url.path}: "
@@ -197,7 +162,6 @@ async def server_error_handler(request: Request, exc):
          "detail": str(exc)[:200]},
         status_code=500)
 
-
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc):
     logger.error(f"[500] {request.method} {request.url.path}: "
@@ -206,7 +170,6 @@ async def unhandled_exception_handler(request: Request, exc):
         {"ok": False, "error": "internal server error",
          "type": type(exc).__name__},
         status_code=500)
-
 
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException):
@@ -222,11 +185,6 @@ async def http_exception_handler(request: Request, exc: HTTPException):
         status_code=exc.status_code,
         headers=getattr(exc, "headers", None),
     )
-
-
-# ============================================================================
-# WebSocket 全局事件总线 /ws
-# ============================================================================
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
@@ -255,13 +213,7 @@ async def websocket_endpoint(websocket: WebSocket):
         logger.warning(f"[ws] connection error: {e}")
         ws_manager.disconnect(conn_id)
 
-
 app.include_router(health_router)
-
-
-# ============================================================================
-# GET 精确路由
-# ============================================================================
 
 _GET_EXACT = {
     "/api/health": api_observability.handle_health_stats,
@@ -276,59 +228,30 @@ _GET_EXACT = {
     "/api/browse": api_files.handle_browse,
     "/api/trace": api_chat.handle_trace,
     "/api/memory/brief": api_memory.handle_memory_brief,
-    "/api/memory/scenes": api_memory.handle_memory_scenes,
     "/api/artifacts": api_artifacts.handle_list,
-    "/api/artifacts/categories": api_artifacts.handle_categories,
     "/api/program": api_chat.handle_program,
     "/api/memories": api_memory.handle_memories_get,
-    "/api/search": api_memory.handle_search,
     "/api/feedback": api_memory.handle_feedback_get,
-    "/api/memory/links": api_memory.handle_memory_links_get,
     "/api/sessions": api_sessions.handle_sessions_list,
     "/api/sessions/interrupted": api_session_recovery.handle_list_interrupted,
     "/api/logs": api_observability.handle_runtime_logs,
     "/api/context/stats": api_observability.handle_context_stats,
     "/api/tool-locks": api_observability.handle_tool_locks,
-    "/api/errors/categories": api_observability.handle_error_categories,
-    "/api/errors/codes": api_observability.handle_error_codes,
     "/api/snapshots": api_snapshots.handle_snapshots_list,
 }
 for _p, _h in _GET_EXACT.items():
     app.add_api_route(_p, _h, methods=["GET"])
 
-
-# GPU 运行时按需启用（状态查询 / 手动触发安装）
-def _gpu_status():
-    from app.models.gpu_runtime import detect_nvidia, gpu_enabled
-    return {"has_nvidia": detect_nvidia() is not None, "enabled": gpu_enabled()}
-
-def _gpu_install():
-    from app.models.gpu_runtime import ensure_gpu_runtime
-    return ensure_gpu_runtime(auto=True)
-
-app.add_api_route("/api/gpu/status", _gpu_status, methods=["GET"])
-app.add_api_route("/api/gpu/install", _gpu_install, methods=["POST"])
-
-
-# GET 路径参数路由（精确路由之后注册）
 app.add_api_route("/api/skills/{name}", api_skills.handle_skill_detail, methods=["GET"])
 app.add_api_route("/api/artifacts/file/{aid}", api_artifacts.handle_file, methods=["GET"])
 app.add_api_route("/artifacts/{rest:path}", api_observability.handle_artifacts_static, methods=["GET"])
-
-
-# ============================================================================
-# POST 精确路由
-# ============================================================================
 
 _POST_EXACT = {
     "/api/clear": api_chat.handle_clear,
     "/api/chat": api_chat.handle_chat,
     "/api/resume": api_chat.handle_resume,
-    "/api/rollback": api_chat.handle_rollback,
     "/api/stop": api_chat.handle_stop,
     "/api/groups": api_chat.handle_groups,
-    "/api/golden/draft": api_chat.handle_golden_draft,
-    "/api/golden/draft-action": api_chat.handle_golden_draft_action,
     "/api/memory/brief": api_memory.handle_memory_brief_post,
     "/api/memory/brief/regen": api_memory.handle_memory_brief_regen,
     "/api/settings": api_models.handle_settings_post,
@@ -337,7 +260,6 @@ _POST_EXACT = {
     "/api/memory/synthesize": api_memory.handle_synthesize_post,
     "/api/memory/retract": api_memory.handle_memory_retract,
     "/api/memory/reinstate": api_memory.handle_memory_reinstate,
-    "/api/memory/link": api_memory.handle_memory_link,
     "/api/memory/rebuild-links": api_memory.handle_memory_rebuild_links,
     "/api/sessions": api_sessions.handle_session_save,
     "/api/models-config": api_models.handle_models_config_post,
@@ -352,9 +274,6 @@ _POST_EXACT = {
     "/api/mcp/toggle": api_mcp.handle_mcp_toggle,
     "/api/program": api_chat.handle_program_post,
     "/api/snapshots/restore": api_snapshots.handle_snapshot_restore,
-    "/api/schema/validate": api_observability.handle_schema_validate,
-    "/api/schema/typescript": api_observability.handle_schema_typescript,
-    "/api/errors/classify": api_observability.handle_error_classify,
     "/api/client-log": api_observability.handle_client_log,
 }
 for _p, _h in _POST_EXACT.items():
@@ -364,11 +283,6 @@ app.add_api_route("/api/upload", api_files.handle_upload, methods=["POST"])
 app.add_api_route("/api/skills/{name}", api_skills.handle_skill_update, methods=["POST"])
 app.add_api_route("/api/sessions/{name}/recover", api_session_recovery.handle_recover_session, methods=["POST"])
 app.add_api_route("/api/sessions/{name}/discard", api_session_recovery.handle_discard_session, methods=["POST"])
-
-
-# ============================================================================
-# DELETE 精确路由
-# ============================================================================
 
 _DELETE_EXACT = {
     "/api/mcp": api_mcp.handle_mcp_delete,
@@ -383,14 +297,8 @@ app.add_api_route("/api/skills/{name}", api_skills.handle_skill_delete, methods=
 app.add_api_route("/api/sessions/{name}", api_sessions.handle_session_delete, methods=["DELETE"])
 app.add_api_route("/api/artifacts/{aid}", api_artifacts.handle_delete, methods=["DELETE"])
 
-
-# ============================================================================
-# 静态文件 + SPA 回退（必须最后注册，catch-all）
-# ============================================================================
-
 @app.get("/{path:path}")
 async def serve_static(request: Request, path: str):
-    # 生成产物位于可写目录（DATA_DIR/generated），不在只读 web 内
     if path.startswith("generated/"):
         gfile = (GEN_DIR / path[len("generated/"):]).resolve()
         if GEN_DIR.resolve() not in gfile.parents and gfile != GEN_DIR.resolve():
@@ -425,11 +333,6 @@ async def serve_static(request: Request, path: str):
         headers = {"Cache-Control": "no-store, no-cache, must-revalidate"}
     return FileResponse(file, media_type=ctype, headers=headers)
 
-
-# ============================================================================
-# 启动
-# ============================================================================
-
 if __name__ == "__main__":
     import uvicorn
     from app.models.models_config import (
@@ -454,5 +357,4 @@ if __name__ == "__main__":
     asyncio.set_event_loop(_loop)
 
     uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
-
 

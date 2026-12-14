@@ -1,4 +1,3 @@
-/* 会话标签预设：颜色 + 名称，用于侧栏会话分组与视觉区分 */
 
 export interface SessionTag {
   key: string;

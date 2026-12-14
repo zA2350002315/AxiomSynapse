@@ -14,7 +14,6 @@ from app.services.state_schema import sp
 
 logger = logging.getLogger("synapse_agent.agent_engine.program")
 
-
 class ProgramRegistryService:
     """显式组合的程序注册与收录服务（依赖注入 agent）。"""
 
@@ -29,19 +28,7 @@ class ProgramRegistryService:
 
     def register_program(self, source, *, verified_ok: bool = False,
                          persist: bool = True, acceptance_passed: Optional[bool] = None) -> str:
-        """注册一个程序（供路由匹配）。source 可为：
-        - dict：工件 JSON
-        - str/Path：工件 JSON 文件路径
-        - ProgramArtifact 实例
-        返回程序 id。同时落 ProgramRegistry 状态（best-effort）。
-
-        ``verified_ok=True`` 只记录程序曾成功执行。自动路由还须通过明确的验收测试
-        或实际文件检查，不能仅凭回复非空取得复用资格。
-
-        持久化：注册前落盘 ``programs/<id>.json``（重启 scan 恢复的持久层）；
-        仅扫描本目录中的文件时不重复写。
-        重启后 scan 重新检查验收与环境，保留程序的下线状态。
-        """
+        """注册一个程序（供路由匹配）。source 可为："""
         _agent = self._agent
         from app.program.runner import ProgramRegistry, ProgramRunner
         from app.program.schema import ProgramArtifact
@@ -62,16 +49,11 @@ class ProgramRegistryService:
         if errors:
             raise ValueError("程序拓扑无效：" + "; ".join(errors))
         if verified_ok:
-            # 运行期真跑验证是「发生过的事实」，固化进工件持久层供重启后重放判断
             art.provenance.run_verified = True
         if persist and (not _from_file or Path(source).resolve() !=
                         (_agent._programs_dir() / f"{art.id}.json").resolve()):
             _agent._persist_artifact(art)
         _agent._programs[art.id] = art
-        # —— 验收门（Gap 3）：自动路由只放行「过确定性验收」的程序——无测试声明或
-        # 验收未过一律仅登记不路由（fail-closed，毒回路防护通电）。信号源是测试通过
-        # 与否，不是模型自述（与已砍的 distill 回流相反）。显式 @program <id> 直呼
-        # 不受限（用户明确意图，且运行失败有 recompile 自愈兜底）。
         if _agent._require_program_acceptance:
             _ok = _agent._program_accepted(art, run_recorded_tests=not local_snapshot) if acceptance_passed is None else acceptance_passed
             if _ok:
@@ -90,19 +72,12 @@ class ProgramRegistryService:
                 ProgramRegistry().register(art)
             except Exception as exc:  # noqa: BLE001 - 状态库不可用时不影响内存路由
                 logger.debug("[program] register db skip: %s", exc)
-        # —— 同步登记处「已下线」状态到路由池（用户曾 deprecate 的重注册后仍不自动路由）
         _agent._apply_registry_deprecations()
         logger.info("[program] 已注册程序 %s (v%s, 节点 %d)", art.id, art.version, len(art.nodes))
         return art.id
 
     def scan_programs_dir(self, directory: Optional[Union[str, Path]] = None) -> int:
-        """启动时扫描程序目录并逐个注册（重启不丢注册表：count 不再归零）。
-
-        默认 ``<仓库根>/programs``；可用 ``SA_PROGRAMS_DIR`` 覆盖。验收门照跑
-        （每个工件走 register_program 的 fail-closed 语义：无测试/未过仅登记不路由），
-        单文件损坏/验收异常跳过并告警，不阻断其余程序与引擎启动。
-        扫描完成后同步登记处「已下线」状态（DB status=deprecated 的不进自动路由池）。
-        """
+        """启动时扫描程序目录并逐个注册（重启不丢注册表：count 不再归零）。"""
         _agent = self._agent
         base = Path(directory or os.environ.get("SA_PROGRAMS_DIR")
                     or _agent._programs_dir())
@@ -145,10 +120,7 @@ class ProgramRegistryService:
         return p if p.is_file() else None
 
     def _apply_registry_deprecations(self) -> None:
-        """把登记处 DB 里已下线（status=deprecated）的程序移出自动路由池。
-
-        重启 scan 恢复后调用：保证用户曾「下线」的程序不因重新注册而复活路由。
-        """
+        """把登记处 DB 里已下线（status=deprecated）的程序移出自动路由池。"""
         _agent = self._agent
         try:
             from app.program.runner import ProgramRegistry
@@ -186,12 +158,7 @@ class ProgramRegistryService:
         return {"ok": True, "id": pid, "removed_file": removed_file}
 
     def set_program_enabled(self, pid: str, enabled: bool) -> Dict[str, Any]:
-        """下线/恢复单个程序：控制是否参与自动路由（注册保留，@program 显式直呼不受限）。
-
-        - 下线：移出自动路由池 + DB 置 deprecated（重启后由 register 的状态保留语义
-          + _apply_registry_deprecations 继续保持下线）。
-        - 恢复：重新通过验收门和环境检查后进池 + DB 置 active。
-        """
+        """下线/恢复单个程序：控制是否参与自动路由（注册保留，@program 显式直呼不受限）。"""
         _agent = self._agent
         art = _agent._programs.get(pid)
         if art is None:
@@ -230,10 +197,7 @@ class ProgramRegistryService:
 
     def update_program_match(self, pid: str, *, keywords: Optional[List[str]] = None,
                              regex: Optional[str] = None) -> Dict[str, Any]:
-        """编辑程序的路由触发词（keywords 全空 + regex 为空 = 取消自动路由资格，仅 @program）。
-
-        改完写回内存工件并落盘，路由池归属按「是否有任何触发规则」同步。
-        """
+        """编辑程序的路由触发词（keywords 全空 + regex 为空 = 取消自动路由资格，仅 @program）。"""
         _agent = self._agent
         art = _agent._programs.get(pid)
         if art is None:
@@ -242,16 +206,13 @@ class ProgramRegistryService:
         cur = art.match
         new_kw = list(keywords) if keywords is not None else (list(cur.keywords) if cur else [])
         new_rx = regex if regex is not None else (cur.regex if cur else None)
-        # 触发词全部清空 + 无正则 → 取消 match（仅 @program 可触发）
         if not new_kw and not new_rx:
             art.match = None
         else:
             art.match = ProgramMatch(keywords=new_kw, regex=new_rx,
                                      exact=cur.exact if cur else None,
                                      priority=cur.priority if cur else 0)
-        # —— 重新判定路由资格（与 register_program 同款，避免双写判定）——
         if _agent._require_program_acceptance:
-            # 有触发规则 + 曾过验收/真跑验证 才保留自动路由资格
             from app.program.runner import ProgramRunner
             accepted = _agent._program_accepted(art)
             _ok = bool(art.match is not None and accepted)
@@ -327,9 +288,6 @@ class ProgramRegistryService:
                     )
                 ),
                 "persisted": _agent._artifact_on_disk(art.id) is not None,
-                # 基线任务文案（供前端跑默认 loop 基线 / 展示卡片用）：
-                # 优先取 task.description，回落 provenance.source_task（作者化原话）。
-                # 此前前端硬编码「记忆体检」——注册第二个程序后基线会跑错任务。
                 "task_description": task_description,
                 "capability": art.capability.strip() or task_description,
                 "preconditions": (list(art.preconditions) or
@@ -648,7 +606,6 @@ class ProgramRegistryService:
             environment = await asyncio.to_thread(capture_environment, _agent.registry, calls, root, [c["path"] for c in checks])
             input_schema = {}
             if query and calls[0]["args"]:
-                # Only read-only queries have value-independent acceptance evidence.
                 params = copy.deepcopy(_agent.registry.get(calls[0]["name"]).parameters)
                 properties = params.get("properties", {})
                 if all(key in properties and key.isidentifier() for key in calls[0]["args"]):

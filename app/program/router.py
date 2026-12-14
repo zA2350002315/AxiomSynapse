@@ -1,15 +1,4 @@
-"""路由前置匹配器（Agent 即编译器）。
-
-纯启发、零 LLM、零网络：给定用户消息与一组已注册程序，返回应路由到的程序 id
-（或 None 走默认 loop）。匹配优先级：
-
-1. 显式指令 ``@program <id>``（由调用方在消息层剥离/识别，这里仅做 id 直查兜底）。
-2. 程序 match 规则：正则命中（权重 +10）> 关键词命中（每个 +1）> priority 加分；
-   多程序同时命中取总分最高者。
-
-设计纪律：匹配要「宁缺毋滥」——没命中就走 loop，绝不强行套程序（避免误把闲聊
-编译成结构化任务）。这是路由前置安全性的根本：默认行为永远可被完整保留。
-"""
+"""路由前置匹配器（Agent 即编译器）。"""
 
 from __future__ import annotations
 
@@ -17,7 +6,6 @@ import re
 from typing import Any, Dict, Iterable, List, Optional
 
 logger = __import__("logging").getLogger("synapse.program.router")
-
 
 class ProgramRouter:
     @staticmethod
@@ -52,10 +40,7 @@ class ProgramRouter:
 
     @staticmethod
     def decide(message: str, programs: Iterable[Any]) -> Optional[str]:
-        """路由总决策：先识别显式 ``@program <id或名称>`` 指令，否则按 match 规则匹配。
-
-        与 ToolAgent._route_program 同一代码路径（引擎侧直接调用本方法）。
-        """
+        """路由总决策：先识别显式 ``@program <id或名称>`` 指令，否则按 match 规则匹配。"""
         msg = (message or "").strip()
         if msg.startswith("@program "):
             tail = msg[len("@program "):].strip()
@@ -66,10 +51,7 @@ class ProgramRouter:
 
     @staticmethod
     def match(message: str, programs: Iterable[Any]) -> Optional[str]:
-        """返回应路由的程序 id；无命中返回 None。
-
-        ``programs`` 元素须有 ``.id`` 与 ``.match``（ProgramMatch | None）。
-        """
+        """返回应路由的程序 id；无命中返回 None。"""
         msg = (message or "").strip()
         if not msg:
             return None

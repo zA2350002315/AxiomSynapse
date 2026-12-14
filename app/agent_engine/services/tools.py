@@ -1,12 +1,4 @@
-"""tools_mixin.py — 工具注册、目录、死组检测、锁管理相关方法和常量。
-
-从 agent_engine.py 拆分，包含 6 个方法 + 7 个类常量：
-- 工具目录（_catalog_prompt / _skill_directory）
-- 死组检测（_dead_groups / _is_transport_failure）
-- 工具构建（_build_tools）
-- 线程锁管理（_lock_for）
-- 类常量（SLOW_TOOL_HINT / TOOL_USAGE_HINT / DEFAULT_ACTIVE_GROUPS / TRANSPORT_MARKERS / _TRANSPORT_HINTS / _THREAD_LOCKS_MAX）
-"""
+"""tools_mixin.py — 工具注册、目录、死组检测、锁管理相关方法和常量。"""
 from __future__ import annotations
 
 import asyncio
@@ -14,8 +6,6 @@ import logging
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("synapse_agent.agent_engine.tools")
-
-
 
 class ToolCatalogService:
     """显式组合的工具目录、Schema 构建、死组检测与线程锁服务（依赖注入 agent）。"""
@@ -27,13 +17,7 @@ class ToolCatalogService:
                         "请先确认目标目录，尽量缩小搜索范围。",
     }
 
-    TOOL_USAGE_HINT = {
-        "scan_disk_junk": "（磁盘垃圾/清理类需求【首选】：只读统计 Temp、Windows 更新缓存、浏览器缓存、回收站等真实大小，快速、无需管理员、不会因权限放弃。先用它拿到每项大小与可清理合计再报方案；删除必须另行确认）",
-        "powershell": "（磁盘/目录大小统计：常见垃圾目录优先用 scan_disk_junk；确需自定义统计时控制范围避免超时——先看单目录再逐层下钻，"
-                      "不要一次性扫全盘）",
-        "code_exec": "（磁盘/目录大小统计：常见垃圾目录优先用 scan_disk_junk；沙箱环境变量被裁剪，"
-                     "且 Python 递归遍历大目录慢，不建议自行递归统计）",
-    }
+    TOOL_USAGE_HINT = {}
 
     DEFAULT_ACTIVE_GROUPS = ()  # 所有扩展组与 MCP 默认仅目录可见，按会话调用 activate_tools 按需加载
 
@@ -98,12 +82,7 @@ class ToolCatalogService:
         return "\n".join(lines)
 
     def _skill_directory(self) -> str:
-        """技能目录预检（机制层技能意识）：把技能库目录注入首轮上下文。
-
-        模型默认不主动 find_skill——它不知道库里有什么。目录给先验，
-        命中任务用途即引导 find_skill → load_skill（从"模型自觉"变"机制行为"）。
-        零 LLM 调用；技能库有生命周期（上限/闲置淘汰），不会无限膨胀。
-        """
+        """技能目录预检（机制层技能意识）：把技能库目录注入首轮上下文。"""
         _agent = self._agent
         try:
             from app.services import skills_lib
@@ -120,11 +99,7 @@ class ToolCatalogService:
             return ""
 
     def _dead_groups(self, thread_id: Optional[str] = None) -> set:
-        """获取已下线的工具组：per-thread 隔离 + 全局维度取并集（任一达到阈值即视为下线）。
-
-        全局维度意义：MCP server 是**全局共享**的物理资源。若只按 per-thread 各自计 2 次，
-        则 N 个会话要 N×2 次失败才全部下线，期间全是空转重试。
-        """
+        """获取已下线的工具组：per-thread 隔离 + 全局维度取并集（任一达到阈值即视为下线）。"""
         _agent = self._agent
         def _collect(per: Dict[str, Dict[str, int]]) -> set:
             result = set()
@@ -148,20 +123,9 @@ class ToolCatalogService:
         return any(h in low for h in cls._TRANSPORT_HINTS)
 
     def _build_tools(self, thread_id: Optional[str] = None) -> List[Dict[str, Any]]:
-        """本轮注入的工具列表：激活组完整 Schema + enable_tool_group 元工具。
-
-        恒注入全量（schema 已在出口瘦身，~8k token/轮）。重工具（SLOW_TOOL_HINT）
-        可见但警告——不硬过滤，而是在描述里加"很慢，谨慎使用"警告，模型能看到
-        但会谨慎选择，避免大目录递归扫描卡死会话。
-        未设 active_groups 时挂 enable_tool_group 元工具，模型按需自激活扩展组。
-
-        2026-09-22 性能优化：节点内缓存——同一 (thread_id, active_groups, dead_groups)
-        组合下直接返回缓存，避免每节点 4~5 次全量排序+递归 schema 重建。
-        active_groups 变化（enable_tool_group / 无损兜底自动激活）时 key 变化自动失效。
-        """
+        """本轮注入的工具列表：激活组完整 Schema + enable_tool_group 元工具。"""
         _agent = self._agent
         include = self._effective_include(thread_id)
-        # 缓存键：thread_id + include（frozenset 或 None）
         _cache_key = (id(_agent.registry), getattr(_agent.registry, "revision", 0), thread_id, frozenset(include) if include is not None else None)
         _cache = getattr(_agent, "_build_tools_cache", None)
         if _cache is None:
@@ -196,13 +160,7 @@ class ToolCatalogService:
         return tools
 
     def _lock_for(self, thread_id: str) -> asyncio.Lock:
-        """获取 thread 级并发锁（同一会话的 run/resume 串行化，防多线程 HTTP server 竞态）。
-
-        锁按 thread_id 缓存，长跑服务会累积海量 thread_id —— 只增不减即内存泄漏。
-        故设上限：超限时仅回收既未被持有、也没有等待者的锁。唤醒等待者到其
-        重新持锁之间 locked() 仍可能为 False，不能在此间隙回收。全部被占用则跳过淘汰，
-        宁可短暂超限也不破坏互斥语义。
-        """
+        """获取 thread 级并发锁（同一会话的 run/resume 串行化，防多线程 HTTP server 竞态）。"""
         _agent = self._agent
         lock = _agent._thread_locks.get(thread_id)
         if lock is None:

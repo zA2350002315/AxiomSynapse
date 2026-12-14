@@ -1,4 +1,3 @@
-/* ===== Agent 即编译器：程序注册表 / 摊销曲线 ===== */
 
 export interface ProgramSummary {
   id: string;
@@ -110,15 +109,11 @@ export interface AbBenchState {
   err?: string;
 }
 
-/* ===== 执行计划（planner 产物，随 done 事件透出） ===== */
-
 export interface PlanStep {
   goal: string;
   expect_tools?: string[];
   done?: boolean;
 }
-
-/* ---------- 长程任务 ---------- */
 
 export interface LongTask {
   id: string;
@@ -130,10 +125,6 @@ export interface LongTask {
   last_note?: string;
   updated_at: number;
 }
-
-/* ---------- 记忆 ---------- */
-
-
 
 export interface MemoryItem {
   id: number;
@@ -152,10 +143,6 @@ export interface MemoryItem {
   last_used?: number;
   created?: string;
 }
-
-
-/* ---------- A2A ---------- */
-
 
 export interface Artifact {
   id: string;

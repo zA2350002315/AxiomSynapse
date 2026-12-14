@@ -17,7 +17,6 @@ from synapse_agent.keys import LAST_MODEL_KEY
 logger = logging.getLogger("synapse_agent.api_observability")
 _CLIENT_LOG_FILE_LOCK = threading.Lock()
 
-
 async def handle_health(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/health —— 存活 / 就绪探测（不触发引擎初始化）。"""
     agent = ctx.agent
@@ -46,7 +45,6 @@ async def handle_health(request: Request, ctx=Depends(get_auth_ctx)):
         "runtime": {"ws_connections": ws_connections,
                     "active_sessions": active_sessions},
     })
-
 
 async def handle_context_stats(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/context/stats?thread_id=xxx —— 上下文 token 用量 + 压缩历史。"""
@@ -90,7 +88,6 @@ async def handle_context_stats(request: Request, ctx=Depends(get_auth_ctx)):
         "near_budget": current_tokens >= budget * 0.8,
     })
 
-
 async def handle_tool_locks(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/tool-locks —— 工具锁状态 + 历史度量。"""
     from app.graph_runtime import _tool_lock_metrics
@@ -111,107 +108,11 @@ async def handle_tool_locks(request: Request, ctx=Depends(get_auth_ctx)):
         "active_locks": total_triggered - total_cleared,
     })
 
-
-async def handle_schema_validate(request: Request, ctx=Depends(get_auth_ctx)):
-    """POST /api/schema/validate —— 校验 JSON 是否符合 Schema。"""
-    body = await body_json(request)
-    data, schema = body.get("data", ""), body.get("schema", {})
-    if not data:
-        return fail(400, "缺少 data 字段", "INVALID_PARAM")
-    if not schema:
-        return fail(400, "缺少 schema 字段", "INVALID_PARAM")
-    try:
-        from app.schema.validator import validate_json
-        result = validate_json(data if isinstance(data, str) else str(data), schema)
-        errors = []
-        if hasattr(result, "errors") and result.errors:
-            for e in result.errors:
-                errors.append({"field": e.field, "message": e.message}
-                              if hasattr(e, "field") else
-                              (e if isinstance(e, dict) else str(e)))
-        warnings = []
-        if hasattr(result, "warnings") and result.warnings:
-            for w in result.warnings:
-                warnings.append({"field": w.field, "message": w.message}
-                                if hasattr(w, "field") else
-                                (w if isinstance(w, dict) else str(w)))
-        return ok({"valid": getattr(result, "valid", True),
-                   "errors": errors, "warnings": warnings})
-    except Exception as exc:  # noqa: BLE001
-        return fail(500, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
-
-
-async def handle_schema_typescript(request: Request, ctx=Depends(get_auth_ctx)):
-    """POST /api/schema/typescript —— 从 JSON Schema 生成 TypeScript 类型。"""
-    body = await body_json(request)
-    schemas = body.get("schemas", {})
-    if not schemas:
-        return fail(400, "缺少 schemas 字段", "INVALID_PARAM")
-    try:
-        from app.schema.type_generator import generate_types_from_schemas
-        types = generate_types_from_schemas(schemas)
-        return ok({"types": types, "count": len(schemas)})
-    except Exception as exc:  # noqa: BLE001
-        return fail(500, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
-
-
-async def handle_error_categories(request: Request, ctx=Depends(get_auth_ctx)):
-    """GET /api/errors/categories —— 错误分类体系。"""
-    try:
-        from app.infra.errors import ErrorCategory
-        cats = [{"name": c.name, "value": c.value,
-                 "retryable": c.name in ("TRANSIENT",)} for c in ErrorCategory]
-        return ok({"categories": cats, "count": len(cats)})
-    except Exception as exc:  # noqa: BLE001
-        return fail(500, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
-
-
-async def handle_error_codes(request: Request, ctx=Depends(get_auth_ctx)):
-    """GET /api/errors/codes —— 错误代码列表。"""
-    try:
-        from app.infra.errors import ErrorCode
-        codes = [{"name": c.name, "value": c.value} for c in ErrorCode]
-        return ok({"codes": codes, "count": len(codes)})
-    except Exception as exc:  # noqa: BLE001
-        return fail(500, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
-
-
-async def handle_error_classify(request: Request, ctx=Depends(get_auth_ctx)):
-    """POST /api/errors/classify —— 分类一个异常。"""
-    body = await body_json(request)
-    etype, emsg = body.get("error_type", ""), body.get("error_message", "")
-    if not etype:
-        return fail(400, "缺少 error_type 字段", "INVALID_PARAM")
-    try:
-        from app.infra.errors import classify_error, is_retryable
-        try:
-            exc = type(etype, (Exception,), {})(emsg)
-        except Exception:  # noqa: BLE001
-            exc = Exception(emsg)
-        cat = classify_error(exc)
-        return ok({
-            "error_type": etype,
-            "category": cat.value if hasattr(cat, "value") else str(cat),
-            "retryable": is_retryable(exc),
-        })
-    except Exception as exc:  # noqa: BLE001
-        return fail(500, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
-
-
-# ============================================================================
-# 前端客户端错误回传
-# ============================================================================
-
-# 单进程内对相同指纹的客户端错误做去重，避免错误风暴刷屏 / 自我递归
 _CLIENT_LOG_SEEN: dict = {}
 _CLIENT_LOG_MAX_BYTES = 5 * 1024 * 1024  # client.log 超过 5MB 则截断重写
 
-
 async def handle_client_log(request: Request, ctx=Depends(get_auth_ctx)):
-    """POST /api/client-log —— 前端未捕获错误 / Promise rejection 回传（JSONL 落盘）。
-
-    只做留痕，不影响任何业务链路；对相同消息去重、对文件大小封顶。
-    """
+    """POST /api/client-log —— 前端未捕获错误 / Promise rejection 回传（JSONL 落盘）。"""
     body = await body_json(request, {})
     message = str(body.get("message", "")).strip()
     if not message:
@@ -243,7 +144,6 @@ async def handle_client_log(request: Request, ctx=Depends(get_auth_ctx)):
             log_path = PROJECT_ROOT / "data" / "logs" / "client.log"
             with _CLIENT_LOG_FILE_LOCK:
                 log_path.parent.mkdir(parents=True, exist_ok=True)
-                # 超过上限则截断（保留尾部较新的记录）
                 if log_path.exists() and log_path.stat().st_size > _CLIENT_LOG_MAX_BYTES:
                     tail = log_path.read_bytes()[-_CLIENT_LOG_MAX_BYTES // 2:]
                     log_path.write_bytes(tail)
@@ -254,11 +154,6 @@ async def handle_client_log(request: Request, ctx=Depends(get_auth_ctx)):
         logger.warning("write client.log failed: %s", exc)
         return ok({"logged": False})
     return ok({"logged": True})
-
-
-# ============================================================================
-# 运行时日志环 / 健康聚合统计 / 产物静态服务
-# ============================================================================
 
 async def handle_runtime_logs(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/logs —— 运行时引擎日志环形缓冲（最近 2000 条）。"""
@@ -292,7 +187,6 @@ async def handle_runtime_logs(request: Request, ctx=Depends(get_auth_ctx)):
         filtered = filtered[-limit:]
     max_seq = entries[-1][3] if entries else 0
     return ok({"logs": filtered, "total": len(entries), "max_seq": max_seq})
-
 
 async def handle_health_stats(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/health —— 运行健康聚合统计（日志环 + 系统状态计算）。"""
@@ -376,7 +270,6 @@ async def handle_health_stats(request: Request, ctx=Depends(get_auth_ctx)):
             "cache_hit_rate": round(cache_hits / total_tokens * 100, 1) if total_tokens else 0,
         },
     })
-
 
 async def handle_artifacts_static(request: Request, rest: str,
                                   ctx=Depends(get_auth_ctx)):

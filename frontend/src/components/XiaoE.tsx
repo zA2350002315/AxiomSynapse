@@ -1,5 +1,3 @@
-/* 小E 状态吉祥物：头像即状态灯（空闲/思考/工具/出错），随引擎实时切换。
-   纯展示组件，状态由调用方从 console/trace store 推导后传入。 */
 import { useConsole } from "../store/console";
 import { useTrace } from "../store/trace";
 
@@ -21,7 +19,6 @@ export const XIAOE_STATE_LABEL: Record<XiaoEState, string> = {
 
 /** 从引擎状态推导小E当前状态（Sidebar 小头像与 ChatArea 大头像共用，勿写两份） */
 export function useXiaoEState(): XiaoEState {
-  // 小E 状态跟随当前会话：其他会话后台生成不影响当前视图的状态灯
   const busy = useConsole((s) => (s.active ? s.busyThreads.has(s.active) : false));
   const lastEvent = useTrace((s) => s.events[s.events.length - 1]);
   if (busy) {

@@ -16,7 +16,6 @@ function _setStatus(s: ConnStatus) {
   const wasDisconnected = _lastStatus === "disconnected" || _lastStatus === "checking";
   _lastStatus = s;
   _listeners.forEach((fn) => fn(s));
-  // 从断开恢复到连接时，触发重连成功事件
   if (wasDisconnected && s === "connected") {
     _reconnectListeners.forEach((fn) => {
       try { fn(); } catch { /* ignore */ }
@@ -32,7 +31,6 @@ async function _checkHealth(): Promise<boolean> {
       signal: AbortSignal.timeout(8000),
       cache: "no-store",
     });
-    // HTTP 429 表示后端在线但触发限流，不应误报为「后端正在重启」
     return r.ok || r.status === 429;
   } catch {
     return false;
@@ -51,7 +49,6 @@ function _applyHealthResult(ok: boolean) {
   }
 }
 
-// 全局单例轮询：只启动一个定时器，所有组件共享状态
 let _poller: ReturnType<typeof setInterval> | null = null;
 function _ensurePoller() {
   if (_poller) return;
@@ -78,16 +75,11 @@ export function useConnectionStatus(): {
     _ensurePoller();
     const fn = (s: ConnStatus) => setStatus(s);
     _listeners.add(fn);
-    // 立即检查一次
     _checkHealth().then(_applyHealthResult);
     return () => {
       _listeners.delete(fn);
     };
   }, []);
-
-  // 重连事件只在全局 _setStatus 中触发一次（disconnected/checking → connected
-  // 的边沿）。此处曾重复触发，导致 ChatArea 的 hydrate/loadForThread/清 busy
-  // 在后端重启恢复后执行两遍（2026-09-11 去重修复）。
 
   const reconnect = useCallback(async () => {
     setStatus("checking");

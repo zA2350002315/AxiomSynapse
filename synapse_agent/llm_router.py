@@ -13,12 +13,7 @@ from .llm_base import BaseLLMAdapter, LLMResult
 
 logger = logging.getLogger(__name__)
 
-
-# ============================================================================
-# LLM 调用可靠性：指数退避重试（429 尊重 Retry-After / 5xx / 网络错误）
-# ============================================================================
 _RETRYABLE_HTTP = (429, 500, 502, 503, 504)
-# litellm 异常族中「瞬时可恢复」的类型名（网络断连 / 限流 / 服务端故障 / 超时）
 _RETRYABLE_EXC_NAMES = frozenset({
     "APIConnectionError", "APITimeoutError", "RateLimitError",
     "InternalServerError", "ServiceUnavailableError", "Timeout",
@@ -27,22 +22,14 @@ _RETRYABLE_EXC_NAMES = frozenset({
 _MAX_LLM_RETRIES = int(os.environ.get("SA_LLM_MAX_RETRIES", "4"))
 _BASE_RETRY_DELAY = 0.5
 _MAX_RETRY_DELAY = 8.0
-# Retry-After 是服务端**明确指令**，不能套用指数退避的 8s 封顶：provider 要求
-# 等 30s 时提前到 8s 重试只会再撞一次 429。封顶只防服务端给出荒谬值（如 3600）。
 _MAX_RETRY_AFTER_DELAY = 60.0
-
 
 def _parse_retry_after(msg: str) -> Optional[float]:
     m = re.search(r"Retry-After:\s*(\d+(?:\.\d+)?)", msg)
     return float(m.group(1)) if m else None
 
-
 def _exc_signals(exc: BaseException) -> tuple:
-    """沿异常链收集结构化信号：``(状态码集合, 类型名集合)``。
-
-    适配器统一以 ``raise LLMError(...) from exc`` 抛出，litellm 原始异常挂在
-    ``__cause__`` 上并自带 ``status_code`` 与具体类型——直接读它，不依赖文案。
-    """
+    """沿异常链收集结构化信号：``(状态码集合, 类型名集合)``。"""
     codes: set = set()
     names: set = set()
     cur: Optional[BaseException] = exc
@@ -56,33 +43,21 @@ def _exc_signals(exc: BaseException) -> tuple:
         seen += 1
     return codes, names
 
-
 def _is_retryable_llm_error(exc: LLMError) -> bool:
-    """429（限流）/5xx/网络错误 → 可重试；其余 4xx（参数/鉴权）不重试。
-
-    判定顺序：**结构化优先**（HTTP 状态码 → litellm 异常类型名），字符串只做兜底。
-    纯字符串匹配已咬过一次——"连接" 这类子串曾漏判瞬时网络抖动，导致本可恢复的
-    请求被判为 NonRetryableError 直接失败。
-    """
+    """429（限流）/5xx/网络错误 → 可重试；其余 4xx（参数/鉴权）不重试。"""
     codes, names = _exc_signals(exc)
     if codes:
         return any(c in _RETRYABLE_HTTP for c in codes)
     if names & _RETRYABLE_EXC_NAMES:
         return True
-    # 兜底：provider 文案千奇百怪，仅在结构化信号完全缺失时匹配文本
     m = str(exc).lower()
     if ("network error" in m or "connection error" in m or "连接" in m
             or "timeout" in m or "timed out" in m):
         return True
     return any(f"HTTP {code}" in str(exc) for code in _RETRYABLE_HTTP)
 
-
 async def _chat_with_retry(coro_factory, retries: int) -> Any:
-    """指数退避重试包装：429 尊重 Retry-After，其余按 0.5s*2^n 退避。
-
-    非重试错误（4xx 参数/鉴权、明确不可重试）直接以 ``NonRetryableError`` 抛出，
-    图节点层（``_execute_node``）不会再重试——避免必败请求反复重试。
-    """
+    """指数退避重试包装：429 尊重 Retry-After，其余按 0.5s*2^n 退避。"""
     delay = _BASE_RETRY_DELAY
     last_exc: Optional[LLMError] = None
     for attempt in range(retries + 1):
@@ -90,7 +65,6 @@ async def _chat_with_retry(coro_factory, retries: int) -> Any:
             return await coro_factory()
         except LLMError as exc:
             if not _is_retryable_llm_error(exc):
-                # 4xx 等明确不可重试：升级为非重试错误，节点层直接落错误路径
                 raise NonRetryableError(f"{type(exc).__name__}: {exc}") from exc
             if attempt >= retries:
                 raise
@@ -104,8 +78,6 @@ async def _chat_with_retry(coro_factory, retries: int) -> Any:
                 except (TypeError, ValueError):
                     pass
             if ra is not None:
-                # 服务端明确指令 → 单列上限（见 _MAX_RETRY_AFTER_DELAY 注释）；
-                # 但不低于当前指数退避 floor，避免 Retry-After 给出过小值时过早重试
                 wait = min(max(ra, delay), _MAX_RETRY_AFTER_DELAY)
             else:
                 wait = min(delay, _MAX_RETRY_DELAY)
@@ -113,17 +85,8 @@ async def _chat_with_retry(coro_factory, retries: int) -> Any:
             delay = min(delay * 2, _MAX_RETRY_DELAY)
     raise last_exc  # 理论不可达（attempt 到 retries 时已 raise）
 
-
 class LLMRouter:
-    """统一多模型路由：按模型名将请求分发到已注册的 BaseLLMAdapter。
-
-    用法::
-
-        router = LLMRouter()
-        router.register("deepseek-v4-flash", DeepSeekAdapter(api_key=...))
-        router.register("local-scripted", ScriptedLLM(...))
-        result = await router.chat(messages, model="deepseek-v4-flash")
-    """
+    """统一多模型路由：按模型名将请求分发到已注册的 BaseLLMAdapter。"""
 
     def __init__(self, default_model: Optional[str] = None) -> None:
         self._adapters: Dict[str, BaseLLMAdapter] = {}

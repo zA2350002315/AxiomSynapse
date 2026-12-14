@@ -1,6 +1,3 @@
-﻿/* ================= 设置面板设计原语（产品化基础组件） =================
-   目标：消除各面板各自写 div 的"原始表单感"，统一卡片/芯片/开关/空态/加载骨架
-   的视觉语义——后续所有面板逐步改用这里，改一处即全局一致。 */
 import type { ReactNode, KeyboardEvent as ReactKeyboardEvent } from "react";
 
 /** 分组卡片：带标题 + 可选描述 + 右侧操作区 */
@@ -157,7 +154,6 @@ export function Skeleton({
       </div>
     );
   }
-  // text（默认）
   return (
     <div className="ui-skeleton">
       {Array.from({ length: rows }).map((_, i) => (
@@ -260,7 +256,6 @@ export function Tabs<T extends string>({
   onChange: (v: T) => void;
   variant?: "pill" | "line";
 }) {
-  // 方向键/Home/End 在 tab 间循环移动焦点并切换（roving tabindex）
   const onTabKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const tabs = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
     if (!tabs.length) return;

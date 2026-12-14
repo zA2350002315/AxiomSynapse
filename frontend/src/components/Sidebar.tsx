@@ -9,11 +9,6 @@ import { SessionItemMemo as SessionItem } from "./sidebar/SessionItem";
 import { SearchBar } from "./sidebar/SearchBar";
 import { SidebarResizer } from "./sidebar/SidebarResizer";
 
-/* ================= 左侧会话栏 =================
-   顶部 Logo + 新建会话；搜索框；中部会话列表（置顶 + 今天/昨天/本周/更早分组、
-   切换 / 重命名 / 置顶 / 删除 / 批量管理）；每条显示最后消息预览与元信息
-   （消息数 · 本会话成本 · 模型）；底部设置入口。 */
-
 type Bucket = "pinned" | "today" | "yesterday" | "week" | "older";
 
 const BUCKET_LABEL: Record<Exclude<Bucket, "pinned">, string> = {
@@ -82,9 +77,7 @@ export default function Sidebar() {
       .sort((a, b) => b[1].ts - a[1].ts);
     if (!q) return visible;
     return visible.filter(([, s]) => {
-      // 搜标题
       if ((s.title || "新会话").toLowerCase().includes(q)) return true;
-      // 搜消息内容（最多搜最近 20 条，避免长会话卡顿）
       const msgs = s.messages ?? [];
       const recent = msgs.slice(-20);
       for (const m of recent) {
@@ -159,7 +152,6 @@ export default function Sidebar() {
   const hasSessions = entries.length > 0;
   const closeSb = useUi((s) => s.closeSb);
   const sbOpen = useUi((s) => s.sbOpen);
-  // 抽屉交互收口：任何"进入某处"的动作都顺手关抽屉（桌面端该状态无副作用）
   const tap = (fn: () => void) => () => {
     fn();
     closeSb();
@@ -228,7 +220,6 @@ export default function Sidebar() {
             ))}
           </div>
         ))}
-
 
       </div>
 

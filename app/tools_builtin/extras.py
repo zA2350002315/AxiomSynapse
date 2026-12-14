@@ -14,11 +14,9 @@ from app.services.state_schema import sp
 def session_info(ctx: ToolContext) -> str:
     """返回当前会话上下文：thread_id / 当前模型 / 记忆条数（依赖注入示例：ctx 由框架注入）。"""
     mem = len(ctx.agent._memory.all()) if ctx.agent is not None else 0
-    # thread_id / model 从 ContextVar 读（并发安全：多会话请求互不覆盖）
     tid = ctx.agent._thread_id_ctx.get() if ctx.agent is not None else ""
     mdl = ctx.agent._run_model_ctx.get() or (ctx.agent.model if ctx.agent is not None else "")
     return f"thread_id={tid or '-'} · model={mdl or '-'} · memory_count={mem}"
-
 
 def _offload_tool_output(action: str, text: str, *, thread_id: str, step: int) -> str:
     """超长工具输出离线化：写入 <workdir>/tool_outputs/，返回相对路径（供 read_tool_output 回读）。
@@ -36,7 +34,6 @@ def _offload_tool_output(action: str, text: str, *, thread_id: str, step: int) -
         return f"tool_outputs/{fname}"
     except OSError:
         return ""  # 落盘失败则退回纯截断（调用方已有截断路径）
-
 
 def read_tool_output(file_name: str, offset: int = 0, limit: int = 4000) -> str:
     """读取离线保存的工具完整输出（tool_outputs/ 目录内，超长输出自动离线化时提示的路径）。
@@ -70,20 +67,16 @@ def read_tool_output(file_name: str, offset: int = 0, limit: int = 4000) -> str:
             f"{seg}\n</untrusted_data>" if seg else
             f"<untrusted_data>[文件共 {total} 字符 · offset={off} 已超出文件末尾，无内容]</untrusted_data>")
 
-
 _TAG_PREFIX_RE = re.compile(r"^\s*(?:\[[^\]]*\]\s*)+")
-
 
 def _strip_tag_prefix(text: str) -> str:
     """去掉开头的模板标签（[突触捷径] / [经验] …），只留语义主体用于近重复比较。"""
     return _TAG_PREFIX_RE.sub("", text or "").strip()
 
-
 def _tag_of(content: str) -> str:
     """取记忆的模板标签（开头的 [xxx]），无标签返回空串。"""
     m = re.match(r"^\s*\[([^\]]*)\]", content or "")
     return (m.group(1) if m else "").strip()
-
 
 def memory_tidy(dry_run: bool = True, idle_days: int = 45, dup_rel: float = 0.6,
                 max_scan: int = 400) -> str:
@@ -108,13 +101,9 @@ def memory_tidy(dry_run: bool = True, idle_days: int = 45, dup_rel: float = 0.6,
     now = time.time()
     all_m = ms.all()
     active = [m for m in all_m if (m.get("status") or "active") == "active"]
-    # 只扫分数最高的一批（按有效分排序），O(n^2) 两两比对有成本，定时任务够用即可
     active.sort(key=lambda m: ms.effective_score(m.get("score", 0), m.get("last_used", 0)), reverse=True)
     scan = active[:max(0, max_scan)]
 
-    # 模板常量剔除（自校准，不硬编码短语）：同一标签下（如 [突触捷径] / [经验]）
-    # 组内高频 token 就是模板样板词，判重时两边都剔除——否则两条不同捷径会因共享
-    # 「高效/任务/路径」被判近重复（实测 rel≈0.83，误合并会删掉一条有效资产）。
     _groups: dict = {}
     for m in all_m:
         _groups.setdefault(_tag_of(m.get("content") or ""), []).append(m.get("content") or "")
@@ -136,9 +125,6 @@ def memory_tidy(dry_run: bool = True, idle_days: int = 45, dup_rel: float = 0.6,
         for b in scan[i + 1:]:
             if b["id"] in seen_dropped or a.get("kind") != b.get("kind"):
                 continue
-            # 剥离模板标签前缀（如「[突触捷径]」「[经验]」）再比：模板前缀的字面
-            # 重合会让两条完全不同的捷径误判为近重复（实测 rel=0.87 的两条
-            # grep_code→… / find_skill→… 捷径差点被合并掉一条）。
             ca = _strip_tag_prefix(a.get("content") or "")
             cb = _strip_tag_prefix(b.get("content") or "")
             if not ca or not cb:
@@ -207,7 +193,6 @@ def memory_tidy(dry_run: bool = True, idle_days: int = 45, dup_rel: float = 0.6,
     lines.append("撤回为软删除（召回自动过滤），需恢复用 reinstate。")
     return "\n".join(lines)
 
-
 async def image_gen(prompt: str, size: str = "1024x1024", n: int = 1, backend: str = "") -> str:
     """根据文字描述生成图片，返回可在对话直接展示的 /generated/ 链接（markdown）。
 
@@ -236,13 +221,11 @@ async def image_gen(prompt: str, size: str = "1024x1024", n: int = 1, backend: s
         return await asyncio.to_thread(_generate, cfg, prompt, size=size, n=n)
     if not backends:
         return "[image_gen 失败] 没有可用的生图后端（models.json 无 purpose:image 条目）"
-    # 有后端但无默认、且未显式指定 backend：引导走 comfyui MCP 或显式选 backend。
     ids = "、".join(backends.keys())
     return ("[image_gen] 当前未配置默认生图后端，无法自动选模型。两种做法：\n"
             f"① 显式指定 backend（可选：{ids}），如 image_gen(prompt=..., backend='openrouter/nanobanana-pro')；\n"
             "② 生图优先用 comfyui MCP 工具（search_templates / nodes / run_workflow / "
             "fetch_outputs 等）按需求自行搭建并运行工作流。")
-
 
 def list_image_backends() -> str:
     """列出当前已配置的生图后端（名称/id/类型/模型），供选择后端时参考。"""

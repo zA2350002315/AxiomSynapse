@@ -1,4 +1,3 @@
-/* ================= HTTP 客户端基础设施（解包 / 超时 / 缓存） ================= */
 
 /** 把技术错误信息转成人话（C 端用户友好） */
 export function friendlyError(err: unknown): string {
@@ -92,7 +91,6 @@ export function unwrap<T>(json: unknown): T {
   }
   const d = json as { ok?: unknown; error?: unknown; message?: unknown; data?: unknown };
   if (typeof d.ok !== "boolean") {
-    // 旧格式兼容：无 ok 字段直接返回整个响应体
     return json as unknown as T;
   }
   if (!d.ok) {
@@ -186,7 +184,6 @@ export async function safeGet<T>(url: string, fallback: T): Promise<T> {
   try {
     return await getJson<T>(url);
   } catch (e) {
-    // 静默返回兜底值，但留痕便于排查"空面板"问题（区分无数据 vs 加载失败）
     console.warn(`[safeGet] GET ${url} 失败，返回兜底值:`, e);
     return fallback;
   }
@@ -196,7 +193,6 @@ export async function safeGet<T>(url: string, fallback: T): Promise<T> {
  *  每 5 分钟自动清理过期条目，上限 200 条（LRU：超限时删最旧的 20%）。 */
 const _memoCache = new Map<string, { data: unknown; expires: number }>();
 const MEMO_MAX = 200;
-// 定期清理过期条目（避免长跑后 Map 无限增长）
 if (typeof window !== "undefined") {
   setInterval(() => {
     const now = Date.now();
@@ -208,14 +204,12 @@ if (typeof window !== "undefined") {
 export async function memoGet<T>(url: string, fallback: T, ttlMs = 60000): Promise<T> {
   const hit = _memoCache.get(url);
   if (hit && hit.expires > Date.now()) {
-    // LRU：命中时移到末尾（最新），超限时删最旧的
     _memoCache.delete(url);
     _memoCache.set(url, hit);
     return hit.data as T;
   }
   const data = await safeGet<T>(url, fallback);
   _memoCache.set(url, { data, expires: Date.now() + ttlMs });
-  // 超限：删最旧的 20%（Map 按插入序，前 20% 即最旧）
   if (_memoCache.size > MEMO_MAX) {
     const drop = Math.ceil(MEMO_MAX * 0.2);
     let i = 0;

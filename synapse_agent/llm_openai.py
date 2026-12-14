@@ -28,22 +28,13 @@ from .llm_base import (
 
 logger = logging.getLogger(__name__)
 
-
 class OpenAICompatibleAdapter(BaseLLMAdapter):
-    """OpenAI /chat/completions 兼容协议通用适配器。
-
-    传输内核为 litellm：请求变换/响应归一/provider 怪癖（tool_call id、reasoning
-    字段、usage 缓存 token 等）由其兼容矩阵兜底。
-
-    引擎侧协议卫生（normalize_input 配对清洗 / reasoning 回传规则）独立于内核
-    生效——两层防御。子类仅需覆写默认 ``base_url`` / ``model``。
-    """
+    """OpenAI /chat/completions 兼容协议通用适配器。"""
 
     def __init__(
         self,
         api_key: str,
         *,
-        # 默认模型不在此硬编码：调用方必须显式给出模型（来源为 models.json 配置）。
         model: Optional[str] = None,
         base_url: str = "https://api.deepseek.com/v1",
         timeout: float = float(os.environ.get("SA_LLM_TIMEOUT", "180")),
@@ -74,12 +65,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
     )
 
     def _litellm_model(self, model: Optional[str] = None) -> str:
-        """把 (base_url, model) 映射为 litellm 模型串。
-
-        已带 provider 前缀的直接透传；否则按 base_url 归类到 litellm 原生
-        handler（deepseek/openrouter/openai），其余 OpenAI 兼容端点走通用
-        ``openai/`` 前缀 + api_base 透传（litellm 内置 OpenAI 兼容通道）。
-        """
+        """把 (base_url, model) 映射为 litellm 模型串。"""
         m = str(model or self.model)
         if self.wire_api == "responses":
             return f"openai/responses/{m.removeprefix('openai/').removeprefix('responses/')}"
@@ -180,11 +166,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         *,
         stream: bool,
     ) -> Dict[str, Any]:
-        """组装 litellm 出站 payload（chat / stream_chat 共用，仅 stream 位不同）。
-
-        两处原本逐字段重复，任何一侧漏改都会让流式与非流式行为分叉
-        （如漏带 stream_options 就拿不到 usage）。统一在此组装。
-        """
+        """组装 litellm 出站 payload（chat / stream_chat 共用，仅 stream 位不同）。"""
         model = kwargs.get("model", self.model)
         payload: Dict[str, Any] = {
             "model": model,
@@ -218,12 +200,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         on_token: Optional[Callable[[str], None]],
         on_reasoning: Optional[Callable[[str], None]] = None,
     ) -> Dict[str, Any]:
-        """litellm 流式内核：SSE 解析/归一交 litellm，这里只做增量聚合。
-
-        ``on_token`` 在子线程中被调用（调用方保证线程安全）；content delta 回调、
-        reasoning_content 经 ``on_reasoning`` 逐段回调（实时思考通道，2026-09-06 新增）、
-        tool_calls 增量只聚合不回调（工具调用不流式上抛）。
-        """
+        """litellm 流式内核：SSE 解析/归一交 litellm，这里只做增量聚合。"""
         litellm = _resolve_litellm_mod()
         params: Dict[str, Any] = dict(
             model=self._litellm_model(payload.get("model")),
@@ -318,17 +295,8 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         on_reasoning: Optional[Callable[[str], None]] = None,
         **kwargs: Any,
     ) -> LLMResult:
-        """流式生成。
-
-        ⚠️ 线程契约（2026-09-11）：``on_token`` / ``on_reasoning`` 在
-        ``asyncio.to_thread`` 的**工作线程**里逐 chunk 调用，不在事件循环线程。
-        回调若触碰 asyncio 资源（SSE 发送、共享状态、UI 通知），调用方必须自行
-        保证线程安全——典型做法是往 ``queue.Queue`` 投递、由事件循环侧
-        ``loop.call_soon_threadsafe`` / 消费任务取出。直接跨线程操作共享可变状态
-        会有竞态。回调应轻量、不抛异常（异常会中断流式聚合）。
-        """
+        """流式生成。"""
         payload = self._build_payload(messages, kwargs, stream=True)
-        # 仅限制网络连接及相邻数据间隔，持续产出的长回答不按总耗时截断。
         agg = await asyncio.to_thread(self._stream_post, payload, on_token, on_reasoning)
         message: Dict[str, Any] = {"content": agg["content"]}
         if agg["tool_calls"]:
@@ -344,14 +312,9 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         except (KeyError, IndexError, TypeError) as exc:
             raise LLMError(f"Unexpected LLM response: {raw!r:.300}") from exc
         tool_calls = list(message.get("tool_calls") or [])
-        # 工具调用 id 兜底：部分模型/provider（如经 OpenRouter 路由的 GMICloud）在流式
-        # tool_call delta 中不回 id，致 tool_calls[].id 为空串。空 id 经发送边界
-        # repair_tool_pairs 会被误判配对并发往 provider，触发 400 "tool call id is invalid"。
-        # 此处补确定性唯一 id，保证 assistant 与 tool 消息的 id 一致且合法。
         _ensure_tool_call_ids(tool_calls)
         reasoning = message.get("reasoning_content")
         if not reasoning:
-            # litellm 部分 handler 把 reasoning 归档在 provider_specific_fields
             reasoning = (message.get("provider_specific_fields") or {}).get("reasoning_content")
         return LLMResult(
             content=message.get("content") or "",
@@ -362,7 +325,6 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
             reasoning=reasoning,
         )
 
-
 class DeepSeekAdapter(OpenAICompatibleAdapter):
     """DeepSeek（OpenAI 兼容 /chat/completions）适配器 —— 零第三方依赖。"""
 
@@ -370,13 +332,11 @@ class DeepSeekAdapter(OpenAICompatibleAdapter):
         self,
         api_key: str,
         *,
-        # 同上：不硬编码默认模型，由调用方从配置传入。
         model: Optional[str] = None,
         base_url: str = "https://api.deepseek.com/v1",
         **kwargs: Any,
     ) -> None:
         super().__init__(api_key, model=model, base_url=base_url, **kwargs)
-
 
 class OpenAIAdapter(OpenAICompatibleAdapter):
     """OpenAI（GPT 系列）适配器 —— OpenAI 兼容协议。"""
@@ -385,13 +345,11 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         self,
         api_key: str,
         *,
-        # 与基类同律：默认模型不硬编码，由调用方从 models.json 显式传入。
         model: Optional[str] = None,
         base_url: str = "https://api.openai.com/v1",
         **kwargs: Any,
     ) -> None:
         super().__init__(api_key, model=model, base_url=base_url, **kwargs)
-
 
 class GLMAdapter(OpenAICompatibleAdapter):
     """智谱 GLM 适配器 —— OpenAI 兼容端点（bigmodel paas v4）。"""
@@ -405,7 +363,6 @@ class GLMAdapter(OpenAICompatibleAdapter):
         **kwargs: Any,
     ) -> None:
         super().__init__(api_key, model=model, base_url=base_url, **kwargs)
-
 
 class QwenAdapter(OpenAICompatibleAdapter):
     """阿里通义千问 Qwen 适配器 —— OpenAI 兼容端点（DashScope compatible-mode）。"""

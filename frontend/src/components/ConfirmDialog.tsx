@@ -10,7 +10,6 @@ export default function ConfirmDialog() {
   const boxRef = useRef<HTMLDivElement>(null);
   useFocusTrap(boxRef, !!msg);
 
-  // Esc 关闭（等同取消）
   useEffect(() => {
     if (!msg) return;
     const onKey = (e: KeyboardEvent) => {

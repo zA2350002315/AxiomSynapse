@@ -23,15 +23,6 @@ logger = logging.getLogger("synapse_agent.api_chat")
 
 _API_RUN_TIMEOUT = float(os.environ.get("SA_API_RUN_TIMEOUT", "0")) or None
 _HEARTBEAT_S = 10.0
-_DRAFTS_PATH = Path("data") / "eval" / "golden_drafts.json"
-_DRAFTS_LOCK = threading.RLock()
-
-
-
-
-# ============================================================================
-# 主对话端点 /api/chat
-# ============================================================================
 
 async def handle_chat(request: Request, ctx=Depends(get_auth_ctx)):
     """POST /api/chat —— SSE 流式（Accept: text/event-stream）或普通 JSON。"""
@@ -43,7 +34,6 @@ async def handle_chat(request: Request, ctx=Depends(get_auth_ctx)):
     request_id = body.get("message_id") or body.get("request_id") \
         or _messages_hash(messages)
 
-    # 取最后一条用户消息
     user_msg = ""
     for m in reversed(messages):
         if isinstance(m, dict) and m.get("role") == "user":
@@ -78,12 +68,10 @@ async def handle_chat(request: Request, ctx=Depends(get_auth_ctx)):
         )
     return await _chat_json(ctx, thread_id, user_msg, model, request_id, mode)
 
-
 def _messages_hash(messages) -> str:
     import hashlib
     raw = json.dumps(messages, ensure_ascii=False, sort_keys=True, default=str)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
-
 
 async def _chat_json(ctx, thread_id, user_msg, model, request_id, mode="code"):
     """非流式：直接 await agent.run。"""
@@ -146,7 +134,6 @@ async def _chat_json(ctx, thread_id, user_msg, model, request_id, mode="code"):
         if ctx.running.get(thread_id) is task:
             ctx.running.pop(thread_id, None)
 
-
 async def _fallback_chat(ctx, user_msg, reason, model=None):
     """引擎异常降级：纯聊天（保留人设 prompt）。"""
     try:
@@ -157,12 +144,10 @@ async def _fallback_chat(ctx, user_msg, reason, model=None):
     except Exception as exc:  # noqa: BLE001
         return fail(502, f"引擎与降级均失败：{exc}", "INTERNAL_ERROR")
 
-
 async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="code"):
     """SSE 流式 async generator：token/reasoning 增量，trace 实时，心跳，幂等缓存。"""
     from app.bootstrap import _cache_request, _get_cached_request
 
-    # 重试只订阅原请求的结果，不创建第二次执行。
     cached = _get_cached_request(thread_id, request_id) if request_id else None
     waited = False
     if cached and cached.get("async_event"):
@@ -211,9 +196,7 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
         yield sse_frame({"type": "error", "error": err})
         return
     agent = ctx.agent
-    # 2026-09-22 安全止血：注入 API Key 角色，供工具执行层权限检查
 
-    # trace 快照（run 启动前）
     sent_keys = set()
     for e in agent.tracer.events():
         if e.get("thread_id") == thread_id:
@@ -327,7 +310,6 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
             yield _write({"type": "done", **_done_fields(result),
                           "duration_s": round(loop.time() - started, 2)})
     except asyncio.CancelledError:
-        # 用户停止 / 客户端断开
         if not task.done():
             task.cancel()
         stopped = {"reply": "", "stopped": True}
@@ -342,7 +324,6 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
         logger.info("[sse-error:%s] %s\n%s", thread_id[-8:], exc,
                     traceback.format_exc())
         try:
-            # 2026-09-22 安全止血：用户友好错误提示，不暴露原始技术异常字符串
             from app.infra.errors import friendly_error_message
             logger.error("[sse-error:%s] %s\n%s", thread_id[-8:], exc,
                          traceback.format_exc())
@@ -352,12 +333,10 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
     finally:
         entry.setdefault("result", {"stopped": True})
         done_event.set()
-        # 客户端断开/异常退出时取消后台任务，避免 LLM 继续消耗 token
         if not task.done():
             task.cancel()
         if ctx.running.get(thread_id) is task:
             ctx.running.pop(thread_id, None)
-
 
 def _done_fields(result: dict) -> dict:
     """done 帧字段（权威最终回复 + 各机制产物）。"""
@@ -375,17 +354,11 @@ def _done_fields(result: dict) -> dict:
         "plan": result.get("plan", []),
         "execution": result.get("execution"),
         "a2a_delegations": result.get("a2a_delegations", []),
-        # 用量/性能（本地与 API 同口径，前端消息底部状态标识）
         "total_tokens": result.get("total_tokens"),
         "input_tokens": result.get("input_tokens"),
         "cache_read_tokens": result.get("cache_read_tokens"),
         "cache_hit_rate": result.get("cache_hit_rate"),
     }
-
-
-# ============================================================================
-# 审批回执 / 黄金用例起草
-# ============================================================================
 
 async def handle_resume(request: Request, ctx=Depends(get_auth_ctx)):
     """POST /api/resume —— 审批回执（human-in-the-loop）。"""
@@ -406,13 +379,8 @@ async def handle_resume(request: Request, ctx=Depends(get_auth_ctx)):
     except Exception as exc:  # noqa: BLE001
         return fail(502, f"{type(exc).__name__}: {exc}", "INTERNAL_ERROR")
 
-
-
-# --- 领域拆分路由统一聚合（保持 app.api_chat.* 100% 向后兼容） ---
 from app.api.chat_control import (  # noqa: E402, F401
     handle_clear,
-    handle_golden_draft,
-    handle_golden_draft_action,
     handle_groups,
     handle_rollback,
     handle_stop,

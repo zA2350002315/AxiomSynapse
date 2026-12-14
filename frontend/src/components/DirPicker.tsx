@@ -5,11 +5,6 @@ import { toast } from "../store/ui";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { Skeleton } from "./ui";
 
-/* ================= 工作目录选择器（卡片式弹出） =================
-   紧凑卡片：当前路径 + 面包屑 + 快捷位置 + 目录列表 + 路径输入。
-   点击遮罩或 ✕ 关闭；选定后即时写入运行时设置。 */
-
-// 快捷位置：后端 /api/browse 支持 Path(raw).expanduser()，直接用 ~/ 解析当前用户目录。
 const QUICK_DIRS = [
   { label: "主目录", path: "~" },
   { label: "桌面", path: "~/Desktop" },
@@ -36,7 +31,6 @@ export default function DirPicker() {
     if (navigationTimer.current !== null) clearTimeout(navigationTimer.current);
   }, [open]);
 
-  // Esc 关闭目录选择器
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -60,7 +54,6 @@ export default function DirPicker() {
       setIsRoot(!!d.is_root);
       setPathInput(d.path);
     } catch (e) {
-      // 路径不可访问（如快捷目录不存在、乱码路径）→ 兜底回根目录
       if (p !== "") {
         toast("路径不可访问，已返回根目录");
         load("");
@@ -75,7 +68,6 @@ export default function DirPicker() {
   useEffect(() => {
     if (open) {
       load("");
-      // 读取当前已保存的 workdir 用于高亮
       fetchSettings().then(d => {
         const wd = d?.workdir || "";
         setSavedWorkdir(wd);
@@ -83,7 +75,6 @@ export default function DirPicker() {
     }
   }, [open]);
 
-  // 点击遮罩关闭
   const onMaskClick = (e: React.MouseEvent) => {
     if (e.target === e.currentTarget) close();
   };
@@ -118,7 +109,6 @@ export default function DirPicker() {
     }
   };
 
-  // 面包屑：路径分段可点击
   const breadcrumbs = current ? current.replace(/\\/g, "/").split("/").filter(Boolean) : [];
 
   if (!open) return null;

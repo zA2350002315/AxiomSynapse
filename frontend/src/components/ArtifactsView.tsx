@@ -3,15 +3,10 @@ import { useUi } from "../store/ui";
 import ArtifactsPanel from "./ArtifactsPanel";
 import { X, Archive } from "../lib/icons";
 
-/* ================= 产物库（独立全屏视图） =================
-   从左侧边栏「产物库」入口打开，全屏覆盖三栏布局，
-   提供更宽敞的产物管理空间（网格/列表、批量操作、详情抽屉）。 */
-
 export default function ArtifactsView() {
   const open = useUi((s) => s.artifactsOpen);
   const close = useUi((s) => s.closeArtifacts);
 
-  // Esc 关闭
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {

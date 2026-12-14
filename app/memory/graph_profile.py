@@ -11,7 +11,6 @@ from .schema import (
     _now,
 )
 
-
 class _MemoryGraphProfileMixin:
     def get_doc(self, key: str = "brief") -> Optional[str]:
         """读取持久化记忆文档（MEMORY.md 层）。"""
@@ -34,9 +33,6 @@ class _MemoryGraphProfileMixin:
             row = c.execute("SELECT updated_at FROM memdoc WHERE key=?",
                             (key,)).fetchone()
         return row[0] if row else None
-
-
-    # ---------- 关联图（手动 related + 相似度自动重建） ----------
 
     def link(self, from_id: int, to_id: int,
              relation: str = "related", weight: float = 1.0) -> bool:
@@ -105,12 +101,10 @@ class _MemoryGraphProfileMixin:
         stats = {"purged": 0, "lru": 0}
         stats["purged_candidates"] = self.sweep_candidates()
         with self._conn() as c:
-            # TTL：撤回后长期未复活的事实
             _ttl_ids = [r[0] for r in c.execute(
                 "SELECT id FROM facts WHERE status='retracted' AND last_used < ?",
                 (now - _RETRACT_TTL_DAYS * 86400,)).fetchall()]
             stats["purged"] += self._delete_fact_rows(c, _ttl_ids)
-            # 低分推断事实（agent/tool 来源且久未命中）
             _low_ids = [r[0] for r in c.execute(
                 "SELECT id FROM facts WHERE source IN ('agent','tool') AND score < 2"
                 " AND last_used < ?",
@@ -126,15 +120,12 @@ class _MemoryGraphProfileMixin:
                 drop = [r[0] for r in ranked[: n - _CAPACITY]]
                 self._delete_fact_rows(c, drop)
                 stats["lru"] = len(drop)
-            # 孤儿向量自愈：修复前"删主表不同步从表"留下的存量孤儿行（幂等、低成本）
             c.execute("DELETE FROM fact_vec WHERE fact_id NOT IN (SELECT id FROM facts)")
             c.execute(
                 "DELETE FROM scene_vec WHERE scene_id NOT IN (SELECT id FROM scenes)")
             c.execute("DELETE FROM facts_fts WHERE rowid NOT IN (SELECT id FROM facts)")
         self.rebuild_links()
         return stats
-
-    # ---------- 画像层（纯函数派生缓存） ----------
 
     def _profile_rows(self) -> Dict[str, Dict[str, Any]]:
         with self._conn() as c:

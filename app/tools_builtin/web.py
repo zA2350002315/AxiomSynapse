@@ -7,7 +7,6 @@ from typing import Any, Dict, List, Optional
 
 from synapse_agent.tools import tool_error
 
-
 def web_fetch(url: str, max_chars: int = 12000, timeout: int = 20) -> str:
     """抓取指定 URL 的网页正文（自动清理 script/style 标签并做长度截断）。"""
     import httpx
@@ -42,7 +41,6 @@ def web_fetch(url: str, max_chars: int = 12000, timeout: int = 20) -> str:
     if len(text) > cap:
         return f"[web_fetch] {target}（共 {len(text)} 字符，截取前 {cap}）：\n{text[:cap]}\n…（已截断）"
     return f"[web_fetch] {target}：\n{text}"
-
 
 def web_search(
     query: str,
@@ -97,6 +95,4 @@ def web_search(
     except Exception as exc:
         return tool_error("search_failed", f"搜索失败 ({type(exc).__name__}): {exc}", retryable=True)
 
-
-# 兼容旧程序/工具名别名
 tavily_search = web_search

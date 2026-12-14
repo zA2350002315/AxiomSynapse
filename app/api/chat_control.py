@@ -17,9 +17,6 @@ from app.agent_engine import DEFAULT_MAX_STEPS as _DEFAULT_MAX_STEPS
 
 logger = logging.getLogger("synapse_agent.api_chat")
 
-_DRAFTS_PATH = Path("data") / "eval" / "golden_drafts.json"
-_DRAFTS_LOCK = threading.RLock()
-
 def _await_engine(coro):
     """经由 app.api.chat（即 app.api_chat）解析 await_engine，兼容测试 monkeypatch。"""
     import sys
@@ -28,133 +25,6 @@ def _await_engine(coro):
     if fn is None:
         from app.bootstrap import await_engine as fn
     return fn(coro)
-
-
-async def handle_golden_draft(request: Request, ctx=Depends(get_auth_ctx)):
-    """POST /api/golden/draft —— 把一条运行日志起草为评测用例（不并入正式集）。"""
-    body = await body_json(request)
-    thread_id = str(body.get("thread_id") or "").strip()
-    text = str(body.get("text") or "").strip()
-    if not text:
-        return fail(400, "text 不能为空", "INVALID_PARAM")
-    fields = body.get("fields") or {}
-
-    # 查询原文：该线程首条 user 消息（兼容 t 前缀差异）
-    query = ""
-    if thread_id and not ctx.ensure_agent():
-        for tid in (thread_id, "t" + thread_id):
-            try:
-                st = ctx.agent.sessions.get(tid)
-                msgs = (st.messages if st else None) or []
-                query = next((m.get("content", "") for m in msgs
-                              if m.get("role") == "user"), "")[:400]
-                if query:
-                    break
-            except Exception:  # noqa: BLE001
-                continue
-
-    draft = {
-        "id": f"log_{int(time.time())}",
-        "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "source": "run-log",
-        "thread_id": thread_id,
-        "trigger": {"tag": fields.get("tag"), "cat": fields.get("cat"),
-                    "step": fields.get("step"), "dur_ms": fields.get("dur_ms"),
-                    "tool": fields.get("tool"), "ok": fields.get("ok")},
-        "log_text": text[:600],
-        "query": query or text[:200],
-        "max_steps": int(body.get("max_steps") or _DEFAULT_MAX_STEPS),
-        "expectation": str(body.get("expectation") or ""),
-        "status": "draft",
-    }
-
-    def _save_draft():
-        with _DRAFTS_LOCK:
-            _DRAFTS_PATH.parent.mkdir(parents=True, exist_ok=True)
-            data = {"cases": []}
-            if _DRAFTS_PATH.exists():
-                try:
-                    data = json.loads(_DRAFTS_PATH.read_text(encoding="utf-8")) \
-                        or {"cases": []}
-                except Exception:  # noqa: BLE001
-                    data = {"cases": []}
-            data.setdefault("cases", []).append(draft)
-            _DRAFTS_PATH.write_text(
-                json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-            return len(data["cases"])
-    total_drafts = await asyncio.to_thread(_save_draft)
-    logger.info(f"[golden] 起草用例 {draft['id']}（{fields.get('tag') or 'log'}）")
-    return ok({"draft": draft, "total_drafts": total_drafts})
-
-
-async def handle_golden_draft_action(request: Request, ctx=Depends(get_auth_ctx)):
-    """POST /api/golden/draft-action —— {id, action: promote|delete}。"""
-    body = await body_json(request)
-    did = str(body.get("id") or "")
-    action = str(body.get("action") or "")
-    if not did or action not in ("promote", "delete"):
-        return fail(400, "需要 id 与 action（promote/delete）", "INVALID_PARAM")
-
-    def _apply_action():
-        with _DRAFTS_LOCK:
-            _DRAFTS_PATH.parent.mkdir(parents=True, exist_ok=True)
-            drafts = {"cases": []}
-            if _DRAFTS_PATH.exists():
-                try:
-                    drafts = json.loads(_DRAFTS_PATH.read_text(encoding="utf-8")) \
-                        or {"cases": []}
-                except Exception:  # noqa: BLE001
-                    drafts = {"cases": []}
-            cases = drafts.get("cases") or []
-            idx = next((i for i, c in enumerate(cases) if c.get("id") == did), -1)
-            if idx < 0:
-                return False, None, 0
-            draft = cases.pop(idx)
-
-            promoted = None
-            if action == "promote":
-                gs_path = _DRAFTS_PATH.parent / "golden_set.json"
-                gs = {"version": 1, "note": "", "cases": []}
-                if gs_path.exists():
-                    try:
-                        gs = json.loads(gs_path.read_text(encoding="utf-8")) or gs
-                    except Exception:  # noqa: BLE001
-                        gs = {"version": 1, "note": "", "cases": []}
-                existing_ids = {c.get("id") for c in gs.get("cases", [])}
-                new_id = draft["id"]
-                n = 1
-                while new_id in existing_ids:
-                    n += 1
-                    new_id = f"{draft['id']}_{n}"
-                promoted = {
-                    "id": new_id,
-                    "query": draft.get("query") or draft.get("log_text", "")[:200],
-                    "max_steps": int(draft.get("max_steps") or _DEFAULT_MAX_STEPS),
-                    "source": "run-log",
-                    "trigger": draft.get("trigger") or {},
-                    "expectation": draft.get("expectation") or "",
-                    "origin_log": draft.get("log_text", "")[:300],
-                }
-                gs.setdefault("cases", []).append(promoted)
-                gs_path.write_text(json.dumps(gs, ensure_ascii=False, indent=1),
-                                   encoding="utf-8")
-
-            drafts["cases"] = cases
-            _DRAFTS_PATH.write_text(
-                json.dumps(drafts, ensure_ascii=False, indent=1), encoding="utf-8")
-            return True, promoted, len(cases)
-
-    found, promoted, total_drafts = await asyncio.to_thread(_apply_action)
-    if not found:
-        return fail(404, f"草稿 {did} 不存在", "NOT_FOUND")
-    logger.info(f"[golden] 草稿 {did} -> {action}")
-    return ok({"action": action, "promoted": promoted,
-               "total_drafts": total_drafts})
-
-
-# ============================================================================
-# 停止 / 工具组 / 轨迹 / 工具
-# ============================================================================
 
 async def handle_stop(request: Request, ctx=Depends(get_auth_ctx)):
     """POST /api/stop —— 终止指定 thread 执行。"""
@@ -166,7 +36,6 @@ async def handle_stop(request: Request, ctx=Depends(get_auth_ctx)):
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
     return ok({"stopped": stopped, "thread_id": thread_id})
-
 
 async def handle_clear(request: Request, ctx=Depends(get_auth_ctx)):
     """清空会话上下文；不经过模型，也不依赖默认模型配置。"""
@@ -196,7 +65,6 @@ async def handle_clear(request: Request, ctx=Depends(get_auth_ctx)):
         if ctx.running.get(thread_id) is task:
             ctx.running.pop(thread_id, None)
 
-
 async def handle_groups(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/groups —— 工具组白名单（即时生效 + 落盘）。"""
     body = await body_json(request)
@@ -213,13 +81,11 @@ async def handle_groups(request: Request, ctx=Depends(get_admin_ctx)):
     return ok({"active_groups": active or "all",
                "persisted": saved["active_tool_groups"]})
 
-
 async def handle_trace(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/trace —— 节点级轨迹事件。"""
     if ctx.ensure_agent():
         return fail(503, "agent 未就绪", "SERVICE_UNAVAILABLE")
     return ok({"events": ctx.agent.tracer.events()})
-
 
 async def handle_tools(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/tools —— 已注册工具清单。"""
@@ -230,7 +96,6 @@ async def handle_tools(request: Request, ctx=Depends(get_auth_ctx)):
     return ok({"tools": specs, "total": len(specs),
                "active_groups": sorted(agent.active_groups)
                if agent.active_groups else "all"})
-
 
 async def handle_rollback(request: Request, ctx=Depends(get_auth_ctx)):
     """POST /api/rollback {thread_id, index} —— 回退到指定快照。"""

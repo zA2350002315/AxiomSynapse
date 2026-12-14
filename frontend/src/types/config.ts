@@ -8,8 +8,6 @@ export interface ToolsResponse {
   active_groups: "all" | string[];
 }
 
-/* ---------- 技能 ---------- */
-
 export interface SkillMeta {
   name: string;
   description: string;
@@ -30,8 +28,6 @@ export interface SkillDetail extends SkillMeta {
   body: string;
   error?: string;
 }
-
-/* ---------- 模型配置（「连接」范式：provider + models，api_key 直存） ---------- */
 
 export interface ProviderDef {
   id?: string;
@@ -62,8 +58,6 @@ export interface ModelsConfig {
   default_image_model?: string; // 生图模型与 chat 统一管理：purpose:image 条目同列，默认生图模型同文件标注
 }
 
-/* ---------- 运行时设置 ---------- */
-
 export type HitlMode = "default" | "full" | "strict";
 
 export interface RuntimeSettings {
@@ -76,8 +70,6 @@ export interface RuntimeSettings {
   tool_lock_presets?: Record<string, { failure_n: number; repeat_n: number; semantic_n: number }>;
   error?: string;
 }
-
-/* ---------- 生图后端 ---------- */
 
 export interface ImageBackend {
   id?: string;
@@ -102,14 +94,10 @@ export interface BrowseResponse {
   error?: string;
 }
 
-/* ---------- 产物登记册（Artifact Registry） ---------- */
-
 /** 产物 meta 负载：依类型不同而不同
  *  image -> { tool }
  *  file  -> { size, ext }
  *  code  -> { lang, snippet } */
-
-
 
 export interface McpServerInfo {
   name: string;
@@ -123,7 +111,6 @@ export interface McpServerInfo {
   tools: string[];
   include_tools: string[];
 }
-
 
 export interface CustomModelDef {
   id: string;

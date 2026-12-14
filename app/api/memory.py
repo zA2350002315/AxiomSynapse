@@ -11,7 +11,6 @@ from app.memory.store import TRUSTED_SOURCES
 
 logger = logging.getLogger("synapse_agent.api_memory")
 
-
 async def handle_memories_get(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/memories —— 长期记忆列表。"""
     err = ctx.ensure_agent()
@@ -25,7 +24,6 @@ async def handle_memories_get(request: Request, ctx=Depends(get_auth_ctx)):
                                      time.localtime(m["last_used"]))
     return ok({"memories": mems, "count": len(mems),
                "link_count": mem.link_count()})
-
 
 async def handle_memories_post(request: Request, ctx=Depends(get_auth_ctx)):
     """POST /api/memories —— 记忆反馈 / 清空。"""
@@ -48,7 +46,6 @@ async def handle_memories_post(request: Request, ctx=Depends(get_auth_ctx)):
         return ok({"id": mem_id, "score": mem.feedback(mem_id, delta)})
     return fail(400, "未知操作（action: feedback|clear）", "INVALID_PARAM")
 
-
 async def handle_memory_brief(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/memory/brief —— 记忆摘要文档。"""
     err = ctx.ensure_agent()
@@ -62,7 +59,6 @@ async def handle_memory_brief(request: Request, ctx=Depends(get_auth_ctx)):
         "updated_at": time.strftime("%m-%d %H:%M", time.localtime(ts)) if ts else "",
     })
 
-
 async def handle_memory_brief_post(request: Request, ctx=Depends(get_auth_ctx)):
     """POST /api/memory/brief —— 保存用户编辑的摘要文档。"""
     body = await body_json(request)
@@ -75,7 +71,6 @@ async def handle_memory_brief_post(request: Request, ctx=Depends(get_auth_ctx)):
         return fail(400, "内容不能为空", "INVALID_PARAM")
     ctx.agent._memory.set_doc(content[:2000])
     return ok()
-
 
 async def handle_memory_brief_regen(request: Request, ctx=Depends(get_auth_ctx)):
     """POST /api/memory/brief/regen —— LLM 后台蒸馏重建摘要。"""
@@ -93,23 +88,6 @@ async def handle_memory_brief_regen(request: Request, ctx=Depends(get_auth_ctx))
     asyncio.create_task(_regen())
     return ok(hint="蒸馏已在后台执行，几秒后重新打开面板查看")
 
-
-async def handle_memory_scenes(request: Request, ctx=Depends(get_auth_ctx)):
-    """GET /api/memory/scenes —— 会话流水时间线。"""
-    err = ctx.ensure_agent()
-    if err:
-        return fail(503, "agent 未就绪", "SERVICE_UNAVAILABLE",
-                    details={"detail": err})
-    rows = ctx.agent._memory.list_scenes(limit=50)
-    out = [{
-        "id": r["id"],
-        "thread_id": r["thread_id"],
-        "digest": r["digest"],
-        "when": time.strftime("%m-%d %H:%M", time.localtime(r["created_at"])),
-    } for r in rows]
-    return ok({"scenes": out, "total": len(out)})
-
-
 async def handle_memories_delete(request: Request, ctx=Depends(get_auth_ctx)):
     """DELETE /api/memories?id= —— 物理淘汰单条记忆。"""
     err = ctx.ensure_agent()
@@ -122,7 +100,6 @@ async def handle_memories_delete(request: Request, ctx=Depends(get_auth_ctx)):
         return fail(400, "id 必须是数字", "INVALID_PARAM")
     removed = ctx.agent._memory.hard_delete(mem_id)
     return ok({"removed": removed, "id": mem_id})
-
 
 async def handle_search(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/search?q=&k= —— 同时搜经验记忆与原文存档。"""
@@ -149,7 +126,6 @@ async def handle_search(request: Request, ctx=Depends(get_auth_ctx)):
         "total": {"memories": len(memories), "transcripts": len(transcripts)},
     })
 
-
 async def handle_memory_retract(request: Request, ctx=Depends(get_auth_ctx)):
     """POST /api/memory/retract —— 撤回一条记忆。body: {id, superseded_by?}。"""
     body = await body_json(request)
@@ -165,7 +141,6 @@ async def handle_memory_retract(request: Request, ctx=Depends(get_auth_ctx)):
                                     superseded_by=body.get("superseded_by"))
     return ok({"id": mem_id, "status": "retracted"} if ok_ else None)
 
-
 async def handle_memory_reinstate(request: Request, ctx=Depends(get_auth_ctx)):
     """POST /api/memory/reinstate —— 恢复被撤回记忆。"""
     body = await body_json(request)
@@ -179,44 +154,6 @@ async def handle_memory_reinstate(request: Request, ctx=Depends(get_auth_ctx)):
         return fail(400, "id 必须是数字", "INVALID_PARAM")
     ok_ = ctx.agent._memory.reinstate(mem_id)
     return ok({"id": mem_id, "status": "active"} if ok_ else None)
-
-
-async def handle_memory_link(request: Request, ctx=Depends(get_auth_ctx)):
-    """POST /api/memory/link —— 建关联。"""
-    body = await body_json(request)
-    err = ctx.ensure_agent()
-    if err:
-        return fail(503, "agent 未就绪", "SERVICE_UNAVAILABLE",
-                    details={"detail": err})
-    try:
-        from_id = int(body.get("from_id", -1))
-        to_id = int(body.get("to_id", -1))
-    except (TypeError, ValueError):
-        return fail(400, "from_id/to_id 必须是数字", "INVALID_PARAM")
-    if from_id < 0 or to_id < 0:
-        return fail(400, "缺少 from_id/to_id", "INVALID_PARAM")
-    ok_ = ctx.agent._memory.link(
-        from_id, to_id,
-        relation=str(body.get("relation", "related")),
-        weight=float(body.get("weight", 1.0)))
-    return ok({"from_id": from_id, "to_id": to_id} if ok_ else None)
-
-
-async def handle_memory_links_get(request: Request, ctx=Depends(get_auth_ctx)):
-    """GET /api/memory/links?mem_id= —— 查关联边 + 邻接记忆。"""
-    err = ctx.ensure_agent()
-    if err:
-        return fail(503, "agent 未就绪", "SERVICE_UNAVAILABLE",
-                    details={"detail": err})
-    try:
-        mem_id = int(request.query_params.get("mem_id", "-1"))
-    except ValueError:
-        return fail(400, "mem_id 必须是数字", "INVALID_PARAM")
-    mem = ctx.agent._memory
-    return ok({"mem_id": mem_id,
-               "links": mem.links_for(mem_id),
-               "related": mem.related(mem_id, k=10, include_retracted=True)})
-
 
 async def handle_memory_rebuild_links(request: Request, ctx=Depends(get_auth_ctx)):
     """POST /api/memory/rebuild-links —— 全量重建共现关联图。"""
@@ -233,7 +170,6 @@ async def handle_memory_rebuild_links(request: Request, ctx=Depends(get_auth_ctx
     res = ctx.agent._memory.rebuild_links(
         threshold=threshold, max_per_node=max_per_node, force=True)
     return ok(res)
-
 
 async def handle_synthesize_post(request: Request, ctx=Depends(get_auth_ctx)):
     """POST /api/memory/synthesize —— 手动触发画像合成（调试 / 兜底）。"""
@@ -267,7 +203,6 @@ async def handle_synthesize_post(request: Request, ctx=Depends(get_auth_ctx)):
                     "INTERNAL_ERROR")
     return ok(result)
 
-
 async def handle_feedback_post(request: Request, ctx=Depends(get_auth_ctx)):
     """POST /api/feedback —— 消息点赞/点踩。"""
     from app.memory import feedback
@@ -287,7 +222,6 @@ async def handle_feedback_post(request: Request, ctx=Depends(get_auth_ctx)):
     return ok({"entry": entry, "counts": feedback.counts(),
                "learning": {"verdict": verdict, "attributed": False,
                             "edges": []}})
-
 
 async def handle_feedback_get(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/feedback —— 反馈统计。"""

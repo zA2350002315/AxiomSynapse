@@ -1,16 +1,4 @@
-"""轮次账本（编译范式的成本分母）。
-
-把 ``GraphTracer`` 每节点抛出的原始信号（token / 模型 / 机制层告警 /
-工具调用）**持久化进 SQLite**，并按「每机制一行」归因。这是「编译产物第 N
-次执行成本 vs loop 跑 N 次成本」摊销曲线的唯一数据来源——没有它，范式
-的「编译更便宜」只是一句口号。
-
-设计纪律（对齐项目约定）：
-- 纯观测、fail-safe：任何 DB 异常都吞掉并打 warning，**绝不**冒泡进 agent 主流程。
-- 零侵入：仅通过 ``app.on_node_start/on_node_end`` 钩子订阅，不改 graph_runtime /
-  agent_engine 的运行逻辑（只在 build_graph 里多挂一个钩子）。
-- 幂等友好：事件环形缓冲被挤出后重复喂入无害（本模块消费天然幂等）。
-"""
+"""轮次账本（编译范式的成本分母）。"""
 
 from __future__ import annotations
 
@@ -31,7 +19,6 @@ from app.infra.storage import db_path as _db_path
 
 _DEFAULT_DB = str(_db_path("ledger"))
 
-
 def _kind_of(node: str) -> str:
     n = (node or "").lower()
     if "llm" in n or n in ("planner_node", "reflect_node", "route_llm"):
@@ -48,7 +35,6 @@ def _kind_of(node: str) -> str:
         return "control"
     return "other"
 
-
 class GraphLedger:
     """订阅图钩子，把每节点成本事件落 SQLite。"""
 
@@ -58,28 +44,12 @@ class GraphLedger:
         self._starts: Dict[Tuple[str, str], List[float]] = {}
         self._app = None
         self._initialized = False
-        # emit-once：已计入账本的 usage/tool 值对象引用（按 thread_id 记）。
-        # 读不删——usage/tool 留在 scratchpad 供路由在 end 钩子之后消费
-        # （core.py:_route 依赖 last_tool_call 判定 verify 门，pop 会静默旁路）。
-        # 但每个 node_end 都裸读会把同一份 llm usage 在 tool/final 节点重复记一遍
-        # （双记：判决实验实测 34.7k vs 实际 17.4k，恰好 2 倍）——值对象未变即
-        # 视为本节点无新产出，token 记 0（对齐 tracer._consume 的 emit-once 语义）。
         self._seen_usage: Dict[str, object] = {}
         self._seen_tool: Dict[str, object] = {}
-        # (tid) -> 已计入账本的 mechanism_warns 累计条数。ENGINE_WARNS_KEY 只在 run
-        # 开始清理、不在节点间清理，若每行裸记 len() 则同一批告警会在后续每个节点
-        # 被重复计一次（summarize 按行求和 → 3 条告警分布在多节点被加成 5、6 条）。
         self._seen_warns: Dict[str, int] = {}
-        # (tid) -> usage 内容指纹：部分路径会把 last_usage 替换成同内容副本（引用
-        # 变数据没变），引用判重失效 → tool/final 节点把残留 usage 重复记账（双记，
-        # 与 tracer._consume 同根因，实测 trace 事件 tool 节点带上一 llm 的 usage）
         self._seen_usage_fp: Dict[str, str] = {}
 
-    # ---------- 挂载（与 GraphTracer.attach 同范式）----------
-
     def attach(self, app) -> "GraphLedger":
-        # 同 app 已挂过则跳过（防 build_graph 重复调用时重复注册钩子）；
-        # 不同 app（图重建）则重新挂载到新图。
         if self._app is app:
             return self
         self._app = app
@@ -87,8 +57,6 @@ class GraphLedger:
         app.on_node_end(self._on_end)
         self._init_db()
         return self
-
-    # ---------- 钩子 ----------
 
     async def _on_start(self, node: str, state) -> None:
         tid = getattr(state, "thread_id", "?")
@@ -104,23 +72,14 @@ class GraphLedger:
         meta = getattr(state, "meta", {}) or {}
         status = "error" if getattr(state, "error", None) else "ok"
         model = _pad.get(LAST_MODEL_KEY)
-        # mechanism_warns 记**本节点增量**而非累计长度：ENGINE_WARNS_KEY 跨节点累积，
-        # 裸记 len() 会让同一批告警在后续每个节点被重复计一次（summarize 按行求和 →
-        # 3 条告警分布在多节点被加成 5、6 条）。与 usage/tool 同款 emit-once 语义；
-        # 累计值回退（run 开始清空列表）视为新一轮，此时全部计入。
         _warns_total = len(_pad.get(ENGINE_WARNS_KEY) or [])
         _warns_prev = self._seen_warns.get(tid, 0)
         warns = (_warns_total - _warns_prev if _warns_total >= _warns_prev
                  else _warns_total)
         self._seen_warns[tid] = _warns_total
-        # emit-once：usage/tool 只在本节点「新写入」时才记入本行，否则记 0/None——
-        # 防上一 llm 节点的 usage 在后续 tool/final 节点 end 被重复计入（双记 bug）。
-        # usage 走内容判重（by_content=True，副本替换防不住引用判重）；tool 走引用判重
         usage = self._peek_new(self._seen_usage, tid, _pad.get(LAST_USAGE_KEY),
                                self._seen_usage_fp) or {}
         tool = self._peek_new(self._seen_tool, tid, _pad.get(LAST_TOOL_CALL_KEY)) or {}
-        # program_id 优先取运行期注入的 scratchpad 标记（Agent 即编译器物化运行 /
-        # baseline 运行都会打），回落 meta / tid。SynapseState 无 meta 字段，故主路径靠 scratchpad。
         program_id = _pad.get("_program_id") or meta.get("program_id") or tid
 
         row = {
@@ -145,8 +104,6 @@ class GraphLedger:
             "step": getattr(state, "step_count", None),
         }
         await asyncio.to_thread(self._write, row)
-
-    # ---------- 持久化（fail-safe）----------
 
     def _init_db(self) -> None:
         if self._initialized:
@@ -186,17 +143,7 @@ class GraphLedger:
 
     def _peek_new(self, seen: Dict[str, object], tid: str, val: Any,
                   seen_fp: Optional[Dict[str, str]] = None) -> Any:
-        """emit-once 消费判定：值对象与 (tid) 上次已见相同 → 本节点无新产出，返回 None。
-
-        只比较**对象引用**（对齐 tracer._consume）：节点写入的是每次 LLM 调用新建的
-        usage/tool dict，引用变化即代表新产出；不销毁 scratchpad 键（路由/checkpoint
-        在 end 钩子之后仍要读）。seen 表按 thread 有界增长（同 thread 只保留最新
-        对象引用），无需额外清理。
-
-        传入 ``seen_fp``（usage 专用）时升级为**内容指纹**判重：last_usage 会被
-        替换成同内容副本的路径上，引用判重失效会让 tool/final 节点把残留 usage
-        重复记账（双记费用/命中分母），数值不变即视为同一次调用只记一次。
-        """
+        """emit-once 消费判定：值对象与 (tid) 上次已见相同 → 本节点无新产出，返回 None。"""
         if val is None:
             return None
         if seen_fp is not None:
@@ -232,8 +179,6 @@ class GraphLedger:
                 )
         except Exception as exc:  # noqa: BLE001
             logger.warning("[ledger] write failed (non-fatal): %s", exc)
-
-    # ---------- 查询 / 汇总（供摊销曲线）----------
 
     def query(self, program_id: Optional[str] = None,
               thread_id: Optional[str] = None, limit: int = 1000) -> List[Dict[str, Any]]:
@@ -271,16 +216,7 @@ class GraphLedger:
         }
 
     def exec_costs(self, program_id: str) -> List[int]:
-        """某 program 每次**运行**的总 token 成本列表，供摊销曲线。
-
-        2026-09-06 修复：原实现 ``GROUP BY thread_id`` —— 同一 thread 先后跑同一
-        program 多次会被合并成一次，摊销曲线的「第 N 次执行成本」序列失真（多次
-        运行被摊成一次，曲线偏乐观、掩盖真实摊销速度）。改为按 run 切分：
-
-        判据 = 线程内 ``step_count`` 回退（step 单调递增，新一轮从 0/1 重启）。
-        选择分段而非新增 run_id 列：无需 schema 迁移，且历史数据（无 run_id）
-        同样可回溯切分；step 全为 NULL 时自然退化为按 thread 分段（等价旧行为）。
-        """
+        """某 program 每次**运行**的总 token 成本列表，供摊销曲线。"""
         try:
             with self._lock, sqlite3.connect(self._db) as c:
                 rows = c.execute(
@@ -309,17 +245,9 @@ class GraphLedger:
             runs.append(cur_sum)
         return runs
 
-    # ---------- 编译成本（物化一次的固定开销）----------
-
     def record_compile(self, program_id: str, duration_ms: float,
                        nodes: int = 0, note: str = "") -> None:
-        """记录一次程序物化（编译）的墙钟耗时（固定开销分母）。
-
-        物化是纯 Python（to_graph_spec + build_graph），不烧 token；故 compile
-        的「token 成本」恒为 0，这里记录的是**墙钟 ms** 供观测，token 维度由
-        调用方在 amortize 时显式传入（如作者化该程序的 LLM 成本）。两者单位不同，
-        分别呈现，不混算。
-        """
+        """记录一次程序物化（编译）的墙钟耗时（固定开销分母）。"""
         try:
             with self._lock, sqlite3.connect(self._db) as c:
                 c.execute(
@@ -345,27 +273,14 @@ class GraphLedger:
 
     def amortize(self, program_id: str, compile_cost: int = 0,
                  runs: int = 10, loop_per_run: Optional[int] = None) -> Dict[str, Any]:
-        """画摊销曲线：编译一次（固定开销）+ 重跑 vs 默认 loop 每次全价。
-
-        返回两条序列，调用方直接画：
-        - program_cumulative[i] = compile_cost + Σ exec_cost(前 i 次程序运行)
-        - loop_cumulative[i]    = loop_per_run * i
-
-        关键修正：``loop_per_run`` 必须是**同任务的默认 loop 成本**（真摊销分母），
-        不能是程序自身运行成本。优先取 ``exec_costs("loop:" + program_id)`` 的均值
-        （由 baseline 运行记录）；缺省才回退到程序自身均值并标 ``baseline_estimated=True``
-        （此时曲线无意义，仅占位）。``compile_cost`` 默认 0：物化是纯 Python、零 token，
-        真实编译 token 成本（如作者化该程序的 LLM 开销）由调用方显式传入。
-        """
+        """画摊销曲线：编译一次（固定开销）+ 重跑 vs 默认 loop 每次全价。"""
         execs = self.exec_costs(program_id)
-        # 真实默认 loop baseline：同任务经默认 loop 跑出的成本（tag 为 "loop:<pid>"）
         baseline = self.exec_costs("loop:" + program_id)
         baseline_estimated = False
         if loop_per_run is None:
             if baseline:
                 loop_per_run = round(sum(baseline) / len(baseline))
             elif execs:
-                # 退化：无 loop baseline，用程序自身均值占位（标脏，曲线不可信）
                 loop_per_run = round(sum(execs) / len(execs))
                 baseline_estimated = True
             else:

@@ -1,25 +1,4 @@
-"""Stage 1 生产者（Agent 即编译器的「编译前端」）。
-
-此前工件只能手写（compiled_by="manual"）或从现有 graph_config 包一层；本模块
-补齐「任务描述 → 可执行工件」的自动编译——这是范式里唯一空缺的一环：
-
-    自然语言任务  ──produce()──▶  ProgramArtifact(compiled_by="llm")
-                                        │
-                                        ▼
-                              validate_topology()
-                                   │ 不过
-                                   ▼
-                      失败重编译回路（recompile，至多 max_retries 次）
-
-设计纪律（对齐项目约定）：
-- LLM 调用通过可注入的 ``llm`` 回调解耦（默认由 agent 注入 LLMRouter.chat），
-  单测用 async stub 即可零 token 验证「prompt→解析→校验→重编译」全链路。
-- 解析复用 app.structured.validate_json（输出漂移 → StructuredOutputError）。
-- 失败重编译回路：JSON/schema/拓扑校验不过，就把错误反馈回模型重出，不静默丢弃。
-- **回路可接真 run**：``produce(..., run_check=...)`` 在静态校验通过后再真实执行一次；
-  运行失败（抛异常 / error / 挂起 / 无产出）同样作为反馈回模型重出，闭环「编译→跑→跑挂→重编译」。
-- fail-safe：任何异常都收敛成 ProduceError（带最后一次原始输出），绝不冒泡进主流程。
-"""
+"""Stage 1 生产者（Agent 即编译器的「编译前端」）。"""
 from __future__ import annotations
 
 import json
@@ -30,28 +9,18 @@ from app.services.structured import StructuredOutputError, validate_json
 
 logger = __import__("logging").getLogger("synapse.program.producer")
 
-# llm 回调签名：async (messages, model|None) -> str
 LLMCaller = Callable[[List[Dict[str, str]], Optional[str]], Awaitable[str]]
 
-# 运行期检查回调：async (artifact) -> Optional[str]
-#   返回 None/"" 表示该程序真跑通过；返回非空字符串 = 运行错误，将作为反馈回模型重编译。
-#   「重编译回路接真 run」即依赖此钩子：静态校验通过后真实执行一次，跑挂了就重出。
 RunChecker = Callable[[ProgramArtifact], Awaitable[Optional[str]]]
 
-
 class ProduceError(Exception):
-    """编译失败（重试耗尽 / 模型持续输出非法工件）。
-
-    携带最后一次原始文本与错误清单，便于诊断与把错误反馈回模型重编译。
-    """
+    """编译失败（重试耗尽 / 模型持续输出非法工件）。"""
 
     def __init__(self, message: str, *, raw: str = "", errors: Optional[List[str]] = None):
         super().__init__(message)
         self.raw = raw
         self.errors = errors or []
 
-
-# 给模型的工件 schema 速查（避免它凭空造字段）
 _SCHEMA_HINT = """\
 你是「Agent 即编译器」的编译前端。把用户任务编译成一个 JSON 工件（ProgramArtifact）。
 
@@ -94,8 +63,6 @@ _SCHEMA_HINT = """\
    节点各自独立、共同汇入同一个后续节点（fan-in 合法；fan-out 编译会被拒）。
 5. 只输出一个 JSON 对象，不要解释、不要 markdown 围栏。"""
 
-
-# 最小 few-shot：对齐输出形状（用 json.dumps 生成，保证转义正确）
 _FEWSHOT_ART = {
     "id": "weekly-report", "version": 1,
     "task": {"description": "每周一生成销售周报", "intent": "周报"},
@@ -117,14 +84,8 @@ _FEWSHOT_USER = (
 )
 _FEWSHOT_REPLY = json.dumps(_FEWSHOT_ART, ensure_ascii=False)
 
-
 def _tool_catalog(tools) -> str:
-    """工具清单（给编译器的唯一工具信息来源）。
-
-    兼容两种形态：纯名字（str）或 OpenAPI function dict（含 parameters schema）。
-    对后者输出**每个参数的名字/类型/是否必填/描述**——编译器必须据此填全
-    tool 节点的 args 必填字段，否则运行期 invalid_params、验证必不通过。
-    """
+    """工具清单（给编译器的唯一工具信息来源）。"""
     if not tools:
         return ("（未提供工具清单——除非你确定工具存在，否则尽量不要用 tool 节点，"
                 "改用 llm 节点完成；若必须用 tool，请只写常见确定存在的工具名）")
@@ -152,13 +113,8 @@ def _tool_catalog(tools) -> str:
     return ("可用工具清单（tool 节点的 args **必须**包含全部标注「必填」的字段）：\n"
             + "\n".join(lines))
 
-
 class ProgramProducer:
-    """把任务描述编译成 ProgramArtifact（compiled_by="llm"）。
-
-    ``llm`` 为可注入的异步回调 ``async (messages, model|None) -> str``；
-    默认接线由 agent 注入（包一层 LLMRouter.chat 取 .content）。
-    """
+    """把任务描述编译成 ProgramArtifact（compiled_by="llm"）。"""
 
     def __init__(self, llm: Optional[LLMCaller] = None, max_retries: int = 2) -> None:
         self._llm = llm
@@ -182,7 +138,6 @@ class ProgramProducer:
             {"role": "user", "content": (
                 f"任务：{task}\n{_tool_catalog(tools)}\n请编译成工件。")},
         ]
-        # 重编译场景（运行失败/腐烂自愈）：把上次失败原因作为修正提示，注入到首次尝试之前。
         if feedback:
             messages.append({"role": "user", "content": (
                 "⚠ 此前编译出的程序无法正常运行，必须修正后重新输出完整 JSON 工件。"
@@ -192,7 +147,6 @@ class ProgramProducer:
         last_errors: List[str] = []
         for attempt in range(retries + 1):
             if attempt > 0:
-                # 失败重编译回路：把上一轮错误反馈回去，要求重出完整 JSON
                 run_mode = any(e.startswith(("程序运行", "程序执行", "工具")) for e in last_errors)
                 header = (
                     "\n\n⚠ 上一版工件通过静态校验但**运行失败**，必须修正后重新输出完整 JSON 工件：\n"
@@ -210,7 +164,6 @@ class ProgramProducer:
                 logger.warning("[producer] 第%d次输出漂移：%s", attempt + 1, exc)
                 continue
 
-            # 拓扑 + 非空校验（边引用 / tool 名 / 至少一个节点）
             errs = art.validate_topology()
             if not art.nodes:
                 errs = errs + ["artifact 至少需要一个节点"]
@@ -219,9 +172,6 @@ class ProgramProducer:
                 logger.warning("[producer] 第%d次拓扑不合法：%s", attempt + 1, errs)
                 continue
 
-            # —— 重编译回路接真 run ——
-            # 静态校验通过后，若提供了运行期检查器，则真实执行该程序一次；
-            # 运行失败（抛异常 / error / 挂起 / 无产出）就把运行错误作为反馈回模型重出。
             if run_check is not None:
                 try:
                     run_err = await run_check(art)
@@ -232,7 +182,6 @@ class ProgramProducer:
                     logger.warning("[producer] 第%d次运行失败：%s", attempt + 1, str(run_err)[:300])
                     continue
 
-            # 成功：provenance 兜底（模型可能漏填）
             if art.provenance.compiled_by != "llm":
                 art.provenance.compiled_by = "llm"
             if not art.provenance.source_task:

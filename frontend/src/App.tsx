@@ -1,8 +1,7 @@
-﻿import { useEffect, lazy, Suspense } from "react";
+import { useEffect, lazy, Suspense } from "react";
 import Sidebar from "./components/Sidebar";
 import ChatArea from "./components/ChatArea";
 import ExecutionPanel from "./components/chat/ExecutionPanel";
-// 设置弹窗（含 10 个设置面板，~80KB）懒加载：用户点设置按钮才下载
 const SettingsModal = lazy(() => import("./components/SettingsModal"));
 const ArtifactsView = lazy(() => import("./components/ArtifactsView"));
 import StarField from "./components/StarField";
@@ -26,18 +25,12 @@ import { ws } from "./lib/ws";
 import { notify, requestNotifyPermission } from "./lib/notify";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 
-/* ================= 根组件：三栏布局 + 全局浮层 =================
-   首屏逻辑（等价于旧 app.js 的 init）：
-   - 若没有任何会话，自动新建一个；
-   - 若已有 active 会话，载入其历史轨迹。 */
 export default function App() {
   const newSession = useConsole((s) => s.newSession);
   const loadForThread = useTrace((s) => s.loadForThread);
 
-  /* 全局快捷键：Ctrl+B 侧栏 / Ctrl+/ 帮助 / Esc 停止生成（P1） */
   useKeyboardShortcuts();
 
-  /* 全局快捷键：Ctrl+Shift+F 切换专注模式 */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'f') {
@@ -50,10 +43,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    // 首屏把聊天实际模型同步为配置里的 default_model（避免仍走硬编码 deepseek）
     const { active, sessions } = useConsole.getState();
     void useConsole.getState().syncDefaultModel();
-    // 从 URL hash 恢复设置浮层（#settings/<tab>/<sub>）：刷新 / 深链 / 前进后退
     syncSettingsFromHash();
     if (!active && Object.keys(sessions).length === 0) {
       newSession();
@@ -61,8 +52,6 @@ export default function App() {
       void loadForThread(active);
     }
 
-    // e2e 兼容垫片：tests/e2e_run.js 沿用旧 vanilla 前端的 window.* 驱动契约，
-    // React 迁移后在此桥接到 zustand store（仅暴露测试动作，无业务逻辑）。
     const w = window as unknown as Record<string, unknown>;
     w.openSettings = () => useUi.getState().openSettings();
     w.closeSettings = () => useUi.getState().closeSettings();
@@ -85,16 +74,13 @@ export default function App() {
       await pushGroups(next);
     };
 
-    // 仅首屏执行一次
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ================= WebSocket 全局事件总线 =================
   useEffect(() => {
     requestNotifyPermission();
     ws.connect();
 
-    // HITL 审批推送：其他标签页 / 后台触发的审批，弹通知 + toast
     const offHitl = ws.on("hitl", (data: any) => {
       const threadId = data?.thread_id || "";
       const active = useConsole.getState().active;
@@ -105,7 +91,6 @@ export default function App() {
       notify("approval", `待审批：${toolName}`);
     });
 
-    // Agent 引擎状态推送
     const offAgent = ws.on("agent", (data: any) => {
       const status = data?.status;
       if (status === "ready") {
@@ -115,7 +100,6 @@ export default function App() {
       }
     });
 
-    // 多标签页同步：其他标签页改了会话列表，刷新本地
     const offSessions = ws.on("sessions", () => {
       void useConsole.getState().hydrate();
     });
@@ -129,49 +113,41 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // URL hash 变化（浏览器前进 / 后退）时同步设置浮层状态
   useEffect(() => {
     const onHash = () => syncSettingsFromHash();
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  // 全局快捷键：Cmd+K 命令面板 / Ctrl+, 设置 / Esc 关弹窗
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const ui = useUi.getState();
-      // Ctrl/Cmd + K → 命令面板
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         ui.toggleCommandPalette();
         return;
       }
-      // Ctrl/Cmd + , → 设置
       if ((e.metaKey || e.ctrlKey) && e.key === ",") {
         e.preventDefault();
         ui.openSettings();
         return;
       }
-      // Ctrl/Cmd + N → 新会话
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "n") {
         e.preventDefault();
         useConsole.getState().newSession();
         return;
       }
-      // Ctrl/Cmd + L → 聚焦消息输入框（与 Ctrl+N 区分语义，避免重复绑定新建会话）
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "l") {
         e.preventDefault();
         const ta = document.getElementById("msgInput") as HTMLTextAreaElement | null;
         if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
         return;
       }
-      // Ctrl+` → 切换底部日志面板
       if (e.key === "`" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         ui.toggleBottomLog();
         return;
       }
-      // Esc → 按浮层优先级从顶层向下关闭最上层一个；已被子组件处理或输入法组词中则跳过
       if (e.key === "Escape") {
         if (e.defaultPrevented || e.isComposing) return;
         if (ui.confirmMsg) { ui.confirmNo(); e.preventDefault(); return; }
@@ -190,8 +166,6 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // 移动端键盘避让：visualViewport 高度写入 CSS 变量，#app 用它当高度，
-  // 键盘弹起时应用自动收缩、输入区保持可见（桌面端该值≈窗口高，无副作用）。
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;
@@ -202,7 +176,6 @@ export default function App() {
     return () => vv.removeEventListener("resize", sync);
   }, []);
 
-  // 小屏默认收起右栏（fixed 浮层在手机上会盖满全屏），点 ▶ 以 bottom sheet 展开
   useEffect(() => {
     if (window.innerWidth <= 760 && !useTrace.getState().collapsed) {
       useTrace.getState().toggleCollapsed();

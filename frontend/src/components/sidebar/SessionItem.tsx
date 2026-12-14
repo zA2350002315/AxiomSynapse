@@ -1,4 +1,4 @@
-﻿import { memo, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { sessionCost } from "../../lib/costStore";
 import { MoreHorizontal, Pin, PinOff, Pencil, Trash2, Radio, ICON_SIZE_SM } from "../../lib/icons";
 import { SESSION_TAGS, getTag } from "../../lib/tags";
@@ -18,7 +18,6 @@ function statusOf(s: Session, busy = false): TaskStatus {
   const m = lastAssistant(s);
   if (!m) return s.messages.length ? "done" : "idle";
   if (m.streaming) return "running";
-  // 刷新页面后不再显示"执行中"，只判断是否已停止
   if (typeof m.content === "string" && m.content.trim().startsWith("⏹")) return "stopped";
   return "done";
 }
@@ -35,7 +34,6 @@ function fmtCost(c: number): string {
   return "¥" + (c < 1 ? c.toFixed(3) : c.toFixed(2));
 }
 
-/* 单个任务（会话）项：标题 + 时间/模型副行，右侧状态胶囊；保留重命名/置顶/删除/标签 */
 function SessionItem({
   id,
   session,

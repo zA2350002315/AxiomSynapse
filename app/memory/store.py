@@ -33,7 +33,6 @@ from .schema import (  # noqa: F401 - 兼容导出
 )
 from .vectors import _MemoryVectorMixin
 
-
 class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore):
     """三层记忆存储。每操作短连接（SQLite 串行写足够，避免长句柄跨线程问题）。"""
 
@@ -65,20 +64,10 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
         finally:
             conn.close()
 
-    # ---------- 写入 ----------
-
     def add(self, kind: str, content: str, importance: int = 3,
             source: str = "agent", mood: Optional[str] = None,
             evidence: Optional[str] = None) -> int:
-        """写入一条原子事实。返回 id；空内容/拒收返回 -1。
-
-        门控（毒化防线）：
-        - kind 不在 KINDS → 归入 fact（'lesson' 等历史遗留不再单列）
-        - agent/tool 来源命中行为指令句式 → status='pending'（面板确认后才生效）
-        - agent 来源自述能力/环境叙事 → 拒收
-        - 与 active 条目高重合但非重复 → status='conflict'（冲突不上车，挂起等拍板）
-        - 重复内容 → 合并（score+1、last_used 刷新）
-        """
+        """写入一条原子事实。返回 id；空内容/拒收返回 -1。"""
         kind = kind if kind in KINDS else "fact"
         source = source if source in SOURCES else "agent"
         content = (content or "").strip()
@@ -115,7 +104,6 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
                  imp, imp + 3.0, 0, now, now, (mood or "").strip() or None,
                  conflict_with))
             new_id = int(cur.lastrowid or -1)
-        # 语义索引：新增 user 事实 best-effort 补嵌（Ollama 不在就静默跳过）
         try:
             fn = getattr(self, "_embed_fn", None)
             if fn and new_id > 0 and source == "user":
@@ -140,10 +128,6 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
                 return int(rid)
         return None
 
-    # ------------------------------------------------------------------
-    # 频率门控（Claude Code Auto Memory 模式）：agent 推断同一内容第二次
-    # 出现才落库为 pending——单次即记必然产噪（09-03 毒回路教训的存储层解）。
-    # ------------------------------------------------------------------
     @staticmethod
     def _norm_key(content: str) -> str:
         """归一化键：去空白/标点差异后 hash，容忍措辞微调的重复推断。"""
@@ -153,10 +137,7 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
 
     def note_candidate(self, kind: str, content: str, importance: int = 3,
                        evidence: Optional[str] = None) -> int:
-        """登记一次 agent 推断。返回值语义：
-        >0  已达阈值（≥2 次），已转正为 facts（status=pending），返回记忆 id
-        <0  未达阈值，返回 -当前计数（调用方据此提示"已记录 1 次，再出现才落库"）
-        """
+        """登记一次 agent 推断。返回值语义："""
         key = self._norm_key(content)
         if not key:
             return 0
@@ -174,16 +155,11 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
             cid, count = row[0], row[1] + 1
             conn.execute("UPDATE learn_candidates SET count=?, last_seen=? WHERE id=?",
                          (count, now, cid))
-            # 重复推断 → 取最新原文与证据转正
             conn.execute("UPDATE learn_candidates SET content=?, evidence=? WHERE id=?",
                          (content, evidence, cid))
         mem_id = self.add(kind, content, importance, source="agent",
                           evidence=evidence, mood=None)
         if mem_id > 0:
-            # 频率门控转正 = pending（待用户确认）：进化权在人手里，
-            # agent 推断即使复现也不自动获得 active 身份。
-            # 加 source='agent' 条件：若 add() 因重复合并返回了已有 user active 条目
-            # 的 id，不能把用户明示记忆降级为 pending（信任阶梯不可破）。
             with self._conn() as c:
                 c.execute("UPDATE facts SET status='pending' WHERE id=? AND source='agent'",
                           (mem_id,))
@@ -199,13 +175,7 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
             return cur.rowcount
 
     def add_scene(self, thread_id: str, digest: str) -> int:
-        """情景层：会话快照（描述性；不含行为指令；零 LLM 成本）。
-
-        写入后 best-effort 补嵌（语义检索索引；Ollama/本地模型不在就静默跳过，
-        缺向量条目由 _ensure_scene_vecs 自愈补）。
-        去重：同 thread_id 且 digest 前 80 字相同 → 不重复插入（短时间内重复
-        请求/重试会产生相同情景快照，无意义膨胀）。
-        """
+        """情景层：会话快照（描述性；不含行为指令；零 LLM 成本）。"""
         digest = (digest or "").strip()[:400]
         if not digest:
             return -1
@@ -241,14 +211,7 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
 
     def search_scenes(self, query: str, k: int = 2, min_sim: Optional[float] = None,
                       limit: int = 60) -> List[Dict[str, Any]]:
-        """情景语义检索（P1 检索升级，2026-09-05）：query × 近期 scenes 相似度 topk。
-
-        - 语义路可用（embed_fn 注入 + 后端在）：最近 limit 条**已补嵌** digest 余弦降序；
-          sim ≥ 阈值才出——min_sim 未传时用 _SCENE_SIM_CUTOFF（T3 实测校准），杜绝
-          0 相关注入（注入纪律：relevance<=0 不注入，语义判据同样受此约束）。
-        - 语义路不可用/embed down：回落 2-gram 交集 ≥2（P1 scenes 回流原逻辑）。
-        - 返回 [{id, thread_id, digest, created_at, sim}]，sim=None 表示 2-gram 兜底命中。
-        """
+        """情景语义检索（P1 检索升级，2026-09-05）：query × 近期 scenes 相似度 topk。"""
         q = (query or "").strip()
         if len(q) < 2:
             return []
@@ -257,7 +220,6 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
             hits = self._scene_vec_hits(q, k=k, min_sim=cutoff, limit=limit)
             if hits:
                 return hits
-        # 语义不可用/无过线命中 → 2-gram 字面兜底（保留旧召回下限）
         from app.memory.retrieval import tokenize
         q_toks = tokenize(q)
         if len(q_toks) < 2:
@@ -276,30 +238,18 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
                 out.append(s2)
         return out[:max(1, int(k))]
 
-
-    # ---------- 读取 ----------
-
     @staticmethod
     def _decay(score: float, last_used: float) -> float:
         idle_days = max(0.0, (_now() - last_used) / 86400)
         return score * (0.5 ** (idle_days / _DECAY_HALF_LIFE_DAYS))
 
     def effective_score(self, score: float, last_used: float) -> float:
-        """衰减后有效分（M1 时间衰减对外接口）——memory_tidy 等确定性整理工具消费。
-
-        （记忆四层升级中 _decay 更名导致 memory_tidy 抛 AttributeError——
-        每日记忆体检自动化实际失败，2026-09-05 补此公开入口修复。）"""
+        """衰减后有效分（M1 时间衰减对外接口）——memory_tidy 等确定性整理工具消费。"""
         return self._decay(score, last_used)
-
 
     def brief(self, exclude: Sequence[int] = (), max_items: int = 4,
               max_chars: int = 400) -> str:
-        """蒸馏速览（M5，2026-09-04，WorkBuddy MEMORY.md 同款思路）：
-
-        user 来源 active 记忆中**未被逐条注入**的高分长尾，压成单行速览。
-        零 LLM、零持久化——纯派生函数，每次现算（≤500 行 SELECT+排序，开销可忽略）。
-        只聚合用户自己明示的记忆，不碰 agent/tool 来源（信任阶梯不变）。
-        """
+        """蒸馏速览（M5，2026-09-04，WorkBuddy MEMORY.md 同款思路）："""
         ex = set(exclude)
         with self._conn() as c:
             rows = c.execute(
@@ -321,11 +271,7 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
     def top(self, k: int = 5, sources: Optional[tuple] = None,
             kinds: Optional[tuple] = None, min_score: float = 0.0,
             include_related: int = 0, related_depth: int = 1) -> List[Dict[str, Any]]:
-        """注入级读取：衰减排序 + 来源/类型过滤 + 邻接扩展。只回 active。
-
-        信任阶梯缺省语义：sources 缺省 = 排除 agent 来源——agent 自述未经人工
-        确认不作为事实自动注入（test_agent_source_never_auto_injected 契约）；
-        需要含 agent 时显式传 sources。"""
+        """注入级读取：衰减排序 + 来源/类型过滤 + 邻接扩展。只回 active。"""
         conds = ["status='active'"]
         args: List[Any] = []
         if sources:
@@ -368,10 +314,7 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
                sources: Optional[Sequence[str]] = None,
                kinds: Optional[Sequence[str]] = None,
                include_retracted: bool = False) -> List[Dict[str, Any]]:
-        """检索：FTS5 全文 + 语义向量双路 RRF 融合，叠加 M1 时间衰减。
-
-        语义路可选（本地 Ollama，不可用自动旁路）；两路全空退化 token 重叠。
-        """
+        """检索：FTS5 全文 + 语义向量双路 RRF 融合，叠加 M1 时间衰减。"""
         query = (query or "").strip()
         if not query:
             return []
@@ -392,7 +335,6 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
         items = [dict(r) for r in rows]
         by_id = {r["id"]: r for r in items}
 
-        # 路 1：FTS5 全文（bm25 排名）
         fts_rank: Dict[int, int] = {}
         try:
             with self._conn() as c:
@@ -406,7 +348,6 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
         except sqlite3.OperationalError:
             pass
 
-        # 路 2：语义向量（可选；后台非阻塞补嵌 + 缓存向量余弦排名，只取前 20）
         sem_rank: Dict[int, int] = {}
         fn = getattr(self, "_embed_fn", None)
         if fn and query:
@@ -436,7 +377,6 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
             except Exception:  # noqa: BLE001 - 语义路失败自动旁路
                 sem_rank = {}
 
-        # 两路全空 → token 重叠兜底（原有行为）
         if not fts_rank and not sem_rank:
             from app.memory.retrieval import relevance
             scored = [(relevance(query, r["content"]), r) for r in items]
@@ -444,15 +384,11 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
             hits.sort(key=lambda m: -m["score"])
             return hits[:max(1, int(k))]
 
-        # RRF 融合（1/(60+rank)）× M1 时间衰减
         fused: Dict[int, float] = {}
         for fid, rank in fts_rank.items():
             fused[fid] = fused.get(fid, 0.0) + 1.0 / (60 + rank)
         for fid, rank in sem_rank.items():
             fused[fid] = fused.get(fid, 0.0) + 1.0 / (60 + rank)
-        # 语义命中可落在最近 400 窗口外（老记忆）：回表补查，防"向量索引窗口 >
-        # 事实召回窗口 → 老记忆语义命中即丢"（2026-09-05 P3 机制修复；补查复用
-        # where → retracted/来源过滤一致，撤回记忆不会借语义路复活）。
         missing = [fid for fid in fused if fid not in by_id]
         if missing:
             try:
@@ -492,22 +428,18 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
             c.execute("DELETE FROM facts")
             c.execute("DELETE FROM links")
             c.execute("DELETE FROM scenes")
-            # 向量表是 facts/scenes 的从表：不清会留下永不回收的孤儿行
             c.execute("DELETE FROM fact_vec")
             c.execute("DELETE FROM scene_vec")
             c.execute("DELETE FROM facts_fts")  # FTS 索引同步清理
             c.execute("DELETE FROM profile")
             c.execute("DELETE FROM learn_candidates")
             c.execute("DELETE FROM memdoc")     # 摘要文档同步清理
-        # VACUUM 回收物理空间（删完大量数据后文件不收缩的问题）
         try:
             with self._conn() as c:
                 c.execute("VACUUM")
         except Exception as e:
                 import logging
                 logging.getLogger(__name__).warning("操作失败: %s", e)
-
-    # ---------- 反馈 / 生命周期 ----------
 
     def feedback(self, mem_id: int, delta: float = 1.0) -> Optional[float]:
         """score 反馈（used_memories 闭环）。score≤0 自动淘汰。"""
@@ -524,15 +456,8 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
                 " WHERE id=?", (new, now, 1 if delta > 0 else 0, status, mem_id))
             return new
 
-
     def _delete_fact_rows(self, c, ids: List[int]) -> int:
-        """删除事实行的唯一入口：主表与从表在同一事务内删净。
-
-        历史缺陷：consolidate 的 TTL/低分/LRU 清理与 clear() 只删 facts 主表，
-        fact_vec（向量）与 links（M3 双链）留下永不回收的孤儿行——LRU 持续换血
-        会让孤儿行单调累积；悬空 links 还会让 rebuild_links 误判"已建链"跳过。
-        所有删除路径都必须走这里（与 write_ops 同款"单一真源"约定）。
-        """
+        """删除事实行的唯一入口：主表与从表在同一事务内删净。"""
         if not ids:
             return 0
         c.executemany("DELETE FROM fact_vec WHERE fact_id=?", [(i,) for i in ids])
@@ -543,11 +468,7 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
         return len(ids)
 
     def hard_delete(self, mem_id: int) -> bool:
-        """物理删除（面板"删除"语义）：连同 M3 双链与向量一起清理。
-
-        feedback(-1000) 只是软撤回（status=retracted），列表里仍可见"已撤回"——
-        用户点删除预期是彻底消失，故面板走此通道。
-        """
+        """物理删除（面板"删除"语义）：连同 M3 双链与向量一起清理。"""
         with self._conn() as c:
             exists = c.execute("SELECT 1 FROM facts WHERE id=?", (mem_id,)).fetchone()
             self._delete_fact_rows(c, [mem_id])

@@ -1,16 +1,4 @@
-"""graph_runtime/workflow_nodes.py — Dify 风格通用工作流节点（纯增量）。
-
-节点配置统一从 sp.get(state,"_node_cfg") 读取（由 wrap_program_node 注入，
-仅工作流/程序运行期存在；默认 agent loop 不会走到这些 handler）。
-
-节点：
-  start_node     开始：声明输入，暴露 sys.query
-  llm_call_node  单次确定性 LLM（prompt 模板，不自主调工具）
-  knowledge_node 知识检索（复用集成态 RAGPipeline）
-  code_node      代码（默认关闭，受限执行）
-  branch_node    IF/ELSE 条件分支（择一，配合 branch_router）
-  answer_node    输出：模板渲染并收尾
-"""
+"""graph_runtime/workflow_nodes.py — Dify 风格通用工作流节点（纯增量）。"""
 from __future__ import annotations
 
 import asyncio
@@ -26,10 +14,8 @@ from app.graph_runtime import variables
 
 _BRANCH_CHOICE_KEY = "_branch_choice"
 
-
 def _cfg(state: SynapseState) -> Dict[str, Any]:
     return sp.get(state, "_node_cfg") or {}
-
 
 def _as_str(v: Any) -> str:
     if v is None:
@@ -42,8 +28,6 @@ def _as_str(v: Any) -> str:
     except (TypeError, ValueError):
         return str(v)
 
-
-# ---------------- 开始 ----------------
 async def start_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     cfg = _cfg(state)
     variables.set_outputs(state, cfg.get("id", "start"), {
@@ -51,8 +35,6 @@ async def start_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     })
     return state
 
-
-# ---------------- 单次 LLM ----------------
 async def llm_call_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     cfg = _cfg(state)
     nid = cfg.get("id")
@@ -72,8 +54,6 @@ async def llm_call_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     sp.set(state, NODE_DETAIL_KEY, {"type": "llm_call", "chars": len(text)})
     return state
 
-
-# ---------------- 知识检索（已精简移除，保留明确错误返回兼容旧程序） ----------------
 async def knowledge_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     cfg = _cfg(state)
     nid = cfg.get("id")
@@ -82,8 +62,6 @@ async def knowledge_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     sp.set(state, NODE_DETAIL_KEY, {"type": "knowledge", "hits": 0, "note": note})
     return state
 
-
-# ---------------- 代码节点（已精简移除，保留明确错误返回兼容旧程序） ----------------
 async def code_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     cfg = _cfg(state)
     nid = cfg.get("id")
@@ -92,8 +70,6 @@ async def code_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     sp.set(state, NODE_DETAIL_KEY, {"type": "code", "error": err})
     return state
 
-
-# ---------------- 条件分支 ----------------
 _COND_OPS = {
     "eq": operator.eq, "neq": operator.ne,
     "contains": lambda a, b: _as_str(b) in _as_str(a),
@@ -104,13 +80,11 @@ _COND_OPS = {
     "not_empty": lambda a, b=None: bool(_as_str(a).strip()),
 }
 
-
 def _num(v: Any) -> float:
     try:
         return float(v)
     except (TypeError, ValueError):
         return 0.0
-
 
 def _match_one(cond: Dict[str, Any], state: SynapseState) -> bool:
     left = variables.render(cond.get("left"), state)
@@ -122,7 +96,6 @@ def _match_one(cond: Dict[str, Any], state: SynapseState) -> bool:
         return bool(opfn(left, right))
     except Exception:  # noqa: BLE001
         return False
-
 
 async def branch_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     cfg = _cfg(state)
@@ -138,7 +111,6 @@ async def branch_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     sp.set(state, NODE_DETAIL_KEY, {"type": "branch", "choice": chosen})
     return state
 
-
 def branch_router(case_targets: Dict[str, Optional[str]],
                   default_target: Optional[str]):
     """构造 branch 节点路由器：按命中的 case id 选对应目标节点。"""
@@ -148,8 +120,6 @@ def branch_router(case_targets: Dict[str, Optional[str]],
         return target
     return _route
 
-
-# ---------------- 输出 ----------------
 async def answer_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     cfg = _cfg(state)
     nid = cfg.get("id")

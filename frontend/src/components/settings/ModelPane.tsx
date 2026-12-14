@@ -6,11 +6,6 @@ import type { ModelsConfig, ProviderDef } from "../../types";
 import ConnectionModal from "../ConnectionModal";
 import { Card, Chip, Empty, Skeleton } from "../ui";
 
-/* ================= 模型设置 =================
-   模型列表：已启用模型，设默认/删除
-   本地推理：顶部紧凑状态栏，点击「管理」弹窗操作
-   连接管理：API 连接与密钥，编辑/删除
-   新增模型/连接统一走弹窗 */
 export default function ModelPane({ view = "models" }: { view?: "models" | "connections" }) {
   const [cfg, setCfg] = useState<ModelsConfig | null>(null);
   const [loading, setLoading] = useState(true);

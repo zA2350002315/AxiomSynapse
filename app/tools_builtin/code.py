@@ -17,12 +17,10 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-
 _SKIP_DIRS = {
     "node_modules", ".venv", "venv", "__pycache__", ".git", "dist",
     "build", ".workbuddy", ".cache", "out", "tool_outputs", ".idea", ".vscode",
 }
-
 
 def _read_jail_enabled() -> bool:
     """访客读隔离：SA_READ_JAIL=1 或配置 misc.read_jail 任一开启即生效。"""
@@ -33,7 +31,6 @@ def _read_jail_enabled() -> bool:
         return bool(get_config().misc.read_jail)
     except Exception:  # noqa: BLE001
         return False
-
 
 def _resolve_workspace_path(path: str, *, check_read_jail: bool = False) -> Path:
     """将相对路径统一解析到当前工作区 ``sandbox._workdir()``，支持 ``~`` 展开。"""
@@ -48,7 +45,6 @@ def _resolve_workspace_path(path: str, *, check_read_jail: bool = False) -> Path
         except ValueError as exc:
             raise PermissionError(f"路径越界（访客模式仅允许工作区内访问）: {path}") from exc
     return resolved
-
 
 def _check_syntax(fp: Path, text: str) -> str:
     """零依赖自动语法校验（.py 用 ast.parse，.json 用 json.loads）。"""
@@ -66,7 +62,6 @@ def _check_syntax(fp: Path, text: str) -> str:
         except json.JSONDecodeError as exc:
             return f"\n[语法警告 .json] 第 {exc.lineno} 行第 {exc.colno} 列：{exc.msg}"
     return ""
-
 
 def _nearest_snippet(text: str, needle: str) -> str:
     """当 old_text 未命中时，定位最相似的邻近行片段帮助模型一次修正。"""
@@ -87,7 +82,6 @@ def _nearest_snippet(text: str, needle: str) -> str:
     snippet = "\n".join(f"{i + 1:>5}| {lines[i][:200]}" for i in range(start, end))
     return f"\n最接近片段（第 {start + 1}-{end} 行，相似度 {best_ratio:.0%}）：\n{snippet}"
 
-
 def _format_diff(old_text: str, new_text: str, filename: str, max_lines: int = 60) -> str:
     diff_lines = list(difflib.unified_diff(
         old_text.splitlines(),
@@ -102,7 +96,6 @@ def _format_diff(old_text: str, new_text: str, filename: str, max_lines: int = 6
     if len(diff_lines) > max_lines:
         diff_lines = diff_lines[:max_lines] + [f"...（diff 截断，共 {len(diff_lines)} 行）"]
     return "\n" + "\n".join(diff_lines)
-
 
 def grep(
     pattern: str,
@@ -225,12 +218,10 @@ def grep(
     more = "\n…（结果截断，请缩小 pattern/path 或调大 max_results）" if len(lines) > len(shown) else ""
     return head + "\n" + "\n".join(shown) + more
 
-
 def grep_code(pattern: str, path: str = ".", glob: str = "", ignore_case: bool = False,
               max_results: int = 60) -> str:
     """兼容别名：转发至 grep。"""
     return grep(pattern=pattern, path=path, glob=glob, ignore_case=ignore_case, max_results=max_results)
-
 
 def read_file(path: str, start_line: Optional[int] = None, end_line: Optional[int] = None) -> str:
     """读取文件内容，支持按行号范围分段精读（相对路径基于当前工作区）。
@@ -280,14 +271,12 @@ def read_file(path: str, start_line: Optional[int] = None, end_line: Optional[in
     more = "" if actual_end >= total else f" 未读完：用 start_line={actual_end + 1} 继续读"
     return f"[read_file] {fp} 共 {total} 行 · 本段 {s_line}-{actual_end}{more}\n{body}"
 
-
 def read_file_lines(path: str, offset: int = 1, limit: int = 200) -> str:
     """兼容别名：按行号窗口读取文件片段（转发至统一工作区解析）。"""
     off = max(1, int(offset or 1))
     lim = max(1, min(int(limit or 200), 400))
     res = read_file(path, start_line=off, end_line=off + lim - 1)
     return res.replace("[read_file]", "[read_file_lines]", 1)
-
 
 def edit_file(
     path: str,
@@ -339,7 +328,6 @@ def edit_file(
             "occurrence": max(0, int(occurrence or 0)),
         })
 
-    # 原子预演：所有编辑块全部校验通过后才写盘
     buf = original
     applied_lines: List[int] = []
     for b_idx, blk in enumerate(blocks, 1):
@@ -388,7 +376,6 @@ def edit_file(
     )
     return summary + diff_txt + syntax_warn
 
-
 def glob(pattern: str, path: str = ".") -> str:
     """按文件名通配模式查找工作区文件（如 ``**/*.py``、``frontend/src/**/*.tsx``）。
 
@@ -426,11 +413,9 @@ def glob(pattern: str, path: str = ".") -> str:
            for f in hits[:100]]
     return f"[glob] 命中 {len(hits)} 个（按修改时间倒序，显示前 {len(out)}）:\n" + "\n".join(out)
 
-
 def glob_files(pattern: str, path: str = ".") -> str:
     """兼容别名：转发至 glob。"""
     return glob(pattern=pattern, path=path).replace("[glob]", "[glob_files]", 1)
-
 
 def delete_file(path: str, recursive: bool = False, dry_run: bool = False) -> str:
     """删除文件或目录（相对路径基于当前工作区；删除前自动快照）。
@@ -476,7 +461,6 @@ def delete_file(path: str, recursive: bool = False, dry_run: bool = False) -> st
     except OSError as exc:
         return f"[delete_file] 删除失败（文件可能被占用）：{exc}"
 
-
 def write_file(path: str, content: str) -> str:
     """写入文件（创建或覆盖，父目录自动创建，写入前自动快照，并执行 .py/.json 语法校验）。
 
@@ -499,7 +483,6 @@ def write_file(path: str, content: str) -> str:
         return f"[write_file] 已写入 {p}（{len(content)} 字符）{syntax_warn}"
     except OSError as exc:
         return f"[write_file] 写入失败：{exc}"
-
 
 def move_file(source: str, destination: str) -> str:
     """移动或重命名文件/目录（相对路径基于当前工作区）。
@@ -533,7 +516,6 @@ def move_file(source: str, destination: str) -> str:
         return f"[move_file] 已移动：{src} → {dst}"
     except OSError as exc:
         return f"[move_file] 移动失败：{exc}"
-
 
 def create_directory(path: str) -> str:
     """兼容工具：创建目录（含父目录，幂等）。"""

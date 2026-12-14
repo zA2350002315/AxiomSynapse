@@ -1,10 +1,5 @@
 import type { PlanStep } from "./program";
 
-/* ================= 领域类型（与 app/server.py 的 JSON 契约一一对应） ================= */
-
-
-/* ---------- 统一响应包裹（后端 v2 接口格式） ---------- */
-
 /** 后端统一响应格式：成功 {ok, request_id, data}，失败 {ok: false, error, error_code, message, request_id} */
 export interface ApiResponse<T> {
   ok: boolean;
@@ -17,8 +12,6 @@ export interface ApiResponse<T> {
   /** 错误消息（新格式主字段） */
   message?: string;
 }
-
-/* ---------- 会话 / 消息 ---------- */
 
 /** /api/upload 返回的单个文件元数据 */
 export interface UploadedFile {
@@ -111,8 +104,6 @@ export interface PersistedState {
   settings: ConsoleSettings;
 }
 
-/* ---------- SSE 事件 ---------- */
-
 export type SseEvent =
   | { type: "token"; content: string }
   | { type: "token_reset" }
@@ -154,8 +145,6 @@ export interface ChatJsonResponse extends TurnStats {
   tool_call?: PendingToolCall;
   approval_id?: string;
 }
-
-/* ---------- 执行轨迹 ---------- */
 
 export interface TraceTool {
   name: string;
@@ -241,9 +230,6 @@ export interface TraceFin {
 }
 
 export type TraceItem = TraceRow | TraceSep | TraceFin;
-
-/* ---------- 工具组 ---------- */
-
 
 export interface ToolCallSummary {
   name: string;

@@ -6,7 +6,6 @@ import { useUi } from "../../store/ui";
 import type { XiaoEState } from "../XiaoE";
 import type { ContextStats } from "../../lib/api";
 
-/* 聊天顶栏：菜单按钮 + XiaoE 状态 + 会话标题 + 上下文用量进度条 + 成本水印 + 主题切换 + 清空 */
 export function ChatTop({
   title,
   xeState,
@@ -45,7 +44,6 @@ export function ChatTop({
       : XIAOE_STATE_LABEL[xeState] + "…";
   const fmtTok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 
-  // 上下文用量进度条颜色
   const pct = ctxStats?.usage_pct ?? 0;
   const ctxLevel = pct >= 90 ? "hot" : pct >= 70 ? "warm" : pct >= 40 ? "cool" : "ok";
   const ctxTitle = ctxStats
@@ -54,7 +52,6 @@ export function ChatTop({
       (ctxStats.last_compress ? `\n上次压缩：${ctxStats.last_compress.before_tokens.toLocaleString()}→${ctxStats.last_compress.after_tokens.toLocaleString()} token` : "")
     : "上下文用量";
 
-  // 压缩详情弹层
   const [showCompress, setShowCompress] = useState(false);
   const popoverRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -68,7 +65,6 @@ export function ChatTop({
     return () => document.removeEventListener("mousedown", handler);
   }, [showCompress]);
 
-  // 压缩脉冲动画：compress_count 增加时触发
   const [pulseKey, setPulseKey] = useState(0);
   const prevCompress = useRef(0);
   useEffect(() => {

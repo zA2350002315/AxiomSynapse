@@ -1,11 +1,5 @@
 # -*- coding: utf-8 -*-
-"""MCP 连接器中心 HTTP 路由（原生 FastAPI）。
-
-GET    /api/mcp            全量清单（内置 + 自定义/插件，含实时状态与工具表）
-POST   /api/mcp            新增/更新自定义 server（command 或 url），enabled 即热挂载
-POST   /api/mcp/toggle     启用/禁用（运行时 attach/detach，免重启）
-DELETE /api/mcp?name=      删除自定义条目（先 detach 再移出清单）
-"""
+"""MCP 连接器中心 HTTP 路由（原生 FastAPI）。"""
 from __future__ import annotations
 
 import time
@@ -16,12 +10,10 @@ from fastapi import Depends, Request
 
 from app.infra.http_utils import body_json, fail, get_admin_ctx, ok
 
-
 def _builtin_name_set(agent) -> set:
     """内置 server 名 = 启动时构建的 adapter 名（非 custom-/plugin- 前缀）。"""
     return {a.name for a in getattr(agent, "_adapters", [])
             if not (a.name.startswith("custom-") or a.name.startswith("plugin-"))}
-
 
 async def handle_mcp_list(request: Request, ctx=Depends(get_admin_ctx)):
     """GET /api/mcp —— 连接器全量清单。"""
@@ -86,7 +78,6 @@ async def handle_mcp_list(request: Request, ctx=Depends(get_admin_ctx)):
         })
     return ok({"servers": out})
 
-
 def _build_custom_adapter(agent, entry: Dict[str, Any]):
     from app.mcp import config as mcp_config
     from app.mcp.adapter import MCPToolAdapter
@@ -94,7 +85,6 @@ def _build_custom_adapter(agent, entry: Dict[str, Any]):
                                    entry.get("source", "custom"))
     kw = mcp_config.build_adapter_kwargs(entry)
     return MCPToolAdapter(name=aname, **kw)
-
 
 async def handle_mcp_add(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/mcp —— 新增/更新自定义 server（enabled=true 即热挂载）。"""
@@ -143,7 +133,6 @@ async def handle_mcp_add(request: Request, ctx=Depends(get_admin_ctx)):
                        "warn": f"已保存但热挂载失败（重启后按清单加载）：{exc}"})
     return ok({"name": name, "attached": attached})
 
-
 async def handle_mcp_toggle(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/mcp/toggle —— 运行时启用/禁用（attach/detach）。"""
     from app.mcp import config as mcp_config
@@ -182,7 +171,6 @@ async def handle_mcp_toggle(request: Request, ctx=Depends(get_admin_ctx)):
     except Exception as exc:  # noqa: BLE001
         return fail(500, f"热挂载失败：{exc}", "INTERNAL_ERROR")
 
-
 async def async_rebuild_builtin(agent, name: str):
     """按组名重建内置 adapter 并挂载（enable 内置连接器用）。"""
     from app.mcp.servers import build_adapters
@@ -192,7 +180,6 @@ async def async_rebuild_builtin(agent, name: str):
         if ad.name == name:
             attached = await await_engine(agent.add_mcp_adapter(ad))
     return attached
-
 
 async def handle_mcp_delete(request: Request, ctx=Depends(get_admin_ctx)):
     """DELETE /api/mcp?name= —— 删除自定义条目（先 detach 再移出清单）。"""

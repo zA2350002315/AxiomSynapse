@@ -1,6 +1,3 @@
-/* ================= 模型连接预设 =================
-   8 个主流厂商 + "自定义"，与后端 models.json 解耦（仅前端常量）。
-   选中预设 → 自动填 Base URL / env_key / wire_api，用户只需补 Key。 */
 
 export interface ProviderPreset {
   id: string; // "openai" | "custom" 等；"custom" 表示走自定义

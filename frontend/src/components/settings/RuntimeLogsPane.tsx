@@ -7,10 +7,6 @@ import {
   Shield, Search, AlertCircle,
 } from "../../lib/icons";
 
-/* ================= 运行健康面板（双 Tab） =================
-   Tab1 概览：/api/health 聚合统计
-   Tab2 原始日志：GET /api/logs + WS 实时流（级别/分类/线程过滤 + 搜索 + 展开详情 + 暂停/导出） */
-
 type LogEntry = {
   ts: number;
   text: string;
@@ -130,7 +126,6 @@ function FieldBadges({ f, onThreadClick }: { f?: Record<string, unknown>; onThre
   return <span style={{ display: "inline-flex", gap: 4, marginLeft: 8, flexWrap: "wrap" }}>{badges}</span>;
 }
 
-/* ---------- 概览 Tab ---------- */
 function HealthOverview({ data, onRefresh }: { data: HealthData | null; onRefresh: () => void }) {
   if (!data) return <div style={{ padding: 24, textAlign: "center", color: "var(--txt-dim)" }}>加载中…</div>;
   const lc = data.log_counts;
@@ -209,7 +204,6 @@ function Section({ title, icon, children, empty }: { title: string; icon: React.
   );
 }
 
-/* ---------- 原始日志 Tab ---------- */
 function RawLogs() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [level, setLevel] = useState<LevelFilter>("all");
@@ -358,8 +352,6 @@ function RawLogs() {
   );
 }
 
-
-/* ---------- 审计日志 Tab ---------- */
 type AuditEntry = {
   timestamp: number; event_type?: string; user_id?: string; resource?: string;
   action?: string; status?: string; details?: Record<string, unknown>;
@@ -481,7 +473,6 @@ const toolbarBtn: React.CSSProperties = {
   cursor: "pointer", color: "var(--txt-dim)", display: "inline-flex", alignItems: "center",
 };
 
-/* ---------- 主组件（双 Tab） ---------- */
 export default function RuntimeLogsPane() {
   const [tab, setTab] = useState<"overview" | "raw" | "audit">("overview");
   const [health, setHealth] = useState<HealthData | null>(null);

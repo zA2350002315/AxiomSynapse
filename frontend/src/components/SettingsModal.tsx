@@ -5,7 +5,7 @@ import { Button, Skeleton } from "./ui";
 import type { SettingsTab } from "../store/ui";
 import {
   Brain, Plug, Dna, Settings, X, Search, Key, Wrench,
-  FileText, Network, Archive, Terminal,
+  FileText, Archive, Terminal,
 } from "../lib/icons";
 import type { ReactNode } from "react";
 
@@ -38,7 +38,6 @@ const SUB: Partial<Record<SettingsTab, { id: string; label: string; icon: ReactN
   ],
   memory: [
     { id: "memories", label: "长期记忆", icon: <Dna size={14} />, desc: "偏好、事实、经验记忆" },
-    { id: "graph", label: "记忆图谱", icon: <Network size={14} />, desc: "场景时间线 + 记忆关系图谱" },
     { id: "brief", label: "记忆摘要", icon: <FileText size={14} />, desc: "AI 蒸馏的长期记忆档案" },
     { id: "advanced", label: "高级操作", icon: <Settings size={14} />, desc: "关联图重建、画像合成" },
   ],
@@ -56,7 +55,6 @@ const SEARCH_INDEX: SearchEntry[] = [
   { tab: "model", sub: "connections", label: "连接管理", icon: <Key size={14} />, keywords: ["连接", "api key", "provider", "base url"] },
   { tab: "connectors", sub: "", label: "MCP 与技能", icon: <Plug size={14} />, keywords: ["mcp", "连接器", "工具", "技能", "skill"] },
   { tab: "memory", sub: "memories", label: "长期记忆", icon: <Dna size={14} />, keywords: ["记忆", "memory", "偏好", "事实"] },
-  { tab: "memory", sub: "graph", label: "记忆图谱", icon: <Network size={14} />, keywords: ["图谱", "graph", "场景"] },
   { tab: "memory", sub: "brief", label: "记忆摘要", icon: <FileText size={14} />, keywords: ["摘要", "brief", "蒸馏"] },
   { tab: "system", sub: "general", label: "系统设置", icon: <Settings size={14} />, keywords: ["步数", "workdir", "审批", "hitl", "快照", "tavily"] },
   { tab: "system", sub: "logs", label: "运行日志", icon: <Terminal size={14} />, keywords: ["日志", "log", "诊断", "错误"] },
@@ -68,7 +66,6 @@ function renderContent(tab: SettingsTab, sub: string) {
     if (tab === "connectors") return <AbilityPane />;
     if (tab === "model") return <ModelPane view={sub === "connections" ? "connections" : "models"} />;
     if (tab === "memory") {
-      if (sub === "graph") return <MemoriesPane view="graph" />;
       if (sub === "brief") return <MemoriesPane view="brief" />;
       if (sub === "advanced") return <MemoriesPane view="advanced" />;
       return <MemoriesPane view="memories" />;
