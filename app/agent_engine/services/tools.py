@@ -35,7 +35,7 @@ class ToolCatalogService:
                      "且 Python 递归遍历大目录慢，不建议自行递归统计）",
     }
 
-    DEFAULT_ACTIVE_GROUPS = ("local",)  # filesystem MCP 已由内建 write_file/move_file/read_file 等替代
+    DEFAULT_ACTIVE_GROUPS = ()  # 所有扩展组与 MCP 默认仅目录可见，按会话调用 activate_tools 按需加载
 
     TRANSPORT_MARKERS = (
         "MCP request", "MCPRPCError", "超时", "Broken pipe", "ConnectionReset",
@@ -58,36 +58,43 @@ class ToolCatalogService:
     def __init__(self, agent) -> None:
         self._agent = agent
 
-    def _catalog_prompt(self, thread_id: Optional[str] = None) -> str:
-        """轻量工具目录：只列出**当前已激活**组下的工具名（按线程级覆盖生效）。
-
-        历史上此处全量列出 100+ 未激活工具名，弱模型选择困难且可能误调未注入工具。
-        改为只列 active_groups 内的工具；未激活组的发现路径保留在：
-          ① system prompt 第二节列出按需组类别；
-          ② enable_tool_group 元工具的 group enum 仍枚举全部组名。
-        故能力无损。active_groups=None（用户选全量注入）时退回全量列出。
-        """
+    def _effective_include(self, thread_id: Optional[str] = None) -> Optional[set]:
+        """计算当前会话有效工具组：全局常驻组 ∪ 本会话已激活组 - 故障下线组（None=全量）。"""
         _agent = self._agent
-        # 线程级覆盖优先（与 _build_tools 同构：协作多智能体/子线程收窄工具面）。
         _tgroups = getattr(_agent, "_thread_tool_groups", {})
         _lookup = thread_id
         if thread_id and ":sub:" in thread_id:
             _lookup = thread_id.rsplit(":sub:", 1)[0]
-        include = _tgroups.get(_lookup, _agent.active_groups)
-        groups: Dict[str, List[str]] = {}
+        base = _tgroups.get(_lookup, _agent.active_groups)
+        if base is None:
+            return None
+        per_thread = getattr(_agent, "_thread_active_groups", {}).get(_lookup, set()) if _lookup else set()
+        return (set(base) | set(per_thread)) - _agent._dead_groups(thread_id)
+
+    def _catalog_prompt(self, thread_id: Optional[str] = None) -> str:
+        """轻量工具目录：列出可按需激活的扩展组（MCP + image/skills/extra），不暴露 _legacy。"""
+        _agent = self._agent
+        include = self._effective_include(thread_id)
+        active_map: Dict[str, List[str]] = {}
+        avail_map: Dict[str, List[str]] = {}
         for s in _agent.registry.list_tools():
-            if not s.source:
+            if not s.source or s.source == "_legacy":
                 continue
-            # include=None = 全量注入语义；否则只收已激活组的工具
-            if include is not None and s.source not in include:
-                continue
-            groups.setdefault(s.source, []).append(s.name)
-        if not groups:
-            return ""
-        lines = ["可用工具组（如需使用未列出组的工具，请先调用 enable_tool_group 激活该组）："]
-        for g in sorted(groups):
-            tools = sorted(groups[g])
-            lines.append(f"- {g}: {', '.join(tools)}")
+            if include is None or s.source in include:
+                active_map.setdefault(s.source, []).append(s.name)
+            else:
+                avail_map.setdefault(s.source, []).append(s.name)
+        lines: List[str] = []
+        if active_map:
+            lines.append("当前会话已激活扩展工具组：")
+            for g in sorted(active_map):
+                lines.append(f"- {g}: {', '.join(sorted(active_map[g]))}")
+        if avail_map:
+            lines.append("可按需激活工具组（需要时调用 activate_tools(group=...)，仅对当前会话生效）：")
+            for g in sorted(avail_map):
+                sample = ", ".join(sorted(avail_map[g])[:6])
+                extra = f" 等共 {len(avail_map[g])} 个" if len(avail_map[g]) > 6 else ""
+                lines.append(f"- {g} ({sample}{extra})")
         return "\n".join(lines)
 
     def _skill_directory(self) -> str:
@@ -107,8 +114,7 @@ class ToolCatalogService:
             if not items:
                 return ""
             lines = [f"- {s['name']}：{str(s.get('description') or '')[:160]}" for s in items]
-            return ("技能库（当前可用技能。若当前任务命中某技能用途，请先 find_skill 检索确认，"
-                    "再 load_skill 加载其完整指令，严格按技能流程执行；不要凭印象编造技能内容）：\n"
+            return ("技能库（若任务命中某技能，先调用 activate_tools(group='skills') 再 load_skill 加载其完整指令）：\n"
                     + "\n".join(lines))
         except Exception:  # noqa: BLE001
             return ""
@@ -154,15 +160,7 @@ class ToolCatalogService:
         active_groups 变化（enable_tool_group / 无损兜底自动激活）时 key 变化自动失效。
         """
         _agent = self._agent
-        # 线程级覆盖优先（协作多智能体按角色收窄），未设则走全局 active_groups。
-        # planner 子线程格式 "<parent>:sub:<id>"，需回溯父线程的过滤设置。
-        _tgroups = getattr(_agent, "_thread_tool_groups", {})
-        _lookup = thread_id
-        if thread_id and ":sub:" in thread_id:
-            _lookup = thread_id.rsplit(":sub:", 1)[0]
-        include = _tgroups.get(_lookup, _agent.active_groups)
-        if include is not None:
-            include = set(include) - _agent._dead_groups(thread_id)  # 传输故障组自动下线
+        include = self._effective_include(thread_id)
         # 缓存键：thread_id + include（frozenset 或 None）
         _cache_key = (id(_agent.registry), getattr(_agent.registry, "revision", 0), thread_id, frozenset(include) if include is not None else None)
         _cache = getattr(_agent, "_build_tools_cache", None)
@@ -173,24 +171,25 @@ class ToolCatalogService:
         if _cached is not None:
             return _cached
         tools = _agent.registry.to_openapi_functions(include=include)
-        # 2026-09-07：SLOW_TOOL_HINT 从硬过滤改为"可见但警告"模式
-        # 不再剔除慢工具，而是在描述里加警告，模型能看到但会谨慎选择
         for t in tools:
             name = t["function"]["name"]
             if name in _agent.SLOW_TOOL_HINT:
                 t["function"]["description"] += _agent.SLOW_TOOL_HINT[name]
-            # 使用线索（只补描述，不剔除工具）
             if name in _agent.TOOL_USAGE_HINT:
                 t["function"]["description"] += _agent.TOOL_USAGE_HINT[name]
-        if _agent.active_groups is not None:
-            groups = sorted({s.source for s in _agent.registry.list_tools() if s.source})
-            tools.append({"type": "function", "function": {
-                "name": "enable_tool_group",
-                "description": "激活一个工具组后，即可在该会话中调用该组的全部工具。",
-                "parameters": {"type": "object", "properties": {
-                    "group": {"type": "string", "enum": groups, "description": "要激活的工具组名"},
-                }, "required": ["group"]},
-            }})
+        if include is not None:
+            groups = sorted({
+                s.source for s in _agent.registry.list_tools()
+                if s.source and s.source != "_legacy"
+            })
+            if groups:
+                tools.append({"type": "function", "function": {
+                    "name": "activate_tools",
+                    "description": "按需激活一个扩展工具组（MCP 服务器或 image/skills/extra 本地组），仅对当前会话生效。",
+                    "parameters": {"type": "object", "properties": {
+                        "group": {"type": "string", "enum": groups, "description": "要激活的工具组名"},
+                    }, "required": ["group"]},
+                }})
         if len(_cache) >= 256:
             _cache.clear()
         _cache[_cache_key] = tools

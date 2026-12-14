@@ -12,7 +12,12 @@ from __future__ import annotations
 from .skills import list_skills, find_skill, load_skill, read_skill_file, run_skill_script
 from .http import _http_request, http_get, http_post, _HTTP_MAX_BYTES
 from .web import web_fetch, web_search, tavily_search
-from .code import grep_code, read_file_lines, edit_file, glob_files, delete_file, write_file, move_file, create_directory, read_file
+from .code import (
+    grep, glob, grep_code, read_file_lines, edit_file, glob_files,
+    delete_file, write_file, move_file, create_directory, read_file,
+)
+from .shell import shell
+from .subagent import make_subagent_tool, subagent_needs_approval
 from .exec import code_exec, estimate_tokens, powershell
 from .disk import scan_disk_junk
 from .kernel import (graph_inspect, cost_here, program_inspect,
@@ -368,21 +373,35 @@ _TOOL_PRIORITIES = {}
 
 
 def register_builtin_tools(registry: Any) -> List[str]:
-    """把常驻内建工具批量注册进 ``registry``，返回已注册的工具名列表。
+    """将核心原语（source=None）、按需本地组（image/extra）与兼容别名（_legacy）注册进 registry。"""
+    # 1. 核心原语（source=None，始终暴露给模型，严格控制默认工具数）
+    core_read_only = {read_file, grep, glob, web_fetch, web_search}
+    for _fn in (read_file, edit_file, write_file, delete_file, move_file,
+                grep, glob, shell, web_fetch, web_search):
+        registry.register(
+            _fn,
+            priority=_TOOL_PRIORITIES.get(_fn.__name__, 0),
+            read_only=True if _fn in core_read_only else False,
+        )
 
-    收敛 agent_engine 顶层对 tools_builtin 具体工具函数的 import（解耦 register 面）：
-    引擎只需调用本入口即可获得全部常驻内建工具，工具集合变更无需改动引擎。
+    # 2. 按需本地组（默认仅目录可见，由 activate_tools 按线程激活）
+    for _fn in (image_gen, list_image_backends):
+        registry.register(_fn, source="image", read_only=(_fn is list_image_backends))
+    for _fn in (http_get, http_post, db_query, db_execute, memory_tidy, scan_disk_junk):
+        registry.register(
+            _fn,
+            source="extra",
+            read_only=(_fn in (http_get, db_query, scan_disk_junk)),
+        )
 
-    2026-09-07：所有工具优先级平等，不做固定排序干预。
-    模型根据任务场景自己判断用什么工具，TOOL_USAGE_HINT 提供场景引导。
-    """
-    for _fn in (http_get, http_post, db_query, db_execute, code_exec, delete_file,
-                write_file, move_file, create_directory, read_file,
-                powershell, read_tool_output, grep_code,
-                read_file_lines, edit_file, glob_files, web_fetch, web_search,
-                image_gen, list_image_backends,
-                memory_tidy, scan_disk_junk):
-        _priority = _TOOL_PRIORITIES.get(_fn.__name__, 0)
-        registry.register(_fn, priority=_priority, read_only=True if _fn in (db_query, web_fetch, web_search, read_file, read_file_lines, grep_code, glob_files) else None)
+    # 3. 历史兼容别名（source="_legacy"，不进 LLM Schema，但 registry.get/acall 100% 可调用）
+    legacy_read_only = {read_file_lines, grep_code, glob_files, read_tool_output}
+    for _fn in (read_file_lines, grep_code, glob_files, powershell, code_exec,
+                create_directory, read_tool_output):
+        registry.register(
+            _fn,
+            source="_legacy",
+            read_only=True if _fn in legacy_read_only else False,
+        )
     return [s.name for s in registry.list_tools()]
 

@@ -130,7 +130,7 @@ def query_tool_output(state, call):
 def recorded_pytest_command(call, output):
     """Recognize a direct pytest run with at least one passing test."""
     command = call.get("args", {}).get("command", "")
-    if call.get("name") != "powershell" or call.get("ok") is not True or not isinstance(command, str):
+    if call.get("name") not in ("powershell", "shell") or call.get("ok") is not True or not isinstance(command, str):
         return None
     if not re.fullmatch(r"python(?:\.exe)?\s+-m\s+pytest(?:\s+(?:-[qvx]+|[\w][\w./\\:-]*))*\s*", command, re.IGNORECASE):
         return None

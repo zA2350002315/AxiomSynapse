@@ -61,14 +61,34 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
     写成主会话 checkpoint，覆盖完整状态。中途落盘统一由 tool_node 在所有分支
     合并完成后执行（_maybe_persist）。
     """
-    # 元工具：激活工具组（动态加载——下一轮 llm 请求自动注入该组 Schema）
-    if call["action"] == "enable_tool_group":
-        group = str(call.get("args", {}).get("group", ""))
-        ctx.active_groups = (ctx.active_groups or set()) | {group}
+    # 元工具：按会话（thread_id）隔离激活扩展工具组，不污染全局 active_groups
+    if call["action"] in ("activate_tools", "enable_tool_group"):
+        group = str(call.get("args", {}).get("group", "")).strip()
+        avail = sorted({
+            s.source for s in ctx.registry.list_tools()
+            if s.source and s.source != "_legacy"
+        })
+        if not group or group not in avail:
+            state.messages.append({
+                "role": "tool",
+                "tool_call_id": call.get("id"),
+                "content": f"未知工具组「{group}」。可选工具组：{', '.join(avail) or '（无）'}",
+            })
+            return state
+        root_tid = state.thread_id.rsplit(":sub:", 1)[0] if ":sub:" in state.thread_id else state.thread_id
+        tmap = getattr(ctx, "_thread_active_groups", None)
+        if tmap is None:
+            tmap = {}
+            ctx._thread_active_groups = tmap
+        tmap.setdefault(root_tid, set()).add(group)
+        agent_obj = getattr(ctx, "agent", None)
+        if agent_obj is not None and hasattr(agent_obj, "_thread_active_groups"):
+            agent_obj._thread_active_groups.setdefault(root_tid, set()).add(group)
+        unlocked = sorted(s.name for s in ctx.registry.list_tools() if s.source == group)
         state.messages.append({
             "role": "tool",
             "tool_call_id": call.get("id"),
-            "content": f"已激活工具组「{group}」，现在可以直接调用该组的工具了。",
+            "content": f"已为当前会话激活工具组「{group}」，已解锁工具：{', '.join(unlocked)}。",
         })
         return state
     args = dict(call.get("args", {}))
@@ -85,7 +105,7 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
     except (KeyError, SynapseError):
         return reject("unknown_tool", f"Unknown tool '{call['action']}'，请从可用工具中选择。")
     from .routing import requires_approval
-    if requires_approval(call, ctx, deps.get("FORCE_APPROVE", {"a2a_delegate"})):
+    if not sp.get(state, "_parent_approved_writes") and requires_approval(call, ctx, deps.get("FORCE_APPROVE", set())):
         approved = sp.pop(state, "_approved_call", None)
         if approved != call:
             return reject("approval_required", "此调用需要人工审批，请在主会话发起。")

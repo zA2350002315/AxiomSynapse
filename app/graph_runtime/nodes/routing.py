@@ -95,9 +95,17 @@ def _thirdparty_skill_call(c: dict) -> bool:
 def requires_approval(call, ctx, force_approve):
     agent = getattr(ctx, "agent", None)
     mode = agent.hitl_mode if agent is not None else ctx.hitl_mode
-    return (call["action"] in force_approve or _thirdparty_skill_call(call)
+    action = call["action"]
+    if action == "subagent":
+        from app.tools_builtin.subagent import subagent_needs_approval
+        if mode == "strict":
+            return True
+        if mode == "full":
+            return False
+        return subagent_needs_approval(call.get("args") or {})
+    return (action in force_approve or _thirdparty_skill_call(call)
             or mode == "strict"
-            or (mode != "full" and call["action"] in ctx.sensitive))
+            or (mode != "full" and action in ctx.sensitive))
 
 
 async def route_llm(state: SynapseState, ctx: NodeContext, deps: dict) -> str:

@@ -490,11 +490,11 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
                 visible = {t["function"]["name"] for t in ctx._build_tools(state.thread_id)}
                 missing_groups = set()
                 for c in calls:
-                    if c["action"] == "enable_tool_group":
+                    if c["action"] in ("activate_tools", "enable_tool_group"):
                         continue
                     if c["action"] not in visible:
                         src = ctx.registry.tool_source(c["action"])
-                        if src:
+                        if src and src != "_legacy":
                             missing_groups.add(src)
                 if missing_groups:
                     user_text = _last_user_text(state)
@@ -506,14 +506,20 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
                         if _denials <= _GATED_DENIAL_LIMIT:
                             sp.setdefault(state, ENGINE_WARNS_KEY, []).append(
                                 f"引擎拦截自动激活工具组 {sorted(gated)}（用户未表达相关意图，疑似误调）")
-                            # 剔除被拒的 gated 组：不激活、注入轻提示、重发本轮
-                            # （gated 工具不在 schema → 模型直接回答，不再误调）
                             missing_groups -= gated
                             msgs.append({"role": "system", "content": _GATED_INTENT_HINT})
                     if missing_groups:
-                        ctx.active_groups |= missing_groups
+                        root_tid = state.thread_id.rsplit(":sub:", 1)[0] if ":sub:" in state.thread_id else state.thread_id
+                        tmap = getattr(ctx, "_thread_active_groups", None)
+                        if tmap is None:
+                            tmap = {}
+                            ctx._thread_active_groups = tmap
+                        tmap.setdefault(root_tid, set()).update(missing_groups)
+                        agent_obj = getattr(ctx, "agent", None)
+                        if agent_obj is not None and hasattr(agent_obj, "_thread_active_groups"):
+                            agent_obj._thread_active_groups.setdefault(root_tid, set()).update(missing_groups)
                         sp.setdefault(state, ENGINE_WARNS_KEY, []).append(
-                            f"引擎自动激活工具组 {sorted(missing_groups)}（模型请求了未加载工具）")
+                            f"引擎自动为当前会话激活工具组 {sorted(missing_groups)}（模型请求了未加载工具）")
                     continue  # 重发本轮 chat，带新 tools（模型可见后即可调用）
             state.tool_calls = calls
             # 记录 action 级"选择"边（中性计数，供突触权重统计候选分布）

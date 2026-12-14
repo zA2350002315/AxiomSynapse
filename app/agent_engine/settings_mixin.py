@@ -9,11 +9,12 @@ from app.services.hitl_config import VALID_MODES
 
 class SettingsMixin:
     def set_active_groups(self, groups: Optional[List[str]]) -> List[str]:
-        """设置按需加载的工具组白名单（真实生效，跨会话全局）。
+        """设置全局常驻工具组白名单。
 
-        None/空列表 = 全量注入；非空列表 = 仅注入这些组。返回生效后的组清单。
+        None = 全量注入；[] = 仅核心原语（所有扩展组按会话 activate_tools 按需加载）；
+        非空列表 = 核心原语 + 指定常驻组。
         """
-        self.active_groups = set(groups) if groups else None
+        self.active_groups = None if groups is None else set(groups)
         return sorted(self.active_groups) if self.active_groups else []
 
 

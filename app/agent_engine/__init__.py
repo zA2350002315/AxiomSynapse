@@ -113,14 +113,9 @@ from app.services.write_ops import (  # 写/查询判定单一真源
 
 # 默认敏感（写类）工具：触发人类审批
 DEFAULT_SENSITIVE = {
-    # 2026-09-07：修正——write_file/create_directory/move_file/tavily_crawl 是
-    # filesystem/tavily MCP 真实工具。只移除确实不存在的 rename_file/copy_file/
-    # create_repository/create_issue/create_or_update_file/push_files。
     "write_file", "edit_file", "create_directory", "delete_file", "move_file",
-    "tavily_crawl", "db_execute", "code_exec", "a2a_delegate", "parallel_delegate",
-    "powershell",  # 任意本机命令执行（比 code_exec 更强大，default 模式须人工审批）
-    # 技能加载/执行：技能本质是外部不可信内容（Snyk ToxicSkills：13.4% 关键级缺陷），
-    # default 模式下加载/执行前须人工确认；full 模式用户自担。
+    "shell", "powershell", "code_exec",
+    "tavily_crawl", "db_execute",
     "load_skill", "run_skill_script",
 }
 
@@ -164,6 +159,7 @@ from app.tools_builtin import (
     PlannerOutput,
     _offload_tool_output,
     estimate_tokens,
+    make_subagent_tool,
     register_builtin_tools,  # 内建工具注册收敛（2026-09-02 专项重构：不再逐一 import 具体工具）
 )
 from app.memory import session_io
@@ -323,9 +319,11 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
         # 减轻弱模型被大量工具淹没导致的误选。_catalog_prompt 仍展示全部组（稳定前缀）。
         # 用户在前端关闭/开启某组时经 /api/groups 落盘，该选择跨重启保持。
         if active_groups is not None:
-            self.active_groups = set(active_groups) if active_groups else None
+            self.active_groups = set(active_groups)
         else:
             self.active_groups = set(self.DEFAULT_ACTIVE_GROUPS)
+        # 按线程（thread_id）隔离的按需激活工具组，避免单会话激活污染全局其他会话
+        self._thread_active_groups: Dict[str, set] = {}
         self.max_tool_result_chars = max_tool_result_chars
         self.max_context_tokens = max_context_tokens  # LLM 调用前 token 预算（超限触发渐进压缩）
         self._tool_stop_locks: Dict[str, str] = {}  # 失败止损硬锁：per-thread 隔离（thread_id → 锁定的工具名）
@@ -525,7 +523,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
 
         memory_link.__name__ = "memory_link"  # type: ignore[attr-defined]
         memory_link.__qualname__ = "memory_link"  # type: ignore[attr-defined]
-        self.registry.register(memory_link)
+        self.registry.register(memory_link, source="extra", read_only=False)
 
         def memory_related(mem_id: int, k: int = 5) -> str:
             """查某记忆的邻接记忆（沿关联边展开图谱）。mem_id 见 recall 的 [#id]。
@@ -545,33 +543,37 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
 
         memory_related.__name__ = "memory_related"  # type: ignore[attr-defined]
         memory_related.__qualname__ = "memory_related"  # type: ignore[attr-defined]
-        self.registry.register(memory_related)
+        self.registry.register(memory_related, source="extra", read_only=True)
 
-        # 技能系统工具（模块级函数，主/子 Agent 共用；见 list_skills/find_skill/load_skill）
-        self.registry.register(list_skills)
-        self.registry.register(find_skill)
-        self.registry.register(load_skill)
-        self.registry.register(read_skill_file)
-        self.registry.register(run_skill_script)
+        # 轻量隔离上下文子代理（核心原语，source=None；write 任务由父层 HITL 一次性门控）
+        self.registry.register(make_subagent_tool(self), read_only=False)
 
-        # 依赖注入：会话级 ToolContext（每轮 run 更新 thread_id/model），session_info 工具演示注入
+        # 技能系统工具：放入按需本地组 "skills"（默认仅通过技能目录提示，需用时 activate_tools("skills")）
+        self.registry.register(list_skills, source="skills", read_only=True)
+        self.registry.register(find_skill, source="skills", read_only=True)
+        self.registry.register(load_skill, source="skills", read_only=False)
+        self.registry.register(read_skill_file, source="skills", read_only=True)
+        self.registry.register(run_skill_script, source="skills", read_only=False)
+
+        # 依赖注入：会话级 ToolContext
         self._tool_ctx = ToolContext(agent=self, env=self._env, started_at=time.time())
-        self.registry.register(with_context(session_info, self._tool_ctx))
-        # 内核自省只读工具（仅 DAG 内核使能：拓扑/成本/程序池，零副作用）
-        self.registry.register(with_context(graph_inspect, self._tool_ctx))
-        self.registry.register(with_context(cost_here, self._tool_ctx))
-        self.registry.register(with_context(program_inspect, self._tool_ctx))
-        # 内核写类工具（有界/留痕/可回滚，默认仅程序场景放开）
-        self.registry.register(with_context(graph_goto, self._tool_ctx))
-        self.registry.register(with_context(graph_add_correction, self._tool_ctx))
-        self.registry.register(with_context(materialize_now, self._tool_ctx))
-        self.registry.register(with_context(restore_to, self._tool_ctx))
-        # 状态通道 + 预算（state_set 同门控写，其余只读）
-        self.registry.register(with_context(state_get, self._tool_ctx))
-        self.registry.register(with_context(state_set, self._tool_ctx))
-        self.registry.register(with_context(state_diff, self._tool_ctx))
-        self.registry.register(with_context(budget_status, self._tool_ctx))
-        # 程序组合（隔离子线程、防递归，同门控）
+        self.registry.register(with_context(session_info, self._tool_ctx), source="extra", read_only=True)
+        self.registry.register(with_context(program_inspect, self._tool_ctx), source="extra", read_only=True)
+        # 内核自省与底层状态工具：放入 _legacy，保持测试与程序回放 100% 兼容而不污染默认 LLM Schema
+        for _kfn, _ro in (
+            (graph_inspect, True),
+            (cost_here, True),
+            (graph_goto, False),
+            (graph_add_correction, False),
+            (materialize_now, False),
+            (restore_to, False),
+            (state_get, True),
+            (state_set, False),
+            (state_diff, True),
+            (budget_status, True),
+        ):
+            self.registry.register(with_context(_kfn, self._tool_ctx), source="_legacy", read_only=_ro)
+        # 程序组合（核心原语，隔离子线程、防递归）
         self.registry.register(with_context(program_call, self._tool_ctx), read_only=False)
 
     # —— LLM 路由：LLMRouter 建立 + 适配器注册（原 __init__ 第 4 段）——

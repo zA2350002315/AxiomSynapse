@@ -134,7 +134,7 @@ class RunMixin:
             # Build source -> adapter mapping for runtime reconnect
             self._adapter_by_source = {a.name: a for a in ok}
             if not ok:
-                raise SynapseError("所有 MCP Server 均启动失败，Agent 引擎不可用")
+                logger.info("[mcp] 未挂载任何外部 MCP Server，使用本地核心工具启动")
             build_graph(self)
             self._started = True
             return [s.name for s in self.registry.list_tools()]

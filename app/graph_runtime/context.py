@@ -33,6 +33,7 @@ class NodeContext:
 
     # ===== 工具相关 =====
     active_groups: Optional[Set[str]] = None  # 激活工具组
+    _thread_active_groups: Dict[str, Set[str]] = field(default_factory=dict)  # 按线程隔离的按需激活工具组
     sensitive: Set[str] = field(default_factory=set)  # 敏感工具名单
     hitl_mode: str = "default"  # HITL 审批模式
     _tool_cache: Dict[str, Any] = field(default_factory=dict)  # 工具缓存
@@ -96,6 +97,7 @@ class NodeContext:
             config=getattr(agent, "config", {}),
             # 工具相关
             active_groups=getattr(agent, "active_groups", None),
+            _thread_active_groups=getattr(agent, "_thread_active_groups", {}),
             sensitive=getattr(agent, "sensitive", set()),
             hitl_mode=getattr(agent, "hitl_mode", "default"),
             _tool_cache=getattr(agent, "_tool_cache", {}),

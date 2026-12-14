@@ -27,10 +27,8 @@ DEFAULT_MAX_STEPS = 0  # 0 表示不限
 # （全部 ≥64k，实测 91k 无恙）且远高于日常对话增速，压缩降为每 ~5 轮一次。
 DEFAULT_MAX_CONTEXT_TOKENS = 60000
 
-# 工具组默认白名单（单一真源；server.py ToolAgent 构造与 e2e_run.js 与此对齐）。
-# schema 是 input 大头，browser(~20 长schema 工具)/a2a(暂停)/fetch(http_get 可代) 默认不注入。
-# comfyui：默认激活——装了 comfy-mcp 即开箱即用，否则生图任务会退化成 http_get 裸打 REST API。
-DEFAULT_TOOL_GROUPS = ["tavily", "context7", "local"]  # filesystem MCP 已由内建工具替代
+# 工具组默认白名单（空列表 = 所有扩展组与 MCP 默认仅目录可见，由模型按会话调用 activate_tools 按需加载）。
+DEFAULT_TOOL_GROUPS: list[str] = []
 
 _DEFAULT: Dict[str, Any] = {
     "max_steps": DEFAULT_MAX_STEPS,

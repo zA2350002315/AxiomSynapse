@@ -36,6 +36,7 @@ async def handle_mcp_list(request: Request, ctx=Depends(get_admin_ctx)):
         reg_tools.setdefault(s.source or "", []).append(s.name)
 
     configured = mcp_config.load_mcp()
+    pinned_groups = set(agent.active_groups) if agent.active_groups is not None else None
     out = []
     seen_adapters = set()
     for name, entry in configured.items():
@@ -47,6 +48,7 @@ async def handle_mcp_list(request: Request, ctx=Depends(get_admin_ctx)):
             "kind": entry.get("source", "custom"),
             "transport": "http" if entry.get("url") else "stdio",
             "enabled": bool(entry.get("enabled", True)),
+            "mounted": True if pinned_groups is None else (aname in pinned_groups),
             "live": aname in live,
             "description": entry.get("description", ""),
             "tools": sorted(reg_tools.get(aname, [])),
@@ -63,6 +65,7 @@ async def handle_mcp_list(request: Request, ctx=Depends(get_admin_ctx)):
             "kind": "builtin",
             "transport": "http" if getattr(ad, "_url", None) else "stdio",
             "enabled": True,
+            "mounted": True if pinned_groups is None else (aname in pinned_groups),
             "live": True,
             "description": "",
             "tools": sorted(reg_tools.get(aname, [])),

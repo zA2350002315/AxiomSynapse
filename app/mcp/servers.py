@@ -141,7 +141,9 @@ def load_env(path: Path = ENV_PATH) -> Dict[str, str]:
 def build_adapters(env: Dict[str, str], which: str = "all") -> List[MCPToolAdapter]:
     adapters: List[MCPToolAdapter] = []
 
-    if which in ("all", "filesystem"):
+    # filesystem 已由内建核心工具（read_file/edit_file/write_file/delete_file/move_file/grep/glob）完全替代；
+    # 仅在显式指定 which="filesystem" 时才挂载旧版 MCP。
+    if which == "filesystem":
         # 白名单目录优先；未配置时默认只放开项目目录（启动快、安全）
         # 需要全盘访问请在 .env 设 MCP_FILESYSTEM_ALLOW_LIST=D:\;E:\
         dirs = [d.strip() for d in env.get("MCP_FILESYSTEM_ALLOW_LIST", "").split(";") if d.strip()]

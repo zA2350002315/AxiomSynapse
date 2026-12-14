@@ -335,6 +335,8 @@ class ToolRegistry:
         # 模型根据任务场景自己判断用什么工具，TOOL_USAGE_HINT 提供场景引导
         sorted_specs = sorted(self._tools.values(), key=lambda s: s.name)
         for s in sorted_specs:
+            if s.source == "_legacy":
+                continue
             if include is not None and s.source is not None and s.source not in include:
                 continue
             desc = s.description or ""
