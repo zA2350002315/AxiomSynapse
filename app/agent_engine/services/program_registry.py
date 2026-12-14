@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
-from app.state_schema import sp
+from app.services.state_schema import sp
 
 logger = logging.getLogger("synapse_agent.agent_engine.program")
 
@@ -55,7 +55,7 @@ class ProgramRegistryService:
             _from_file = True
         else:
             raise TypeError(f"不支持的 program source 类型：{type(source)}")
-        from app.safe_paths import child_path
+        from app.infra.safe_paths import child_path
         child_path(Path.cwd(), art.id)
         local_snapshot = _from_file and Path(source).resolve() == (_agent._programs_dir() / f"{art.id}.json").resolve()
         errors = ProgramRunner(art).validate()
@@ -131,7 +131,7 @@ class ProgramRegistryService:
         _agent = self._agent
         d = _agent._programs_dir()
         d.mkdir(parents=True, exist_ok=True)
-        from app.safe_paths import child_path
+        from app.infra.safe_paths import child_path
         p = child_path(d, f"{art.id}.json")
         tmp = p.with_suffix(".json.tmp")
         tmp.write_text(art.model_dump_json(indent=2), encoding="utf-8")
@@ -140,7 +140,7 @@ class ProgramRegistryService:
 
     def _artifact_on_disk(self, pid: str) -> Optional[Path]:
         _agent = self._agent
-        from app.safe_paths import child_path
+        from app.infra.safe_paths import child_path
         p = child_path(_agent._programs_dir(), f"{pid}.json")
         return p if p.is_file() else None
 
@@ -426,7 +426,7 @@ class ProgramRegistryService:
         _agent = self._agent
         from app.program.runner import ProgramRunner
         from app.program.lifecycle import environment_change
-        from app.sandbox import _workdir
+        from app.infra.sandbox import _workdir
         try:
             if art.provenance.invalid_reason:
                 return False
@@ -442,7 +442,7 @@ class ProgramRegistryService:
                             and all(item["ok"] for item in check_artifacts(art.acceptance.artifacts)))
             query = art.acceptance.query_result
             if query:
-                from app.durable_execution.runtime import read_tool_allowed
+                from app.services.write_ops import read_tool_allowed
                 from app.program.lifecycle import query_arguments_safe
                 tools = [node for node in art.nodes if node.kind == "tool"]
                 return bool(not art.acceptance.tests and not art.acceptance.artifacts
@@ -472,11 +472,11 @@ class ProgramRegistryService:
         """当前任务的执行、文件证据与恢复信息；不扫描其他会话或弹窗。"""
         _agent = self._agent
         from app.program.lifecycle import extract_chat_apps, file_digest, workspace_file, query_tool_output, query_result_contract, recorded_pytest_command, recorded_tool_output, query_arguments_safe
-        from app.durable_execution.runtime import read_tool_allowed
+        from app.services.write_ops import read_tool_allowed
         import hashlib
-        from app.sandbox import _workdir
-        from app.state_schema import sp
-        from app import session_checkpoint
+        from app.infra.sandbox import _workdir
+        from app.services.state_schema import sp
+        from app.memory import session_checkpoint
         state = _agent.sessions.get(thread_id)
         if state is None:
             state = await _agent.saver.load(thread_id)
@@ -588,7 +588,7 @@ class ProgramRegistryService:
         from app.program.schema import ProgramArtifact
         from app.program.lifecycle import capture_environment, file_digest, workspace_file, recorded_pytest_command, recorded_tool_output
         from app.program.runner import ProgramRegistry
-        from app.sandbox import _workdir
+        from app.infra.sandbox import _workdir
         from contextlib import AsyncExitStack
         lock = _agent._lock_for(thread_id)
         if lock.locked() and not lock_held:

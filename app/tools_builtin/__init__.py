@@ -9,9 +9,9 @@ parallel_delegate 等）与机制层辅助（写承诺门/拒绝检测/幻觉提
 from __future__ import annotations
 
 # ===== 子模块导入（从 tools_builtin.py 拆分）=====
-from .tasks import task_create, task_status, task_progress, task_resume, task_done
 from .skills import list_skills, find_skill, load_skill, read_skill_file, run_skill_script
 from .http import _http_request, http_get, http_post, _HTTP_MAX_BYTES
+from .web import web_fetch, web_search, tavily_search
 from .code import grep_code, read_file_lines, edit_file, glob_files, delete_file, write_file, move_file, create_directory, read_file
 from .exec import code_exec, estimate_tokens, powershell
 from .disk import scan_disk_junk
@@ -23,8 +23,7 @@ from .db import db_query, db_execute
 from .extras import (
     session_info, _offload_tool_output, read_tool_output,
     _strip_tag_prefix, _tag_of, memory_tidy,
-    automation_create, automation_list, automation_delete, automation_toggle,
-    image_gen, list_image_backends, web_fetch, parallel_delegate,
+    image_gen, list_image_backends,
     _TAG_PREFIX_RE,
 )
 
@@ -35,15 +34,15 @@ import re
 import time
 from typing import Any, Dict, List, Optional
 
-from app import skills_lib
-from app.structured import ToolContext
-from app.state_schema import sp
+from app.services import skills_lib
+from app.services.structured import ToolContext
+from app.services.state_schema import sp
 from pydantic import BaseModel, Field
-from app.write_ops import (
+from app.services.write_ops import (
     is_query_request as _is_query_request,
     is_write_action as _is_write_action,
 )
-from app.prompts import (  # noqa: F401 - 兼容再导出（提示词唯一真源在 app.prompts）
+from app.models.prompts import (  # noqa: F401 - 兼容再导出（提示词唯一真源在 app.prompts）
     HALLUCINATION_NUDGE,
     HALLUCINATION_NUDGE_HARD,
     PLANNER_PROMPT,
@@ -379,12 +378,11 @@ def register_builtin_tools(registry: Any) -> List[str]:
     """
     for _fn in (http_get, http_post, db_query, db_execute, code_exec, delete_file,
                 write_file, move_file, create_directory, read_file,
-                parallel_delegate, powershell, read_tool_output, grep_code,
-                read_file_lines, edit_file, glob_files, web_fetch,
+                powershell, read_tool_output, grep_code,
+                read_file_lines, edit_file, glob_files, web_fetch, web_search,
                 image_gen, list_image_backends,
-                automation_create, automation_list, automation_delete, automation_toggle,
                 memory_tidy, scan_disk_junk):
         _priority = _TOOL_PRIORITIES.get(_fn.__name__, 0)
-        registry.register(_fn, priority=_priority, read_only=True if _fn is db_query else None)
+        registry.register(_fn, priority=_priority, read_only=True if _fn in (db_query, web_fetch, web_search, read_file, read_file_lines, grep_code, glob_files) else None)
     return [s.name for s in registry.list_tools()]
 

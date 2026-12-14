@@ -12,7 +12,7 @@ import re
 from typing import Any
 
 from synapse_agent import SynapseState
-from app.state_schema import sp
+from app.services.state_schema import sp
 
 _STORE_KEY = "_variables"
 _REF_RE = re.compile(r"\{\{\s*([A-Za-z_][\w.]*)\s*\}\}")

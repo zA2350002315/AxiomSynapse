@@ -11,7 +11,7 @@
     state.scratchpad["done"] = True
 
     # 新写法
-    from app.state_schema import sp
+    from app.services.state_schema import sp
     plan = state.plan
     state.done = True
 """
@@ -220,7 +220,7 @@ class _ScratchpadAccessor:
     """scratchpad 类型安全访问器。
 
     用法：
-        from app.state_schema import sp
+        from app.services.state_schema import sp
         plan = state.plan          # 类型推断为 List[Dict]
         state.done = True)           # 类型检查 value
         sp.pop(state, "tool_calls")           # 安全删除

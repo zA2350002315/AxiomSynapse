@@ -26,7 +26,7 @@ import json
 from typing import Awaitable, Callable, Dict, List, Optional
 
 from app.program.schema import ProgramArtifact
-from app.structured import StructuredOutputError, validate_json
+from app.services.structured import StructuredOutputError, validate_json
 
 logger = __import__("logging").getLogger("synapse.program.producer")
 

@@ -27,11 +27,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.program.schema import NodeSpec, ProgramArtifact, load_artifact
-from app.sandbox import SandboxError, run_command, run_file
+from app.infra.sandbox import SandboxError, run_command, run_file
 
 logger = __import__("logging").getLogger("synapse.program")
 
-from app.storage import db_path as _db_path
+from app.infra.storage import db_path as _db_path
 
 _ARTIFACT_DB = str(_db_path("artifacts"))
 _REPO_ROOT = Path(__file__).resolve().parents[2]

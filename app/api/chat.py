@@ -15,7 +15,7 @@ from pathlib import Path
 from fastapi import Depends, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
-from app.http_utils import (body_json, fail, get_auth_ctx, get_admin_ctx, ok, sse_frame)
+from app.infra.http_utils import (body_json, fail, get_auth_ctx, get_admin_ctx, ok, sse_frame)
 from app.agent_engine import DEFAULT_MAX_STEPS as _DEFAULT_MAX_STEPS
 from app.bootstrap import await_engine
 
@@ -47,7 +47,7 @@ async def handle_chat(request: Request, ctx=Depends(get_auth_ctx)):
     user_msg = ""
     for m in reversed(messages):
         if isinstance(m, dict) and m.get("role") == "user":
-            from app.http_utils import flatten_msg
+            from app.infra.http_utils import flatten_msg
             user_msg = flatten_msg(m)
             break
     if not user_msg:
@@ -57,7 +57,7 @@ async def handle_chat(request: Request, ctx=Depends(get_auth_ctx)):
         return await handle_clear(request, ctx)
 
     if not model:
-        from app.models_config import configured_default_model
+        from app.models.models_config import configured_default_model
         model = configured_default_model()
         if not model:
             return fail(400, "请先在设置的模型页面配置并选择模型，再发送消息", "MODEL_NOT_CONFIGURED")
@@ -96,7 +96,7 @@ async def _chat_json(ctx, thread_id, user_msg, model, request_id, mode="code"):
     if waited and result and (result.get("stopped") or result.get("error")):
         if result.get("stopped"):
             return fail(499, "任务已被终止（/api/stop）", "CANCELLED")
-        from app.errors import friendly_error_message
+        from app.infra.errors import friendly_error_message
         return fail(502, friendly_error_message(result["error"]), "MODEL_ERROR")
     if result is not None and not result.get("error") and not result.get("stopped"):
         return ok(result)
@@ -115,7 +115,7 @@ async def _chat_json(ctx, thread_id, user_msg, model, request_id, mode="code"):
             if result and result.get("stopped"):
                 return fail(499, "任务已被终止（/api/stop）", "CANCELLED")
             if result and result.get("error"):
-                from app.errors import friendly_error_message
+                from app.infra.errors import friendly_error_message
                 return fail(502, friendly_error_message(result["error"]), "MODEL_ERROR")
             return ok(result) if result is not None else fail(
                 503, "请求结果暂不可用，请稍后重试", "REQUEST_RESULT_UNAVAILABLE")
@@ -177,7 +177,7 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
     if waited or (cached and "result" in cached and not cached_result.get("error") and not cached_result.get("stopped")):
         result = cached_result
         if result.get("error"):
-            from app.errors import friendly_error_message
+            from app.infra.errors import friendly_error_message
             yield sse_frame({"type": "error", "error": friendly_error_message(result["error"])})
             return
         if result.get("stopped"):
@@ -243,7 +243,7 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
                     yield b": ping\n\n"
             result = cached.get("result") or {}
             if result.get("error"):
-                from app.errors import friendly_error_message
+                from app.infra.errors import friendly_error_message
                 yield sse_frame({"type": "error", "error": friendly_error_message(result["error"])})
             elif result.get("stopped"):
                 yield sse_frame({"type": "done", "stopped": True})
@@ -315,7 +315,7 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
                           "task": result.get("task"),
                           "approval_id": result.get("approval_id")})
             try:
-                from app.ws_manager import bus
+                from app.infra.ws_manager import bus
                 bus.publish("hitl", {
                     "thread_id": thread_id,
                     "tool_call": result.get("tool_call") or {},
@@ -324,14 +324,6 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
             except Exception:  # noqa: BLE001
                 pass
         else:
-            try:
-                from app.integration import record_chat_request
-                if ctx.svc.replay_manager:
-                    record_chat_request(ctx.svc.replay_manager, thread_id,
-                                        user_msg,
-                                        assistant_output=result.get("reply", ""))
-            except Exception:  # noqa: BLE001
-                pass
             yield _write({"type": "done", **_done_fields(result),
                           "duration_s": round(loop.time() - started, 2)})
     except asyncio.CancelledError:
@@ -351,7 +343,7 @@ async def _chat_sse(request, ctx, thread_id, user_msg, model, request_id, mode="
                     traceback.format_exc())
         try:
             # 2026-09-22 安全止血：用户友好错误提示，不暴露原始技术异常字符串
-            from app.errors import friendly_error_message
+            from app.infra.errors import friendly_error_message
             logger.error("[sse-error:%s] %s\n%s", thread_id[-8:], exc,
                          traceback.format_exc())
             yield _write({"type": "error", "error": friendly_error_message(exc)})
@@ -430,23 +422,4 @@ from app.api.chat_control import (  # noqa: E402, F401
 from app.api.program import (  # noqa: E402, F401
     handle_program,
     handle_program_post,
-)
-from app.api.rag import (  # noqa: E402, F401
-    _rag_components,
-    handle_rag_add,
-    handle_rag_delete_document,
-    handle_rag_document_detail,
-    handle_rag_document_update,
-    handle_rag_documents,
-    handle_rag_reindex,
-    handle_rag_search,
-    handle_rag_upload,
-)
-from app.api.orchestration import (  # noqa: E402, F401
-    handle_orchestration_agents,
-    handle_orchestration_history_delete,
-    handle_orchestration_history_detail,
-    handle_orchestration_history_list,
-    handle_orchestration_modes,
-    handle_orchestration_run,
 )

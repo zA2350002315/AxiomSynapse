@@ -6,7 +6,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from app import api_chat, bootstrap
+from app.api import chat as api_chat
+from app import bootstrap
 
 
 @pytest.mark.parametrize("cached_result", [
@@ -65,7 +66,7 @@ def test_successful_cached_turn_is_replayed(monkeypatch):
 def test_ask_skips_planning():
     from app.graph_runtime.nodes.planner import planner_node
     from synapse_agent import SynapseState
-    from app.state_schema import sp
+    from app.services.state_schema import sp
 
     state = SynapseState(thread_id="ask", messages=[{"role": "user", "content": "hello"}])
     sp.set(state, "_chat_only", True)

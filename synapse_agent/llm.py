@@ -36,12 +36,10 @@ from .llm_router import (  # noqa: F401
     _MAX_RETRY_DELAY,
     _RETRYABLE_EXC_NAMES,
     _RETRYABLE_HTTP,
-    _call_with_limits,
     _chat_with_retry,
     _exc_signals,
     _is_retryable_llm_error,
     _parse_retry_after,
-    _record_llm,
 )
 
 __all__ = [

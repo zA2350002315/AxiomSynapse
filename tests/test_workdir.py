@@ -6,7 +6,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import sandbox  # noqa: E402
+from app.infra import sandbox# noqa: E402
 from app.tools_builtin import code_exec  # noqa: E402
 
 
@@ -134,7 +134,7 @@ class TestDeleteFile:
 
     def test_relative_path_resolves_to_workdir(self, tmp_path, monkeypatch):
         from app.tools_builtin import delete_file
-        from app import sandbox
+        from app.infra import sandbox
         wd = tmp_path / "ws"
         wd.mkdir()
         monkeypatch.setattr(sandbox, "_workdir", lambda: wd)

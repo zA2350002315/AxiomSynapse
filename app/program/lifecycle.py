@@ -382,7 +382,7 @@ def check_artifacts(checks) -> list[dict]:
 
 def output_paths(name, args, result, root, *, include_missing=False) -> list[str]:
     from app.graph_runtime.artifacts import PATH_RE, WRITE_ACTIONS
-    from app.write_ops import is_write_action
+    from app.services.write_ops import is_write_action
     if not (name in WRITE_ACTIONS or is_write_action(name)
             or name.split("_")[0] in ("save", "generate", "export", "build")):
         return []

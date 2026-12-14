@@ -51,8 +51,8 @@ class ProgramExecutionService:
 
     def _record_program_result(self, thread_id: str, result: dict, info: dict) -> dict:
         _agent = self._agent
-        from app.state_schema import sp
-        from app import session_io
+        from app.services.state_schema import sp
+        from app.memory import session_io
         result["program"] = info
         acceptance = info.get("acceptance")
         passed = acceptance.get("passed") if isinstance(acceptance, dict) else None
@@ -69,7 +69,7 @@ class ProgramExecutionService:
         state = _agent.sessions.get(thread_id)
         if state is not None:
             sp.set(state, "_program_result", info)
-            from app import session_checkpoint
+            from app.memory import session_checkpoint
             if info.get("status") == "failed":
                 state.error = info.get("reason") or "程序验收未通过"
                 sp.set(state, "_truncated", True)
@@ -103,7 +103,7 @@ class ProgramExecutionService:
         _agent = self._agent
         if result.get("pending"):
             return result
-        from app.state_schema import sp
+        from app.services.state_schema import sp
         from app.program.schema import ProgramArtifact
         from app.program.runner import ProgramRunner
         state = _agent.sessions.get(thread_id)
@@ -135,7 +135,7 @@ class ProgramExecutionService:
                 failure = "产物或测试检查未通过"
             elif art.acceptance.tests and art.provenance.environment:
                 from app.program.lifecycle import environment_change
-                from app.sandbox import _workdir
+                from app.infra.sandbox import _workdir
                 changed = await asyncio.to_thread(environment_change, art, _agent.registry, _workdir())
                 if changed:
                     failure = f"测试期间执行环境发生变化：{changed}"
@@ -354,7 +354,7 @@ class ProgramExecutionService:
         _agent = self._agent
         if art.provenance.environment:
             from app.program.lifecycle import environment_change
-            from app.sandbox import _workdir
+            from app.infra.sandbox import _workdir
             changed = environment_change(art, _agent.registry, _workdir())
             if changed:
                 return changed

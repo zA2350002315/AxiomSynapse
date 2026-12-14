@@ -10,7 +10,7 @@ import uuid
 from typing import Any
 
 from synapse_agent import SynapseState
-from app.state_schema import sp
+from app.services.state_schema import sp
 from app.graph_runtime import variables
 
 

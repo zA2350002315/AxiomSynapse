@@ -496,7 +496,7 @@ def run_skill_script(name: str, script: str, args: str = "",
       最小 env（不含 API key）+ 超时杀进程树；cwd=技能目录（脚本可读写自身目录、
       import 同目录模块）。thirdparty 技能脚本=不可信代码执行，须经 HITL 审批（agent 层）。
     """
-    from app.sandbox import run_file  # 延迟 import（sandbox 较重，且避免循环依赖风险）
+    from app.infra.sandbox import run_file  # 延迟 import（sandbox 较重，且避免循环依赖风险）
 
     s = get_skill(name, env)
     if s is None:

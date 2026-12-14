@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import asyncio
-from app.state_schema import sp
+from app.services.state_schema import sp
 import base64
 import os
 import shutil

@@ -40,7 +40,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from app.security.crypto import encrypt_value, decrypt_value
+from app.infra.crypto import encrypt_value, decrypt_value
 
 from ._signal import notify_config_change
 

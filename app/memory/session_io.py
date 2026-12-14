@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional
 from synapse_agent import SynapseState
 from synapse_agent.llm import _REASONING_FALLBACK  # 推理模型工具轮 reasoning 回传占位（与 llm.normalize_input 同源）
 from app.tools_builtin import estimate_tokens, SUMMARY_PROMPT
-from app.state_schema import sp
+from app.services.state_schema import sp
 
 logger = logging.getLogger("synapse_agent.session_io")
 
@@ -321,7 +321,7 @@ def _model_context_window(model_id: Optional[str]) -> Optional[int]:
     """按模型配置与真实模型名解析窗口；未知时保留全局兜底。"""
     if not model_id:
         return None
-    from app.models_config import model_context_window
+    from app.models.models_config import model_context_window
     return model_context_window(model_id)
 
 
@@ -335,7 +335,7 @@ def effective_context_budget(agent, model_id: Optional[str] = None) -> int:
             mid = None
     window = _model_context_window(mid)
     if window:
-        from app.models_config import get_model
+        from app.models.models_config import get_model
         ratio = (get_model(mid) or {}).get("context_ratio")
         if type(ratio) not in (int, float) or not 0 < ratio <= 1:
             ratio = _CONTEXT_WINDOW_RATIO
@@ -347,7 +347,7 @@ def _active_is_local(agent) -> bool:
     """判定当前轮模型是否为本地 llama.cpp（其 provider.type == 'local'）。失败安全返回 False。"""
     try:
         mid = agent._active_model()
-        from app.models_config import load_models
+        from app.models.models_config import load_models
         cfg = load_models()
         entry = next((m for m in cfg.get("models", []) if m.get("id") == mid), None)
         if not entry:

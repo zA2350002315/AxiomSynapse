@@ -12,7 +12,7 @@ from pathlib import Path
 
 from fastapi import Depends, Request
 
-from app.http_utils import body_json, fail, get_admin_ctx, get_auth_ctx, ok
+from app.infra.http_utils import body_json, fail, get_admin_ctx, get_auth_ctx, ok
 from app.agent_engine import DEFAULT_MAX_STEPS as _DEFAULT_MAX_STEPS
 
 logger = logging.getLogger("synapse_agent.api_chat")
@@ -178,7 +178,7 @@ async def handle_clear(request: Request, ctx=Depends(get_auth_ctx)):
             previous.cancel()
             await asyncio.gather(previous, return_exceptions=True)
         await _await_engine(ctx.agent.clear_session(thread_id))
-        from app.chat_history import clear_thread_messages
+        from app.memory.chat_history import clear_thread_messages
         await asyncio.to_thread(clear_thread_messages, thread_id)
         from app.bootstrap import _clear_request_cache
         _clear_request_cache(thread_id)
@@ -208,7 +208,7 @@ async def handle_groups(request: Request, ctx=Depends(get_admin_ctx)):
     if groups is not None and not all(isinstance(g, str) and g.strip() for g in groups):
         return fail(400, "groups 元素必须是非空字符串", "INVALID_PARAM")
     active = ctx.agent.set_active_groups(groups)
-    from app.settings_store import save_runtime_settings
+    from app.services.settings_store import save_runtime_settings
     saved = save_runtime_settings(active_tool_groups=groups, tool_groups_given=True)
     return ok({"active_groups": active or "all",
                "persisted": saved["active_tool_groups"]})

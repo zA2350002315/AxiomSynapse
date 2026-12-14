@@ -88,7 +88,7 @@ def build_system_prompt(model_name: str = "", today=None, workspace: str = "", *
         _today = str(today)
     if not workspace:
         try:
-            from app.sandbox import _workdir as _default_workdir
+            from app.infra.sandbox import _workdir as _default_workdir
 
             workspace = str(_default_workdir())
         except Exception:  # noqa: BLE001 - 环境探测失败不阻断 prompt 构建

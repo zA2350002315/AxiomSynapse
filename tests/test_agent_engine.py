@@ -270,7 +270,7 @@ def test_trim_history_preserves_tool_pairing():
     state = SynapseState(thread_id="t-trim", messages=msgs)
 
     # 2026-08-28: trim_history 升级为自由函数 session_io.trim_history（取代 _trim_history）
-    from app.session_io import trim_history
+    from app.memory.session_io import trim_history
     trim_history(state, anchor_turns=4, recent_turns=4)
     kept = state.messages
     assert len(kept) <= 12 * 2 + 8 * 2  # 2026-08-28: 默认 anchor=12, recent=8

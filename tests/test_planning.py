@@ -2,7 +2,7 @@
 import asyncio
 import json
 
-from app.memory_store import MemoryStore
+from app.memory.store import MemoryStore
 from app.agent_engine import ToolAgent
 from synapse_agent import BaseLLMAdapter, LLMResult
 

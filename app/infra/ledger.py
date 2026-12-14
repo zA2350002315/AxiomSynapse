@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 import asyncio
-from app.state_schema import sp
+from app.services.state_schema import sp
 import os
 import sqlite3
 import threading
@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 logger = __import__("logging").getLogger("synapse.ledger")
 
-from app.storage import db_path as _db_path
+from app.infra.storage import db_path as _db_path
 
 _DEFAULT_DB = str(_db_path("ledger"))
 

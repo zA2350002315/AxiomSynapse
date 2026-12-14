@@ -6,7 +6,8 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import Request
 
-from app import models_config as models, session_io
+from app.models import models_config as models
+from app.memory import session_io
 
 
 @pytest.fixture
@@ -93,7 +94,7 @@ def test_local_context_follows_actual_launch_window(model_store):
 
 
 def test_invalid_context_api_returns_400_without_writing(model_store):
-    from app.api_models import handle_models_config_post
+    from app.api.models import handle_models_config_post
     request = Request({"type": "http", "method": "POST", "path": "/api/models-config", "headers": []})
     request._body = json.dumps({"model": {"id": "custom/seed", "context_window": -1}}).encode()
     before = models.MODELS_FILE.read_bytes()
@@ -104,7 +105,7 @@ def test_invalid_context_api_returns_400_without_writing(model_store):
 
 
 def test_model_config_api_returns_detected_window_and_budget(model_store):
-    from app.api_models import handle_models_config_get
+    from app.api.models import handle_models_config_get
     request = Request({"type": "http", "method": "GET", "path": "/api/models-config", "headers": []})
     response = asyncio.run(handle_models_config_get(request, ctx=SimpleNamespace(
         agent=model_store, ensure_agent=lambda: None)))
@@ -114,7 +115,7 @@ def test_model_config_api_returns_detected_window_and_budget(model_store):
 
 
 def test_saving_context_api_preserves_default_and_returns_current_budget(model_store):
-    from app.api_models import handle_models_config_post
+    from app.api.models import handle_models_config_post
     request = Request({"type": "http", "method": "POST", "path": "/api/models-config", "headers": []})
     request._body = json.dumps({"model": {"id": "custom/seed", "context_window": 500000,
                                          "context_ratio": 0.95}}).encode()
@@ -137,7 +138,7 @@ def test_under_model_budget_keeps_long_history(model_store, monkeypatch):
 
 
 def test_context_stats_use_requested_model(model_store, monkeypatch):
-    from app.api_observability import handle_context_stats
+    from app.api.observability import handle_context_stats
     request = Request({"type": "http", "method": "GET", "path": "/api/context/stats",
                        "query_string": b"thread_id=sample&model=custom%2Fseed", "headers": []})
     model_store.sessions = {}

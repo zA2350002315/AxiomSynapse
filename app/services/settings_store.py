@@ -1,8 +1,8 @@
 """兼容性 re-export 层：运行时设置的真实实现已迁移到 ``app.config.runtime``。
 
 本模块**仅为向后兼容保留**——所有旧导入继续工作：
-    from app.settings_store import load_runtime_settings, save_runtime_settings
-    from app.settings_store import DEFAULT_MAX_CONTEXT_TOKENS, DEFAULT_TOOL_GROUPS
+    from app.services.settings_store import load_runtime_settings, save_runtime_settings
+    from app.services.settings_store import DEFAULT_MAX_CONTEXT_TOKENS, DEFAULT_TOOL_GROUPS
 
 新代码请直接从 ``app.config.runtime`` 导入。
 

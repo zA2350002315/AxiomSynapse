@@ -9,7 +9,7 @@ from typing import Any, Dict
 
 from synapse_agent import SynapseState, SynapseError
 from app.graph_runtime.context import NodeContext, _ACTIVE_STATE
-from app.state_schema import sp
+from app.services.state_schema import sp
 from app.config import get_config
 from synapse_agent.keys import LAST_TOOL_CALL_KEY, TOOL_CALL_KEY
 from app.graph_runtime.recovery import assess_batch, fingerprint, snapshot_outputs
@@ -27,11 +27,11 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
         state.messages.append({"role":"tool", "tool_call_id":call.get("id"),
             "content":"当前为纯文字模式，不执行工具。请根据已有上下文回答。"})
         return state
-    from app.durable_execution.runtime import task_runtime,read_tool_allowed
-    _read_meter=task_runtime.get()
-    if _read_meter and _read_meter.read_only and not read_tool_allowed(call["action"],ctx.registry):
-        state.messages.append({"role":"tool","tool_call_id":call.get("id"),"content":"当前为只读检查阶段，此工具未执行。请使用只读文件工具，不执行命令或写入。"})
-        return state
+    if sp.get(state, "_read_only"):
+        from app.services.write_ops import read_tool_allowed
+        if not read_tool_allowed(call["action"], ctx.registry):
+            state.messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": "当前为只读隔离模式，此工具未执行。请使用只读工具。"})
+            return state
     _normalize_path_args = deps["_normalize_path_args"]
     ToolResult = deps["ToolResult"]
     APPROVAL_NOTE_KEY = deps["APPROVAL_NOTE_KEY"]
@@ -84,18 +84,6 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
         ctx.registry.get(call["action"])
     except (KeyError, SynapseError):
         return reject("unknown_tool", f"Unknown tool '{call['action']}'，请从可用工具中选择。")
-    # 2026-09-22 安全止血：RBAC 权限检查——restricted 角色的 API Key 禁止调用危险工具。
-    # 执行身份由入口绑定；委派任务继承上下文，远程未知身份不获得管理员权限。
-    from app.security.context import execution_role
-    _api_key_role = sp.get(state, "_api_key_role", execution_role.get())
-    if _api_key_role != "admin":
-        from app.security.api_keys import DANGEROUS_TOOLS
-        spec = ctx.registry.get(call["action"])
-        if (call["action"] in DANGEROUS_TOOLS or _is_write_action(call["action"], ctx.sensitive)
-                or call["action"] in ctx.sensitive or (spec and spec.source and spec.read_only is not True)):
-            logger.warning("[rbac-denied:%s] restricted API Key 尝试调用危险工具「%s」，已拒绝",
-                           state.thread_id[-8:], call["action"])
-            return reject("permission_denied", f"权限不足：restricted 角色禁止调用危险工具（{call['action']}），需要管理员权限。")
     from .routing import requires_approval
     if requires_approval(call, ctx, deps.get("FORCE_APPROVE", {"a2a_delegate"})):
         approved = sp.pop(state, "_approved_call", None)
@@ -126,7 +114,7 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
     if isinstance(note, dict):
         args.update(note)
     from app.program.lifecycle import file_digest, input_paths, output_paths
-    from app.sandbox import _workdir
+    from app.infra.sandbox import _workdir
     _planned_outputs = output_paths(call["action"], args, "", _workdir(), include_missing=True)
     _before_outputs = await asyncio.to_thread(snapshot_outputs, _planned_outputs)
     _inputs = {}
@@ -178,12 +166,8 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
                 error=(f"工具「{call['action']}」已被引擎锁定（失败重试/重复调用/语义循环），本次调用未执行。"
                        "请立即停止调用该工具：换用其它工具/策略，或直接向用户说明无法完成。"))
         else:
-            from app.durable_execution.runtime import task_runtime
-            _meter = task_runtime.get()
-            if _meter and _meter.claim("tools"):
-                return reject("task_budget", "任务执行预算已用完，本次工具未执行。请调整预算后继续。")
             if _spec is None or _spec.read_only is not True:
-                from app import session_checkpoint
+                from app.memory import session_checkpoint
                 try:
                     await asyncio.to_thread(session_checkpoint.get_store().mark_pending_effects, state.thread_id)
                 except Exception as exc:
@@ -207,12 +191,6 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
         if call["action"] == "program_call" and waiting and "result" not in waiting:
             return state
         _dur = time.time() - _t0
-        # Prometheus 工具调用指标埋点（无副作用）
-        try:
-            from app.metrics import record_tool_call
-            record_tool_call(call["action"], "success" if result.ok else "error", _dur)
-        except Exception:  # noqa: BLE001
-            pass
         if _cacheable and result.ok:
             # LRU 容量护栏（2026-09-02 审计修复）：先清已过期项，仍超限则淘汰最旧
             # ——不再"满 400 一把梭 clear"（命中率脉冲式归零）
@@ -223,21 +201,6 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
             while len(ctx._tool_cache) >= 400:
                 ctx._tool_cache.popitem(last=False)  # 淘汰最旧（FIFO/LRU 尾部插入）
             ctx._tool_cache[_ck] = (time.time() + ctx._tool_cache_ttl, result)
-    # ---- A2A 委派转录提取（让远程 Agent 协作对话在 UI 内联可见） ----
-    # delegate_and_record 把转录 id 埋进工具结果字符串；在此剥离标记、回读共享
-    # 存储、挂到 scratchpad['_a2a_delegations']，最终经 SSE done 透出前端。
-    if result.ok and result.result and isinstance(result.result, str):
-        _m = _A2A_DLG_RE.search(result.result)
-        if _m:
-            try:
-                from app.a2a_delegations_store import read_delegation
-                _dlg = read_delegation(_m.group(1))
-                if _dlg:
-                    sp.setdefault(state, "_a2a_delegations", []).append(_dlg)
-            except Exception:  # noqa: BLE001 - 取转录失败不影响主流程
-                _dlg = None
-            # 就地剥离标记，避免标记残留在工具消息里糊给模型
-            result.result = _A2A_DLG_RE.sub("", result.result).strip()
     logger.info(f"[tool:{state.thread_id[-8:]}] {call['action']} {'✓' if result.ok else '✗'} {_dur:.2f}s"
           + (f" 错误={str(result.error)[:70]}" if not result.ok else ""),
           extra={"tool_name": result.name, "session_id": state.thread_id})
@@ -368,7 +331,7 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
             # （否则弱模型不会 read_tool_output 取回而卡死）。放宽到至少 30000。
             limit = max(limit, 30000)
         if limit <= 0:
-            from app.session_io import effective_context_budget
+            from app.memory.session_io import effective_context_budget
             from app.tools_builtin import estimate_tokens
             current_tokens = estimate_tokens(json.dumps(state.messages, ensure_ascii=False))
             if current_tokens + estimate_tokens(text) > effective_context_budget(ctx.agent):

@@ -1,7 +1,7 @@
 """长期记忆（三层重构版 2026-09-03）测试：门控 + 三层存储 + 引擎集成。"""
 import asyncio
 
-from app.memory_store import MemoryStore
+from app.memory.store import MemoryStore
 from app.agent_engine import ToolAgent
 from synapse_agent import BaseLLMAdapter, LLMResult
 

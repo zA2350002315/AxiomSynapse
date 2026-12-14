@@ -20,7 +20,7 @@ def code_exec(code: str, timeout: int = 30) -> str:
     （绝对路径 / .. / 变量路径）一律拒绝**；超时强杀进程树；执行环境不含 API key。
     执行代码属高风险操作，会触发人工审批。
     """
-    from app import sandbox
+    from app.infra import sandbox
     from synapse_agent.tools import tool_error
     try:
         r = sandbox.run_code(code, timeout=int(timeout))
@@ -80,7 +80,7 @@ def powershell(command: str, timeout: int = 60) -> str:
     import base64
     import shutil
 
-    from app.sandbox import _kill_tree, _workdir  # 复用进程树强杀与当前工作目录
+    from app.infra.sandbox import _kill_tree, _workdir  # 复用进程树强杀与当前工作目录
 
     # 2026-09-04 编码修复（社区方案落地时实测两轮调优，最终比方案更简）：
     #   - 传参：subprocess 走 CreateProcessW 宽字符 API，**中文命令文本天然安全**，

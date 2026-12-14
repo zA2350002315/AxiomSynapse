@@ -135,7 +135,7 @@ def _broadcast(ts: float, text: str, level: str, seq: int, fields: dict) -> None
             pass
     # WebSocket 事件总线推送（logs 主题）
     try:
-        from app.ws_manager import bus
+        from app.infra.ws_manager import bus
         bus.publish("logs", {"ts": ts, "text": text, "level": level, "seq": seq, "f": fields})
     except Exception as e:
             import logging

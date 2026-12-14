@@ -60,7 +60,7 @@ class TranscriptStore(BaseTranscriptStore):
     """
 
     def __init__(self, path: Optional[str | Path] = None) -> None:
-        from app.storage import db_path as _db_path, ensure_schema
+        from app.infra.storage import db_path as _db_path, ensure_schema
         self.path = str(path) if path else str(_db_path("transcripts"))
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         with self._conn() as c:
@@ -71,7 +71,7 @@ class TranscriptStore(BaseTranscriptStore):
         return self.path
 
     def connect(self) -> sqlite3.Connection:
-        from app.storage import connect as _storage_connect
+        from app.infra.storage import connect as _storage_connect
         return _storage_connect(self.path)
 
     @contextmanager

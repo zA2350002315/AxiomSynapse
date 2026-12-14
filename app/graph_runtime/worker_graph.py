@@ -21,9 +21,9 @@ from synapse_agent.keys import (
     LAST_USAGE_KEY, TOOL_CALL_KEY,
 )
 from synapse_agent.llm import _REASONING_FALLBACK  # 工具轮 reasoning 回传占位（与 llm.normalize_input 同源）
-from app.state_schema import sp
-from app.builtin_tools import extract_image_urls  # 生图结果链接收集
-from app.tool_args import parse_tool_args
+from app.services.state_schema import sp
+from app.models.image_backends import extract_image_urls  # 生图结果链接收集
+from app.services.tool_args import parse_tool_args
 
 
 def build_worker_graph(worker: Any) -> SynapseGraph:

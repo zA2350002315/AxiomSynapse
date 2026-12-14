@@ -8,8 +8,8 @@ import json
 import re
 from typing import Any, Dict, List, Optional
 
-from app.structured import ToolContext
-from app.state_schema import sp
+from app.services.structured import ToolContext
+from app.services.state_schema import sp
 
 def session_info(ctx: ToolContext) -> str:
     """返回当前会话上下文：thread_id / 当前模型 / 记忆条数（依赖注入示例：ctx 由框架注入）。"""
@@ -25,7 +25,7 @@ def _offload_tool_output(action: str, text: str, *, thread_id: str, step: int) -
 
     文件名由引擎生成（工具名清洗 + 线程 + 步号 + 内容哈希），不接受模型控制路径（防任意写）。
     """
-    from app import sandbox
+    from app.infra import sandbox
 
     safe_action = re.sub(r"[^\w.-]", "_", action)[:40] or "tool"
     fname = f"{thread_id}-{step}-{safe_action}-{abs(hash(text)) % 100000}.txt"
@@ -47,7 +47,7 @@ def read_tool_output(file_name: str, offset: int = 0, limit: int = 4000) -> str:
     返回内容标记为外部数据（<untrusted_data>，与工具输出同源隔离）。
     头部说明文件总长与本段范围；若未读完（end < total），按提示用 offset=end 继续读下一段。
     """
-    from app import sandbox
+    from app.infra import sandbox
 
     name = (file_name or "").strip().lstrip("/\\").replace("\\", "/")
     base = (sandbox._workdir() / "tool_outputs").resolve()
@@ -101,8 +101,8 @@ def memory_tidy(dry_run: bool = True, idle_days: int = 45, dup_rel: float = 0.6,
     import os
     import time
 
-    from app.memory_store import MemoryStore
-    from app import retrieval
+    from app.memory.store import MemoryStore
+    from app.memory import retrieval
 
     ms = MemoryStore()  # 路径统一经 app.storage 解析（SA_MEMORY_PATH 可覆盖）
     now = time.time()
@@ -208,55 +208,6 @@ def memory_tidy(dry_run: bool = True, idle_days: int = 45, dup_rel: float = 0.6,
     return "\n".join(lines)
 
 
-def automation_create(name: str, prompt: str, schedule: str) -> str:
-    """创建定时任务：到期后引擎在隔离会话自动执行 prompt，结果存档可查。
-
-    name: 任务名（字母数字/_/-）；prompt: 到期要执行的指令（会作为独立会话的用户消息）；
-    schedule: "every:<N>m|<N>h"（如 every:30m）或 "daily:HH:MM"（如 daily:09:30，本地时区）。
-    """
-    from app import automation_store
-    try:
-        a = automation_store.create(name, prompt, schedule)
-    except ValueError as e:
-        return f"[automation_create 失败] {e}"
-    import time as _t
-    return (f"已创建定时任务「{a['name']}」（{a['schedule']}），"
-            f"下次执行：{_t.strftime('%m-%d %H:%M', _t.localtime(a['next_run']))}。"
-            f"查看用 automation_list，删除用 automation_delete。")
-
-
-def automation_list() -> str:
-    """列出所有定时任务（名称/排程/启用状态/上次结果摘要）。"""
-    from app import automation_store
-    rows = automation_store.list_all()
-    if not rows:
-        return "（当前没有定时任务。可用 automation_create 创建，如每日成本日报、周期记忆整理）"
-    import time as _t
-    lines = []
-    for a in rows:
-        nr = _t.strftime("%m-%d %H:%M", _t.localtime(a["next_run"])) if a.get("next_run") else "—"
-        st = a.get("last_status") or "未运行"
-        res = (a.get("last_result") or "")[:60].replace("\n", " ")
-        lines.append(f"- [{a['name']}] {a['schedule']} · {'启用' if a.get('enabled') else '停用'}"
-                     f" · 下次 {nr} · 上次 {st} · {res}")
-    return "定时任务：\n" + "\n".join(lines)
-
-
-def automation_delete(name: str) -> str:
-    """删除指定名称的定时任务。"""
-    from app import automation_store
-    return "已删除" if automation_store.delete(name.strip()) else f"任务「{name}」不存在"
-
-
-def automation_toggle(name: str, enabled: bool) -> str:
-    """启用/停用指定定时任务（停用不删除，可随时恢复）。"""
-    from app import automation_store
-    a = automation_store.set_enabled(name.strip(), enabled)
-    if not a:
-        return f"任务「{name}」不存在"
-    return f"任务「{name}」已{'启用' if enabled else '停用'}"
-
-
 async def image_gen(prompt: str, size: str = "1024x1024", n: int = 1, backend: str = "") -> str:
     """根据文字描述生成图片，返回可在对话直接展示的 /generated/ 链接（markdown）。
 
@@ -272,8 +223,8 @@ async def image_gen(prompt: str, size: str = "1024x1024", n: int = 1, backend: s
     """
     import asyncio
 
-    from app.image_backends import generate as _generate
-    from app.image_config import load_config
+    from app.models.image_backends import generate as _generate
+    from app.models.image_config import load_config
 
     config = load_config()
     backends = config.get("backends", {})
@@ -295,7 +246,7 @@ async def image_gen(prompt: str, size: str = "1024x1024", n: int = 1, backend: s
 
 def list_image_backends() -> str:
     """列出当前已配置的生图后端（名称/id/类型/模型），供选择后端时参考。"""
-    from app.image_config import load_config
+    from app.models.image_config import load_config
 
     config = load_config()
     backends = config.get("backends", {})
@@ -307,128 +258,3 @@ def list_image_backends() -> str:
     for bid, b in backends.items():
         lines.append(f"- {bid}：{b.get('name', bid)}（类型={b.get('backend', 'openrouter')}，模型={b.get('model', '—')}）")
     return "\n".join(lines)
-
-
-def web_fetch(url: str, max_chars: int = 6000) -> str:
-    """抓取网页并抽取正文文本（HTML→纯文本：去 script/style/标签），供直接阅读网页内容。
-
-    url: 完整 http(s) 地址；max_chars: 返回字符上限（默认 6000，上限 20000）。
-    比 http_get 更适合阅读网页（http_get 返回原始 HTML 且 8k 截断）；需要原始响应体时仍用 http_get。
-    """
-    import re as _re
-    import urllib.request as _ur
-
-    u = (url or "").strip()
-    if not u.startswith(("http://", "https://")):
-        return "[web_fetch] 需要完整 http(s) URL"
-    max_chars = max(200, min(int(max_chars or 6000), 20000))
-    req = _ur.Request(u, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
-    try:
-        with _ur.urlopen(req, timeout=20) as resp:
-            raw = resp.read().decode("utf-8", "replace")
-    except Exception as exc:  # noqa: BLE001
-        return f"[web_fetch] 抓取失败: {type(exc).__name__}: {str(exc)[:120]}"
-    raw = _re.sub(r"(?is)<(script|style|noscript|svg|head)[^>]*>.*?</\1>", " ", raw)
-    raw = _re.sub(r"(?s)<!--.*?-->", " ", raw)
-    raw = _re.sub(r"(?i)</(p|div|li|tr|h[1-6]|section|article)>", "\n", raw)
-    raw = _re.sub(r"(?i)<br\s*/?>", "\n", raw)
-    raw = _re.sub(r"<[^>]+>", " ", raw)
-    for ent, ch in (("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"')):
-        raw = raw.replace(ent, ch)
-    raw = _re.sub(r"[ \t]+", " ", raw)
-    raw = _re.sub(r"\n\s*\n+", "\n\n", raw).strip()
-    if not raw:
-        return "[web_fetch] 页面无可抽取正文（可能为纯 JS 渲染页，建议改用 browser 工具）"
-    more = "" if len(raw) <= max_chars else f"\n\n…（正文共 {len(raw)} 字符，已截断）"
-    return f"[web_fetch] {u}\n\n{raw[:max_chars]}{more}"
-
-
-async def parallel_delegate(tasks: list, timeout: int = 120) -> str:
-    """并行委派多个子任务（fan-out）给子 Agent 或 A2A 对端，一次性并发执行后汇总。
-
-    tasks: [{agent, task}, ...]——
-    - agent：子 Agent id（须在 workers.json 启用）或 A2A 地址
-      （如 127.0.0.1:9900 / http://host:port，须已注册且可达）；
-    - task：明确的子任务指令（含目标与约束）。
-    timeout: 每个子任务的超时秒数（默认 120 秒），复杂任务可调大。
-
-    所有子任务并发执行（互不干扰），返回汇总 JSON：
-    {total, ok, failed, results:[{agent, ok, result(截断400字)}...]}。
-    适合"一次拆 N 路并行调研 / 生成 / 分块处理"；子任务失败不影响其他路。
-    """
-    import asyncio
-    import json
-
-    from app import a2a_client
-
-    if not isinstance(tasks, list) or not tasks:
-        return "[parallel_delegate] tasks 必须是非空数组：[{agent, task}, ...]"
-    items = []
-    for t in tasks:
-        if not isinstance(t, dict) or not t.get("agent") or not t.get("task"):
-            return "[parallel_delegate] 每项需含 agent（子 Agent id 或 A2A 地址）与 task"
-        items.append((str(t["agent"]).strip(), str(t["task"]).strip()))
-
-    # 运行时获取子 Agent 管理器（app.runtime 单例由 server.py 注入；
-    # 不能 from app.server import WORKERS——python -m app.server 时该模块名是
-    # __main__，重新 import 会二次执行 server.py 产生全新空 WorkerManager）
-    from app import runtime  # noqa: PLC0415
-    running = runtime.WORKERS._running if runtime.WORKERS is not None else {}
-
-    # 按 agent 分组：同一子 Agent 的多任务合并为一次 delegate_<id>_many 调用
-    # （worker 内部 asyncio.gather 并行）——避免对同一 stdio adapter 并发
-    # call_tool 触发 FastMCP server 的 cancel scope bug（连接崩溃）。
-    from collections import defaultdict  # noqa: PLC0415
-    groups: Dict[str, List[str]] = defaultdict(list)
-    for a, t in items:
-        groups[a].append(t)
-
-    async def _run_group(agent_ref: str, tasks: List[str]) -> dict:
-        entry: dict = {"agent": agent_ref, "tasks": len(tasks), "ok": False, "result": ""}
-        try:
-            if ":" in agent_ref and agent_ref not in running:
-                # A2A 对端：逐任务并发（HTTP 调用，无 stdio cancel scope 问题）
-                # 用 delegate_and_record：对端同构时末尾带 [a2a-dlg:<id>] 标记，
-                # 主进程 _exec_one 提取后把远程协作对话内联到 UI。
-                texts = await asyncio.gather(*(
-                    asyncio.wait_for(
-                        asyncio.to_thread(a2a_client.delegate_and_record, agent_ref, t),
-                        timeout=timeout,
-                    ) for t in tasks))
-                entry["result"] = " || ".join(str(x)[:150] for x in texts)[:400]
-            else:
-                adapter = running.get(agent_ref)
-                if adapter is None:
-                    entry["result"] = f"子 Agent '{agent_ref}' 未在运行（需 workers.json enabled 且引擎已同步）"
-                    return entry
-                if len(tasks) == 1:
-                    r = await asyncio.wait_for(
-                        adapter.call_tool(f"delegate_{agent_ref}", {"task": tasks[0]}),
-                        timeout=timeout,
-                    )
-                    entry["result"] = str(r.text())[:400]
-                else:
-                    r = await asyncio.wait_for(
-                        adapter.call_tool(f"delegate_{agent_ref}_many", {"tasks": tasks}),
-                        timeout=timeout * 1.5,  # 多任务超时放宽 50%
-                    )
-                    entry["result"] = str(r.text())[:400]
-            entry["ok"] = True
-        except asyncio.TimeoutError:
-            # 2026-09-04：与全局超时契约对齐——超时不是"成功 + 一句话"，
-            # 而是 ok=False + 明确的 timed_out 标记（模型/护栏都能看见）
-            entry["ok"] = False
-            entry["result"] = "调用超时（>180s 无响应），任务未完成"
-            entry["timed_out"] = True
-        except Exception as exc:  # noqa: BLE001 - 单路失败不影响其他路
-            entry["ok"] = False
-            entry["result"] = f"{type(exc).__name__}: {str(exc)[:200]}"
-        return entry
-
-    results = await asyncio.gather(*(_run_group(a, ts) for a, ts in groups.items()))
-    ok_n = sum(1 for r in results if r["ok"])
-    return json.dumps({
-        "total": len(items), "groups": len(results), "ok": ok_n,
-        "failed": len(results) - ok_n,
-        "results": results,
-    }, ensure_ascii=False)

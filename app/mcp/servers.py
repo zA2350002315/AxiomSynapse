@@ -28,7 +28,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from app.mcp_adapter import MCPToolAdapter
+from app.mcp.adapter import MCPToolAdapter
 from synapse_agent import ToolRegistry
 import logging
 
@@ -279,7 +279,7 @@ def build_adapters(env: Dict[str, str], which: str = "all") -> List[MCPToolAdapt
     # 自动迁移并入，此文件保留作回滚备份。enabled=false 的条目跳过构建。
     # include_tools 白名单在此生效（替代旧的 COMFY_MCP_TOOLS 仅 comfyui 的做法）。
     try:
-        from app import mcp_config
+        from app.mcp import config as mcp_config
         for sname, entry in mcp_config.load_mcp().items():
             if not entry.get("enabled", True):
                 continue

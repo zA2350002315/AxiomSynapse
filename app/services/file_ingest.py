@@ -244,7 +244,7 @@ def upload_root(workdir: Optional[Path] = None) -> Path:
 def _upload_root(workdir: Optional[Path] = None) -> Path:
     if workdir is not None:
         return workdir
-    from app import sandbox
+    from app.infra import sandbox
     return sandbox._workdir()
 
 

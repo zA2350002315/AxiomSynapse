@@ -15,7 +15,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
-from app.storage import db_path as _db_path
+from app.infra.storage import db_path as _db_path
 
 # 统一经 app.storage 解析：SA_FEEDBACK_DB 覆盖 > config.storage.feedback_db > data/feedback.jsonl
 _FILE = str(_db_path("feedback"))

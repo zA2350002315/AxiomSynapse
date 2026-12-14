@@ -8,7 +8,7 @@
 """
 import pytest
 
-from app import models_config as mc
+from app.models import models_config as mc
 
 
 @pytest.fixture(autouse=True)
@@ -66,7 +66,7 @@ def test_explicit_provider_unchanged():
 
 
 def test_adapter_for_quick_entry():
-    from app.llm_registry import _adapter_for_entry
+    from app.models.llm_registry import _adapter_for_entry
     providers = mc.upsert_model({
         "id": "api-x-com/m1",
         "base_url": "https://api.x.com/v1",

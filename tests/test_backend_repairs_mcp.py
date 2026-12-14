@@ -6,9 +6,9 @@ import threading
 from types import SimpleNamespace
 
 from app.agent_engine import ToolAgent
-from app.api_chat import _chat_json, _chat_sse, handle_program_post
-from app.mcp_adapter import MCPToolAdapter
-from app.memory_store import MemoryStore
+from app.api.chat import _chat_json, _chat_sse, handle_program_post
+from app.mcp.adapter import MCPToolAdapter
+from app.memory.store import MemoryStore
 from synapse_agent import BaseLLMAdapter, LLMResult
 
 
@@ -32,7 +32,7 @@ def test_json_and_sse_use_mcp_owner_loop(tmp_path, monkeypatch):
     agent = ToolAgent(llm_adapter=model, memory=MemoryStore(tmp_path / "memory.db"),
                       enable_planning=False, enable_verification=False, active_groups=["mock"], echo=False)
     adapter = MCPToolAdapter([sys.executable, "-c",
-        "from app.mcp_adapter import mock_stdio_server; mock_stdio_server()"], name="mock")
+        "from app.mcp.adapter import mock_stdio_server; mock_stdio_server()"], name="mock")
     call_loops = []
     original_call = adapter.call_tool
     async def call_tool(name, arguments):

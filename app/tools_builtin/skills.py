@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Dict, Optional
 
-from app import skills_lib
+from app.services import skills_lib
 
 # 技能文本全局缓存：skill_name -> 文本内容
 # 技能文本运行期基本静态；变更（create/update/delete/导入）时由

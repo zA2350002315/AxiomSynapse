@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.program.schema import ProgramArtifact
-from app.structured import ToolContext
+from app.services.structured import ToolContext
 from tests.test_program_lifecycle import build_task_engine, finish
 
 

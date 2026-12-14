@@ -13,7 +13,7 @@ from pathlib import Path
 from fastapi import Depends, Request
 from fastapi.responses import FileResponse
 
-from app.http_utils import body_json, fail, get_admin_ctx, get_auth_ctx, ok
+from app.infra.http_utils import body_json, fail, get_admin_ctx, get_auth_ctx, ok
 
 logger = logging.getLogger("synapse_agent.api_chat")
 _API_RUN_TIMEOUT = float(os.environ.get("SA_API_RUN_TIMEOUT", "0")) or None

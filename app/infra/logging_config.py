@@ -11,10 +11,47 @@
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
+import json
 import logging
 import os
 import sys
+import time
 from typing import Optional
+
+_TRACE_ID: ContextVar[str] = ContextVar("trace_id", default="")
+
+
+def get_current_trace_id() -> str:
+    return _TRACE_ID.get()
+
+
+def set_trace_id(value: str):
+    return _TRACE_ID.set(value or "")
+
+
+class _JSONFormatter(logging.Formatter):
+    def __init__(self, service_name: str = "axiom-synapse"):
+        super().__init__()
+        self.service_name = service_name
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload = {
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(record.created)),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+            "service": self.service_name,
+            "trace_id": get_current_trace_id() or "-",
+        }
+        _std = {"name", "msg", "args", "levelname", "levelno", "pathname", "filename",
+                "module", "exc_info", "exc_text", "stack_info", "lineno", "funcName",
+                "created", "msecs", "relativeCreated", "thread", "threadName",
+                "processName", "process", "message", "asctime", "trace_id", "taskName"}
+        for k, v in record.__dict__.items():
+            if k not in _std and not k.startswith("_"):
+                payload[k] = v
+        return json.dumps(payload, ensure_ascii=False, default=str)
 
 # 与 app/structured_logging.py 默认 text 格式保持一致；
 # 注入 trace_id 字段（由 TraceIdFilter 从 contextvars 填充，未设置时为 "-"）
@@ -34,7 +71,6 @@ class TraceIdFilter(logging.Filter):
     """
 
     def filter(self, record: logging.LogRecord) -> bool:  # noqa: A003 - logging API 约定
-        from app.tracing import get_current_trace_id
         record.trace_id = get_current_trace_id() or "-"
         return True
 
@@ -73,8 +109,7 @@ def setup_service_logging(
     handler = logging.StreamHandler(sys.stdout)
     handler.addFilter(TraceIdFilter())
     if fmt == "json":
-        from app.structured_logging import JSONFormatter
-        handler.setFormatter(JSONFormatter(service_name=service_name))
+        handler.setFormatter(_JSONFormatter(service_name=service_name))
     else:
         handler.setFormatter(logging.Formatter(_TEXT_FORMAT))
     root.addHandler(handler)

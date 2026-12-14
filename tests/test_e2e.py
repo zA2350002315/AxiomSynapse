@@ -70,10 +70,10 @@ class TestModuleImports:
         from app.fastapi_server import app  # noqa: F401
 
     def test_http_utils_import(self):
-        from app.http_utils import ok, fail, get_auth_ctx  # noqa: F401
+        from app.infra.http_utils import ok, fail, get_auth_ctx  # noqa: F401
 
     def test_local_llm_import(self):
-        from app.local_llm import LocalLLMManager  # noqa: F401
+        from app.models.local_llm import LocalLLMManager  # noqa: F401
 
     def test_llm_adapter_import(self):
         from synapse_agent.llm import BaseLLMAdapter  # noqa: F401
@@ -82,34 +82,34 @@ class TestModuleImports:
         from app.bootstrap import init, ensure_agent  # noqa: F401
 
     def test_session_replay_import(self):
-        from app.session_replay import SessionReplayManager  # noqa: F401
+        from app.memory.session_replay import SessionReplayManager  # noqa: F401
 
     def test_artifacts_import(self):
-        import app.artifacts as _artifacts_mod  # noqa: F401
+        import app.services.artifacts as _artifacts_mod  # noqa: F401
 
     def test_scheduler_import(self):
-        from app.scheduler import AutomationScheduler  # noqa: F401
+        from app.services.scheduler import AutomationScheduler  # noqa: F401
 
     def test_memory_store_import(self):
-        from app.memory_store import MemoryStore  # noqa: F401
+        from app.memory.store import MemoryStore  # noqa: F401
 
     def test_models_config_import(self):
-        import app.models_config as _models_config_mod  # noqa: F401
+        import app.models.models_config as _models_config_mod  # noqa: F401
 
     def test_guard_mixin_import(self):
         from app.agent_engine.guard_mixin import get_lock_thresholds  # noqa: F401
 
     def test_tool_args_import(self):
-        from app.tool_args import validate_and_coerce, parse_tool_args  # noqa: F401
+        from app.services.tool_args import validate_and_coerce, parse_tool_args  # noqa: F401
 
     def test_settings_store_import(self):
-        from app.settings_store import load_runtime_settings, save_runtime_settings  # noqa: F401
+        from app.services.settings_store import load_runtime_settings, save_runtime_settings  # noqa: F401
 
     def test_db_maintenance_import(self):
-        from app.db_maintenance import run_all_maintenance  # noqa: F401
+        from app.infra.db_maintenance import run_all_maintenance  # noqa: F401
 
     def test_mcp_adapter_import(self):
-        from app import mcp_adapter as _mcp_mod  # noqa: F401
+        from app.mcp import adapter as _mcp_mod# noqa: F401
 
 
 # ============================================================================
@@ -344,12 +344,12 @@ class TestSettingsPersistence:
 class TestToolArgValidation:
 
     def test_validate_and_coerce_imports(self):
-        from app.tool_args import validate_and_coerce
+        from app.services.tool_args import validate_and_coerce
         assert callable(validate_and_coerce)
 
     def test_enum_auto_match_time_range(self):
         """time_range=24h 应自动修正为 day。"""
-        from app.tool_args import validate_and_coerce
+        from app.services.tool_args import validate_and_coerce
         from pydantic import BaseModel
         from typing import Literal, Optional
 
@@ -362,7 +362,7 @@ class TestToolArgValidation:
 
     def test_enum_auto_match_all_removed(self):
         """time_range=all 应移除参数。"""
-        from app.tool_args import validate_and_coerce
+        from app.services.tool_args import validate_and_coerce
         from pydantic import BaseModel
         from typing import Literal, Optional
 
@@ -374,7 +374,7 @@ class TestToolArgValidation:
         assert fixed.get("time_range") is None  # all -> None（不传有效值）
 
     def test_type_coercion_str_to_int(self):
-        from app.tool_args import validate_and_coerce
+        from app.services.tool_args import validate_and_coerce
         from pydantic import BaseModel
 
         class M(BaseModel):
@@ -385,7 +385,7 @@ class TestToolArgValidation:
 
     def test_invalid_enum_returns_error(self):
         """完全不匹配的枚举值应返回错误（不崩溃）。"""
-        from app.tool_args import validate_and_coerce
+        from app.services.tool_args import validate_and_coerce
         from pydantic import BaseModel
         from typing import Literal
 
@@ -485,7 +485,7 @@ class TestContextCompression:
 
     def test_compression_module_exists(self):
         import inspect
-        from app.session_io import maybe_compress_budget
+        from app.memory.session_io import maybe_compress_budget
         assert callable(maybe_compress_budget)
 
     def test_context_stats_api(self):
@@ -503,7 +503,7 @@ class TestContextCompression:
             assert "current_tokens" in d
 
     def test_default_budget_reasonable(self):
-        from app.settings_store import DEFAULT_MAX_CONTEXT_TOKENS
+        from app.services.settings_store import DEFAULT_MAX_CONTEXT_TOKENS
         assert 10000 <= DEFAULT_MAX_CONTEXT_TOKENS <= 200000
 
 
@@ -514,7 +514,7 @@ class TestContextCompression:
 class TestMemorySystem:
 
     def test_memory_store_import(self):
-        from app.memory_store import MemoryStore
+        from app.memory.store import MemoryStore
         assert MemoryStore is not None
 
     def test_memories_api(self):
@@ -537,15 +537,15 @@ class TestMemorySystem:
 class TestDbMaintenance:
 
     def test_module_imports(self):
-        from app.db_maintenance import run_all_maintenance
+        from app.infra.db_maintenance import run_all_maintenance
         assert callable(run_all_maintenance)
 
     def test_transcript_prune_exists(self):
-        from app.transcript_store import TranscriptStore
+        from app.memory.transcript_store import TranscriptStore
         assert hasattr(TranscriptStore, "prune") or True
 
     def test_memory_clear_exists(self):
-        from app.memory_store import MemoryStore
+        from app.memory.store import MemoryStore
         assert hasattr(MemoryStore, "clear")
 
 

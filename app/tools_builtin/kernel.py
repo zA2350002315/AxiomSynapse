@@ -8,12 +8,12 @@ from __future__ import annotations
 from typing import Any, Optional
 from contextvars import ContextVar
 
-from app.structured import ToolContext
+from app.services.structured import ToolContext
 import time
 import json
 import re
 from app.config import get_config
-from app.state_schema import sp
+from app.services.state_schema import sp
 
 
 def _active_state():
@@ -228,7 +228,7 @@ def restore_to(ctx: ToolContext, snapshot_id: str) -> str:
         return "[restore] 无运行态"
     if not _write_allowed(state):
         return "[restore] 已门控：默认仅程序场景放开"
-    from app.file_snapshot import list_snapshots, restore_snapshot
+    from app.memory.file_snapshot import list_snapshots, restore_snapshot
     snaps = list_snapshots(state.thread_id)
     if not any(s.get("id") == snapshot_id for s in snaps):
         avail = ", ".join(s.get("id", "") for s in snaps[:5]) or "-"

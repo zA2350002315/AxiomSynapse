@@ -16,7 +16,7 @@ from app.graph_runtime import (
     _SEM_SIM_WINDOW, _SEM_SIM_FLOOR, _SEM_LOCK_N,
     _tool_lock_metrics,  # 进程级共享度量（定义下移到 graph_runtime，此处 re-export 向后兼容）
 )
-from app.state_schema import sp
+from app.services.state_schema import sp
 
 logger = logging.getLogger("synapse_agent.agent_engine.guard")
 
@@ -59,7 +59,7 @@ def get_lock_thresholds(model_name: str = "", model_config: dict = None) -> dict
                         "SA_TOOL_LOCK_REPEAT_N", "SA_TOOL_LOCK_SEMANTIC_N"))
     if not env_override:
         try:
-            from app.settings_store import _CONFIG_PATH as _settings_path
+            from app.services.settings_store import _CONFIG_PATH as _settings_path
             cur_mtime = _settings_path.stat().st_mtime if _settings_path.exists() else None
         except Exception:
             cur_mtime = None
@@ -71,7 +71,7 @@ def get_lock_thresholds(model_name: str = "", model_config: dict = None) -> dict
     # 2. runtime_settings.json（前端 UI 可配置）
     if not tier:
         try:
-            from app.settings_store import load_runtime_settings
+            from app.services.settings_store import load_runtime_settings
             tier = load_runtime_settings().get("tool_lock_tier", "")
         except Exception:
             tier = ""

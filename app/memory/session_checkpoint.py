@@ -105,7 +105,7 @@ class SessionCheckpointStore:
 
     def __init__(self, db_path: Optional[str] = None):
         if db_path is None:
-            from app.storage import db_path as _resolve
+            from app.infra.storage import db_path as _resolve
             db_path = str(_resolve("session_checkpoints"))
         self._db_path = db_path
         os.makedirs(os.path.dirname(self._db_path) or ".", exist_ok=True)
@@ -150,7 +150,7 @@ class SessionCheckpointStore:
         """插入或更新检查点（幂等：相同 thread_id 覆盖）。"""
         cp.updated_at = time.time()
         with self._lock, self._get_conn() as conn:
-            from app.security.context import execution_owner
+            from app.infra.http_utils import execution_owner
             existing = conn.execute("SELECT metadata FROM session_checkpoints WHERE thread_id=?", (cp.thread_id,)).fetchone()
             owner = (json.loads(existing["metadata"] or "{}").get("owner_id", "local")
                      if existing else execution_owner.get())
@@ -180,7 +180,7 @@ class SessionCheckpointStore:
 
     def mark_pending_effects(self, thread_id: str) -> None:
         with self._lock, self._get_conn() as conn:
-            from app.security.context import execution_owner
+            from app.infra.http_utils import execution_owner
             now = time.time()
             conn.execute(
                 "INSERT INTO session_checkpoints (thread_id, status, has_pending_effects, created_at, updated_at, metadata) "

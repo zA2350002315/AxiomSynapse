@@ -38,7 +38,7 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
     """三层记忆存储。每操作短连接（SQLite 串行写足够，避免长句柄跨线程问题）。"""
 
     def __init__(self, path: Optional[str | Path] = None) -> None:
-        from app.storage import db_path as _db_path, ensure_schema
+        from app.infra.storage import db_path as _db_path, ensure_schema
         self.path = str(path) if path else str(_db_path("memory"))
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         with self._conn() as c:
@@ -53,7 +53,7 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
         return self.path
 
     def connect(self) -> sqlite3.Connection:
-        from app.storage import connect as _storage_connect
+        from app.infra.storage import connect as _storage_connect
         return _storage_connect(self.path, row_factory=sqlite3.Row)
 
     @contextmanager
@@ -131,7 +131,7 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
     @staticmethod
     def _find_conflict(c: sqlite3.Connection, kind: str, content: str) -> Optional[int]:
         """同 kind 高重合 active 条目（双向 token 覆盖 ≥0.55 即视为语义冲突候选）。"""
-        from app.retrieval import relevance
+        from app.memory.retrieval import relevance
         rows = c.execute(
             "SELECT id, content FROM facts WHERE status='active' AND kind=?"
             " ORDER BY last_used DESC LIMIT 80", (kind,)).fetchall()
@@ -258,7 +258,7 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
             if hits:
                 return hits
         # 语义不可用/无过线命中 → 2-gram 字面兜底（保留旧召回下限）
-        from app.retrieval import tokenize
+        from app.memory.retrieval import tokenize
         q_toks = tokenize(q)
         if len(q_toks) < 2:
             return []
@@ -438,7 +438,7 @@ class MemoryStore(_MemoryVectorMixin, _MemoryGraphProfileMixin, BaseMemoryStore)
 
         # 两路全空 → token 重叠兜底（原有行为）
         if not fts_rank and not sem_rank:
-            from app.retrieval import relevance
+            from app.memory.retrieval import relevance
             scored = [(relevance(query, r["content"]), r) for r in items]
             hits = [dict(r) for rel, r in scored if rel > 0]
             hits.sort(key=lambda m: -m["score"])

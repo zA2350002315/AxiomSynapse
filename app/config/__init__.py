@@ -99,7 +99,7 @@ from .runtime import (  # noqa: F401
     save_runtime_settings,
 )
 # 统一三轨配置入口（环境变量 > runtime_settings.json > config.yaml > 默认值）
-from ..config_loader import get_setting  # noqa: F401
+from ..services.config_loader import get_setting  # noqa: F401
 
 # ---- 配置变更信号 ----
 from ._signal import on_config_change  # noqa: F401

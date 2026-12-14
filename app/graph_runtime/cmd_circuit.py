@@ -12,7 +12,7 @@ from typing import Optional
 
 from synapse_agent import SynapseState
 from app.config import get_config
-from app.state_schema import sp
+from app.services.state_schema import sp
 
 # 命令类工具（shell/终端执行类）窗口失败熔断
 CMD_EXEC_HINTS = ("powershell", "shell", "terminal", "bash", "cmd", "zsh", "sh")

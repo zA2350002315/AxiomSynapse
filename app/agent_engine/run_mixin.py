@@ -8,13 +8,13 @@ import time
 from typing import Any, Callable, Dict, List, Optional
 
 from app.config import get_config
-from app.state_schema import (
+from app.services.state_schema import (
     sp,
     KEY_DEFERRED_CALLS,
     KEY_PENDING_APPROVAL_NODE,
     KEY_PROGRAM_CALL_PENDING,
 )
-from app.errors import SynapseError
+from app.infra.errors import SynapseError
 from synapse_agent import (
     MaxStepsExceededError,
     SynapseGraph,
@@ -24,9 +24,9 @@ from synapse_agent.keys import (
     INTERRUPT_KEY, LAST_MODEL_KEY, LAST_TOOL_CALL_KEY,
     LAST_USAGE_KEY, NODE_DETAIL_KEY, TOOL_CALL_KEY,
 )
-from app.mcp_adapter import MCPToolAdapter
-from app.mcp_servers import build_adapters
-from app import session_io
+from app.mcp.adapter import MCPToolAdapter
+from app.mcp.servers import build_adapters
+from app.memory import session_io
 from app.graph_runtime import build_graph
 
 logger = logging.getLogger("synapse_agent.agent_engine")
@@ -246,7 +246,7 @@ class RunMixin:
             self._run_cleanup()
             # 任务5：异常/取消路径也要注销活跃会话标记（正常路径在 _finalize 已注销）
             try:
-                from app import session_checkpoint as _sc
+                from app.memory import session_checkpoint as _sc
                 _sc.unregister_active_session(thread_id)
             except Exception:  # noqa: BLE001
                 pass
@@ -298,10 +298,6 @@ class RunMixin:
                 return {"error": f"thread '{thread_id}' 处于挂起状态，请先审批（/api/resume）"}
         else:
             state.max_steps = self.max_steps  # 运行时同步最新步数上限（set_max_steps 即时生效）
-        # 2026-09-22 安全止血：注入当前请求的 API Key 角色到 state，供工具执行层做权限检查。
-        # None = 本机免认证访问（不受限制），"restricted"/"admin" = API Key 认证的角色。
-        from app.security.context import execution_role
-        sp.set(state, "_api_key_role", execution_role.get())
         role_prompt = getattr(self, "role_system_prompt", "")
         if role_prompt and not any(m.get("role") == "system" and m.get("content") == role_prompt for m in state.messages):
             state.messages.insert(0, {"role": "system", "content": role_prompt})
@@ -314,9 +310,9 @@ class RunMixin:
         self._thread_id_ctx.set(thread_id)
         # trace_id 系统性注入：以完整 thread_id 作为 trace_id（非 thread_id[-8:] 截断），
         # 经 contextvars 在 asyncio 任务内自动传播到子代理/工具/LLM 调用的日志。
-        from app.tracing import set_trace_id as _set_trace_id
+        from app.infra.logging_config import set_trace_id as _set_trace_id
         _set_trace_id(thread_id)
-        from app.file_snapshot import set_thread_id as _set_snap_thread
+        from app.memory.file_snapshot import set_thread_id as _set_snap_thread
         _set_snap_thread(thread_id)
         # 会话级依赖注入：session_info 等 ctx 工具经 ContextVar 读本线程状态
         # （ctx.model 曾在此被赋值共享 ToolContext——并发会话交叉覆盖 + 无消费方
@@ -385,7 +381,7 @@ class RunMixin:
             sp.set(state, "_program_id", "loop:" + baseline_pid)
         # 任务5：会话检查点 —— 新消息开始时标记 running（供崩溃恢复检测）
         try:
-            from app import session_checkpoint as _sc
+            from app.memory import session_checkpoint as _sc
             _sc.mark_running(thread_id, state, summary=user_message[:120])
             _sc.register_active_session(thread_id, state)
         except Exception:  # noqa: BLE001
@@ -492,7 +488,7 @@ class RunMixin:
         if thread_id.startswith("collab-"):
             return
         try:
-            from app.memory_store import capture_user_directive
+            from app.memory.store import capture_user_directive
             _cap = capture_user_directive(user_message)
             if _cap:
                 self._memory.add("preference", _cap, importance=4,
@@ -551,7 +547,7 @@ class RunMixin:
         state.tool_calls = None
         sp.pop(state, NODE_DETAIL_KEY, None)
         session_io.persist_session(self, thread_id, state)
-        from app import session_checkpoint
+        from app.memory import session_checkpoint
         try:
             session_checkpoint.mark_interrupted(thread_id, state)
         except Exception as exc:
@@ -615,8 +611,8 @@ class RunMixin:
         self._reasoning_cb_ctx.set(None)
         self._run_model_ctx.set(None)
         self._thread_id_ctx.set("")  # 2026-09-02 审计修复：thread_id 此前漏清
-        from app.tracing import set_trace_id as _clear_trace_id
-        _clear_trace_id(None)
+        from app.infra.logging_config import set_trace_id as _clear_trace_id
+        _clear_trace_id("")
 
 
 
@@ -797,13 +793,11 @@ class RunMixin:
             if approval_id is not None:
                 return {"reply": message}
             return {"error": message}
-        from app.security.context import execution_role
-        sp.set(state, "_api_key_role", execution_role.get())
         self._run_model_ctx.set(model or self.model)
         self._thread_id_ctx.set(thread_id)
-        from app.tracing import set_trace_id as _set_trace_id
+        from app.infra.logging_config import set_trace_id as _set_trace_id
         _set_trace_id(thread_id)
-        from app.file_snapshot import set_thread_id as _set_snap_thread
+        from app.memory.file_snapshot import set_thread_id as _set_snap_thread
         _set_snap_thread(thread_id)
         try:
             final = await _app.resume(state, decision=decision, note=note)
@@ -823,7 +817,7 @@ class RunMixin:
             self._stream_cb_ctx.set(None)
             self._reasoning_cb_ctx.set(None)
             self._thread_id_ctx.set("")
-            from app.tracing import set_trace_id as _clear_trace_id
+            from app.infra.logging_config import set_trace_id as _clear_trace_id
             _clear_trace_id(None)
 
 
@@ -837,8 +831,6 @@ class RunMixin:
             messages=[{"role": "user", "content": task}],
             max_steps=budget,
         )
-        from app.security.context import execution_role
-        sp.set(sub, "_api_key_role", execution_role.get())
         sp.set(sub, "_subgraph", True)  # 子图标志：禁用 HITL 挂起 + 流式 token 上抛
         fns = self._node_fns
         sub_app = SynapseGraph(state_schema=SynapseState, checkpoint_saver=None)

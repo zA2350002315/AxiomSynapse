@@ -7,7 +7,7 @@ from typing import List, Optional
 
 from synapse_agent import SynapseState
 from app.graph_runtime.context import NodeContext
-from app.state_schema import sp
+from app.services.state_schema import sp
 from synapse_agent.keys import NODE_DETAIL_KEY, LAST_TOOL_CALL_KEY
 from app.graph_runtime.recovery import execution_summary
 

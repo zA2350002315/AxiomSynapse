@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from app.hitl_config import VALID_MODES
+from app.services.hitl_config import VALID_MODES
 
 
 

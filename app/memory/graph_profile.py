@@ -79,7 +79,7 @@ class _MemoryGraphProfileMixin:
         """相似度自动建链（relation='similar'）：活跃事实 token 重叠 ≥ 阈值。"""
         threshold = 0.38 if threshold is None else float(threshold)
         max_per_node = 5 if max_per_node is None else int(max_per_node)
-        from app.retrieval import relevance
+        from app.memory.retrieval import relevance
         with self._conn() as c:
             rows = c.execute(
                 "SELECT id, content FROM facts WHERE status='active'"

@@ -44,7 +44,7 @@ def is_protected_system(m: Dict[str, Any]) -> bool:
 async def _llm_summarize(agent: Any, msgs: List[Dict[str, Any]]) -> str:
     """调用当前活跃模型把一批对话消息压缩成简短中文摘要（≤600 字）。"""
     from app.tools_builtin import SUMMARY_PROMPT
-    from app.models_config import configured_default_model
+    from app.models.models_config import configured_default_model
 
     frag = "\n".join(
         f"[{m.get('role')}] {str(m.get('content') or '')[:300]}" for m in msgs

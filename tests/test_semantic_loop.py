@@ -13,7 +13,7 @@ import asyncio
 from pathlib import Path
 
 from app.agent_engine import ToolAgent, SynapseState
-from app.memory_store import MemoryStore
+from app.memory.store import MemoryStore
 
 
 def _mk_agent(tmp_path):

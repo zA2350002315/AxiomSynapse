@@ -16,8 +16,8 @@ from __future__ import annotations
 import logging
 from fastapi import Depends, Request
 
-from app.http_utils import body_json, fail, get_auth_ctx, ok
-from app import session_checkpoint as _sc
+from app.infra.http_utils import body_json, fail, get_auth_ctx, ok
+from app.memory import session_checkpoint as _sc
 
 logger = logging.getLogger("synapse_agent.api_session_recovery")
 

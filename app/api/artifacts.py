@@ -13,8 +13,8 @@ import urllib.parse
 from fastapi import Depends, Request
 from fastapi.responses import Response
 
-from app import artifacts
-from app.http_utils import fail, get_auth_ctx, ok
+from app.services import artifacts
+from app.infra.http_utils import fail, get_auth_ctx, ok
 
 
 async def handle_list(request: Request, ctx=Depends(get_auth_ctx)):

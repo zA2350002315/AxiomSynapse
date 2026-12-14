@@ -6,29 +6,10 @@ import time
 
 from fastapi import Depends, Request
 
-from app.http_utils import body_json, fail, get_auth_ctx, ok
-from app.memory_store import TRUSTED_SOURCES
+from app.infra.http_utils import body_json, fail, get_auth_ctx, ok
+from app.memory.store import TRUSTED_SOURCES
 
 logger = logging.getLogger("synapse_agent.api_memory")
-
-
-async def handle_tasks(request: Request, ctx=Depends(get_auth_ctx)):
-    """GET /api/tasks —— 长程任务列表。"""
-    from app import tasks as tasks_lib
-    tid = request.query_params.get("thread_id", "")
-    st = request.query_params.get("status", "")
-    items = tasks_lib.list_tasks(thread_id=tid, status=st)
-    return ok({"tasks": items, "count": len(items)})
-
-
-async def handle_tasks_delete(request: Request, ctx=Depends(get_auth_ctx)):
-    """DELETE /api/tasks?id= —— 删除长程任务。"""
-    from app import tasks as tasks_lib
-    tid = request.query_params.get("id", "")
-    if not tid:
-        return fail(400, "缺少 id 参数", "INVALID_PARAM")
-    deleted = tasks_lib.delete_task(tid)
-    return ok({"ok": deleted, "tasks": tasks_lib.list_tasks()})
 
 
 async def handle_memories_get(request: Request, ctx=Depends(get_auth_ctx)):
@@ -289,7 +270,7 @@ async def handle_synthesize_post(request: Request, ctx=Depends(get_auth_ctx)):
 
 async def handle_feedback_post(request: Request, ctx=Depends(get_auth_ctx)):
     """POST /api/feedback —— 消息点赞/点踩。"""
-    from app import feedback
+    from app.memory import feedback
     body = await body_json(request)
     tid, idx, verdict = (body.get("thread_id"), body.get("msg_index"),
                          body.get("verdict"))
@@ -310,7 +291,7 @@ async def handle_feedback_post(request: Request, ctx=Depends(get_auth_ctx)):
 
 async def handle_feedback_get(request: Request, ctx=Depends(get_auth_ctx)):
     """GET /api/feedback —— 反馈统计。"""
-    from app import feedback
+    from app.memory import feedback
     try:
         limit = min(max(1, int(request.query_params.get("limit", "50"))), 200)
     except ValueError:

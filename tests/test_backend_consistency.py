@@ -6,7 +6,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app import api_chat, session_io
+from app.api import chat as api_chat
+from app.memory import session_io
 from app.agent_engine.session_mixin import SessionMixin
 from synapse_agent import SynapseState
 from synapse_agent.checkpoint import MemoryCheckpointSaver

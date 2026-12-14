@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.agent_engine import ToolAgent
 from app.agent_engine.tools_mixin import ToolsMixin
-from app.mcp_adapter import MCPRPCError, MCPToolAdapter
+from app.mcp.adapter import MCPRPCError, MCPToolAdapter
 from synapse_agent import BaseLLMAdapter, LLMResult
 
 
@@ -291,7 +291,7 @@ def test_remove_mcp_adapter_cleans_all_bookkeeping():
 def test_corrupt_mcp_json_warns_and_returns_empty(tmp_path, caplog, monkeypatch):
     bad = tmp_path / "mcp.json"
     bad.write_text("{ broken json", encoding="utf-8")
-    import app.mcp_config as mc
+    import app.mcp.config as mc
     monkeypatch.setattr(mc, "MCP_FILE", bad)
     # 避免空表触发旧 plugins 迁移分支
     monkeypatch.setattr(mc, "_read_legacy", lambda: {})
@@ -303,7 +303,7 @@ def test_corrupt_mcp_json_warns_and_returns_empty(tmp_path, caplog, monkeypatch)
 
 
 def test_missing_mcp_json_is_silent_empty(tmp_path, caplog, monkeypatch):
-    import app.mcp_config as mc
+    import app.mcp.config as mc
     monkeypatch.setattr(mc, "MCP_FILE", tmp_path / "nope.json")
     monkeypatch.setattr(mc, "_read_legacy", lambda: {})
     caplog.set_level(logging.WARNING, logger="app.mcp_config")

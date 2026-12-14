@@ -1,5 +1,5 @@
 import pytest
-from app.errors import friendly_error_message
+from app.infra.errors import friendly_error_message
 
 
 @pytest.mark.parametrize("request_id", ["021793429230206abc", "id401xyz", "403123429"])

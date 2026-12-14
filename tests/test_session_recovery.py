@@ -18,8 +18,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import session_checkpoint as sc
-from app.session_checkpoint import (
+from app.memory import session_checkpoint as sc
+from app.memory.session_checkpoint import (
     SessionCheckpoint, SessionCheckpointStore, SessionStatus,
 )
 
@@ -199,7 +199,7 @@ class TestAgentIntegration:
     def test_run_creates_checkpoint(self, tmp_path, monkeypatch):
         """跑一轮 agent 后，检查点应被标记为 completed。"""
         from app.agent_engine import ToolAgent
-        from app.memory_store import MemoryStore
+        from app.memory.store import MemoryStore
         from tests.test_agent_engine import ScriptedLLM
 
         # 隔离 checkpoint DB
@@ -231,7 +231,7 @@ class TestAgentIntegration:
     def test_simulate_crash_then_recover(self, tmp_path, monkeypatch):
         """模拟崩溃：running 状态 → 启动检测标记 interrupted → API recover。"""
         from app.agent_engine import ToolAgent
-        from app.memory_store import MemoryStore
+        from app.memory.store import MemoryStore
         from tests.test_agent_engine import ScriptedLLM
 
         rec_db = str(tmp_path / "session_checkpoints.db")

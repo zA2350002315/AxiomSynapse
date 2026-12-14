@@ -2,8 +2,8 @@
 import json
 import logging
 
-from app import logging_config as lc
-from app.structured_logging import JSONFormatter
+from app.infra import logging_config as lc
+from app.infra.logging_config import _JSONFormatter as JSONFormatter
 
 
 def _restore_root():

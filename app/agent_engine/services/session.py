@@ -5,7 +5,7 @@ import asyncio
 from typing import Any, List
 
 from synapse_agent import SynapseError
-from app import session_io
+from app.memory import session_io
 
 
 class SessionService:
@@ -21,7 +21,7 @@ class SessionService:
             await asyncio.gather(*_agent._session_saves.get(thread_id, ()), return_exceptions=True)
             await _agent.saver.delete(thread_id)
             await _agent._step_saver.delete(thread_id)
-            from app import session_checkpoint
+            from app.memory import session_checkpoint
             session_checkpoint.get_store().delete(thread_id)
             session_checkpoint.unregister_active_session(thread_id)
             for name in ("sessions", "_thread_apps", "_rollback_history", "_tool_stop_locks", "_group_failures", "_cmd_fail_windows"):

@@ -131,16 +131,6 @@ def check_llm_api() -> Dict:
         return {"status": "error", "error": str(e)}
 
 
-def check_auth() -> Dict:
-    """检查认证系统状态。"""
-    try:
-        from app.security.auth import get_auth_manager
-        auth = get_auth_manager()
-        return {"status": "ok", "db_path": auth.db_path}
-    except Exception as e:
-        return {"status": "error", "error": str(e)}
-
-
 # ===== 端点 =====
 
 @router.get("/live")
@@ -174,19 +164,17 @@ async def detailed():
     """详细健康检查 - 并发在线程池执行阻塞探测，避免卡顿事件循环。"""
     start = time.perf_counter()
 
-    db_res, disk_res, redis_res, llm_res, auth_res = await asyncio.gather(
+    db_res, disk_res, redis_res, llm_res = await asyncio.gather(
         asyncio.to_thread(check_database),
         asyncio.to_thread(check_disk_space),
         asyncio.to_thread(check_redis),
         asyncio.to_thread(check_llm_api),
-        asyncio.to_thread(check_auth),
     )
     checks = {
         "database": db_res,
         "disk": disk_res,
         "redis": redis_res,
         "llm_api": llm_res,
-        "auth": auth_res,
     }
 
     elapsed = (time.perf_counter() - start) * 1000

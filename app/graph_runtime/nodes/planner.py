@@ -6,7 +6,7 @@ import logging
 
 from synapse_agent import SynapseState
 from app.graph_runtime.context import NodeContext
-from app.state_schema import sp
+from app.services.state_schema import sp
 from app.config import get_config
 from synapse_agent.keys import NODE_DETAIL_KEY
 

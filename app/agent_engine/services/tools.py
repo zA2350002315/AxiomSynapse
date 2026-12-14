@@ -99,7 +99,7 @@ class ToolCatalogService:
         """
         _agent = self._agent
         try:
-            from app import skills_lib
+            from app.services import skills_lib
             items = sorted(
                 (s for s in skills_lib.list_skills()
                  if s.get("name") and s.get("name") != "find_skill"),

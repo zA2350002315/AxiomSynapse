@@ -15,8 +15,8 @@ import time
 
 import pytest
 
-from app import session_io
-from app.sandbox import _kill_tree
+from app.memory import session_io
+from app.infra.sandbox import _kill_tree
 
 
 # ================= 4. 工具缓存 LRU =================

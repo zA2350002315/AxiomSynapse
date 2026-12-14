@@ -11,7 +11,7 @@
 """
 from __future__ import annotations
 from app.config import get_config
-from app.state_schema import sp
+from app.services.state_schema import sp
 
 import asyncio
 import json
@@ -22,7 +22,7 @@ import time
 from typing import Any, Dict, Optional
 
 from synapse_agent import SynapseState
-from app.models_config import configured_default_model
+from app.models.models_config import configured_default_model
 
 logger = logging.getLogger("synapse_agent.agent_engine.memory")
 
@@ -67,44 +67,8 @@ class MemoryService:
         self._agent = agent
 
     def _autosave_long_task(self, thread_id: str, state: SynapseState) -> None:
-        """④ 长任务闭环的存档端：任务没跑完就自动落长程任务，供下一轮续跑。
-
-        触发：本轮有计划，且（超步数截断 `_truncated` 或 计划仍有未完成步骤
-        `plan_incomplete`）。已完成步数按 plan 的 done 标记统计，续跑时从剩余
-        步骤接着跑，进度不再丢失。
-        """
-        _agent = self._agent
-        plan = state.plan
-        if not (isinstance(plan, list) and plan):
-            return
-        if not (sp.get(state, "_truncated") or state.plan_incomplete):
-            return
-        try:
-            from app import tasks as _tasks
-
-            # 步数截断时最后一步多半没产出（模型正要收尾就被掐断）；进度式打勾又可能
-            # 已把它提前勾掉 → 这里把最后一步还原为未完成，保证续跑链不断。
-            if sp.get(state, "_truncated"):
-                for _s in reversed(plan):
-                    if isinstance(_s, dict) and _s.get("done"):
-                        _s["done"] = False
-                        break
-            goal = str(state.plan_origin or "")
-            if not goal:
-                for m in state.messages:
-                    if m.get("role") == "user" and m.get("content"):
-                        goal = str(m["content"])[:200]
-                        break
-            summary = ""
-            for m in reversed(state.messages):
-                if m.get("role") == "assistant" and m.get("content"):
-                    summary = str(m["content"])[:500]
-                    break
-            t = _tasks.save_from_plan(thread_id, goal, plan, summary)
-            if t:
-                logger.info("[longtask:%s] 未完结任务已存档 %s (%d/%d 步，status=%s)", thread_id[-8:], t['id'], t['done_steps'], len(t['plan']), t['status'])
-        except Exception as exc:  # noqa: BLE001 - 存档失败不影响本轮回复
-            logger.error("[longtask] 存档异常: %s: %s", type(exc).__name__, str(exc)[:200])
+        """长程任务模块已精简移除，保留空方法兼容旧调用。"""
+        return
 
     @staticmethod
     def _distill_log(msg: str) -> None:

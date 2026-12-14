@@ -8,8 +8,10 @@ from typing import Any, Dict, List
 
 from synapse_agent import SynapseState
 from synapse_agent.keys import ENGINE_WARNS_KEY, INTERRUPT_KEY
-from app.state_schema import sp
-from app import session_io, skills_lib, artifacts
+from app.services.state_schema import sp
+from app.memory import session_io
+from app.services import skills_lib
+from app.services import artifacts
 from app.graph_runtime.recovery import execution_summary
 
 logger = logging.getLogger("synapse_agent.agent_engine")
@@ -67,7 +69,7 @@ def _reg_code_artifacts(thread_id: str, text: str) -> None:
 def _prompts_version() -> str:
     """当前提示词包版本（惰性导入防循环依赖）。"""
     try:
-        from app.prompts import PROMPTS_VERSION
+        from app.models.prompts import PROMPTS_VERSION
         return PROMPTS_VERSION
     except Exception:  # noqa: BLE001
         return "unknown"
@@ -88,7 +90,7 @@ class FinalizeMixin:
         session_io.persist_session(self, thread_id, state)  # 落盘 SQLite（长程任务跨重启恢复）
         # 任务5：会话检查点 —— 正常完成时标记 completed，注销活跃会话
         try:
-            from app import session_checkpoint as _sc
+            from app.memory import session_checkpoint as _sc
             contract = (sp.get(state, "_program_artifact") or {}).get("acceptance") or {}
             awaiting_acceptance = bool(contract.get("tests") or contract.get("artifacts"))
             if not sp.get(state, INTERRUPT_KEY) and not state.error and not sp.get(state, "_truncated") and not awaiting_acceptance:
@@ -124,7 +126,7 @@ class FinalizeMixin:
                 # 技能。后台线程跑文件删除，失败零损害，不影响主交付。
                 async def _prune_skills() -> None:
                     try:
-                        from app import skills_lib
+                        from app.services import skills_lib
                         n = await asyncio.to_thread(skills_lib.prune_distilled)
                         if n:
                             logger.info(f"[skills] 蒸馏技能淘汰 {n} 个（上限/闲置策略）")

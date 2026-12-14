@@ -13,8 +13,8 @@ import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.image_backends import publish_local_image
-from app import artifacts
+from app.models.image_backends import publish_local_image
+from app.services import artifacts
 
 logger = logging.getLogger("synapse_agent.graph_runtime.artifacts")
 

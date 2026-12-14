@@ -8,12 +8,15 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from starlette.requests import Request
 
-from app import api_chat, bootstrap, session_io, session_checkpoint as sc
+from app.api import chat as api_chat
+from app.memory import session_io
+from app.memory import session_checkpoint as sc
+from app import bootstrap
 from app.agent_engine import ToolAgent
 from app.agent_engine.tools_mixin import ToolsMixin
 from app.durable_execution.executor import TaskExecutor
 from app.durable_execution.task_manager import TaskManager
-from app.memory_store import MemoryStore
+from app.memory.store import MemoryStore
 from synapse_agent import BaseLLMAdapter, LLMResult
 
 
@@ -32,7 +35,7 @@ def context(run):
 
 @pytest.fixture(autouse=True)
 def isolated_history(tmp_path, monkeypatch):
-    from app import chat_history
+    from app.memory import chat_history
     monkeypatch.setattr(chat_history, "SHARDS_DIR", tmp_path / "history")
     monkeypatch.setattr(chat_history, "INDEX_FILE", tmp_path / "history-index.json")
     monkeypatch.setattr(chat_history, "HISTORY_FILE", tmp_path / "legacy-history.json")
@@ -40,7 +43,7 @@ def isolated_history(tmp_path, monkeypatch):
 
 
 def test_message_execution_trace_survives_history_storage():
-    from app import chat_history
+    from app.memory import chat_history
     messages = [{"id": "a1", "role": "assistant", "content": "完成", "execution_trace": [
         {"event": "node_end", "thread_id": "thread", "node": "tool_node", "step": 1,
          "tool": {"name": "read_file", "ok": True, "calls": [{"name": "read_file", "result_preview": "结果"}]}},
@@ -50,7 +53,8 @@ def test_message_execution_trace_survives_history_storage():
 
 
 def test_session_api_preserves_newer_snapshots_and_deleted_threads():
-    from app import api_sessions, chat_history
+    from app.api import sessions as api_sessions
+    from app.memory import chat_history
 
     async def scenario():
         old = {"id": "thread", "title": "title", "ts": 100, "messages": []}
@@ -161,7 +165,7 @@ def test_json_retries_share_result_and_remain_stoppable(monkeypatch, fallback):
             return {"reply": "OK"}
         ctx = context(AsyncMock(side_effect=run))
         if fallback:
-            from app.http_utils import ok
+            from app.infra.http_utils import ok
             ctx.ensure_agent = lambda: "not ready"
             async def degraded(*args, **kwargs):
                 await run()
@@ -245,12 +249,12 @@ def test_clear_removes_context_checkpoints_and_cache(tmp_path, monkeypatch, lega
     engine._build_graph()
     monkeypatch.setattr(api_chat, "await_engine", lambda coro: coro)
     monkeypatch.setattr(bootstrap, "_REQUEST_CACHE", {"thread": {"old": {"result": {"reply": "old"}}}})
-    from app import models_config
+    from app.models import models_config
     monkeypatch.setattr(models_config, "configured_default_model", lambda: None)
 
     async def scenario():
         await engine.run("thread", "Remember AUDIT_OLD_CONTEXT.", mode="ask")
-        from app import chat_history
+        from app.memory import chat_history
         chat_history.save_thread("thread", "saved", 1, [{"role": "user", "content": "old history"}])
         await asyncio.gather(*list(engine._bg_tasks))
         ctx = context(engine.run)
@@ -361,7 +365,7 @@ def test_eviction_keeps_lock_with_awakened_waiter(monkeypatch):
 
 
 def test_recovery_failure_does_not_report_success(monkeypatch, _isolated_checkpoint):
-    from app import api_session_recovery
+    from app.api import session_recovery as api_session_recovery
     store = sc.get_store()
     store.upsert(sc.SessionCheckpoint(thread_id="thread", status=sc.SessionStatus.INTERRUPTED))
     monkeypatch.setattr(store, "mark_recovered", Mock(side_effect=sqlite3.OperationalError("database locked")))

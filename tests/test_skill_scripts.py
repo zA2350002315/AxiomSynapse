@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import skills_lib  # noqa: E402
+from app.services import skills_lib# noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -95,9 +95,9 @@ class TestScripts:
     def test_tool_registered_and_sensitive(self, _isolate_skills):
         from app.agent_engine import DEFAULT_SENSITIVE
         assert "run_skill_script" in DEFAULT_SENSITIVE
-        from app.agent_worker import _BUILTIN_TOOLS
+        from app.services.agent_worker import _BUILTIN_TOOLS
         assert "run_skill_script" in _BUILTIN_TOOLS
-        from app.workers_mgr import AVAILABLE_TOOLS
+        from app.services.workers_mgr import AVAILABLE_TOOLS
         assert any(t["name"] == "run_skill_script" for t in AVAILABLE_TOOLS)
 
     def test_tool_wrapper(self, _isolate_skills):

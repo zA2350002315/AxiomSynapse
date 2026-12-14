@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 # 统一经 app.storage 解析：SA_ARTIFACTS_DB 覆盖 > config.storage.artifacts_db > data/artifacts.db
-from app.storage import db_path as _db_path, connect as _storage_connect, ensure_schema
+from app.infra.storage import db_path as _db_path, connect as _storage_connect, ensure_schema
 
 DB_PATH = _db_path("artifacts")
 # 统一产物存放目录：所有交付物副本都归集到这里（原件保留，删除只删副本）。
@@ -165,7 +165,7 @@ def stage_code_text(code: str, thread_id: str, lang: str, first_line: str, seq: 
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     ext = _re.sub(r"[^a-z0-9]", "", _CODE_EXT.get(lang.lower(), lang.lower()))[:8] or "txt"
     safe = _re.sub(r"[^\w\u4e00-\u9fff.-]+", "_", first_line)[:40].strip("._") or f"snippet{seq}"
-    from app.safe_paths import child_path
+    from app.infra.safe_paths import child_path
     try:
         dest_dir = child_path(ARTIFACTS_ROOT, "code", day)
         dest = child_path(dest_dir, f"{thread_id}__{seq:02d}_{safe}.{ext}")
@@ -190,7 +190,7 @@ def stage_deliverable(src, thread_id, name=None, kind="file", day=None) -> "str 
         return None
     if day is None:
         day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    from app.safe_paths import child_path
+    from app.infra.safe_paths import child_path
     try:
         dest_dir = child_path(ARTIFACTS_ROOT, kind, day)
         child_path(dest_dir, f"{thread_id}__placeholder")

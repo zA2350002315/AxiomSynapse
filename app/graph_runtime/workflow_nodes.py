@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional
 
 from synapse_agent import SynapseState
 from synapse_agent.keys import LAST_USAGE_KEY, NODE_DETAIL_KEY
-from app.state_schema import sp
+from app.services.state_schema import sp
 from app.config import get_config
 from app.graph_runtime.context import NodeContext
 from app.graph_runtime import variables
@@ -73,60 +73,23 @@ async def llm_call_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     return state
 
 
-# ---------------- 知识检索 ----------------
+# ---------------- 知识检索（已精简移除，保留明确错误返回兼容旧程序） ----------------
 async def knowledge_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     cfg = _cfg(state)
     nid = cfg.get("id")
-    q = _as_str(variables.render(cfg.get("query") or "", state)).strip() \
-        or variables.sys_query(state)
-    top_k = int(cfg.get("top_k") or 4)
-    contexts: List[str] = []
-    note = ""
-    try:
-        from app.integration import get_integration_state
-        rag = get_integration_state().get("rag_pipeline")
-        if rag is None:
-            note = "未配置知识库（集成态无 RAGPipeline）"
-        else:
-            res = await asyncio.to_thread(rag.search, q, top_k=top_k)
-            contexts = list(res.contexts or [])
-    except Exception as e:  # noqa: BLE001
-        note = f"知识检索异常：{type(e).__name__}: {e}"
-    joined = "\n\n".join(contexts)
-    variables.set_outputs(state, nid, {
-        "result": contexts, "contexts": contexts, "text": joined, "note": note,
-    })
-    sp.set(state, NODE_DETAIL_KEY, {"type": "knowledge", "hits": len(contexts), "note": note})
+    note = "knowledge 节点已废弃（RAG 知识库模块已精简移除）"
+    variables.set_outputs(state, nid, {"result": [], "contexts": [], "text": "", "note": note})
+    sp.set(state, NODE_DETAIL_KEY, {"type": "knowledge", "hits": 0, "note": note})
     return state
 
 
-# ---------------- 代码（默认关闭） ----------------
-_SAFE_BUILTINS = {
-    "len": len, "range": range, "enumerate": enumerate, "zip": zip,
-    "min": min, "max": max, "sum": sum, "sorted": sorted, "abs": abs,
-    "round": round, "list": list, "dict": dict, "set": set, "str": str,
-    "int": int, "float": float, "bool": bool, "map": map, "filter": filter,
-    "any": any, "all": all, "print": print,
-}
-
-
+# ---------------- 代码节点（已精简移除，保留明确错误返回兼容旧程序） ----------------
 async def code_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     cfg = _cfg(state)
     nid = cfg.get("id")
-    if not get_config().program.allow_code_node:
-        err = "code 节点默认关闭（program.allow_code_node=true 才允许执行）"
-        variables.set_outputs(state, nid, {"result": None, "error": err})
-        return state
-    code = cfg.get("code") or ""
-    params = variables.render(cfg.get("params") or {}, state)
-    ns: Dict[str, Any] = {"params": params}
-    try:
-        exec(code, {"__builtins__": _SAFE_BUILTINS}, ns)  # noqa: S102 受限内置 + 门控
-        result = ns.get("result")
-        variables.set_outputs(state, nid, {"result": result, "error": None})
-    except Exception as e:  # noqa: BLE001
-        variables.set_outputs(state, nid, {"result": None,
-                                          "error": f"{type(e).__name__}: {e}"})
+    err = "code 节点已废弃（工作流代码节点已精简移除，请改用 shell 工具）"
+    variables.set_outputs(state, nid, {"result": None, "error": err})
+    sp.set(state, NODE_DETAIL_KEY, {"type": "code", "error": err})
     return state
 
 

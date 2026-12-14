@@ -16,7 +16,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app import config as cfg
-from app import skills_lib
+from app.services import skills_lib
 from app.config import get_config, reload_config
 from app.graph_runtime import nodes as gr_nodes
 from app.graph_runtime import _node_timeout, _planner_max_tokens

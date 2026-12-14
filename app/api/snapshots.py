@@ -8,7 +8,7 @@ from urllib.parse import parse_qs
 from fastapi import Depends, Request
 from fastapi.responses import JSONResponse
 
-from app.http_utils import get_auth_ctx
+from app.infra.http_utils import get_auth_ctx
 from app.bootstrap import AppContext
 
 logger = logging.getLogger("synapse_agent.api_snapshots")
@@ -28,7 +28,7 @@ async def handle_snapshots_list(request: Request,
     """GET /api/snapshots?thread_id= —— 列出文件快照（时间倒序）。"""
     q = parse_qs(request.url.query)
     thread_id = (q.get("thread_id") or [""])[0]
-    from app.file_snapshot import list_snapshots
+    from app.memory.file_snapshot import list_snapshots
     return _ok(await asyncio.to_thread(list_snapshots, thread_id))
 
 
@@ -42,7 +42,7 @@ async def handle_snapshot_restore(request: Request,
     snap_id = str((body or {}).get("snapshot_id", ""))
     if not snap_id:
         return _fail("缺少 snapshot_id")
-    from app.file_snapshot import restore_snapshot
+    from app.memory.file_snapshot import restore_snapshot
     result = await asyncio.to_thread(restore_snapshot, snap_id)
     if not result.get("ok"):
         return _fail(result.get("error", "还原失败"))

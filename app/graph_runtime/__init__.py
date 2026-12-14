@@ -14,10 +14,10 @@ import time
 from typing import Any, Dict, List, Optional
 from collections import deque
 
-from app import retrieval  # 相关性计分（_mark_plan_by_text 子图打勾用）
+from app.memory import retrieval# 相关性计分（_mark_plan_by_text 子图打勾用）
 from app.config import get_config
-from app.state_schema import sp
-from app.errors import (
+from app.services.state_schema import sp
+from app.infra.errors import (
     ErrorContext, classify_error, is_retryable, log_error,
     make_error_response, transient_error, permanent_error, state_error,
 )
@@ -188,21 +188,21 @@ def _planner_max_tokens() -> int:
 from synapse_agent import HumanApprovalNode, SynapseGraph, SynapseState, ToolResult
 from synapse_agent.keys import APPROVAL_NOTE_KEY, ENGINE_WARNS_KEY, LAST_INPUT_KEY, LAST_MODEL_KEY, LAST_OUTPUT_KEY, LAST_TOOL_CALL_KEY, LAST_USAGE_KEY, NODE_DETAIL_KEY, TOOL_CALL_KEY
 from synapse_agent.llm import _REASONING_FALLBACK  # 工具轮 reasoning 回传占位（与 llm.normalize_input 同源）
-from app.structured import StructuredOutputError, validate_json
-from app.write_ops import (
+from app.services.structured import StructuredOutputError, validate_json
+from app.services.write_ops import (
     is_query_request as _is_query_request,
     is_write_action as _is_write_action,
 )
-from app import skills_lib
-from app.builtin_tools import extract_image_urls
-from app.image_backends import publish_local_image
+from app.services import skills_lib
+from app.models.image_backends import extract_image_urls
+from app.models.image_backends import publish_local_image
 
 # ---- 工具边界产物发布契约（类级） ----
 # 工具结果/最终回复里出现的**本地图片文件**（绝对路径 / file:// 链接）对前端不可见：
-from app import session_io
-from app.injection import apply_injections
-from app.memory_store import TRUSTED_SOURCES
-from app import artifacts  # 产物登记册：图片/文件落盘采集
+from app.memory import session_io
+from app.services.injection import apply_injections
+from app.memory.store import TRUSTED_SOURCES
+from app.services import artifacts# 产物登记册：图片/文件落盘采集
 from app.tools_builtin import (
     PLANNER_PROMPT, REFUSAL_NUDGE,
     HALLUCINATION_NUDGE_HARD,
@@ -211,7 +211,7 @@ from app.tools_builtin import (
     _offload_tool_output, _extract_citable_tokens, PlannerOutput,
     _PATH_PAT, _CITE_URL,
 )
-from app.tool_args import parse_tool_args, validate_and_coerce
+from app.services.tool_args import parse_tool_args, validate_and_coerce
 
 def _record_rollback_snapshot(agent, node_name: str, state: "SynapseState") -> None:
     """on_node_end 钩子：每节点结束深拷贝存档到 agent._rollback_history，供回滚用。

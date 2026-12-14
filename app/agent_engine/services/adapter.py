@@ -5,7 +5,7 @@ import logging
 import time
 from typing import Any, Dict, List, Optional
 
-from app.mcp_adapter import MCPToolAdapter
+from app.mcp.adapter import MCPToolAdapter
 
 logger = logging.getLogger("synapse_agent.agent_engine")
 

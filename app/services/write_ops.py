@@ -70,3 +70,14 @@ def last_user_text(messages: List[Any]) -> str:
         elif getattr(m, "role", None) == "user":  # object-like
             return str(getattr(m, "content", "") or "")
     return ""
+
+
+def read_tool_allowed(tool_name: str, registry) -> bool:
+    """判断工具是否为安全只读工具（供程序查询契约与只读子代理检查）。"""
+    if not tool_name:
+        return False
+    try:
+        spec = registry.get(tool_name)
+    except Exception:
+        return False
+    return bool(spec and getattr(spec, "read_only", None) is True)

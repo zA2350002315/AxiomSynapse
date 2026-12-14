@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app import models_config as mc
+from app.models import models_config as mc
 
 
 @pytest.fixture(autouse=True)

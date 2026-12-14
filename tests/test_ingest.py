@@ -8,8 +8,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pytest  # noqa: E402
 
-from app import file_ingest  # noqa: E402
-from app.file_ingest import ingest_file  # noqa: E402
+from app.services import file_ingest# noqa: E402
+from app.services.file_ingest import ingest_file  # noqa: E402
 
 
 def _docx_bytes(text: str) -> bytes:
@@ -114,12 +114,12 @@ class TestExtract:
 
 class TestAttachmentPrompt:
     def test_prompt_includes_meta_and_preview(self):
-        from app.file_ingest import attachment_to_prompt
+        from app.services.file_ingest import attachment_to_prompt
         p = attachment_to_prompt({"name": "r.txt", "kind": "text", "size": 9,
                                   "path": "D:/ws/uploads/r.txt", "preview": "内容abc"})
         assert "[附件]" in p and "r.txt" in p and "内容abc" in p and "read_file" in p
 
     def test_flatten_msg_content_array(self):
-        from app.file_ingest import attachment_to_prompt
+        from app.services.file_ingest import attachment_to_prompt
         parts = [attachment_to_prompt({"name": "a.csv", "kind": "text", "path": "P/a.csv", "preview": "1,2"})]
         assert "a.csv" in "\n".join(parts)

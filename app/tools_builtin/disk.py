@@ -13,7 +13,7 @@ import shutil
 import time
 from typing import Dict, List, Optional
 
-from app.structured import ToolContext
+from app.services.structured import ToolContext
 
 # 单次扫描总时限（秒）：到点即收尾，避免遍历超大目录把工具拖到超时
 _DEADLINE_S = 20.0

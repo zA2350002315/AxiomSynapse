@@ -5,7 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from app.state_schema import sp
+from app.services.state_schema import sp
 from synapse_agent.tools import parse_tool_error
 
 

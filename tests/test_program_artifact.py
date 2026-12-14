@@ -35,7 +35,7 @@ from app.graph_runtime import (  # 包裹器 / 前驱查找 / clobber 修复单�
     _wrap_program_node, _program_predecessor, _program_successor,
     _program_route_or, _verify_circuit_break, build_graph,
 )
-from app.ledger import GraphLedger  # 摊销曲线数据来源（program_id 打标 + 真实 baseline）
+from app.infra.ledger import GraphLedger  # 摊销曲线数据来源（program_id 打标 + 真实 baseline）
 
 # 与 graph_runtime._HANDLERS 对齐的已知 handler/router 名（避免导入重型引擎）
 KNOWN = {

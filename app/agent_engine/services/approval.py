@@ -8,7 +8,7 @@ from uuid import NAMESPACE_OID, uuid5
 
 from synapse_agent import SynapseState
 from synapse_agent.keys import INTERRUPT_KEY, TOOL_CALL_KEY
-from app.state_schema import (
+from app.services.state_schema import (
     sp,
     KEY_DEFERRED_CALLS,
     KEY_PENDING_APPROVAL_NODE,

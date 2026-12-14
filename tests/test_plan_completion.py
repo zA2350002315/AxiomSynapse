@@ -17,7 +17,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.prompts import build_planner_prompt  # noqa: E402
+from app.models.prompts import build_planner_prompt  # noqa: E402
 from app.tools_builtin import PlannerOutput  # noqa: E402
 
 

@@ -12,13 +12,13 @@ LLM（DeepSeek 原生 function calling） + ToolRegistry（MCP 外部工具） +
 """
 from __future__ import annotations
 from app.config import get_config
-from app.state_schema import (
+from app.services.state_schema import (
     sp,
     KEY_DEFERRED_CALLS,
     KEY_PENDING_APPROVAL_NODE,
     KEY_PROGRAM_CALL_PENDING,
 )
-from app.errors import (
+from app.infra.errors import (
     SynapseError, TransientError, PermanentError, StateError,
     ErrorContext, classify_error, is_retryable, log_error,
     make_error_response, transient_error, permanent_error, state_error,
@@ -39,9 +39,9 @@ from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger("synapse_agent.agent_engine")
 
-from app.models_config import configured_default_model  # 蒸馏兜底模型：用户设定的可用默认
+from app.models.models_config import configured_default_model  # 蒸馏兜底模型：用户设定的可用默认
 
-from app.storage import db_path as _db_path
+from app.infra.storage import db_path as _db_path
 
 # 会话持久化默认库（统一经 app.storage 解析，SA_CHECKPOINT_DB 可覆盖）
 _DEFAULT_CHECKPOINT_DB = str(_db_path("checkpoint"))
@@ -67,15 +67,15 @@ from synapse_agent.keys import (
     ENGINE_WARNS_KEY, INTERRUPT_KEY, LAST_MODEL_KEY, LAST_TOOL_CALL_KEY,
     LAST_USAGE_KEY, NODE_DETAIL_KEY, TOOL_CALL_KEY,
 )
-from app.mcp_adapter import MCPToolAdapter
-from app.mcp_servers import build_adapters, load_env
-from app.memory_store import MemoryStore, TRUSTED_SOURCES
-from app.transcript_store import TranscriptStore
-from app.builtin_tools import extract_image_urls  # 生图结果链接收集（builtin_tools re-export自 image_backends）
-from app.ledger import GraphLedger  # 编译范式成本账本（订阅图钩子，零侵入）
-from app.hitl_config import load_hitl, VALID_MODES
-from app import skills_lib  # SKILL.md 技能库（L0 索引 / L1 加载，渐进式）
-from app import artifacts  # 产物登记册：终回复代码块采集
+from app.mcp.adapter import MCPToolAdapter
+from app.mcp.servers import build_adapters, load_env
+from app.memory.store import MemoryStore, TRUSTED_SOURCES
+from app.memory.transcript_store import TranscriptStore
+from app.models.image_backends import extract_image_urls  # 生图结果链接收集
+from app.infra.ledger import GraphLedger  # 编译范式成本账本（订阅图钩子，零侵入）
+from app.services.hitl_config import load_hitl, VALID_MODES
+from app.services import skills_lib# SKILL.md 技能库（L0 索引 / L1 加载，渐进式）
+from app.services import artifacts# 产物登记册：终回复代码块采集
 from app.agent_engine.program_mixin import ProgramMixin
 from app.agent_engine.session_mixin import SessionMixin
 from app.agent_engine.tools_mixin import ToolsMixin
@@ -99,14 +99,14 @@ from app.agent_engine.finalize_mixin import (  # noqa: F401
 
 
 
-from app.structured import (
+from app.services.structured import (
     StructuredOutputError,
     ToolContext,
     validate_json,
     with_context,
 )  # 结构化输出校验 + 依赖注入（对标 Pydantic AI）
 from pydantic import BaseModel, Field
-from app.write_ops import (  # 写/查询判定单一真源
+from app.services.write_ops import (  # 写/查询判定单一真源
     is_query_request as _is_query_request,
     is_write_action as _is_write_action,
 )
@@ -141,11 +141,6 @@ from app.tools_builtin import (
     _session_used_tools,
     _last_user_text,
     SUMMARY_PROMPT,
-    task_create,
-    task_status,
-    task_progress,
-    task_resume,
-    task_done,
     list_skills,
     find_skill,
     load_skill,
@@ -171,7 +166,7 @@ from app.tools_builtin import (
     estimate_tokens,
     register_builtin_tools,  # 内建工具注册收敛（2026-09-02 专项重构：不再逐一 import 具体工具）
 )
-from app import session_io
+from app.memory import session_io
 # 语义循环检测常量与辅助函数（graph_runtime 不反向依赖本模块 → 无循环导入）
 from app.graph_runtime import (
     build_graph,
@@ -353,7 +348,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
     # —— 语义检索装配（M5 混合检索）：fastembed 进程内优先 / Ollama 兜底，不可用自动旁路 ——
     def _init_embedding(self) -> None:
         try:
-            from app.embed_client import make_embed_fn
+            from app.models.embed_client import make_embed_fn
             _fn = make_embed_fn()
             if _fn:
                 self._memory.set_embed_fn(_fn)
@@ -558,12 +553,6 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
         self.registry.register(load_skill)
         self.registry.register(read_skill_file)
         self.registry.register(run_skill_script)
-        # 长程任务编排工具（multi-day：建任务/汇报/续跑）
-        self.registry.register(task_create)
-        self.registry.register(task_status)
-        self.registry.register(task_progress)
-        self.registry.register(task_resume)
-        self.registry.register(task_done)
 
         # 依赖注入：会话级 ToolContext（每轮 run 更新 thread_id/model），session_info 工具演示注入
         self._tool_ctx = ToolContext(agent=self, env=self._env, started_at=time.time())
@@ -609,7 +598,7 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
                 ),
             )
             # 多模型自动注册：env 中存在对应 key 即接入（解除"仅 DeepSeek"印象）
-        from app.llm_registry import build_router_from_env
+        from app.models.llm_registry import build_router_from_env
 
         build_router_from_env(self.router, self._env, self.model)
 

@@ -8,7 +8,7 @@
 """
 import asyncio
 
-from app import session_io
+from app.memory import session_io
 from synapse_agent import SynapseState
 
 

@@ -114,7 +114,7 @@ def flatten_msg(m: dict) -> str:
     if isinstance(c, str):
         return c
     if isinstance(c, list):
-        from app import file_ingest
+        from app.services import file_ingest
         parts = []
         for item in c:
             if not isinstance(item, dict):
@@ -135,13 +135,13 @@ def flatten_msg(m: dict) -> str:
 # ============================================================================
 
 def current_workdir() -> str:
-    from app import sandbox
+    from app.infra import sandbox
     return str(sandbox._workdir())
 
 
 def persist_env_key(key: str, value: str) -> None:
     """把 KEY=value 写入 .env（存在则替换该行，保持其它内容）。"""
-    from app.mcp_servers import ENV_PATH
+    from app.mcp.servers import ENV_PATH
     lines: list = []
     if ENV_PATH.exists():
         lines = ENV_PATH.read_text(encoding="utf-8").splitlines()
@@ -161,7 +161,7 @@ def set_workdir(raw: str) -> Optional[str]:
     任意绝对路径（自动创建）；空值恢复默认 <项目>/workspace。同步更新
     MCP_FILESYSTEM_ALLOW_LIST 并运行时重启 filesystem MCP adapter。
     """
-    from app import sandbox
+    from app.infra import sandbox
     raw = raw.strip().strip('"').strip("'")
     # mojibake 兜底：UTF-8 被误读为 GBK 时转回
     try:
@@ -178,120 +178,88 @@ def set_workdir(raw: str) -> Optional[str]:
     except (OSError, ValueError) as exc:
         return f"工作目录不可用：{exc}"
 
-    existing_dirs = [d.strip() for d in
-                     os.environ.get("MCP_FILESYSTEM_ALLOW_LIST", "").split(";")
-                     if d.strip()]
-    if workdir_str not in existing_dirs:
-        existing_dirs.append(workdir_str)
-    new_allow = ";".join(existing_dirs)
-    os.environ["MCP_FILESYSTEM_ALLOW_LIST"] = new_allow
-
     try:
         persist_env_key("SA_WORKDIR", raw)
-        persist_env_key("MCP_FILESYSTEM_ALLOW_LIST", new_allow)
     except OSError as exc:
         return f"已即时生效但写入 .env 失败：{exc}"
-
-    # 运行时重启 filesystem MCP adapter
-    try:
-        from app.bootstrap import AGENT, run_async
-        from app.mcp_servers import build_adapters, _mcp_cmd  # noqa: F401
-        from app.mcp_adapter import MCPToolAdapter
-        try:
-            run_async(AGENT.remove_mcp_adapter("filesystem"))
-        except Exception:  # noqa: BLE001
-            pass
-        env = {**os.environ}
-        dirs = [d.strip() for d in env.get("MCP_FILESYSTEM_ALLOW_LIST", "").split(";")
-                if d.strip()]
-        existing = [d for d in dirs if Path(d).is_dir()]
-        if existing:
-            new_adapter = MCPToolAdapter(
-                _mcp_cmd("@modelcontextprotocol/server-filesystem", existing),
-                name="filesystem",
-            )
-            run_async(AGENT.add_mcp_adapter(new_adapter))
-    except Exception as exc:  # noqa: BLE001
-        return f"工作目录已更新，但 filesystem MCP 重启失败（需重启服务）：{exc}"
     return None
 
 
 # ============================================================================
-# 鉴权依赖（原 fastapi_adapter.get_auth_ctx）
+# 轻量单人本机安全与限流（默认本机免登录；配置 SA_API_TOKEN 时启用 Bearer 校验）
 # ============================================================================
 
+from collections import deque
+from contextvars import ContextVar
+import threading
+
+execution_owner: ContextVar[str] = ContextVar("execution_owner", default="local")
+_RATE_BUCKETS: dict[str, deque[float]] = {}
+_RATE_LOCK = threading.Lock()
+
+
+def allow_request(key: str, limit_per_minute: int) -> bool:
+    """进程内滑动窗口限流；limit <= 0 表示关闭。"""
+    if limit_per_minute <= 0:
+        return True
+    now = time.monotonic()
+    cutoff = now - 60.0
+    with _RATE_LOCK:
+        q = _RATE_BUCKETS.setdefault(key, deque())
+        while q and q[0] <= cutoff:
+            q.popleft()
+        if len(q) >= limit_per_minute:
+            return False
+        q.append(now)
+        return True
+
+
 def authenticate(connection):
-    """Resolve one identity for HTTP and WebSocket entry points."""
+    """单人本机身份解析：本机回环放行；若配置 SA_API_TOKEN 则要求 Bearer 匹配。"""
     import copy
     import hmac
     from app.bootstrap import get_context
-    from app.config import get_config
 
     ctx = copy.copy(get_context())
-    ctx.api_key = None
-    ctx.api_key_id = None
-    ctx.user_id = None
-    ctx.user_role = "restricted"
+    ctx.user_id = "local"
+    ctx.user_role = "admin"
+
+    expected_token = os.environ.get("SA_API_TOKEN", "").strip()
     header = connection.headers.get("authorization", "")
     token = header[7:].strip() if header.lower().startswith("bearer ") else ""
     if connection.scope["type"] == "websocket" and not token:
-        token = connection.query_params.get("api_key") or connection.query_params.get("token") or ""
-    if token.startswith("sk-"):
-        from app.security.api_keys import get_api_key_manager
-        mgr = get_api_key_manager()
-        with mgr._lock:
-            key = mgr.validate_key(token)
-            if key is None:
-                raise HTTPException(401, "无效或已过期的 API Key")
-            if not key.check_rate_limit():
-                retry = 60 - int(time.time()) % 60
-                raise HTTPException(429, "请求过于频繁", headers={"Retry-After": str(retry)})
-            key.increment_usage()
-        ctx.api_key, ctx.api_key_id = key, key.key_id
-        ctx.user_id, ctx.user_role = key.user_id, key.role
-    elif token and ctx.a2a_token and hmac.compare_digest(token, ctx.a2a_token):
-        ctx.user_id = "a2a"
-    elif token:
-        from app.security.auth import get_auth_manager
-        manager = get_auth_manager()
-        payload = manager.verify_token(token)
-        user = manager.get_user_by_id(payload.get("sub")) if payload and payload.get("type") == "access" else None
-        if user is None or user.disabled:
-            raise HTTPException(401, "Token 无效或已过期")
-        ctx.user_id = user.user_id
-        ctx.user_role = "admin" if user.role == "admin" else "restricted"
-    elif (connection.client and connection.client.host in ("127.0.0.1", "::1")) and not get_config().security.enable_auth:
-        ctx.user_id, ctx.user_role = "local", "admin"
-    else:
-        raise HTTPException(401, "缺少或错误的认证凭证")
-    return ctx
+        token = connection.query_params.get("token") or ""
+
+    if expected_token:
+        if not token or not hmac.compare_digest(token, expected_token):
+            raise HTTPException(401, "缺少或错误的访问令牌（SA_API_TOKEN）")
+        return ctx
+
+    client_host = connection.client.host if connection.client else ""
+    if client_host in ("127.0.0.1", "::1", "localhost", "testclient", ""):
+        return ctx
+    raise HTTPException(401, "非本机访问需配置 SA_API_TOKEN")
 
 
 async def get_auth_ctx(request: Request):
-    from app.security.context import execution_owner, execution_role
     ctx = getattr(request.state, "auth_ctx", None)
     if ctx is None:
         ctx = authenticate(request)
         request.state.auth_ctx = ctx
-    execution_role.set(ctx.user_role)
     execution_owner.set(ctx.user_id)
     return ctx
 
 
 async def get_admin_ctx(request: Request):
-    ctx = await get_auth_ctx(request)
-    if ctx.user_role != "admin":
-        raise HTTPException(403, "此操作需要管理员权限")
-    return ctx
+    return await get_auth_ctx(request)
 
 
 async def authenticate_websocket(websocket):
     from urllib.parse import urlsplit
     from app.config import get_config
-    from app.security.context import execution_owner, execution_role
+
     origin = websocket.headers.get("origin")
     allowed = get_config().security.cors_origins_list
-    # Same-origin remains valid when the UI uses the configured local service port.
     same_origin = False
     if origin:
         parsed = urlsplit(origin)
@@ -299,6 +267,5 @@ async def authenticate_websocket(websocket):
     if origin and not same_origin and origin not in allowed:
         raise HTTPException(403, "WebSocket Origin 不允许")
     ctx = authenticate(websocket)
-    execution_role.set(ctx.user_role)
     execution_owner.set(ctx.user_id)
     return ctx

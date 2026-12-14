@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import skills_lib  # noqa: E402
+from app.services import skills_lib# noqa: E402
 
 
 @pytest.fixture
@@ -25,7 +25,7 @@ def _isolate(tmp_path, monkeypatch):
 
 def _mk_skill(name: str, source: str = "local", body: str = None) -> str:
     """在项目技能目录建技能。返回技能名。"""
-    import app.skills_lib as sl
+    import app.services.skills_lib as sl
     d = sl._project_skills_dir() / name
     d.mkdir(parents=True, exist_ok=True)
     b = body or (

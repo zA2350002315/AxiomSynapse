@@ -2,9 +2,9 @@
 """模型 / 配置 / 设置 / 子 Agent 域 HTTP 路由（原生 FastAPI）。"""
 from fastapi import Depends, Request
 
-from app.http_utils import (body_json, current_workdir, fail, get_auth_ctx, get_admin_ctx,
+from app.infra.http_utils import (body_json, current_workdir, fail, get_auth_ctx, get_admin_ctx,
                             ok, set_workdir)
-from app.models_config import configured_default_model
+from app.models.models_config import configured_default_model
 from app.bootstrap import await_engine
 
 
@@ -15,55 +15,6 @@ async def handle_models(request: Request, ctx=Depends(get_auth_ctx)):
         "models": agent.router.available_models() if agent and agent.router else [],
         "default": configured_default_model() or None,
     })
-
-
-async def handle_automations(request: Request, ctx=Depends(get_admin_ctx)):
-    """GET /api/automations —— 定时任务列表。"""
-    from app import automation_store
-    return ok({"automations": automation_store.list_all()})
-
-
-async def handle_automations_post(request: Request, ctx=Depends(get_admin_ctx)):
-    """POST /api/automations —— 创建 / 启停 / 立即执行。"""
-    from app import automation_store
-    body = await body_json(request)
-    name = str(body.get("name") or "").strip()
-    if not name:
-        return fail(400, "缺少 name", "INVALID_PARAM")
-    try:
-        if body.get("run"):
-            import time as _t
-            if not automation_store.get_by_name(name):
-                return fail(404, f"任务「{name}」不存在", "NOT_FOUND")
-            conn = automation_store._conn()
-            try:
-                conn.execute("UPDATE automations SET next_run=? WHERE name=?",
-                             (_t.time(), name))
-                conn.commit()
-            finally:
-                conn.close()
-        elif "enabled" in body and body.get("enabled") is not None \
-                and not body.get("prompt") and not body.get("schedule"):
-            if automation_store.set_enabled(name, bool(body.get("enabled"))) is None:
-                return fail(404, f"任务「{name}」不存在", "NOT_FOUND")
-        else:
-            automation_store.create(name, str(body.get("prompt") or ""),
-                                    str(body.get("schedule") or ""))
-    except ValueError as exc:
-        return fail(400, str(exc), "INVALID_PARAM")
-    return ok({"automations": automation_store.list_all()})
-
-
-async def handle_automations_delete(request: Request, ctx=Depends(get_admin_ctx)):
-    """DELETE /api/automations?name=<id> —— 删除定时任务。"""
-    from app import automation_store
-    name = request.query_params.get("name", "").strip()
-    if not name:
-        return fail(400, "缺少 name 参数", "INVALID_PARAM")
-    deleted = automation_store.delete(name)
-    if deleted:
-        return ok({"automations": automation_store.list_all()})
-    return fail(404, "任务不存在", "NOT_FOUND")
 
 
 def _sanitize_providers(providers: dict) -> dict:
@@ -78,8 +29,8 @@ def _sanitize_providers(providers: dict) -> dict:
 
 
 def _models_config_payload(data: dict, agent) -> dict:
-    from app.models_config import model_context_window, WIRE_APIS
-    from app.session_io import effective_context_budget
+    from app.models.models_config import model_context_window, WIRE_APIS
+    from app.memory.session_io import effective_context_budget
     from app.config import get_config
     return {
         "providers": _sanitize_providers(data.get("providers", {})),
@@ -100,7 +51,7 @@ async def handle_models_config_get(request: Request, ctx=Depends(get_admin_ctx))
         return fail(503, "agent 未就绪", "SERVICE_UNAVAILABLE",
                     details={"detail": err})
     try:
-        from app.models_config import load_models
+        from app.models.models_config import load_models
         return ok(_models_config_payload(load_models(), ctx.agent))
     except Exception as exc:  # noqa: BLE001
         return fail(500, str(exc), "INTERNAL_ERROR")
@@ -120,9 +71,9 @@ async def handle_models_config_post(request: Request, ctx=Depends(get_admin_ctx)
                     details={"hint": "请设置 SA_SECURITY__ALLOW_MODEL_CONFIG_EDIT=true 开启编辑"})
     body = await body_json(request)
     try:
-        from app.models_config import (upsert_provider, upsert_model,
+        from app.models.models_config import (upsert_provider, upsert_model,
                                       set_default_model, load_models)
-        from app.llm_registry import register_custom_models
+        from app.models.llm_registry import register_custom_models
         agent = ctx.agent
         if body.get("provider"):
             data = upsert_provider(body["provider"])
@@ -137,11 +88,11 @@ async def handle_models_config_post(request: Request, ctx=Depends(get_admin_ctx)
         if "default_model" in body:
             data = set_default_model(body.get("default_model") or None)
             if agent.router:
-                from app.llm_registry import hot_reload_router
+                from app.models.llm_registry import hot_reload_router
                 hot_reload_router(agent.router, data.get("default_model"))
             return ok(_models_config_payload(data, agent))
         if body.get("connection"):
-            from app.models_config import upsert_connection
+            from app.models.models_config import upsert_connection
             data = upsert_connection(body["connection"])
             if agent.router:
                 register_custom_models(agent.router, data)
@@ -159,7 +110,7 @@ async def handle_models_discover(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/models/discover —— 调 /v1/models 自动发现模型列表。"""
     body = await body_json(request)
     try:
-        from app.models_config import discover_models
+        from app.models.models_config import discover_models
         url = (body.get("url") or "").strip()
         if not url:
             return fail(400, "缺少 url 参数", "INVALID_PARAM")
@@ -174,7 +125,7 @@ async def handle_models_test(request: Request, ctx=Depends(get_admin_ctx)):
     """POST /api/models/test —— 保存前最小 chat 实测（fail-closed）。"""
     body = await body_json(request)
     try:
-        from app.models_config import test_connection
+        from app.models.models_config import test_connection
         url = (body.get("url") or "").strip()
         if not url:
             return fail(400, "缺少 url 参数", "INVALID_PARAM")
@@ -205,8 +156,8 @@ async def handle_models_config_delete(request: Request, ctx=Depends(get_admin_ct
     if not mid:
         return fail(400, "缺少 id 参数", "INVALID_PARAM")
     try:
-        from app.models_config import delete_provider, delete_model, delete_connection
-        from app.llm_registry import hot_reload_router
+        from app.models.models_config import delete_provider, delete_model, delete_connection
+        from app.models.llm_registry import hot_reload_router
         agent = ctx.agent
         if kind == "provider":
             data = delete_provider(mid)
@@ -222,7 +173,7 @@ async def handle_models_config_delete(request: Request, ctx=Depends(get_admin_ct
                        "models": data.get("models", [])})
         data = delete_model(mid)
         if agent.router:
-            from app.llm_registry import hot_reload_router
+            from app.models.llm_registry import hot_reload_router
             hot_reload_router(agent.router, data.get("default_model"))
         return ok({"models": data.get("models", [])})
     except Exception as exc:  # noqa: BLE001
@@ -231,7 +182,7 @@ async def handle_models_config_delete(request: Request, ctx=Depends(get_admin_ct
 
 async def handle_image_config_get(request: Request, ctx=Depends(get_admin_ctx)):
     """GET /api/image-config —— 生图配置（读取即脱敏）。"""
-    from app.image_config import load_config
+    from app.models.image_config import load_config
     data = load_config()
     for _b in (data.get("backends") or {}).values():
         if isinstance(_b, dict) and _b.get("api_key"):
@@ -243,7 +194,7 @@ async def handle_image_config_post(request: Request, ctx=Depends(get_admin_ctx))
     """POST /api/image-config —— 增改生图后端。"""
     body = await body_json(request)
     try:
-        from app.image_config import upsert_backend, set_default
+        from app.models.image_config import upsert_backend, set_default
         if body.get("backend"):
             data = upsert_backend(body["backend"])
             return ok({"backends": _sanitize_providers(data.get("backends", {})),
@@ -265,7 +216,7 @@ async def handle_image_config_delete(request: Request, ctx=Depends(get_admin_ctx
     if not bid:
         return fail(400, "缺少 id 参数", "INVALID_PARAM")
     try:
-        from app.image_config import delete_backend
+        from app.models.image_config import delete_backend
         data = delete_backend(bid)
         return ok({"backends": _sanitize_providers(data.get("backends", {})),
                    "default": data.get("default")})
@@ -274,7 +225,7 @@ async def handle_image_config_delete(request: Request, ctx=Depends(get_admin_ctx
 
 
 def _settings_payload(agent) -> dict:
-    from app.settings_store import load_runtime_settings
+    from app.services.settings_store import load_runtime_settings
     from app.agent_engine.guard_mixin import (get_lock_thresholds,
                                               _LOCK_TIER_PRESETS)
     rs = load_runtime_settings()
@@ -309,13 +260,13 @@ async def handle_settings_post(request: Request, ctx=Depends(get_admin_ctx)):
     if body.get("max_steps") is not None:
         try:
             agent.set_max_steps(int(body["max_steps"]))
-            from app.settings_store import save_runtime_settings
+            from app.services.settings_store import save_runtime_settings
             save_runtime_settings(max_steps=agent.max_steps)
         except (TypeError, ValueError):
             return fail(400, "max_steps 必须是整数", "INVALID_PARAM")
     if body.get("hitl_mode") is not None:
         agent.set_hitl_mode(str(body["hitl_mode"]))
-        from app.hitl_config import save_hitl
+        from app.services.hitl_config import save_hitl
         save_hitl(agent.hitl_mode)
     if body.get("max_context_tokens") is not None:
         try:
@@ -324,7 +275,7 @@ async def handle_settings_post(request: Request, ctx=Depends(get_admin_ctx)):
                 return fail(400, "max_context_tokens 需不少于 2000，并与模型实际窗口匹配",
                             "INVALID_PARAM")
             agent.max_context_tokens = v
-            from app.settings_store import save_runtime_settings
+            from app.services.settings_store import save_runtime_settings
             save_runtime_settings(max_context_tokens=v)
         except (TypeError, ValueError):
             return fail(400, "max_context_tokens 必须是整数", "INVALID_PARAM")
@@ -333,73 +284,13 @@ async def handle_settings_post(request: Request, ctx=Depends(get_admin_ctx)):
         if tier not in ("weak", "medium", "strict"):
             return fail(400, "tool_lock_tier 必须是 weak/medium/strict",
                         "INVALID_PARAM")
-        from app.settings_store import save_runtime_settings
+        from app.services.settings_store import save_runtime_settings
         save_runtime_settings(tool_lock_tier=tier)
     if body.get("workdir") is not None:
         werr = set_workdir(str(body["workdir"]))
         if werr:
             return fail(400, werr, "INVALID_PARAM")
     return ok(_settings_payload(agent))
-
-
-async def handle_workers_get(request: Request, ctx=Depends(get_admin_ctx)):
-    """GET /api/workers —— 子 Agent 配置列表 + 运行状态。"""
-    from app.workers_mgr import AVAILABLE_TOOLS
-    return ok({
-        "workers": ctx.svc.load_workers(),
-        "running": ctx.workers.running(),
-        "available_tools": [
-            {"name": t["name"], "desc": t["desc"], "readonly": t["readonly"]}
-            for t in AVAILABLE_TOOLS
-        ],
-    })
-
-
-async def handle_worker_save(request: Request, ctx=Depends(get_admin_ctx)):
-    """POST /api/workers —— 创建/更新子 Agent（即时生效）。"""
-    body = await body_json(request)
-    wid = str(body.get("id") or "").strip()
-    if not wid or not all(c.isalnum() or c in "_-" for c in wid):
-        return fail(400, "id 必须为非空 ASCII（字母数字/_/-）", "INVALID_PARAM")
-    cfg = {
-        "id": wid,
-        "name": str(body.get("name") or wid).strip()[:20],
-        "prompt": str(body.get("prompt") or "").strip()[:2000],
-        "tools": [t for t in body.get("tools", []) if isinstance(t, str)],
-        "enabled": bool(body.get("enabled", True)),
-        "model": str(body.get("model") or "").strip()[:60],
-    }
-    if not cfg["prompt"]:
-        return fail(400, "prompt 不能为空（子 Agent 的职责描述）", "INVALID_PARAM")
-    items = ctx.svc.load_workers()
-    idx = next((i for i, c in enumerate(items) if c.get("id") == wid), None)
-    if idx is None:
-        items.append(cfg)
-    else:
-        items[idx] = cfg
-    ctx.svc.save_workers(items)
-    try:
-        if cfg["enabled"]:
-            if wid in ctx.workers.running():
-                await await_engine(ctx.workers.stop(ctx.agent, wid))
-            await await_engine(ctx.workers.start(ctx.agent, cfg))
-        else:
-            await await_engine(ctx.workers.stop(ctx.agent, wid))
-    except Exception as exc:  # noqa: BLE001
-        return fail(502, f"子 Agent 应用失败: {exc}", "INTERNAL_ERROR")
-    return ok({"worker": cfg, "running": ctx.workers.running()})
-
-
-async def handle_worker_delete(request: Request, ctx=Depends(get_admin_ctx)):
-    """DELETE /api/workers?id= —— 删除子 Agent 配置并停止运行。"""
-    wid = request.query_params.get("id", "")
-    if not wid:
-        return fail(400, "缺少 id 参数", "INVALID_PARAM")
-    items = [c for c in ctx.svc.load_workers() if c.get("id") != wid]
-    ctx.svc.save_workers(items)
-    await await_engine(ctx.workers.stop(ctx.agent, wid))
-    return ok({"running": ctx.workers.running()})
-
 
 
 # ============================================================================

@@ -114,67 +114,6 @@ async def _chat_with_retry(coro_factory, retries: int) -> Any:
     raise last_exc  # 理论不可达（attempt 到 retries 时已 raise）
 
 
-async def _call_with_limits(owner: str, call: Callable[[], Awaitable[Any]],
-                            messages: Any, options: Dict[str, Any],
-                            default_max_output_tokens: Any = None) -> Any:
-    from app.security.limits import (
-        DailyTokenLimitExceeded, acquire_model_slot, estimate_token_reservation,
-        record_daily_token_usage, release_daily_token_reservation,
-        release_model_slot, reserve_daily_token_usage,
-    )
-
-    slot = acquire_model_slot()
-    if slot is False:
-        raise NonRetryableError("并发模型调用已达上限，请稍后重试")
-
-    async def _run():
-        reservation_id = None
-        try:
-            reservation_id = await asyncio.to_thread(
-                reserve_daily_token_usage,
-                owner,
-                estimate_token_reservation(
-                    messages, options,
-                    options.get("max_tokens") or options.get("max_completion_tokens")
-                    or default_max_output_tokens),
-            )
-            try:
-                result = await call()
-            except BaseException:
-                if reservation_id:
-                    await asyncio.to_thread(release_daily_token_reservation, reservation_id)
-                    reservation_id = None
-                raise
-            metered = await asyncio.to_thread(
-                record_daily_token_usage, owner, getattr(result, "usage", None),
-                reservation_id=reservation_id)
-            reservation_id = None
-            if not metered:
-                raise DailyTokenLimitExceeded(
-                    "模型服务未返回 Token 用量，今日模型调用已停止")
-            return result
-        except DailyTokenLimitExceeded as exc:
-            raise NonRetryableError(str(exc)) from exc
-
-    task = asyncio.create_task(_run())
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        if slot:
-            def _release_after_completion(completed):
-                try:
-                    completed.exception()
-                except asyncio.CancelledError:
-                    pass
-                release_model_slot()
-            task.add_done_callback(_release_after_completion)
-            slot = None
-        raise
-    finally:
-        if slot:
-            release_model_slot()
-
-
 class LLMRouter:
     """统一多模型路由：按模型名将请求分发到已注册的 BaseLLMAdapter。
 
@@ -214,25 +153,12 @@ class LLMRouter:
     async def chat(self, messages: List[Dict[str, Any]], model: Optional[str] = None,
                    retries: int = _MAX_LLM_RETRIES, **kwargs: Any) -> LLMResult:
         """统一调用：429/5xx/网络错误 → 指数退避重试（最多 retries 次）。"""
-        from app.security.context import execution_owner
         adapter = self.adapter_for(model)
-        _m = model or self._default_model
-        _t0 = time.perf_counter()
-        owner = execution_owner.get()
 
         async def _call():
             return await adapter.chat(messages, **kwargs)
 
-        try:
-            result = await _call_with_limits(
-                owner, lambda: _chat_with_retry(_call, retries), messages, kwargs,
-                getattr(adapter, "max_tokens", None))
-        except Exception:
-            _record_llm(_m, "error", time.perf_counter() - _t0, None)
-            raise
-        _record_llm(_m, "success", time.perf_counter() - _t0,
-                     getattr(result, "usage", None))
-        return result
+        return await _chat_with_retry(_call, retries)
 
     async def stream_chat(
         self,
@@ -243,15 +169,8 @@ class LLMRouter:
         retries: int = _MAX_LLM_RETRIES,
         **kwargs: Any,
     ) -> LLMResult:
-        """流式调用（透传 on_token / on_reasoning 增量回调）+ 同样退避重试。
-
-        流式特殊约束：一旦有增量已上抛（content 或 reasoning），失败后**禁止重试**——
-        重试会从头重新流式输出，客户端收到整段重复文本（思考亦复读）。仅在尚未输出
-        任何增量时（如首包前失败）才允许走退避重试。
-        """
-        from app.security.context import execution_owner
+        """流式调用（透传 on_token / on_reasoning 增量回调）+ 同样退避重试。"""
         adapter = self.adapter_for(model)
-        owner = execution_owner.get()
         emitted = {"v": False}
 
         def _guarded(tok: str) -> None:
@@ -275,21 +194,4 @@ class LLMRouter:
                         "stream partially emitted; retry would duplicate output") from None
                 raise
 
-        return await _call_with_limits(
-            owner, lambda: _chat_with_retry(_call, retries), messages, kwargs,
-            getattr(adapter, "max_tokens", None))
-
-
-# ============================================================================
-# 第 3 层：功能节点层（可插拔 Functional Nodes）
-# ============================================================================
-
-
-def _record_llm(model: Optional[str], status: str, duration: float,
-                usage: Any) -> None:
-    """记录 LLM 调用 Prometheus 指标（未安装 prometheus_client 时静默）。"""
-    try:
-        from app.metrics import record_llm_call
-        record_llm_call(model or "unknown", status, duration, usage)
-    except Exception:  # noqa: BLE001
-        pass
+        return await _chat_with_retry(_call, retries)

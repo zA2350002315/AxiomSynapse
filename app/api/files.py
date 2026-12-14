@@ -6,7 +6,7 @@ from pathlib import Path
 
 from fastapi import Depends, Request
 
-from app.http_utils import fail, get_auth_ctx, ok
+from app.infra.http_utils import fail, get_auth_ctx, ok
 
 
 async def handle_browse(request: Request, ctx=Depends(get_auth_ctx)):
@@ -39,7 +39,7 @@ async def handle_browse(request: Request, ctx=Depends(get_auth_ctx)):
 
 async def handle_browse_post(request: Request, ctx=Depends(get_auth_ctx)):
     """POST /api/browse —— {action:"mkdir", path} 新建文件夹。"""
-    from app.http_utils import body_json
+    from app.infra.http_utils import body_json
     body = await body_json(request)
     act = body.get("action")
     if act == "mkdir":
@@ -57,7 +57,7 @@ async def handle_browse_post(request: Request, ctx=Depends(get_auth_ctx)):
 
 async def handle_upload(request: Request, ctx=Depends(get_auth_ctx)):
     """POST /api/upload（multipart/form-data: file + thread_id）—— 保存到工作目录 + 提取预览。"""
-    from app import file_ingest
+    from app.services import file_ingest
     try:
         form = await request.form()
         thread_id = (form.get("thread_id") or "default").strip()[:64]

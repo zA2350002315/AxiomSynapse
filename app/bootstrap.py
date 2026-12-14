@@ -36,12 +36,8 @@ from typing import Any, Dict, Optional
 import urllib.error
 import urllib.request
 
-from app.a2a_server import build_agent_card, dispatch
-from app.state_schema import sp
-from app.a2a_registry import A2ARegistry
-from app.integration import init_all_integrations
-from app.log_ring import _LOG_RING, _RING_LOCK, _mask_log
-from app.workers_mgr import load_workers, save_workers
+from app.services.state_schema import sp
+from app.infra.log_ring import _LOG_RING, _RING_LOCK, _mask_log
 import logging
 
 logger = logging.getLogger(__name__)
@@ -145,7 +141,7 @@ def start_config_watcher():
             if _mtime(mp) != snap["models"]:
                 snap["models"] = _mtime(mp)
                 try:
-                    from app.llm_registry import hot_reload_router
+                    from app.models.llm_registry import hot_reload_router
                     from app.config.models import configured_default_model
                     AGENT.model = configured_default_model() or None
                     ids = hot_reload_router(AGENT.router, AGENT.model)
@@ -183,7 +179,7 @@ def init(force: bool = False) -> None:
     # ------------------------------------------------------------------
     # 1. 加载 .env 配置
     # ------------------------------------------------------------------
-    from app.mcp_servers import load_env
+    from app.mcp.servers import load_env
     for _k, _v in load_env().items():
         os.environ.setdefault(_k, _v)
 
@@ -195,9 +191,6 @@ def init(force: bool = False) -> None:
 
     HOST = os.environ.get("SA_HOST", "127.0.0.1")
     PORT = int(os.environ.get("SA_PORT", "8765"))
-    # P2 还债：非回环绑定 + 默认 JWT 密钥 → 启动前拒绝（在服务监听前检查）
-    from app.security.auth import enforce_jwt_production_policy
-    enforce_jwt_production_policy()
     _SELF_IPS = _get_self_ips()
     from app.app_paths import WEB_DIR  # 只读前端资源（冻结态位于 _MEIPASS）
     os.makedirs(WEB_DIR / "generated", exist_ok=True)
@@ -206,13 +199,13 @@ def init(force: bool = False) -> None:
     SA_A2A_TOKEN = os.environ.get("SA_A2A_TOKEN", "")
 
     # 降级纯聊天用 prompt
-    from app.prompts import build_fallback_prompt as _build
+    from app.models.prompts import build_fallback_prompt as _build
     FALLBACK_PROMPT = _build()
 
     # ------------------------------------------------------------------
     # 3. 日志环初始化（sys.stdout/stderr 拦截）
     # ------------------------------------------------------------------
-    from app.log_ring import _TeeStream
+    from app.infra.log_ring import _TeeStream
     # windowed 冻结（console=False）下 stdout/stderr 为 None：落盘到日志文件
     if sys.stdout is None:
         from app.app_paths import LOG_DIR
@@ -228,7 +221,7 @@ def init(force: bool = False) -> None:
     # 统一日志格式（SA_LOG_FORMAT=json|text，默认 text）：在 stdout 包装后初始化，
     # 保证 handler 落到 TeeStream（可落盘可回显）。
     try:
-        from app.logging_config import setup_service_logging
+        from app.infra.logging_config import setup_service_logging
         setup_service_logging()
     except Exception as _le:  # noqa: BLE001 - 日志配置失败不阻塞启动
         logger.info(f"[bootstrap] 日志配置初始化失败: {_le}")
@@ -253,11 +246,11 @@ def init(force: bool = False) -> None:
     # ------------------------------------------------------------------
     global _RT_SETTINGS, AGENT, WORKERS, AGENT_STARTED, AGENT_START_ERROR
 
-    from app.settings_store import load_runtime_settings
-    from app.hitl_config import load_hitl
-    from app.models_config import configured_default_model
+    from app.services.settings_store import load_runtime_settings
+    from app.services.hitl_config import load_hitl
+    from app.models.models_config import configured_default_model
     from app.agent_engine import ToolAgent
-    from app.config_loader import get_setting
+    from app.services.config_loader import get_setting
 
     _RT_SETTINGS = load_runtime_settings()
 
@@ -279,12 +272,6 @@ def init(force: bool = False) -> None:
         memory_path=os.environ.get("SA_MEMORY_PATH"),
         checkpoint_path=os.environ.get("SA_CHECKPOINT_DB"),
     )
-
-    # 子 Agent 动态管理器
-    from app.workers_mgr import WorkerManager
-    WORKERS = WorkerManager()
-    import app.runtime
-    app.runtime.WORKERS = WORKERS
 
     start_config_watcher()
     AGENT_STARTED = False
@@ -310,7 +297,7 @@ def init(force: bool = False) -> None:
 
     # 数据库维护：TTL 清理旧 transcripts/ledger/checkpoints + VACUUM
     try:
-        from app.db_maintenance import run_all_maintenance
+        from app.infra.db_maintenance import run_all_maintenance
         _maint = run_all_maintenance()
         logger.info(f"[bootstrap] 数据库维护完成: {_maint}")
     except Exception as _e:
@@ -320,15 +307,8 @@ def init(force: bool = False) -> None:
     # 9. 会话恢复检测（任务5）：把上次标记为 running 的会话标记为 interrupted
     # ------------------------------------------------------------------
     try:
-        from app import session_checkpoint as _sc
+        from app.memory import session_checkpoint as _sc
         _sc.setup_shutdown_hooks()
-        # 整合到现有 GracefulShutdownManager：优雅关闭前落盘所有进行中会话
-        try:
-            from app.graceful_shutdown import get_shutdown_manager
-            get_shutdown_manager().register_shutdown_callback(
-                _sc._save_all_active_on_shutdown)
-        except Exception:
-            pass
         _n = _sc.mark_interrupted_on_startup()
         if _n > 0:
             logger.info(f"[bootstrap] 检测到 {_n} 个未完成会话，已标记为 interrupted")
@@ -360,7 +340,7 @@ def is_initialized() -> bool:
 
 def build_fallback_prompt(model_name: str = "") -> str:
     """兼容转发：真身在 app/prompts.py（提示词唯一真源）。"""
-    from app.prompts import build_fallback_prompt as _build
+    from app.models.prompts import build_fallback_prompt as _build
     return _build(model_name)
 
 
@@ -518,23 +498,16 @@ class _Services:
 
     def __init__(self):
         self.AGENT = AGENT
-        self.WORKERS = WORKERS
         self.ensure_agent = ensure_agent
         self.run_async = run_async
         self.call_deepseek = call_deepseek
         self._RUNNING = _RUNNING
-        self.A2ARegistry = A2ARegistry
-        self.build_agent_card = build_agent_card
-        self.dispatch = dispatch
         self.HOST = HOST
         self.PORT = PORT
         self._LOG_RING = _LOG_RING
         self._RING_LOCK = _RING_LOCK
         self._mask_log = _mask_log
-        self.load_workers = load_workers
-        self.save_workers = save_workers
         self.build_fallback_prompt = build_fallback_prompt
-        self.replay_manager = None
         self._REQUEST_CACHE = _REQUEST_CACHE
         self.get_request_id = _get_request_id
         self.get_cached_request = _get_cached_request
@@ -615,96 +588,23 @@ def ensure_agent() -> str:
         try:
             names = run_async(AGENT.start("all"))
             AGENT_STARTED = True
-            logger.info(f"[agent] 引擎就绪，注册 {len(names)} 个真实 MCP 工具")
+            logger.info(f"[agent] 引擎就绪，注册 {len(names)} 个工具")
             try:
-                from app.ws_manager import bus
+                from app.infra.ws_manager import bus
                 bus.publish("agent", {"status": "ready", "tools": len(names), "ts": time.time()})
             except Exception as e:
                 logger.warning("发布 agent ready WS 事件失败: %s", e)
-            # 初始化新模块集成（RAG / 多智能体 / 预构建工具集 / 可观测性）
-            # 所有集成都通过环境变量控制，默认禁用，不影响现有功能
-            _durable_executor = None
-            try:
-                _integration_result = init_all_integrations(AGENT.registry, agent_getter=lambda: AGENT)
-                _durable_executor = _integration_result.get("durable_execution", {}).get("task_executor")
-                _total_extra = (len(_integration_result.get("extra_tools", []))
-                               + len(_integration_result.get("rag_tools", []))
-                               + len(_integration_result.get("orchestration_tools", [])))
-                if _total_extra > 0:
-                    logger.info(f"[integration] 额外工具注册完成: {_total_extra} 个")
-                # 保存会话回放管理器到共享状态
-                _obs = _integration_result.get("observability", {})
-                if "replay_manager" in _obs:
-                    _SVC.replay_manager = _obs["replay_manager"]
-            except Exception as exc:  # noqa: BLE001 - 集成失败不影响主引擎
-                logger.info(f"[integration] 集成初始化失败（不影响主引擎）: {exc}")
-            # 初始化插件管理器（配置插件目录 + 发现插件 + 加载启用的插件）
-            try:
-                from app.plugins import get_plugin_manager
-                plugin_mgr = get_plugin_manager(plugins_dir="data/plugins")
-                plugin_mgr.set_registry(AGENT.registry)
-                manifests = plugin_mgr.discover()
-                loaded = 0
-                for manifest in manifests:
-                    if plugin_mgr.install(manifest):
-                        if manifest.enabled:
-                            if plugin_mgr.enable(manifest.name):
-                                loaded += 1
-                logger.info(f"[plugins] 插件管理器初始化完成：发现 {len(manifests)} 个，加载 {loaded} 个")
-            except Exception as exc:  # noqa: BLE001 - 插件初始化失败不影响主引擎
-                logger.info(f"[plugins] 插件管理器初始化失败（不影响主引擎）: {exc}")
-            # 引擎就绪后同步子 Agent（workers.json 配置驱动，可动态启停）
-            try:
-                run_async(WORKERS.sync(AGENT, load_workers()))
-                logger.info(f"[agent] 子 Agent 同步完成：{WORKERS.running()}")
-            except Exception as exc:  # noqa: BLE001 - 子 Agent 失败不影响主引擎
-                logger.info(f"[agent] 子 Agent 同步失败: {exc}")
-            # 启动扫描程序目录（重启不丢注册表：ProgramRegistry 内存态会因重启归零，
-            # 这里把 programs/*.json 重新逐个过验收门注册；fail-closed 语义不变）
+            # 启动扫描程序目录（重启不丢注册表）
             try:
                 AGENT.scan_programs_dir()
             except Exception as exc:  # noqa: BLE001 - 程序扫描失败不影响主引擎
                 logger.info(f"[agent] 程序目录扫描失败: {exc}")
-            if _durable_executor is not None:
-                try:
-                    recovered = run_async(_durable_executor.recover_on_startup())
-                    logger.info("[durable] 启动恢复已调度 %d 个任务", recovered)
-                except Exception:
-                    logger.exception("[durable] 启动恢复失败")
-            # 本地模型懒加载：不在服务启动时自动启动，用户配置/选择后才启动
-            def _init_local():
-                global _RESTORED_MGR
-                try:
-                    from app.local_llm import get_manager
-                    mgr = get_manager()
-                    _RESTORED_MGR = mgr  # 模块级强引用
-                    # 不在服务启动时自动启动，改成按需启动
-                    logger.info(f"[local-llm] 已初始化，按需启动模式")
-                except Exception as exc:  # noqa: BLE001
-                    logger.info(f"[local-llm] 初始化失败: {exc}")
-            import threading
-            threading.Thread(target=_init_local, daemon=True).start()
-            # 自注册到 A2A 生态（供本机其他实例通过 a2a_registry 发现本实例，同机用）
-            # 引擎就绪后写入真实 AgentCard（含工具技能），避免伙伴目录里本机卡片技能为空
-            # 本机 registry 自注册卡片 base 跟随 HOST：回环模式->127.0.0.1，真实IP模式->真实IP；
-            # 跨机发现仍走 /.well-known 端点（按 Host 头动态生成 url）。
-            try:
-                _self_host = HOST if HOST not in ("0.0.0.0", "") else "127.0.0.1"
-                base = f"http://{_self_host}:{PORT}"
-                A2ARegistry().register(
-                    f"{HOST}:{PORT}",
-                    f"{base}/.well-known/agent-card.json",
-                    name="AxiomSynapse",
-                    card=build_agent_card(AGENT, base),
-                )
-            except Exception:  # noqa: BLE001
-                pass
             return ""
         except Exception as exc:  # noqa: BLE001
             AGENT_START_ERROR = f"{type(exc).__name__}: {exc}"
             logger.info(f"[agent] 引擎启动失败（/api/chat 降级为纯聊天）: {AGENT_START_ERROR}")
             try:
-                from app.ws_manager import bus
+                from app.infra.ws_manager import bus
                 bus.publish("agent", {"status": "failed", "error": AGENT_START_ERROR, "ts": time.time()})
             except Exception as e:
                     logger.warning("操作失败: %s", e)
@@ -713,48 +613,27 @@ def ensure_agent() -> str:
 
 def call_deepseek(messages: list, model: str, temperature: float = 0.7) -> str:
     """降级路径：同步调用 DeepSeek /chat/completions。"""
-    from app.security.context import execution_owner
-    from app.security.limits import (
-        DailyTokenLimitExceeded, acquire_model_slot, estimate_token_reservation,
-        record_daily_token_usage, release_daily_token_reservation,
-        release_model_slot, reserve_daily_token_usage,
+    payload = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": 4096,
+        "stream": False,
+    }
+    req = urllib.request.Request(
+        f"{DEEPSEEK_BASE_URL}/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {DEEPSEEK_API_KEY}",
+        },
     )
-    owner = execution_owner.get()
-    slot = acquire_model_slot()
-    if slot is False:
-        raise DailyTokenLimitExceeded("并发模型调用已达上限，请稍后重试")
     try:
-        reservation_id = reserve_daily_token_usage(
-            owner, estimate_token_reservation(messages, {"max_tokens": 4096}, 4096))
-        payload = {
-            "model": model,
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": 4096,
-            "stream": False,
-        }
-        req = urllib.request.Request(
-            f"{DEEPSEEK_BASE_URL}/chat/completions",
-            data=json.dumps(payload).encode("utf-8"),
-            method="POST",
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {DEEPSEEK_API_KEY}",
-            },
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=90) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            release_daily_token_reservation(reservation_id)
-            raise RuntimeError(f"LLM HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')[:300]}") from exc
-        except urllib.error.URLError as exc:
-            release_daily_token_reservation(reservation_id)
-            raise RuntimeError(f"DeepSeek 网络错误: {exc.reason}") from exc
-        if not record_daily_token_usage(
-                owner, data.get("usage"), reservation_id=reservation_id):
-            raise DailyTokenLimitExceeded("模型服务未返回 Token 用量，今日模型调用已停止")
-        return data["choices"][0]["message"]["content"]
-    finally:
-        if slot:
-            release_model_slot()
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"LLM HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')[:300]}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"DeepSeek 网络错误: {exc.reason}") from exc
+    return data["choices"][0]["message"]["content"]

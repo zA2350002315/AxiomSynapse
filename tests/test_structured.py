@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from app.structured import (  # noqa: E402
+from app.services.structured import (  # noqa: E402
     StructuredOutputError,
     ToolContext,
     extract_json,

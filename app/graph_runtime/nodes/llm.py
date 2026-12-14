@@ -8,7 +8,7 @@ from typing import Any, Dict
 from synapse_agent import SynapseState
 from synapse_agent.core import LLMError, NonRetryableError
 from app.graph_runtime.context import NodeContext
-from app.state_schema import sp
+from app.services.state_schema import sp
 from app.config import get_config
 from synapse_agent.keys import TOOL_CALL_KEY
 
@@ -308,11 +308,14 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
                 sp.set(state, "_chat_only_hinted", True)
                 msgs.append({"role": "system", "content":
                     "当前为纯对话模式：不要调用任何工具、不要读写文件，直接用自然语言简洁回答。"})
-        from app.durable_execution.runtime import task_runtime,read_tool_allowed
-        _read_meter=task_runtime.get()
-        if _read_meter and _read_meter.read_only:
-            _tools_for_round=[tool for tool in (_tools_for_round or []) if read_tool_allowed(tool.get("function",{}).get("name",""),ctx.registry)]
-            msgs.append({"role":"system","content":"当前是只读检查：可以读取项目文件，不执行命令、不修改文件。记录来源，区分事实与估计。"})
+        # 只读子代理模式：仅暴露只读工具
+        if sp.get(state, "_read_only"):
+            from app.services.write_ops import read_tool_allowed
+            _tools_for_round = [
+                tool for tool in (_tools_for_round or [])
+                if read_tool_allowed(tool.get("function", {}).get("name", ""), ctx.registry)
+            ]
+            msgs.append({"role": "system", "content": "当前为只读隔离模式：仅允许读取与检索，不执行命令、不修改文件。"})
         # 检索收敛（第 2 档）：检索累计达上限 → 摘除全部检索工具，从机制层
         # 阻断“换词反复查询”；并注入一次收敛提示引导直接执行/结题。
         if _tools_for_round and _RETRIEVAL_MAX > 0 and sp.get(state, _RETRIEVAL_COUNT, 0) >= _RETRIEVAL_MAX:
@@ -580,7 +583,7 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         else:
             _err = sp.get(state, "_llm_error", "未知错误")
             # 2026-09-22 安全止血：用户友好错误提示，不暴露原始技术异常字符串
-            from app.errors import friendly_error_message
+            from app.infra.errors import friendly_error_message
             logger.error("[llm-error:%s] %s", state.thread_id[-8:], _err)
             _fb = f"⚠ {friendly_error_message(_err)}"
         state.done = True

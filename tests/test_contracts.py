@@ -20,7 +20,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.memory_store import MemoryStore, capture_user_directive  # noqa: E402
+from app.memory.store import MemoryStore, capture_user_directive  # noqa: E402
 from app.agent_engine import ToolAgent  # noqa: E402
 from synapse_agent import BaseLLMAdapter, LLMResult, SynapseState  # noqa: E402
 

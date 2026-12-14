@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import logging
-from app.state_schema import sp
+from app.services.state_schema import sp
 import time
 from typing import Any, Dict, List, Optional
 

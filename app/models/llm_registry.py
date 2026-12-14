@@ -32,7 +32,7 @@ from synapse_agent import (
 
 logger = logging.getLogger(__name__)
 
-from app.models_config import load_models, seed_defaults
+from app.models.models_config import load_models, seed_defaults
 
 
 def _resolve_default_adapter(model: Optional[str], env: Dict[str, Any]):

@@ -11,7 +11,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from app import api_session_recovery, session_checkpoint
+from app.api import session_recovery as api_session_recovery
+from app.memory import session_checkpoint
 from app.graph_runtime.recovery import recovery_for
 from app.program.lifecycle import capture_environment, environment_change
 from app.program.schema import ProgramArtifact
@@ -270,7 +271,7 @@ def test_program_environment_scan_does_not_block_event_loop(tmp_path, monkeypatc
 
 
 def test_mcp_readonly_annotation_and_server_version_are_preserved(tmp_path):
-    from app.mcp_adapter import MCPToolAdapter
+    from app.mcp.adapter import MCPToolAdapter
     code = '''from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 server = MCPServer("annotated", version="1.0")
@@ -295,7 +296,7 @@ server.run(transport="stdio")
 
 def test_task_panel_does_not_hide_checkpoint_read_failure(monkeypatch):
     from unittest.mock import AsyncMock
-    from app import api_chat
+    from app.api import chat as api_chat
     from app.agent_engine.program_mixin import ProgramMixin
     from starlette.requests import Request
     store = session_checkpoint.get_store()
@@ -312,7 +313,8 @@ def test_task_panel_does_not_hide_checkpoint_read_failure(monkeypatch):
 
 
 def test_durable_checkpoint_write_does_not_block_event_loop(tmp_path, monkeypatch):
-    from app import bootstrap, integration, durable_execution
+    from app.services import integration
+    from app import bootstrap, durable_execution
     from app.durable_execution.executor import TaskExecutor
     from app.durable_execution.task_manager import TaskManager
     from synapse_agent import SynapseGraph, SynapseState

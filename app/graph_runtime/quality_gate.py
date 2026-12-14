@@ -16,13 +16,13 @@ from typing import Any, Dict, List, Optional
 
 from synapse_agent import SynapseState
 from app.config import get_config
-from app.state_schema import sp
+from app.services.state_schema import sp
 from app.tools_builtin import (
     REFUSAL_NUDGE, HALLUCINATION_NUDGE_HARD,
     _asserts_specifics, _is_refusal, _session_used_tools, _last_user_text,
     _PATH_PAT, _CITE_URL,
 )
-from app.write_ops import is_query_request as _is_query_request
+from app.services.write_ops import is_query_request as _is_query_request
 
 logger = logging.getLogger("synapse_agent.graph_runtime.quality_gate")
 

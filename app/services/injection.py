@@ -19,9 +19,9 @@ import logging
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from app import retrieval
-from app.memory_store import TRUSTED_SOURCES
-from app.state_schema import sp
+from app.memory import retrieval
+from app.memory.store import TRUSTED_SOURCES
+from app.services.state_schema import sp
 
 logger = logging.getLogger(__name__)
 
@@ -75,47 +75,6 @@ def _archive_plan(state, reason: str) -> None:
         arch = sp.setdefault(state, "archived_plans", [])
         arch.append({"reason": reason, "plan": plan})
         del arch[:-3]
-
-
-def _block_resume(agent, state, q: str) -> List[Tuple[str, str]]:
-    """长程任务续跑块（④ 长任务闭环的恢复端）。
-
-    本轮没有进行中的计划，但本会话存在未完结任务，且用户消息明确是续跑意图
-    （"继续/接着/resume/下一步/continue"等关键词）→ 把任务的剩余
-    步骤**还原成引擎级 plan**（结构化 dict，plan 门的打勾/拦截随之恢复），
-    并注入进度摘要。这样"继续"是真续跑：带着剩余步骤 + 一轮全新步数预算。
-
-    2026-09-07：去掉了"与任务目标相关"的相关性判断——relevance 基于 CJK 2-gram，
-    只要有一个字匹配就返回非零值，导致新请求与旧任务有一点点相关性就注入续跑提示，
-    增加元思考开销（实测："查github项目"被注入"C盘清理"续跑提示）。
-    """
-    if state.plan or sp.get(state, "_subgraph"):
-        return []  # 本轮已有计划（或子图）→ 不续跑
-    if not q:
-        return []
-    from app import tasks as _tasks
-
-    task = _tasks.pending_task_for(state.thread_id)
-    if not task:
-        return []
-    goal = str(task.get("goal") or "")
-    low = q.strip().lower()
-    # 2026-09-07：只在用户明确说"继续"时才续跑，不依赖相关性判断。
-    # 原逻辑用 relevance(q, goal) > 0 就续跑，但 relevance 基于 2-gram，
-    # 只要有一个字匹配就返回非零值，导致新请求与旧任务有一点点相关性
-    # 就注入续跑提示，增加元思考开销（实测："查github项目"被注入"C盘清理"续跑提示）。
-    intent = any(k in low for k in ("继续", "接着", "续跑", "下一步", "continue", "resume", "接着做", "接着跑"))
-    if not intent:
-        return []
-    plan = _tasks.plan_from_task(task)
-    if not plan:
-        return [("resume", "[任务续跑] 剩余步骤为空，可用 task_done 收尾。")]
-    state.plan = plan
-    state.plan_origin = goal or q
-    sp.set(state, "_resumed_task", task["id"])
-    logger.info(f"[resume:{state.thread_id[-8:]}] 续跑任务 {task['id']}："
-          f"剩余 {len(plan)} 步（已完成 {task.get('done_steps')}）")
-    return [("resume", _tasks.resume_text(task["id"]))]
 
 
 def _block_plan(agent, state, q: str) -> List[Tuple[str, str]]:
@@ -262,7 +221,6 @@ def _block_hist_summary(agent, state, q: str, msgs: List[Dict[str, str]]) -> Lis
 BLOCKS = [
     ("memory", _block_memory),
     ("scenes", _block_scenes),  # P1 情景回流：相似任务脉络参考（rel≥0.35 才带出）
-    ("resume", _block_resume),  # 长程任务续跑（④ 长任务闭环）：本轮无计划时恢复剩余步骤
     ("plan", _block_plan),
     ("hist_summary", _block_hist_summary),
 ]

@@ -190,7 +190,7 @@ def edit_file(path: str, old_text: str, new_text: str, occurrence: int = 0) -> s
     if idx == -1:
         return f"[edit_file] 第 {occ} 处命中不存在（共 {n} 处）"
     new_full = text[:idx] + new_text + text[idx + len(old_text):]
-    from app import file_snapshot
+    from app.memory import file_snapshot
     file_snapshot.snapshot_target(fp, "edit")
     try:
         fp.write_text(new_full, encoding="utf-8")
@@ -246,7 +246,7 @@ def delete_file(path: str, recursive: bool = False, dry_run: bool = False) -> st
     本工具是唯一的文件删除通道（code_exec 沙箱禁止 remove/unlink，
     filesystem MCP 官方新版已移除删除工具）。
     """
-    from app import sandbox
+    from app.infra import sandbox
     from pathlib import Path
     from synapse_agent.tools import tool_error
 
@@ -268,7 +268,7 @@ def delete_file(path: str, recursive: bool = False, dry_run: bool = False) -> st
     if p.is_dir():
         if not recursive:
             return f"[delete_file] {p} 是目录，删除需置 recursive=true（会递归删除整个目录树，慎用）"
-        from app import file_snapshot
+        from app.memory import file_snapshot
         file_snapshot.snapshot_target(p, "delete")
         try:
             for f in sorted(p.rglob("*"), reverse=True):
@@ -280,7 +280,7 @@ def delete_file(path: str, recursive: bool = False, dry_run: bool = False) -> st
             return f"[delete_file] 已删除目录：{p}"
         except OSError as exc:
             return f"[delete_file] 目录删除失败（可能被占用）：{exc}"
-    from app import file_snapshot
+    from app.memory import file_snapshot
     file_snapshot.snapshot_target(p, "delete")
     try:
         p.unlink()
@@ -295,7 +295,7 @@ def write_file(path: str, content: str) -> str:
     安全：写操作属敏感操作，会触发人工审批。父目录不存在时自动创建。
     替代 filesystem MCP 的 write_file（消除 Node.js 子进程启动超时）。
     """
-    from app import sandbox
+    from app.infra import sandbox
     from pathlib import Path
     from synapse_agent.tools import tool_error
 
@@ -306,7 +306,7 @@ def write_file(path: str, content: str) -> str:
         p = p.resolve()
     except Exception as exc:  # noqa: BLE001
         return tool_error("invalid_params", f"write_file 非法路径：{exc}")
-    from app import file_snapshot
+    from app.memory import file_snapshot
     file_snapshot.snapshot_target(p, "write")
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -322,7 +322,7 @@ def move_file(source: str, destination: str) -> str:
     安全：移动属敏感操作，会触发人工审批。目标已存在时覆盖（文件）或合并（目录）。
     替代 filesystem MCP 的 move_file。
     """
-    from app import sandbox
+    from app.infra import sandbox
     from pathlib import Path
     import shutil
     from synapse_agent.tools import tool_error
@@ -340,7 +340,7 @@ def move_file(source: str, destination: str) -> str:
         return tool_error("invalid_params", f"move_file 非法路径：{exc}")
     if not src.exists():
         return f"[move_file] 源不存在：{src}"
-    from app import file_snapshot
+    from app.memory import file_snapshot
     file_snapshot.snapshot_target(src, "move")
     try:
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -363,7 +363,7 @@ def create_directory(path: str) -> str:
 
     替代 filesystem MCP 的 create_directory。已存在视为成功（幂等）。
     """
-    from app import sandbox
+    from app.infra import sandbox
     from pathlib import Path
     from synapse_agent.tools import tool_error
 
@@ -386,7 +386,7 @@ def read_file(path: str) -> str:
 
     大文件建议用 read_file_lines（offset/limit 分页）。替代 filesystem MCP 的 read_file。
     """
-    from app import sandbox
+    from app.infra import sandbox
     from pathlib import Path
     from synapse_agent.tools import tool_error
 

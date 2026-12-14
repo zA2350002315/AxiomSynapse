@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from fastapi import Depends, Request
 
-from app.chat_history import delete_thread, list_session_history, save_thread
-from app.http_utils import body_json, fail, get_auth_ctx, ok
+from app.memory.chat_history import delete_thread, list_session_history, save_thread
+from app.infra.http_utils import body_json, fail, get_auth_ctx, ok
 
 
 async def handle_sessions_list(request: Request, ctx=Depends(get_auth_ctx)):

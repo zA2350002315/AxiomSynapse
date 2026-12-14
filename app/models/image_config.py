@@ -15,7 +15,7 @@ import os
 import re
 from typing import Any, Dict, Optional
 
-from app.models_config import load_models, seed_defaults
+from app.models.models_config import load_models, seed_defaults
 
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-]*$")
 # backend 种类："openrouter" = 通用 OpenAI Images 兼容 /images 通道（任意 provider
@@ -103,7 +103,7 @@ def upsert_backend(entry: Dict[str, Any]) -> Dict[str, Any]:
     - "openrouter"/"openai_images"（通用 OpenAI Images 兼容通道）→ provider（默认
       openrouter，base_url 可指向任意兼容端点）+ 模型条目（model=图像模型 slug）。
     """
-    from app.models_config import (
+    from app.models.models_config import (
         get_provider, upsert_model, upsert_provider,
     )
     bid = (entry.get("id") or "").strip()
@@ -138,7 +138,7 @@ def upsert_backend(entry: Dict[str, Any]) -> Dict[str, Any]:
 
 def delete_backend(bid: str) -> Dict[str, Any]:
     """删除一个生图后端（代理到 models.json：删对应 purpose:image 模型条目）。"""
-    from app.models_config import delete_model, load_models, save_models
+    from app.models.models_config import delete_model, load_models, save_models
     delete_model(bid)
     # 若删除的是默认生图后端，清除 default_image_model 标记
     d = load_models()
@@ -150,7 +150,7 @@ def delete_backend(bid: str) -> Dict[str, Any]:
 
 def set_default(bid: Optional[str]) -> Dict[str, Any]:
     """设置默认生图后端（存于 models.json 的 default_image_model；None=无默认）。"""
-    from app.models_config import load_models, save_models
+    from app.models.models_config import load_models, save_models
     d = load_models()
     backends = load_config().get("backends", {})
     if bid and bid not in backends:

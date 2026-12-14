@@ -16,7 +16,7 @@ def request(host="203.0.113.1", token=""):
 
 def test_remote_auth_denies_missing_and_invalid_credentials(monkeypatch):
     import app.bootstrap as bootstrap
-    from app.http_utils import get_auth_ctx
+    from app.infra.http_utils import get_auth_ctx
     monkeypatch.setattr(bootstrap, "get_context", lambda: SimpleNamespace(
         host="0.0.0.0", self_ips={"203.0.113.1"}, a2a_token=""))
     for token in ("", "invalid"):
@@ -28,7 +28,7 @@ def test_remote_auth_denies_missing_and_invalid_credentials(monkeypatch):
 def test_auth_context_is_per_request(monkeypatch):
     import app.bootstrap as bootstrap
     import app.security.api_keys as keys
-    from app.http_utils import get_auth_ctx
+    from app.infra.http_utils import get_auth_ctx
     shared = SimpleNamespace(host="127.0.0.1", self_ips=set(), a2a_token="")
     key = SimpleNamespace(role="restricted", key_id="k1", user_id="u1",
                           check_rate_limit=lambda: True, increment_usage=lambda: None)
@@ -83,7 +83,7 @@ def test_plugin_rejects_unsafe_name(name):
 
 
 def test_artifact_paths_cannot_escape(tmp_path, monkeypatch):
-    from app import artifacts
+    from app.services import artifacts
     monkeypatch.setattr(artifacts, "ARTIFACTS_ROOT", tmp_path / "artifacts")
     source = tmp_path / "source.txt"
     source.write_text("safe")
@@ -94,7 +94,7 @@ def test_artifact_paths_cannot_escape(tmp_path, monkeypatch):
 
 def test_promoted_state_fields_reset_and_update():
     from synapse_agent import SynapseState
-    from app.state_schema import sp
+    from app.services.state_schema import sp
     state = SynapseState(thread_id="t", total_tokens=12, tools_used=["old"])
     assert sp.get(state, "total_tokens") == 12
     assert sp.pop(state, "total_tokens") == 12
@@ -108,7 +108,7 @@ def test_promoted_state_fields_reset_and_update():
 
 def test_strict_batch_and_deferred_tools_require_approval():
     from app.graph_runtime.nodes.routing import route_llm, route_tool
-    from app.state_schema import sp
+    from app.services.state_schema import sp
     from synapse_agent import SynapseState
     ctx = SimpleNamespace(hitl_mode="strict", sensitive=set(), graph_spec={})
     deps = {"TOOL_CALL_KEY": "tool_call", "FORCE_APPROVE": set(),
@@ -193,7 +193,7 @@ def test_collab_completion_can_be_called_from_speech_task(tmp_path, monkeypatch)
 
 def test_legacy_memory_is_preserved(tmp_path):
     import sqlite3
-    from app.memory_store import MemoryStore
+    from app.memory.store import MemoryStore
     path = tmp_path / "memory.db"
     with sqlite3.connect(path) as db:
         db.execute("CREATE TABLE memories (id INTEGER, content TEXT)")
@@ -205,7 +205,7 @@ def test_legacy_memory_is_preserved(tmp_path):
 
 def test_sqlite_migration_keeps_committed_wal_data(tmp_path, monkeypatch):
     import sqlite3
-    from app import storage
+    from app.infra import storage
     source, target = tmp_path / "old.db", tmp_path / "data" / "new.db"
     db = sqlite3.connect(source)
     db.execute("PRAGMA journal_mode=WAL")
@@ -232,7 +232,7 @@ def test_chunker_rejects_non_progressing_input(size, overlap):
 
 
 def test_transcript_fts_rows_use_base_ids_after_duplicate_insert(tmp_path):
-    from app.transcript_store import TranscriptStore
+    from app.memory.transcript_store import TranscriptStore
     store = TranscriptStore(str(tmp_path / "transcripts.db"))
     store.log_messages("t", [{"role": "user", "content": "first entry"}])
     store.log_messages("t", [{"role": "user", "content": "first entry"},
@@ -243,7 +243,7 @@ def test_transcript_fts_rows_use_base_ids_after_duplicate_insert(tmp_path):
 
 
 def test_admin_dependency_rejects_restricted(monkeypatch):
-    from app import http_utils
+    from app.infra import http_utils
     async def restricted(req):
         return SimpleNamespace(user_role="restricted")
     monkeypatch.setattr(http_utils, "get_auth_ctx", restricted)
@@ -254,7 +254,7 @@ def test_admin_dependency_rejects_restricted(monkeypatch):
 
 def test_websocket_origin_is_checked_before_auth(monkeypatch):
     from starlette.websockets import WebSocket
-    from app.http_utils import authenticate_websocket
+    from app.infra.http_utils import authenticate_websocket
     ws = WebSocket({"type": "websocket", "client": ("127.0.0.1", 1),
                     "headers": [(b"origin", b"https://evil.example"),
                                 (b"host", b"127.0.0.1:8765")], "query_string": b""}, receive=lambda: None, send=lambda x: None)
@@ -300,7 +300,7 @@ def test_engine_loop_keeps_identity_and_receives_cancellation(monkeypatch):
 
 
 def test_plan_restore_does_not_drop_unfinished_earlier_steps(tmp_path, monkeypatch):
-    from app import tasks
+    from app.services import tasks
     monkeypatch.setattr(tasks, "DB_PATH", tmp_path / "tasks.db")
     tasks._init(tasks.DB_PATH)
     saved = tasks.save_from_plan("t", "goal", [
@@ -315,7 +315,7 @@ def test_durable_completed_node_is_not_replayed(tmp_path, monkeypatch):
     from synapse_agent.core import checkpoint_observer
     from app.durable_execution.executor import TaskExecutor
     from app.durable_execution.task_manager import TaskManager
-    from app import integration
+    from app.services import integration
     from app import durable_execution
     manager = TaskManager(str(tmp_path / "tasks.db"))
     executor = TaskExecutor(manager)
@@ -377,7 +377,7 @@ def test_durable_completed_node_is_not_replayed(tmp_path, monkeypatch):
 
 def test_role_applies_prompt_model_and_tool_allowlist(tmp_path, monkeypatch):
     from app.agent_engine import ToolAgent
-    from app.memory_store import MemoryStore
+    from app.memory.store import MemoryStore
     from app.orchestration.role_agent import AgentRole, RoleAgent
     from synapse_agent import BaseLLMAdapter, LLMResult
     seen = []
@@ -401,7 +401,7 @@ def test_role_applies_prompt_model_and_tool_allowlist(tmp_path, monkeypatch):
 
 
 def test_scheduler_thread_can_stop_and_join(monkeypatch):
-    from app import scheduler
+    from app.services import scheduler
     monkeypatch.setattr(scheduler.automation_store, "sweep_stale_running", lambda: 0)
     instance = scheduler.AutomationScheduler(lambda: None, lambda coro, **kwargs: None)
     instance.start()
@@ -427,7 +427,7 @@ def test_plugin_copy_failure_preserves_previous_install(tmp_path, monkeypatch):
 
 
 def test_event_bus_dispatches_wildcard_subscription():
-    from app.ws_manager import EventBus
+    from app.infra.ws_manager import EventBus
     async def scenario():
         bus = EventBus()
         bus.init(asyncio.get_running_loop())
@@ -442,7 +442,9 @@ def test_event_bus_dispatches_wildcard_subscription():
 
 
 def test_rag_api_and_tools_use_pipeline_result_types(monkeypatch):
-    from app import api_chat, integration, rag
+    from app.api import chat as api_chat
+    from app.services import integration
+    from app import rag
     from app.rag.pipeline import RAGResult
     from app.rag.vector_store import VectorRecord
     from synapse_agent import ToolRegistry
@@ -464,7 +466,7 @@ def test_rag_api_and_tools_use_pipeline_result_types(monkeypatch):
 
 
 def test_eval_http_entry_awaits_runner(tmp_path, monkeypatch):
-    from app.api_eval import handle_eval_run
+    from app.api.eval import handle_eval_run
     monkeypatch.chdir(tmp_path)
     req = request("127.0.0.1")
     req._body = json.dumps({"agent_type": "echo"}).encode()
@@ -500,13 +502,14 @@ def test_qdrant_batches_have_stable_unique_ids_and_delete_any(monkeypatch):
 
 
 def test_worker_command_uses_package_module():
-    from app.workers_mgr import WorkerManager
+    from app.services.workers_mgr import WorkerManager
     command = WorkerManager()._cmd_for({"id": "test", "tools": []})
     assert command[1:3] == ["-m", "app.agent_worker"]
 
 
 def test_unconfigured_model_returns_before_engine_run(monkeypatch):
-    from app import api_chat, models_config
+    from app.api import chat as api_chat
+    from app.models import models_config
     monkeypatch.setattr(models_config, "configured_default_model", lambda: "")
     req = request("127.0.0.1")
     req._body = json.dumps({"messages": [{"role": "user", "content": "hi"}]}).encode()
@@ -519,7 +522,7 @@ def test_api_key_still_works_when_jwt_auth_is_enabled(tmp_path, monkeypatch):
     import app.bootstrap as bootstrap
     import app.security.api_keys as keys
     from app.config import get_config
-    from app.http_utils import get_auth_ctx
+    from app.infra.http_utils import get_auth_ctx
     monkeypatch.chdir(tmp_path)
     manager = keys.APIKeyManager()
     _, secret = manager.generate_key("test", "user", role="restricted")
@@ -541,7 +544,7 @@ def test_saving_connection_does_not_choose_default(tmp_path, monkeypatch):
 
 
 def test_model_delete_obeys_configuration_edit_switch(monkeypatch):
-    from app.api_models import handle_models_config_delete
+    from app.api.models import handle_models_config_delete
     from app.config import get_config
     monkeypatch.setattr(get_config().security, "allow_model_config_edit", False)
     response = asyncio.run(handle_models_config_delete(request(), ctx=SimpleNamespace()))
@@ -549,7 +552,7 @@ def test_model_delete_obeys_configuration_edit_switch(monkeypatch):
 
 
 def test_fallback_uses_the_explicit_model(monkeypatch):
-    from app.api_chat import _fallback_chat
+    from app.api.chat import _fallback_chat
     calls = []
     def call(messages, model):
         calls.append((messages, model))

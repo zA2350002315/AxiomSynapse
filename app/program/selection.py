@@ -5,7 +5,7 @@ import json
 import re
 from typing import Any, Dict, List
 
-from app.retrieval import relevance, tokenize
+from app.memory.retrieval import relevance, tokenize
 
 _MIN_RELEVANCE = 0.1
 _MAX_CANDIDATES = 8

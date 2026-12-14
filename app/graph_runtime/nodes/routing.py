@@ -5,9 +5,9 @@ import logging
 from typing import Optional
 
 from synapse_agent import SynapseState
-from app import skills_lib
+from app.services import skills_lib
 from app.graph_runtime.context import NodeContext
-from app.state_schema import (
+from app.services.state_schema import (
     sp,
     KEY_DEFERRED_CALLS,
     KEY_PENDING_APPROVAL_NODE,
