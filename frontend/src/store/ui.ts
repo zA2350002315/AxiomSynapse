@@ -47,6 +47,10 @@ interface UiState {
   openArtifacts: () => void;
   closeArtifacts: () => void;
 
+  programsOpen: boolean;
+  openPrograms: () => void;
+  closePrograms: () => void;
+
   executionOpen: boolean;
   executionTab: "task-tools" | "task-files" | "task-programs";
   setExecutionOpen: (open: boolean) => void;
@@ -145,6 +149,9 @@ export const useUi = create<UiState>((set, get) => ({
   artifactsOpen: false,
   openArtifacts: () => set({ artifactsOpen: true }),
   closeArtifacts: () => set({ artifactsOpen: false }),
+  programsOpen: false,
+  openPrograms: () => set({ programsOpen: true }),
+  closePrograms: () => set({ programsOpen: false }),
   executionOpen: false,
   executionTab: "task-tools",
   setExecutionOpen: (open) => set({ executionOpen: open }),
