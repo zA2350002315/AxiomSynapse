@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { useConsole } from "../store/console";
 import { askConfirm, toast, useUi } from "../store/ui";
-import { fetchModelsConfig, fetchSettings, saveDefaultModel } from "../lib/api";
+import { fetchModelsConfig, fetchPrograms, fetchSettings, saveDefaultModel } from "../lib/api";
 import { Button } from "./ui";
 import { FolderOpen, Paperclip, Send, Square, Sparkles, Plus, Trash2 } from "../lib/icons";
-import type { ModelsConfig } from "../types";
+import type { ModelsConfig, ProgramSummary } from "../types";
 import { ModelSelector } from "./input/ModelSelector";
 import { ContextSettings } from "./input/ContextSettings";
 import { AttachmentBar } from "./input/AttachmentBar";
 import { SlashMenu, type SlashCmd } from "./input/SlashMenu";
+import { MentionMenu } from "./input/MentionMenu";
 import { useConnectionStatus } from "../hooks/useConnectionStatus";
 
 export default function InputArea() {
@@ -71,6 +72,7 @@ export default function InputArea() {
     { cmd: "/memory", desc: "打开记忆与人格设置", run: () => { openSettings(); switchTab("memory"); } },
     { cmd: "/logs", desc: "打开运行健康面板", run: () => { openSettings(); switchTab("system"); useUi.getState().setSettingsSub("logs"); } },
     { cmd: "/trace", desc: "打开执行轨迹", run: () => setRightView("trace") },
+    { cmd: "/programs", desc: "打开程序库（自动复用流程）", run: () => useUi.getState().openPrograms() },
     { cmd: "/artifacts", desc: "打开产物面板", run: () => setRightView("artifacts") },
     { cmd: "/stop", desc: "停止当前生成", run: () => void stop() },
     { cmd: "/export", desc: "导出当前会话为 Markdown", run: exportThread },
@@ -271,6 +273,64 @@ export default function InputArea() {
   };
 
   const [slashDraft, setSlashDraft] = useState("");
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionIdx, setMentionIdx] = useState(0);
+  const [mentionPrograms, setMentionPrograms] = useState<ProgramSummary[]>([]);
+  const [mentionLoading, setMentionLoading] = useState(false);
+  const mentionLoadedAt = useRef(0);
+
+  const detectMention = (ta: HTMLTextAreaElement) => {
+    const pos = ta.selectionStart ?? ta.value.length;
+    const before = ta.value.slice(0, pos);
+    const m = /(?:^|\s)@([^\s@]*)$/.exec(before);
+    if (m) {
+      setMentionQuery(m[1]);
+      setMentionIdx(0);
+      if (Date.now() - mentionLoadedAt.current > 15000) {
+        mentionLoadedAt.current = Date.now();
+        setMentionLoading(true);
+        void fetchPrograms()
+          .then((res) => setMentionPrograms(res.programs || []))
+          .catch(() => {})
+          .finally(() => setMentionLoading(false));
+      }
+    } else {
+      setMentionQuery(null);
+    }
+  };
+
+  const mentionMatches = mentionQuery !== null
+    ? mentionPrograms
+        .filter((p) => {
+          const q = mentionQuery.trim().toLowerCase();
+          if (!q) return true;
+          const params = Object.keys(p.input_schema?.properties || {}).join(" ");
+          return `${p.id} ${p.capability} ${p.task_description} ${params}`.toLowerCase().includes(q);
+        })
+        .slice(0, 7)
+    : [];
+
+  const pickMention = (p: ProgramSummary) => {
+    const ta = taRef.current;
+    if (!ta) return;
+    const pos = ta.selectionStart ?? ta.value.length;
+    const before = ta.value.slice(0, pos);
+    const after = ta.value.slice(pos);
+    const replaced = before.replace(/(^|\s)@([^\s@]*)$/, `$1@program ${p.id} `);
+    ta.value = replaced + after;
+    const nextPos = replaced.length;
+    ta.setSelectionRange(nextPos, nextPos);
+    setSlashDraft(ta.value);
+    setMentionQuery(null);
+    ta.focus();
+    autoSize();
+    saveDraft(ta.value);
+    const params = Object.keys(p.input_schema?.properties || {});
+    if (params.length > 0) {
+      setFootHint(`已插入 ${p.id} · 可继续描述参数（${params.slice(0, 4).join("、")}）`);
+      setTimeout(() => setFootHint(""), 4500);
+    }
+  };
 
   const [tplOpen, setTplOpen] = useState(false);
   const tplRef = useRef<HTMLDivElement>(null);
@@ -368,6 +428,29 @@ export default function InputArea() {
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
     const ta = e.currentTarget;
+    if (mentionQuery !== null) {
+      if (e.key === "ArrowDown" && mentionMatches.length > 0) {
+        e.preventDefault();
+        setMentionIdx((i) => (i + 1) % mentionMatches.length);
+        return;
+      }
+      if (e.key === "ArrowUp" && mentionMatches.length > 0) {
+        e.preventDefault();
+        setMentionIdx((i) => (i - 1 + mentionMatches.length) % mentionMatches.length);
+        return;
+      }
+      if ((e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) && mentionMatches.length > 0) {
+        e.preventDefault();
+        pickMention(mentionMatches[mentionIdx] ?? mentionMatches[0]);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setMentionQuery(null);
+        return;
+      }
+    }
     if (slashMatches.length > 0 && !helpOpen) {
       if (e.key === "ArrowDown") { e.preventDefault(); setSlashIdx((i) => (i + 1) % slashMatches.length); return; }
       if (e.key === "ArrowUp") { e.preventDefault(); setSlashIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length); return; }
@@ -563,12 +646,37 @@ export default function InputArea() {
           onPickSlash={(c) => { if (taRef.current) taRef.current.value = c.cmd; doSend(); }}
           onHoverSlash={setSlashIdx}
         />
+        {mentionQuery !== null && slashMatches.length === 0 && !helpOpen && (
+          <MentionMenu
+            programs={mentionMatches}
+            selectedIdx={mentionIdx}
+            loading={mentionLoading}
+            onHover={setMentionIdx}
+            onPick={pickMention}
+          />
+        )}
         <textarea
           id="msgInput"
           ref={taRef}
-          placeholder={isConnected ? "发消息…（Enter 发送，/ 命令，Ctrl+V 粘贴图片，拖文件到此处）" : "服务连接中…请稍候再发送"}
+          placeholder={isConnected ? "发消息…（Enter 发送，@ 提及程序，/ 命令，Ctrl+V 粘贴图片，拖文件到此）" : "服务连接中…请稍候再发送"}
           aria-label="消息输入框"
-          onInput={(e) => { const v = (e.target as HTMLTextAreaElement).value; histIdxRef.current = -1; setSlashDraft(v); setSlashIdx(0); autoSize(); saveDraft(v); }}
+          onInput={(e) => {
+            const target = e.target as HTMLTextAreaElement;
+            const v = target.value;
+            histIdxRef.current = -1;
+            setSlashDraft(v);
+            setSlashIdx(0);
+            detectMention(target);
+            autoSize();
+            saveDraft(v);
+          }}
+          onClick={(e) => detectMention(e.currentTarget)}
+          onKeyUp={(e) => {
+            if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
+              detectMention(e.currentTarget);
+            }
+          }}
+          onBlur={() => setTimeout(() => setMentionQuery(null), 150)}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
           rows={1}
