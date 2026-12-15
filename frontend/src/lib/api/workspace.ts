@@ -44,6 +44,37 @@ export const deleteMemory = (id: number) => delJson<{ ok?: boolean }>(`/api/memo
 export const browseDir = (path: string) =>
   getJson<BrowseResponse>(`/api/browse?path=${encodeURIComponent(path)}`);
 
+export interface BrowseFilesResponse extends BrowseResponse {
+  files?: { name: string; path: string; size: number }[];
+}
+
+export const browseDirWithFiles = (path: string) =>
+  getJson<BrowseFilesResponse>(`/api/browse?path=${encodeURIComponent(path)}&files=1`);
+
+export interface WorkspaceFileContent {
+  path: string;
+  name: string;
+  size: number;
+  ext: string;
+  binary: boolean;
+  truncated: boolean;
+  content: string;
+}
+
+export const readWorkspaceFile = (path: string) =>
+  getJson<WorkspaceFileContent>(`/api/file/read?path=${encodeURIComponent(path)}`);
+
+export interface TerminalRunResult {
+  stdout: string;
+  stderr: string;
+  exit_code: number;
+  cwd: string;
+  duration_ms: number;
+}
+
+export const runTerminalCommand = (command: string, cwd?: string) =>
+  postJson<TerminalRunResult>("/api/terminal/run", { command, cwd });
+
 export const mkdirPath = (path: string) =>
   postJson<BrowseResponse>("/api/browse", { action: "mkdir", path });
 

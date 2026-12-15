@@ -3,6 +3,40 @@ import { create } from "zustand";
 
 export type SettingsTab = "model" | "connectors" | "memory" | "system";
 
+export type DockTabKind = "launcher" | "file" | "terminal" | "browser" | "side-qa" | "programs";
+
+export interface DockTab {
+  id: string;
+  kind: DockTabKind;
+  title: string;
+  payload?: string;
+}
+
+function _makeDockTab(kind: DockTabKind = "launcher", payload?: string): DockTab {
+  const titles: Record<DockTabKind, string> = {
+    launcher: "新标签",
+    file: payload ? (payload.split(/[\\/]/).pop() || "文件") : "打开文件",
+    terminal: "终端",
+    browser: "网页预览",
+    "side-qa": "侧边追问",
+    programs: "程序库",
+  };
+  return {
+    id: `dock-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    kind,
+    title: titles[kind],
+    payload,
+  };
+}
+
+function _savedDockWidth(): number {
+  try {
+    const v = Number(localStorage.getItem("synapse_dock_width"));
+    if (Number.isFinite(v) && v >= 320 && v <= 860) return v;
+  } catch { /* ignore */ }
+  return 480;
+}
+
 interface UiState {
   toastMsg: string | { msg: string; actionLabel?: string; actionCb?: () => void; detail?: string; type?: "info" | "error" };
   toastSeq: number;
@@ -50,6 +84,19 @@ interface UiState {
   programsOpen: boolean;
   openPrograms: () => void;
   closePrograms: () => void;
+
+  dockOpen: boolean;
+  dockWidth: number;
+  openDock: (kind?: DockTabKind, payload?: string) => void;
+  closeDock: () => void;
+  toggleDock: () => void;
+  setDockWidth: (w: number) => void;
+  dockTabs: DockTab[];
+  activeDockTabId: string;
+  addDockTab: (kind?: DockTabKind, payload?: string) => void;
+  closeDockTab: (id: string) => void;
+  selectDockTab: (id: string) => void;
+  updateDockTab: (id: string, patch: Partial<DockTab>) => void;
 
   executionOpen: boolean;
   executionTab: "task-tools" | "task-files" | "task-programs";
@@ -152,6 +199,44 @@ export const useUi = create<UiState>((set, get) => ({
   programsOpen: false,
   openPrograms: () => set({ programsOpen: true }),
   closePrograms: () => set({ programsOpen: false }),
+
+  dockOpen: false,
+  dockWidth: _savedDockWidth(),
+  dockTabs: [{ id: "dock-home", kind: "launcher", title: "新标签" }],
+  activeDockTabId: "dock-home",
+  openDock: (kind, payload) => set((s) => {
+    if (!kind) return { dockOpen: true };
+    const tab = _makeDockTab(kind, payload);
+    return {
+      dockOpen: true,
+      dockTabs: [...s.dockTabs, tab],
+      activeDockTabId: tab.id,
+    };
+  }),
+  closeDock: () => set({ dockOpen: false }),
+  toggleDock: () => set((s) => ({ dockOpen: !s.dockOpen })),
+  setDockWidth: (w) => {
+    const clamped = Math.max(320, Math.min(860, Math.round(w)));
+    try { localStorage.setItem("synapse_dock_width", String(clamped)); } catch { /* ignore */ }
+    set({ dockWidth: clamped });
+  },
+  addDockTab: (kind = "launcher", payload) => set((s) => {
+    const tab = _makeDockTab(kind, payload);
+    return { dockOpen: true, dockTabs: [...s.dockTabs, tab], activeDockTabId: tab.id };
+  }),
+  closeDockTab: (id) => set((s) => {
+    const remaining = s.dockTabs.filter((t) => t.id !== id);
+    if (remaining.length === 0) {
+      const fresh = _makeDockTab("launcher");
+      return { dockTabs: [fresh], activeDockTabId: fresh.id, dockOpen: false };
+    }
+    const nextActive = s.activeDockTabId === id ? remaining[remaining.length - 1].id : s.activeDockTabId;
+    return { dockTabs: remaining, activeDockTabId: nextActive };
+  }),
+  selectDockTab: (id) => set({ activeDockTabId: id }),
+  updateDockTab: (id, patch) => set((s) => ({
+    dockTabs: s.dockTabs.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+  })),
   executionOpen: false,
   executionTab: "task-tools",
   setExecutionOpen: (open) => set({ executionOpen: open }),
