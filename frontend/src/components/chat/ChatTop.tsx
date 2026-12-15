@@ -24,7 +24,7 @@ export function ChatTop({
   title: string;
   xeState: XiaoEState;
   ctxStats?: ContextStats | null;
-  cost: { tok: number; rounds: number; pct: number | null };
+  cost: { tok: number; rounds: number; pct: number | null; warming?: boolean };
   theme: "light" | "dark";
   onToggleSb: () => void;
   onToggleTheme: () => void;
@@ -181,11 +181,20 @@ export function ChatTop({
         {cost.tok > 0 && (
           <span
             className="cost-pill"
-            title={`本对话累计消耗：${cost.tok.toLocaleString()} tok · ${cost.rounds} 轮 LLM 调用 · 缓存命中 ${cost.pct != null ? cost.pct + "%" : "—"}`}
+            title={
+              cost.pct != null
+                ? `本对话累计消耗：${cost.tok.toLocaleString()} tok · ${cost.rounds} 轮 LLM 调用 · 缓存命中 ${cost.pct}%`
+                : cost.warming
+                  ? `本对话累计消耗：${cost.tok.toLocaleString()} tok · 首轮冷启动已写入 Prompt 缓存，下轮起命中`
+                  : `本对话累计消耗：${cost.tok.toLocaleString()} tok · ${cost.rounds} 轮 LLM 调用`
+            }
           >
-            <Zap size={12} /> {fmtTok(cost.tok)}{cost.pct != null ? ` · ` : ""}
-            {cost.pct != null ? <Database size={12} /> : null}
-            {cost.pct != null ? ` ${cost.pct}%` : ""}
+            <Zap size={12} /> {fmtTok(cost.tok)}
+            {cost.pct != null ? (
+              <> · <Database size={12} /> {cost.pct}%</>
+            ) : cost.warming ? (
+              <> · <Database size={12} /> 预热</>
+            ) : null}
           </span>
         )}
         <Button variant="ghost" size="sm" icon={<Layers />} onClick={toggleDock} title="右侧同级工作台（Ctrl+\）" ariaExpanded={dockOpen} className={dockOpen ? "dock-toggle-btn active" : "dock-toggle-btn"}>工作台</Button>

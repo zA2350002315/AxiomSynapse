@@ -103,6 +103,7 @@ def test_dynamic_output_verification_structural_dedup_and_auto_graduation(tmp_pa
     from tests.test_program_lifecycle import build_task_engine, finish
 
     engine, adapter, calls, source, output = build_task_engine(tmp_path, monkeypatch)
+    engine.enable_llm_program_judge = False
     other = tmp_path / "other.txt"
     other.write_text("one\ntwo\nthree\nfour\n", encoding="utf-8")
     other_out = tmp_path / "other_report.json"
@@ -237,6 +238,7 @@ def test_llm_node_places_program_directory_at_dynamic_tail(tmp_path, monkeypatch
     from tests.test_program_lifecycle import build_task_engine, finish
 
     engine, adapter, _, _, _ = build_task_engine(tmp_path, monkeypatch)
+    engine.enable_llm_program_judge = False
     seen_batches: list[list[dict]] = []
 
     async def capture_chat(messages, **kwargs):
@@ -323,3 +325,94 @@ def test_selection_aliases_synonyms_and_llm_call_tier_routing(monkeypatch):
     sp.set(st2, "_node_cfg", {"id": "synth_2", "tier": "cheap", "prompt": "hi", "max_tokens": 128})
     asyncio.run(llm_call_node(st2, ctx))
     assert called_models[-1] == "main-heavy-model"
+
+
+def test_lightweight_app_artifact_acceptance_gate(tmp_path):
+    from app.program.lifecycle import file_digest, lightweight_app_artifact_accepted
+    from app.program.schema import ProgramArtifact
+
+    apps_dir = tmp_path / "generated-apps"
+    apps_dir.mkdir()
+    good_html = apps_dir / "particles.html"
+    good_html.write_text(
+        "<!DOCTYPE html><html><body><canvas id='c'></canvas><script>console.log(1)</script></body></html>",
+        encoding="utf-8",
+    )
+    good_art = ProgramArtifact.model_validate({
+        "id": "task-app-good",
+        "capability": "粒子动画网页",
+        "nodes": [
+            {"id": "step_0", "kind": "tool", "tool": "write_file", "args": {"path": "generated-apps/particles.html", "content": "..."}},
+            {"id": "done", "kind": "answer", "template": "ok"},
+        ],
+        "edges": [["step_0", "done"]],
+        "acceptance": {"artifacts": [{"path": str(good_html), "sha256": file_digest(good_html)}]},
+        "provenance": {"compiled_by": "auto", "run_verified": True},
+    })
+    assert lightweight_app_artifact_accepted(good_art) is True
+
+    bad_html = apps_dir / "broken.html"
+    bad_html.write_text("hello world", encoding="utf-8")
+    bad_art = ProgramArtifact.model_validate({
+        "id": "task-app-bad",
+        "capability": "broken",
+        "nodes": [{"id": "done", "kind": "answer", "template": "ok"}],
+        "acceptance": {"artifacts": [{"path": str(bad_html), "sha256": file_digest(bad_html)}]},
+        "provenance": {"compiled_by": "auto", "run_verified": True},
+    })
+    assert lightweight_app_artifact_accepted(bad_art) is False
+
+
+def test_llm_judge_program_reuse_and_fallback():
+    from app.agent_engine.services.program_executor import ProgramExecutionService
+    from app.program.schema import ProgramArtifact
+
+    art_param = ProgramArtifact.model_validate({
+        "id": "task-count",
+        "capability": "读取文本文件并统计行数与字数写入报告",
+        "input_schema": {
+            "type": "object",
+            "properties": {"input_path": {"type": "string"}, "output_path": {"type": "string"}},
+            "required": ["input_path", "output_path"],
+        },
+        "nodes": [{"id": "done", "kind": "answer", "template": "ok"}],
+        "provenance": {"compiled_by": "auto", "run_verified": True},
+    })
+
+    responses: list[str] = [
+        '{"reuse": true, "program_id": "task-count", "arguments": {"input_path": "demo_c.txt", "output_path": "report_c.md"}, "reason": "同类文本统计任务"}',
+        '{"reuse": true, "program_id": "task-count", "arguments": {"input_path": "demo_c.txt"}, "reason": "缺少必填输出路径"}',
+        '{"reuse": false, "program_id": null, "arguments": {}, "reason": "用户要求换全新风格"}',
+    ]
+
+    class FakeJudgeRouter:
+        def resolve_tier(self, tier):
+            return "cheap-judge"
+
+        async def chat(self, msgs, **kwargs):
+            return SimpleNamespace(content=responses.pop(0))
+
+    fake_agent = SimpleNamespace(
+        _programs={"task-count": art_param},
+        _routable_programs=set(),
+        router=FakeJudgeRouter(),
+        enable_llm_program_judge=True,
+        default_model="main",
+    )
+    svc = ProgramExecutionService(fake_agent)
+
+    async def scenario():
+        hit = await svc._llm_judge_program_reuse("统计 demo_c.txt 写入 report_c.md")
+        assert hit is not None
+        assert hit["program_id"] == "task-count"
+        assert hit["arguments"] == {"input_path": "demo_c.txt", "output_path": "report_c.md"}
+
+        # Missing required arg -> rejected safely
+        missing = await svc._llm_judge_program_reuse("统计 demo_c.txt")
+        assert missing is None
+
+        # Explicit reuse=false -> fallback to main loop
+        declined = await svc._llm_judge_program_reuse("换个完全不同的风格做个新网页")
+        assert declined is None
+
+    asyncio.run(scenario())

@@ -356,19 +356,21 @@ export default function ChatArea() {
   const traceEvents = useTrace((s) => s.events);
   const deferredEvents = useDeferredValue(traceEvents);
   const cost = useMemo(() => {
-    if (allMsgs.length === 0) return { tok: 0, rounds: 0, pct: null };
-    let tok = 0, rounds = 0, hit = 0, pt = 0;
+    if (allMsgs.length === 0) return { tok: 0, rounds: 0, pct: null, warming: false };
+    let tok = 0, rounds = 0, hit = 0, pt = 0, created = 0;
     for (const e of deferredEvents) {
       if (e.event !== "node_end" || !e.usage) continue;
-      const u = e.usage;
+      const u = e.usage as Record<string, any>;
       const t = u.total_tokens || (u.prompt_tokens || 0) + (u.completion_tokens || 0);
       if (!t) continue;
       tok += t;
       pt += u.prompt_tokens || 0;
-      hit += u.prompt_cache_hit_tokens || u.prompt_tokens_details?.cached_tokens || 0;
+      hit += u.prompt_cache_hit_tokens || u.prompt_tokens_details?.cached_tokens || u.cache_read_input_tokens || u.cache_hit_tokens || 0;
+      created += u.cache_creation_input_tokens || u.cache_creation_tokens || u.prompt_tokens_details?.cache_creation_tokens || 0;
       if ((e.node || "").includes("llm")) rounds += 1;
     }
-    return { tok, rounds, pct: pt > 0 ? Math.round((hit / pt) * 100) : null };
+    const warming = hit === 0 && pt > 0 && (created > 0 || rounds <= 1);
+    return { tok, rounds, pct: hit > 0 && pt > 0 ? Math.round((hit / pt) * 100) : null, warming };
   }, [deferredEvents, allMsgs.length]);
 
   return (

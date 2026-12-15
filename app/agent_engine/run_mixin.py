@@ -344,6 +344,16 @@ class RunMixin:
         if _pid:
             return await self._exec_program(_pid, thread_id, user_message, model=model)
 
+        _judged = await self._llm_judge_program_reuse(user_message, model=model)
+        if _judged and _judged.get("program_id"):
+            return await self._exec_program(
+                _judged["program_id"],
+                thread_id,
+                user_message,
+                model=model,
+                arguments=_judged.get("arguments"),
+            )
+
         return None
 
     def _handle_user_message(
