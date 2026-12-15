@@ -3,16 +3,17 @@ import { create } from "zustand";
 
 export type SettingsTab = "model" | "connectors" | "memory" | "system";
 
-export type DockTabKind = "launcher" | "file" | "terminal" | "browser" | "side-qa" | "programs";
+export type DockTabKind = "launcher" | "file" | "terminal" | "browser" | "side-qa" | "programs" | "app-preview";
 
 export interface DockTab {
   id: string;
   kind: DockTabKind;
   title: string;
   payload?: string;
+  reloadSeq?: number;
 }
 
-function _makeDockTab(kind: DockTabKind = "launcher", payload?: string): DockTab {
+function _makeDockTab(kind: DockTabKind = "launcher", payload?: string, titleOverride?: string): DockTab {
   const titles: Record<DockTabKind, string> = {
     launcher: "新标签",
     file: payload ? (payload.split(/[\\/]/).pop() || "文件") : "打开文件",
@@ -20,13 +21,28 @@ function _makeDockTab(kind: DockTabKind = "launcher", payload?: string): DockTab
     browser: "网页预览",
     "side-qa": "侧边追问",
     programs: "程序库",
+    "app-preview": "应用预览",
   };
   return {
     id: `dock-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     kind,
-    title: titles[kind],
+    title: titleOverride || titles[kind],
     payload,
+    reloadSeq: 1,
   };
+}
+
+function _savedDockOpen(): boolean {
+  try {
+    const saved = localStorage.getItem("synapse_dock_open");
+    if (saved === "0") return false;
+    if (saved === "1") return true;
+  } catch { /* ignore */ }
+  return typeof window !== "undefined" && window.innerWidth >= 1080;
+}
+
+function _persistDockOpen(v: boolean) {
+  try { localStorage.setItem("synapse_dock_open", v ? "1" : "0"); } catch { /* ignore */ }
 }
 
 function _savedDockWidth(): number {
@@ -94,6 +110,7 @@ interface UiState {
   dockTabs: DockTab[];
   activeDockTabId: string;
   addDockTab: (kind?: DockTabKind, payload?: string) => void;
+  openOrFocusDockTab: (kind: DockTabKind, payload?: string, title?: string) => void;
   closeDockTab: (id: string) => void;
   selectDockTab: (id: string) => void;
   updateDockTab: (id: string, patch: Partial<DockTab>) => void;
@@ -200,11 +217,12 @@ export const useUi = create<UiState>((set, get) => ({
   openPrograms: () => set({ programsOpen: true }),
   closePrograms: () => set({ programsOpen: false }),
 
-  dockOpen: false,
+  dockOpen: _savedDockOpen(),
   dockWidth: _savedDockWidth(),
   dockTabs: [{ id: "dock-home", kind: "launcher", title: "新标签" }],
   activeDockTabId: "dock-home",
   openDock: (kind, payload) => set((s) => {
+    _persistDockOpen(true);
     if (!kind) return { dockOpen: true };
     const tab = _makeDockTab(kind, payload);
     return {
@@ -213,21 +231,49 @@ export const useUi = create<UiState>((set, get) => ({
       activeDockTabId: tab.id,
     };
   }),
-  closeDock: () => set({ dockOpen: false }),
-  toggleDock: () => set((s) => ({ dockOpen: !s.dockOpen })),
+  closeDock: () => { _persistDockOpen(false); set({ dockOpen: false }); },
+  toggleDock: () => set((s) => { const next = !s.dockOpen; _persistDockOpen(next); return { dockOpen: next }; }),
   setDockWidth: (w) => {
     const clamped = Math.max(320, Math.min(860, Math.round(w)));
     try { localStorage.setItem("synapse_dock_width", String(clamped)); } catch { /* ignore */ }
     set({ dockWidth: clamped });
   },
   addDockTab: (kind = "launcher", payload) => set((s) => {
+    _persistDockOpen(true);
     const tab = _makeDockTab(kind, payload);
     return { dockOpen: true, dockTabs: [...s.dockTabs, tab], activeDockTabId: tab.id };
+  }),
+  openOrFocusDockTab: (kind, payload, title) => set((s) => {
+    // Only auto-open on desktop widths so narrow viewports aren't covered
+    const shouldOpen = s.dockOpen || (typeof window !== "undefined" && window.innerWidth >= 1080);
+    if (!shouldOpen) return s;
+    const existing = s.dockTabs.find((t) =>
+      t.kind === kind && (kind === "app-preview" || kind === "programs" || t.payload === payload),
+    );
+    if (existing) {
+      return {
+        dockOpen: true,
+        activeDockTabId: existing.id,
+        dockTabs: s.dockTabs.map((t) =>
+          t.id === existing.id
+            ? { ...t, payload: payload ?? t.payload, title: title || t.title, reloadSeq: (t.reloadSeq || 0) + 1 }
+            : t,
+        ),
+      };
+    }
+    const newTab = _makeDockTab(kind, payload, title);
+    const active = s.dockTabs.find((t) => t.id === s.activeDockTabId);
+    if (active && active.kind === "launcher" && s.dockTabs.length === 1) {
+      return { dockOpen: true, dockTabs: [newTab], activeDockTabId: newTab.id };
+    }
+    const trimmed = s.dockTabs.length >= 8 ? s.dockTabs.slice(1) : s.dockTabs;
+    return { dockOpen: true, dockTabs: [...trimmed, newTab], activeDockTabId: newTab.id };
   }),
   closeDockTab: (id) => set((s) => {
     const remaining = s.dockTabs.filter((t) => t.id !== id);
     if (remaining.length === 0) {
       const fresh = _makeDockTab("launcher");
+      _persistDockOpen(false);
       return { dockTabs: [fresh], activeDockTabId: fresh.id, dockOpen: false };
     }
     const nextActive = s.activeDockTabId === id ? remaining[remaining.length - 1].id : s.activeDockTabId;

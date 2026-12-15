@@ -21,6 +21,7 @@ function tabIcon(kind: DockTabKind) {
     case "browser": return <Globe size={13} />;
     case "side-qa": return <MessageSquare size={13} />;
     case "programs": return <Zap size={13} />;
+    case "app-preview": return <Globe size={13} />;
     default: return <Search size={13} />;
   }
 }
@@ -140,7 +141,8 @@ export default function WorkspaceDock() {
           />
         )}
         {activeTab?.kind === "side-qa" && <DockSideQaPane tabId={activeTab.id} />}
-        {activeTab?.kind === "programs" && <DockProgramsPane />}
+        {activeTab?.kind === "programs" && <DockProgramsPane reloadSeq={activeTab.reloadSeq} />}
+        {activeTab?.kind === "app-preview" && <DockAppPreviewPane html={activeTab.payload || ""} />}
       </div>
     </aside>
   );
@@ -153,6 +155,7 @@ function DockLauncher({
   onTransform: (kind: DockTabKind, title: string, payload?: string) => void;
 }) {
   const [input, setInput] = useState("");
+  const [selectedIdx, setSelectedIdx] = useState(0);
   const openSettings = useUi((s) => s.openSettings);
   const switchTab = useUi((s) => s.switchTab);
 
@@ -199,18 +202,22 @@ function DockLauncher({
 
   const q = input.trim().toLowerCase();
   const visible = q ? items.filter((it) => `${it.label} ${it.sub || ""} ${it.keywords}`.toLowerCase().includes(q)) : items;
+  const clampedIdx = visible.length > 0 ? Math.min(selectedIdx, visible.length - 1) : 0;
 
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const raw = input.trim();
-    if (!raw) return;
+    if (!raw) {
+      if (visible[clampedIdx]) visible[clampedIdx].action();
+      return;
+    }
     if (/^https?:\/\//i.test(raw) || /^localhost:\d+/i.test(raw) || /^127\.0\.0\.1:\d+/i.test(raw)) {
       const url = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
       onTransform("browser", url.replace(/^https?:\/\//, "").slice(0, 22), url);
       return;
     }
-    if (visible.length === 1) {
-      visible[0].action();
+    if (visible.length > 0 && visible[clampedIdx]) {
+      visible[clampedIdx].action();
       return;
     }
     // Treat as workspace file path
@@ -224,14 +231,32 @@ function DockLauncher({
         <input
           type="text"
           value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder="Search or enter a URL / 文件路径"
-          autoFocus
+          onChange={(e) => { setInput(e.target.value); setSelectedIdx(0); }}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown" && visible.length > 0) {
+              e.preventDefault();
+              setSelectedIdx((i) => (i + 1) % visible.length);
+            } else if (e.key === "ArrowUp" && visible.length > 0) {
+              e.preventDefault();
+              setSelectedIdx((i) => (i - 1 + visible.length) % visible.length);
+            } else if (e.key === "Escape" && input) {
+              e.preventDefault();
+              setInput("");
+              setSelectedIdx(0);
+            }
+          }}
+          placeholder="Search or enter a URL / 文件路径（↑↓ 选择，Enter 打开）"
         />
       </form>
       <div className="dock-launcher-menu">
-        {visible.map((it) => (
-          <button key={it.id} type="button" className="dock-launcher-item" onClick={it.action}>
+        {visible.map((it, idx) => (
+          <button
+            key={it.id}
+            type="button"
+            className={"dock-launcher-item" + (idx === clampedIdx ? " selected" : "")}
+            onMouseEnter={() => setSelectedIdx(idx)}
+            onClick={it.action}
+          >
             <span className="dock-launcher-item-ic">{it.icon}</span>
             <span className="dock-launcher-item-label">{it.label}</span>
             {it.sub && <span className="dock-launcher-item-sub">{it.sub}</span>}
@@ -306,7 +331,7 @@ function DockFilePane({
       void loadDir(workdir || "");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [tab.payload, tab.reloadSeq]);
 
   if (fileData) {
     const lines = fileData.content ? fileData.content.split("\n").length : 0;
@@ -612,7 +637,7 @@ function DockSideQaPane({ tabId }: { tabId: string }) {
   );
 }
 
-function DockProgramsPane() {
+function DockProgramsPane({ reloadSeq }: { reloadSeq?: number }) {
   const [programs, setPrograms] = useState<ProgramSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const openPrograms = useUi((s) => s.openPrograms);
@@ -628,7 +653,7 @@ function DockProgramsPane() {
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); }, [load, reloadSeq]);
 
   return (
     <div className="dock-file-browser">
@@ -664,6 +689,30 @@ function DockProgramsPane() {
           <div className="dock-empty">暂无已沉淀程序</div>
         )}
       </div>
+    </div>
+  );
+}
+
+function DockAppPreviewPane({ html }: { html: string }) {
+  const [showCode, setShowCode] = useState(false);
+  return (
+    <div className="dock-browser">
+      <div className="dock-subbar">
+        <span className="dock-subbar-path">实时应用预览（自动同步自对话）</span>
+        <button type="button" className="mini-btn" onClick={() => setShowCode((v) => !v)}>
+          {showCode ? "查看预览" : "查看源码"}
+        </button>
+      </div>
+      {showCode ? (
+        <pre className="dock-code-preview"><code>{html}</code></pre>
+      ) : (
+        <iframe
+          srcDoc={html}
+          title="实时应用预览"
+          className="dock-browser-frame"
+          sandbox="allow-scripts allow-forms allow-modals"
+        />
+      )}
     </div>
   );
 }
