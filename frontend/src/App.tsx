@@ -147,8 +147,25 @@ export default function App() {
       }
       if (e.key === "\\" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
-        ui.toggleDock();
+        ui.splitDockPane(ui.activeDockTabId || undefined, "launcher");
         return;
+      }
+      if (e.key.toLowerCase() === "j" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        ui.toggleDockPaneKind("terminal");
+        return;
+      }
+      if (e.key.toLowerCase() === "d" && (e.ctrlKey || e.metaKey) && e.shiftKey) {
+        e.preventDefault();
+        ui.toggleDockPaneKind("review");
+        return;
+      }
+      if (e.key.toLowerCase() === "w" && e.altKey && !e.ctrlKey && !e.metaKey) {
+        if (ui.dockOpen && ui.activeDockTabId) {
+          e.preventDefault();
+          ui.closeDockTab(ui.activeDockTabId);
+          return;
+        }
       }
       if (e.key === "`" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
