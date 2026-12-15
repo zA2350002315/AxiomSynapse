@@ -7,7 +7,7 @@ import MessageBubble from "./MessageBubble";
 import { EmptyState } from "./chat/EmptyState";
 import InputArea from "./InputArea";
 import { useXiaoEState } from "./XiaoE";
-import { ArrowDown, ICON_SIZE } from "../lib/icons";
+import { ArrowDown, ICON_SIZE, Copy, MessageSquare } from "../lib/icons";
 import { ChatTop } from "./chat/ChatTop";
 import { getContextStats, type ContextStats } from "../lib/api";
 import { useConnectionStatus, onReconnected } from "../hooks/useConnectionStatus";
@@ -88,6 +88,78 @@ export default function ChatArea() {
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const chatSectionRef = useRef<HTMLElement>(null);
+  const [chatDragOver, setChatDragOver] = useState(false);
+  const dragDepthRef = useRef(0);
+  const [quoteBar, setQuoteBar] = useState<{ text: string; top: number; left: number } | null>(null);
+
+  useEffect(() => {
+    const dismiss = () => setQuoteBar(null);
+    const onSelectionChange = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.toString().trim()) {
+        setQuoteBar(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setQuoteBar(null);
+    };
+    document.addEventListener("selectionchange", onSelectionChange);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", dismiss);
+    return () => {
+      document.removeEventListener("selectionchange", onSelectionChange);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", dismiss);
+    };
+  }, []);
+
+  const handleMsgMouseUp = () => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setQuoteBar(null);
+      return;
+    }
+    const text = sel.toString().trim();
+    if (text.length < 3 || text.length > 1800) {
+      setQuoteBar(null);
+      return;
+    }
+    const anchorEl = (sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement) || null;
+    if (!anchorEl?.closest(".msg.bot .bubble")) {
+      setQuoteBar(null);
+      return;
+    }
+    const rect = sel.getRangeAt(0).getBoundingClientRect();
+    const hostRect = chatSectionRef.current?.getBoundingClientRect();
+    if (!hostRect || (rect.width === 0 && rect.height === 0)) return;
+    const top = Math.max(58, rect.top - hostRect.top - 42);
+    const left = Math.min(Math.max(80, rect.left - hostRect.left + rect.width / 2), hostRect.width - 110);
+    setQuoteBar({ text, top, left });
+  };
+
+  const applyQuoteFollowup = () => {
+    if (!quoteBar) return;
+    const snippet = quoteBar.text.length > 500 ? quoteBar.text.slice(0, 500) + "…" : quoteBar.text;
+    const quoted = snippet.split(/\r?\n/).map((line) => `> ${line}`).join("\n") + "\n\n";
+    useUi.getState().setPrefillText(quoted);
+    setQuoteBar(null);
+    window.getSelection()?.removeAllRanges();
+    setTimeout(() => {
+      const ta = document.getElementById("msgInput") as HTMLTextAreaElement | null;
+      if (ta) {
+        ta.focus();
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+      }
+    }, 30);
+  };
+
+  const copyQuoteText = () => {
+    if (!quoteBar) return;
+    void navigator.clipboard?.writeText(quoteBar.text).then(() => toast("已复制选中内容")).catch(() => {});
+    setQuoteBar(null);
+    window.getSelection()?.removeAllRanges();
+  };
   const [searchIdx, setSearchIdx] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -300,7 +372,57 @@ export default function ChatArea() {
   }, [deferredEvents, allMsgs.length]);
 
   return (
-    <section id="chat" className="panel" style={{ position: "relative" }} aria-label="聊天区域">
+    <section
+      id="chat"
+      ref={chatSectionRef}
+      className="panel"
+      style={{ position: "relative" }}
+      aria-label="聊天区域"
+      onDragEnter={(e) => {
+        if (!e.dataTransfer?.types?.includes("Files")) return;
+        e.preventDefault();
+        dragDepthRef.current += 1;
+        setChatDragOver(true);
+      }}
+      onDragOver={(e) => {
+        if (!e.dataTransfer?.types?.includes("Files")) return;
+        e.preventDefault();
+      }}
+      onDragLeave={() => {
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setChatDragOver(false);
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer?.files?.length) return;
+        e.preventDefault();
+        dragDepthRef.current = 0;
+        setChatDragOver(false);
+        void useConsole.getState().addFiles(e.dataTransfer.files);
+      }}
+    >
+      {chatDragOver && (
+        <div className="chat-drop-overlay" aria-hidden="true">
+          <div className="chat-drop-card">
+            <div className="chat-drop-icon">📎</div>
+            <div className="chat-drop-title">松手将文件附加到当前对话</div>
+            <div className="chat-drop-sub">支持代码、文档、CSV/JSON 与图片</div>
+          </div>
+        </div>
+      )}
+      {quoteBar && (
+        <div
+          className="selection-quote-pop"
+          style={{ top: quoteBar.top, left: quoteBar.left }}
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          <button type="button" className="selection-quote-btn" onClick={applyQuoteFollowup}>
+            <MessageSquare size={12} /> 引用追问
+          </button>
+          <button type="button" className="selection-quote-btn subtle" onClick={copyQuoteText} title="复制选中文字">
+            <Copy size={12} />
+          </button>
+        </div>
+      )}
       <ChatTop
         title={session?.title || "新会话"}
         xeState={xeState}
@@ -346,7 +468,7 @@ export default function ChatArea() {
         </div>
       )}
 
-      <div id="msgArea" ref={msgAreaRef} onScroll={onScroll} onWheel={onUserScroll} onTouchMove={onUserScroll} onPointerDown={onUserScroll}
+      <div id="msgArea" ref={msgAreaRef} onScroll={() => { setQuoteBar(null); onScroll(); }} onMouseUp={handleMsgMouseUp} onWheel={onUserScroll} onTouchMove={onUserScroll} onPointerDown={onUserScroll}
         onKeyDownCapture={(event) => { if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) onUserScroll(); }} aria-live="polite" aria-label="消息列表">
         {allMsgs.length > 0 && (showJump || unreadCount > 0) && (
           <button className="jump-bottom" onClick={jumpBottom} title={unreadCount > 0 ? `${unreadCount} 条新消息` : "回到底部"}>

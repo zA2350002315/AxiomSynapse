@@ -62,7 +62,10 @@ export interface ProgramDetail {
       id: string;
       kind: string;
       tool?: string | null;
+      args?: Record<string, unknown>;
       prompt?: string | null;
+      system?: string | null;
+      template?: string | null;
       tier?: string | null;
       retry?: number;
     }[];

@@ -1,13 +1,28 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { fetchPrograms, programPost } from "../lib/api";
 import { useUi, toast, askConfirm } from "../store/ui";
 import type { ProgramDetail, ProgramSummary } from "../types";
 import {
   Zap, X, RefreshCw, Search, Play, Trash2,
-  ChevronDown, ChevronRight, Sparkles, Clock, Check, Layers,
+  ChevronDown, ChevronRight, Sparkles, Clock, Check, Layers, Loader2, Send,
 } from "../lib/icons";
 
 type FilterMode = "all" | "routed" | "candidate";
+
+interface SchemaProp {
+  type?: string;
+  description?: string;
+  default?: unknown;
+}
+
+interface InlineRunResult {
+  ok: boolean;
+  ms: number;
+  reply: string;
+  error?: string;
+  graduated?: boolean;
+  status?: string;
+}
 
 function fmtLatency(ms: number | null | undefined): string {
   if (ms == null || !Number.isFinite(ms)) return "—";
@@ -24,9 +39,17 @@ export default function ProgramsView() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<FilterMode>("all");
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [selectedNodeByProg, setSelectedNodeByProg] = useState<Record<string, string | null>>({});
   const [details, setDetails] = useState<Record<string, ProgramDetail["artifact"]>>({});
   const [loadingDetail, setLoadingDetail] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  // Interactive inline runner state
+  const [runnerOpenId, setRunnerOpenId] = useState<string | null>(null);
+  const [runValues, setRunValues] = useState<Record<string, string>>({});
+  const [runMessage, setRunMessage] = useState("");
+  const [runningId, setRunningId] = useState<string | null>(null);
+  const [runResults, setRunResults] = useState<Record<string, InlineRunResult>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -102,7 +125,12 @@ export default function ProgramsView() {
     try {
       const res = await programPost({ action: "get", program_id: pid });
       const art = (res as unknown as ProgramDetail)?.artifact;
-      if (art) setDetails((prev) => ({ ...prev, [pid]: art }));
+      if (art) {
+        setDetails((prev) => ({ ...prev, [pid]: art }));
+        if (art.nodes?.length) {
+          setSelectedNodeByProg((prev) => ({ ...prev, [pid]: art.nodes[0].id }));
+        }
+      }
     } catch {
       toast("加载程序步骤失败");
     } finally {
@@ -130,6 +158,7 @@ export default function ProgramsView() {
         await programPost({ action: "delete", program_id: p.id });
         toast("程序已删除");
         setExpandedId((cur) => (cur === p.id ? null : cur));
+        setRunnerOpenId((cur) => (cur === p.id ? null : cur));
         await load();
       } catch (e) {
         toast((e as Error)?.message || "删除失败");
@@ -139,10 +168,87 @@ export default function ProgramsView() {
     });
   };
 
-  const handleTryRun = (p: ProgramSummary) => {
+  const toggleRunner = (p: ProgramSummary) => {
+    if (runnerOpenId === p.id) {
+      setRunnerOpenId(null);
+      return;
+    }
+    const props = (p.input_schema?.properties || {}) as Record<string, SchemaProp>;
+    const initVals: Record<string, string> = {};
+    for (const [k, spec] of Object.entries(props)) {
+      initVals[k] = spec?.default !== undefined && spec?.default !== null ? String(spec.default) : "";
+    }
+    setRunValues(initVals);
+    setRunMessage(p.capability || p.task_description || p.id);
+    setRunnerOpenId(p.id);
+  };
+
+  const executeInlineRun = async (p: ProgramSummary) => {
+    const props = (p.input_schema?.properties || {}) as Record<string, SchemaProp>;
+    const hasSchema = Object.keys(props).length > 0;
+    const args: Record<string, unknown> = {};
+    if (hasSchema) {
+      for (const [k, spec] of Object.entries(props)) {
+        const raw = runValues[k] ?? "";
+        if (spec?.type === "integer") {
+          const n = parseInt(raw, 10);
+          args[k] = Number.isNaN(n) ? raw : n;
+        } else if (spec?.type === "number") {
+          const n = parseFloat(raw);
+          args[k] = Number.isNaN(n) ? raw : n;
+        } else if (spec?.type === "boolean") {
+          args[k] = raw.trim().toLowerCase() === "true";
+        } else {
+          args[k] = raw;
+        }
+      }
+    }
+    setRunningId(p.id);
+    const t0 = performance.now();
+    try {
+      const res = await programPost({
+        action: "run",
+        program_id: p.id,
+        thread_id: `prog-try-${Date.now()}`,
+        message: runMessage.trim() || p.capability || p.id,
+        ...(hasSchema ? { arguments: args } : {}),
+      });
+      const ms = performance.now() - t0;
+      const progInfo = (res.program as Record<string, unknown> | undefined) || {};
+      const err = res.error ? String(res.error) : undefined;
+      const ok = !err && progInfo.status !== "failed";
+      setRunResults((prev) => ({
+        ...prev,
+        [p.id]: {
+          ok,
+          ms,
+          reply: String(res.reply || ""),
+          error: err,
+          graduated: Boolean(progInfo.graduated),
+          status: typeof progInfo.status === "string" ? progInfo.status : undefined,
+        },
+      }));
+      toast(ok ? (progInfo.graduated ? "✓ 复用验证通过，程序已自动毕业！" : "✓ 程序执行并验收通过") : "程序运行未通过");
+      void load();
+    } catch (e) {
+      setRunResults((prev) => ({
+        ...prev,
+        [p.id]: {
+          ok: false,
+          ms: performance.now() - t0,
+          reply: "",
+          error: (e as Error)?.message || "调用失败",
+        },
+      }));
+    } finally {
+      setRunningId(null);
+    }
+  };
+
+  const sendToChat = (p: ProgramSummary) => {
     const paramNames = Object.keys(p.input_schema?.properties || {});
     const prompt = paramNames.length > 0
-      ? `请复用程序 ${p.id}（参数：${paramNames.join("、")}），帮我：`
+      ? `@program ${p.id} `
       : `@program ${p.id}`;
     setPrefillText(prompt);
     close();
@@ -164,7 +270,7 @@ export default function ProgramsView() {
           <div className="art-view-title">
             <Zap size={18} />
             <span>程序库</span>
-            <span className="prog-view-sub">自动蒸馏的可复用确定性流程</span>
+            <span className="prog-view-sub">自动蒸馏的可复用确定性流程 · 支持参数直跑与节点检视</span>
           </div>
           <div className="prog-view-head-acts">
             <button className="mini-btn" onClick={() => void load()} disabled={loading} title="刷新列表">
@@ -233,9 +339,14 @@ export default function ProgramsView() {
               </div>
             ) : (
               filtered.map((p) => {
-                const params = Object.keys(p.input_schema?.properties || {});
+                const propsMap = (p.input_schema?.properties || {}) as Record<string, SchemaProp>;
+                const params = Object.keys(propsMap);
                 const isExp = expandedId === p.id;
+                const isRunnerOpen = runnerOpenId === p.id;
                 const art = details[p.id];
+                const selectedNodeId = selectedNodeByProg[p.id] ?? art?.nodes?.[0]?.id ?? null;
+                const selectedNode = art?.nodes?.find((n) => n.id === selectedNodeId) ?? null;
+                const runRes = runResults[p.id];
                 const biz = p.feedback?.business;
                 const perf = p.performance;
                 const verifiedCount = Math.max(biz?.verified || 0, perf?.verified_runs || 0);
@@ -276,8 +387,12 @@ export default function ProgramsView() {
                         </div>
                       </div>
                       <div className="prog-card-actions">
-                        <button className="mini-btn" onClick={() => handleTryRun(p)} title="在对话中调用此程序">
-                          <Play size={12} /> 复用
+                        <button
+                          className={"mini-btn" + (isRunnerOpen ? " primary" : "")}
+                          onClick={() => toggleRunner(p)}
+                          title="展开内联参数试跑表单"
+                        >
+                          <Play size={12} /> {isRunnerOpen ? "收起试跑" : "试跑"}
                         </button>
                         <button
                           className="mini-btn"
@@ -310,10 +425,70 @@ export default function ProgramsView() {
                       <div className="prog-card-warn">⚠ {p.invalid_reason}</div>
                     )}
 
+                    {isRunnerOpen && (
+                      <div className="prog-runner-box">
+                        <div className="prog-runner-head">
+                          <span><Play size={12} /> 参数直跑工作台</span>
+                          <button type="button" className="prog-runner-chat-link" onClick={() => sendToChat(p)}>
+                            <Send size={11} /> 带入对话输入框
+                          </button>
+                        </div>
+                        <div className="prog-runner-grid">
+                          <label className="prog-runner-field prog-runner-field-full">
+                            <span>本次任务说明</span>
+                            <input
+                              type="text"
+                              value={runMessage}
+                              onChange={(e) => setRunMessage(e.target.value)}
+                              placeholder="描述本次执行目标…"
+                            />
+                          </label>
+                          {params.map((k) => {
+                            const spec = propsMap[k] || {};
+                            return (
+                              <label key={k} className="prog-runner-field">
+                                <span>
+                                  <code>{k}</code>
+                                  {spec.type ? <em>{spec.type}</em> : null}
+                                </span>
+                                <input
+                                  type="text"
+                                  value={runValues[k] ?? ""}
+                                  onChange={(e) => setRunValues((prev) => ({ ...prev, [k]: e.target.value }))}
+                                  placeholder={spec.description || (spec.default != null ? String(spec.default) : `输入 ${k}`)}
+                                />
+                              </label>
+                            );
+                          })}
+                        </div>
+                        <div className="prog-runner-foot">
+                          <button
+                            type="button"
+                            className="mini-btn primary"
+                            disabled={runningId === p.id}
+                            onClick={() => void executeInlineRun(p)}
+                          >
+                            {runningId === p.id ? <><Loader2 size={12} className="spin" /> 执行中…</> : <><Play size={12} /> 立即运行</>}
+                          </button>
+                          <span className="prog-runner-tip">直接执行编译后的节点图并进行动态产物验收</span>
+                        </div>
+                        {runRes && (
+                          <div className={`prog-runner-result ${runRes.ok ? "ok" : "err"}`}>
+                            <div className="prog-runner-result-head">
+                              <span>{runRes.ok ? "✓ 执行并验收通过" : "✗ 执行失败"}</span>
+                              <span>耗时 {fmtLatency(runRes.ms)}</span>
+                              {runRes.graduated && <span className="prog-status-badge ok">已自动毕业</span>}
+                            </div>
+                            <pre>{runRes.error || runRes.reply || "（无文本返回）"}</pre>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     <div className="prog-card-foot">
                       <button className="prog-expand-link" onClick={() => void toggleExpand(p.id)}>
                         {isExp ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                        {isExp ? "收起执行流程" : "查看节点步骤流"}
+                        {isExp ? "收起执行流程" : "查看交互式节点管道"}
                       </button>
                     </div>
 
@@ -322,17 +497,51 @@ export default function ProgramsView() {
                         {loadingDetail === p.id ? (
                           <div className="prog-flow-loading">读取节点拓扑…</div>
                         ) : art?.nodes?.length ? (
-                          <div className="prog-flow-chain">
-                            {art.nodes.map((n, idx) => (
-                              <div key={n.id} className="prog-flow-step">
-                                <span className="prog-flow-idx">{idx + 1}</span>
-                                <span className="prog-flow-kind">{n.kind}</span>
-                                <span className="prog-flow-detail">
-                                  {n.tool || (n.tier ? `合成 (${n.tier})` : n.id)}
-                                </span>
+                          <>
+                            <div className="prog-flow-chain">
+                              {art.nodes.map((n, idx) => {
+                                const isSel = selectedNode?.id === n.id;
+                                return (
+                                  <Fragment key={n.id}>
+                                    <button
+                                      type="button"
+                                      className={"prog-flow-step" + (isSel ? " active" : "")}
+                                      onClick={() => setSelectedNodeByProg((prev) => ({ ...prev, [p.id]: n.id }))}
+                                      title="点击查看该节点参数与模板"
+                                    >
+                                      <span className="prog-flow-idx">{idx + 1}</span>
+                                      <span className="prog-flow-kind">{n.kind}</span>
+                                      <span className="prog-flow-detail">
+                                        {n.tool || (n.tier ? `合成 (${n.tier})` : n.id)}
+                                      </span>
+                                    </button>
+                                    {idx < art.nodes.length - 1 && (
+                                      <span className="prog-flow-arrow" aria-hidden="true">→</span>
+                                    )}
+                                  </Fragment>
+                                );
+                              })}
+                            </div>
+                            {selectedNode && (
+                              <div className="prog-node-inspector">
+                                <div className="prog-node-inspector-head">
+                                  <code>{selectedNode.id}</code>
+                                  <span>类型：{selectedNode.kind}</span>
+                                  {selectedNode.tool && <span>工具：{selectedNode.tool}</span>}
+                                  {selectedNode.tier && <span>档位：{selectedNode.tier}</span>}
+                                </div>
+                                {selectedNode.args && Object.keys(selectedNode.args).length > 0 && (
+                                  <pre>{JSON.stringify(selectedNode.args, null, 2)}</pre>
+                                )}
+                                {selectedNode.prompt && (
+                                  <pre>{selectedNode.prompt}</pre>
+                                )}
+                                {selectedNode.template && (
+                                  <pre>{selectedNode.template}</pre>
+                                )}
                               </div>
-                            ))}
-                          </div>
+                            )}
+                          </>
                         ) : (
                           <div className="prog-flow-loading">暂无节点详情</div>
                         )}
