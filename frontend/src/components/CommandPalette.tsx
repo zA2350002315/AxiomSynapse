@@ -68,6 +68,7 @@ export function CommandPalette() {
     { id: "settings-logs", label: "设置 → 运行日志", icon: "🩺", group: "设置", keywords: ["diagnosis", "诊断", "日志", "log"], action: () => { openSettings(); switchTab("system"); setSettingsSub("logs"); close(); } },
     { id: "view-trace", label: "本轮任务 → 执行记录", icon: "🔍", group: "视图", keywords: ["trace", "轨迹", "执行"], action: () => { setRightView("trace"); close(); } },
     { id: "view-artifacts", label: "产物库", icon: "📦", group: "视图", keywords: ["artifact", "产物", "文件"], action: () => { setRightView("artifacts"); close(); } },
+    { id: "view-dock", label: "切换右侧同级工作台（Ctrl+\\）", icon: "🧩", group: "视图", keywords: ["dock", "工作台", "右侧", "分栏", "file", "terminal", "browser"], action: () => { useUi.getState().toggleDock(); close(); } },
     { id: "view-programs", label: "程序库（自动复用流程）", icon: "⚡", group: "视图", keywords: ["program", "程序", "复用", "流程"], action: () => { useUi.getState().openPrograms(); close(); } },
   ], [newSession, clearThread, toggleSb, openSettings, switchTab, setSettingsSub, setRightView, close]);
 

@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import { Button } from "../ui";
 import { XiaoE, XIAOE_STATE_LABEL } from "../XiaoE";
-import { Menu, Trash2, Sun, Moon, Zap, Database, Download, HardDrive, ChevronDown, AlertTriangle, Terminal, Search, ListTodo } from "../../lib/icons";
+import { Menu, Trash2, Sun, Moon, Zap, Database, Download, HardDrive, ChevronDown, AlertTriangle, Terminal, Search, ListTodo, Layers } from "../../lib/icons";
 import { useUi } from "../../store/ui";
 import type { XiaoEState } from "../XiaoE";
 import type { ContextStats } from "../../lib/api";
@@ -38,6 +38,8 @@ export function ChatTop({
   const openCommandPalette = useUi((s) => s.openCommandPalette);
   const executionOpen = useUi((s) => s.executionOpen);
   const setExecutionOpen = useUi((s) => s.setExecutionOpen);
+  const dockOpen = useUi((s) => s.dockOpen);
+  const toggleDock = useUi((s) => s.toggleDock);
   const stateLabel =
     xeState === "idle" ? "准备就绪" : xeState === "error"
       ? XIAOE_STATE_LABEL[xeState]
@@ -186,6 +188,7 @@ export function ChatTop({
             {cost.pct != null ? ` ${cost.pct}%` : ""}
           </span>
         )}
+        <Button variant="ghost" size="sm" icon={<Layers />} onClick={toggleDock} title="右侧同级工作台（Ctrl+\）" ariaExpanded={dockOpen} className={dockOpen ? "dock-toggle-btn active" : "dock-toggle-btn"}>工作台</Button>
         <Button variant="ghost" size="sm" icon={<ListTodo />} onClick={() => setExecutionOpen(!executionOpen)} title="查看本轮任务与产物" ariaExpanded={executionOpen} disabled={!canClear} className="task-panel-trigger">任务</Button>
         <Button variant="ghost" size="sm" icon={<Terminal />} onClick={onToggleLog} title="运行日志（Ctrl+`）" />
         <Button variant="ghost" size="sm" icon={theme === 'dark' ? <Moon /> : <Sun />} onClick={onToggleTheme} title={theme === 'dark' ? '切换到亮色' : '切换到暗色'} />

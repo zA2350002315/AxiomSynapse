@@ -2,6 +2,7 @@ import { useEffect, lazy, Suspense } from "react";
 import Sidebar from "./components/Sidebar";
 import ChatArea from "./components/ChatArea";
 import ExecutionPanel from "./components/chat/ExecutionPanel";
+const WorkspaceDock = lazy(() => import("./components/WorkspaceDock"));
 const SettingsModal = lazy(() => import("./components/SettingsModal"));
 const ArtifactsView = lazy(() => import("./components/ArtifactsView"));
 const ProgramsView = lazy(() => import("./components/ProgramsView"));
@@ -144,6 +145,11 @@ export default function App() {
         if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
         return;
       }
+      if (e.key === "\\" && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        ui.toggleDock();
+        return;
+      }
       if (e.key === "`" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         ui.toggleBottomLog();
@@ -194,11 +200,16 @@ export default function App() {
       <div id="app">
         <Sidebar />
         {sbOpen && <div className="sb-mask show" onClick={closeSb} />}
-        <div className="main-col">
+        <div className="main-col main-col-split">
           <div className="chat-workspace" data-task-open={executionOpen}>
             <ErrorBoundary name="ChatArea"><ChatArea /></ErrorBoundary>
             <ErrorBoundary name="ExecutionPanel"><ExecutionPanel /></ErrorBoundary>
           </div>
+          <ErrorBoundary name="WorkspaceDock">
+            <Suspense fallback={null}>
+              <WorkspaceDock />
+            </Suspense>
+          </ErrorBoundary>
         </div>
       </div>
       <ErrorBoundary name="SettingsModal">
