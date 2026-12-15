@@ -733,9 +733,18 @@ class ProgramRegistryService:
                         "已自动收录并提取参数，后续同类任务将由智能体自动判断是否复用。"
                         if art.input_schema
                         else "已自动收录，后续同类任务将由智能体自动判断是否复用。")
-            return {"id": art.id, "version": art.version, "routed": accepted,
-                    "automatic": automatic, "accepted": accepted,
-                    "artifacts": checks, "note": note}
+            return {
+                "id": art.id,
+                "version": art.version,
+                "routed": accepted,
+                "automatic": automatic,
+                "accepted": accepted,
+                "steps": sum(1 for n in art.nodes if n.kind in ("tool", "llm_call", "llm")),
+                "params": list((art.input_schema.get("properties") or {}).keys()) if art.input_schema else [],
+                "capability": art.capability,
+                "artifacts": checks,
+                "note": note,
+            }
 
     def _load_program_artifact(self, pid: str):
         _agent = self._agent

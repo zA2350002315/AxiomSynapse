@@ -85,6 +85,27 @@ export interface ChatMessage {
   cache_hit_rate?: number;
   duration_s?: number;
   plan?: PlanStep[];
+  /** 程序复用执行结果（直接路由或显式运行） */
+  program?: {
+    id: string;
+    version?: number;
+    status: string;
+    reused?: boolean;
+    graduated?: boolean;
+    fallback?: boolean;
+    reason?: string;
+  } | null;
+  /** 本轮自动沉淀的可复用程序 */
+  auto_program?: {
+    id: string;
+    version?: number;
+    routed?: boolean;
+    accepted?: boolean;
+    steps?: number;
+    params?: string[];
+    capability?: string;
+    note?: string;
+  } | null;
 }
 
 export interface Session {
@@ -132,6 +153,8 @@ export interface TurnStats {
   cache_read_tokens?: number;
   cache_hit_rate?: number;
   duration_s?: number;
+  program?: ChatMessage["program"];
+  auto_program?: ChatMessage["auto_program"];
 }
 
 /** 非流式回退响应（旧端 / 降级） */

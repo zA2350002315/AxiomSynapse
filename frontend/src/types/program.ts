@@ -41,7 +41,13 @@ export interface ProgramSummary {
       sample_sufficient: boolean;
     };
   };
-  input_schema?: { type?: string; properties?: Record<string, unknown> };
+  performance?: {
+    runs: number;
+    verified_runs: number;
+    avg_latency_ms: number | null;
+    sample_sufficient: boolean;
+  };
+  input_schema?: { type?: string; properties?: Record<string, unknown>; required?: string[] };
 }
 
 /** get action：完整工件详情 */

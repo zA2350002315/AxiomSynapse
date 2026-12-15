@@ -180,6 +180,8 @@ export async function executeConsoleTurn(
         cache_read_tokens: result.cache_read_tokens,
         cache_hit_rate: result.cache_hit_rate,
         duration_s: result.duration_s,
+        program: result.program,
+        auto_program: result.auto_program,
       });
       try {
         let promptTok = 0,
