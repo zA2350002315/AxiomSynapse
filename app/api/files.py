@@ -175,3 +175,88 @@ async def handle_terminal_run(request: Request, ctx=Depends(get_admin_ctx)):
             return fail(500, f"命令执行失败：{exc}", "INTERNAL_ERROR")
 
     return await asyncio.to_thread(_run)
+
+
+async def handle_git_diff(request: Request, ctx=Depends(get_auth_ctx)):
+    """GET /api/git/diff —— 读取当前工作区 Git 变更与 Diff（供 Codex 风格 Review 面板用）。"""
+    import subprocess
+    from app.infra.sandbox import _workdir
+
+    root = _workdir().resolve()
+
+    def _collect():
+        def _git(*args: str) -> subprocess.CompletedProcess:
+            return subprocess.run(
+                ["git", *args], cwd=str(root),
+                capture_output=True, text=True, timeout=15,
+                encoding="utf-8", errors="replace",
+            )
+
+        check = _git("rev-parse", "--is-inside-work-tree")
+        if check.returncode != 0:
+            return ok({"is_git": False, "branch": "", "cwd": str(root),
+                       "files": [], "total_additions": 0, "total_deletions": 0})
+
+        branch = (_git("branch", "--show-current").stdout or "").strip() or "HEAD"
+        status_out = _git("status", "--porcelain=v1", "-uall").stdout or ""
+        entries = []
+        for raw_line in status_out.splitlines():
+            if len(raw_line) < 4:
+                continue
+            code = raw_line[:2].strip() or "M"
+            rel = raw_line[3:].strip().strip('"')
+            if " -> " in rel:
+                rel = rel.split(" -> ", 1)[1].strip('"')
+            entries.append((code, rel))
+
+        files = []
+        total_add = 0
+        total_del = 0
+        for code, rel in entries[:40]:
+            diff_text = ""
+            if code == "??":
+                target = (root / rel).resolve()
+                if target.is_file() and target.is_relative_to(root):
+                    try:
+                        raw_bytes = target.read_bytes()[:32768]
+                        if b"\x00" not in raw_bytes:
+                            lines = raw_bytes.decode("utf-8", errors="replace").splitlines()[:200]
+                            diff_text = "\n".join([f"@@ -0,0 +1,{len(lines)} @@", *[f"+{ln}" for ln in lines]])
+                        else:
+                            diff_text = "(binary file)"
+                    except OSError:
+                        diff_text = ""
+            else:
+                d1 = _git("diff", "HEAD", "--unified=3", "--", rel)
+                diff_text = (d1.stdout or "") if d1.returncode == 0 else (_git("diff", "--unified=3", "--", rel).stdout or "")
+                diff_text = diff_text[:48000]
+
+            adds = 0
+            dels = 0
+            for ln in diff_text.splitlines():
+                if ln.startswith("+++") or ln.startswith("---"):
+                    continue
+                if ln.startswith("+"):
+                    adds += 1
+                elif ln.startswith("-"):
+                    dels += 1
+            total_add += adds
+            total_del += dels
+            files.append({
+                "status": code,
+                "path": rel,
+                "additions": adds,
+                "deletions": dels,
+                "diff": diff_text,
+            })
+
+        return ok({
+            "is_git": True,
+            "branch": branch,
+            "cwd": str(root),
+            "files": files,
+            "total_additions": total_add,
+            "total_deletions": total_del,
+        })
+
+    return await asyncio.to_thread(_collect)

@@ -227,6 +227,7 @@ _GET_EXACT = {
     "/api/image-config": api_models.handle_image_config_get,
     "/api/browse": api_files.handle_browse,
     "/api/file/read": api_files.handle_file_read,
+    "/api/git/diff": api_files.handle_git_diff,
     "/api/trace": api_chat.handle_trace,
     "/api/memory/brief": api_memory.handle_memory_brief,
     "/api/artifacts": api_artifacts.handle_list,
