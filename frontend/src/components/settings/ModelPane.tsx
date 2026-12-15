@@ -135,7 +135,7 @@ export default function ModelPane({ view = "models" }: { view?: "models" | "conn
               chatModels.map((m) => {
                 const isDefault = m.id === cfg?.default_model;
                 return (
-                  <div className={"set-pane model-config-item" + (isDefault ? " is-default" : "")} key={m.id} style={{ marginBottom: 8 }}>
+                  <div className={"model-config-item" + (isDefault ? " is-default" : "")} key={m.id}>
                     <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                       <span style={{ fontWeight: 600 }}>{m.label || m.model}</span>
                       {isDefault && <Chip tone="ok">默认</Chip>}

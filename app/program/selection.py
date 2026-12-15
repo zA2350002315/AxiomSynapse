@@ -14,12 +14,20 @@ _FIELD_ALIASES = {
     "city": ("城市", "地点", "地方"),
     "location": ("地点", "位置", "地方"),
     "path": ("文件", "路径", "目标文件"),
+    "input_path": ("输入文件", "源文件", "文件", "路径", "读取"),
+    "output_path": ("输出文件", "目标文件", "保存", "写入", "报告", "路径"),
+    "source": ("源文件", "输入文件", "来源", "文件"),
+    "destination": ("目标文件", "输出文件", "保存", "路径"),
+    "target": ("目标", "目标文件", "输出"),
     "file": ("文件", "路径"),
     "file_path": ("文件", "路径"),
     "dir": ("目录", "文件夹", "项目"),
     "directory": ("目录", "文件夹", "项目"),
     "folder": ("目录", "文件夹"),
     "workdir": ("工作目录", "目录", "项目"),
+    "pattern": ("匹配", "模式", "搜索", "查找", "过滤"),
+    "command": ("命令", "执行", "脚本"),
+    "script": ("脚本", "代码"),
     "query": ("查询", "搜索", "检索", "关键词"),
     "q": ("查询", "搜索"),
     "keyword": ("关键词", "搜索"),
@@ -37,11 +45,13 @@ _FIELD_ALIASES = {
 }
 
 _SYNONYM_GROUPS = (
-    ("报告", "报表", "汇报", "周报", "日报", "总结"),
-    ("分析", "梳理", "拆解", "诊断", "审查"),
-    ("整理", "汇总", "归纳", "提取", "归档"),
-    ("生成", "制作", "创建", "编写", "输出"),
-    ("检查", "体检", "校验", "测试", "验证"),
+    ("报告", "报表", "汇报", "周报", "日报", "总结", "摘要"),
+    ("分析", "梳理", "拆解", "诊断", "审查", "统计", "计算", "计数"),
+    ("整理", "汇总", "归纳", "提取", "归档", "筛选", "过滤"),
+    ("生成", "制作", "创建", "编写", "输出", "写入", "保存", "导出"),
+    ("读取", "查看", "打开", "解析", "加载"),
+    ("检查", "体检", "校验", "测试", "验证", "对比", "比较"),
+    ("转换", "格式化", "重排", "清洗", "处理"),
     ("页面", "网页", "看板", "可视化", "应用"),
 )
 
@@ -83,7 +93,7 @@ def _candidate_text(program: Dict[str, Any]) -> str:
 
 def program_prompt_entry(program: Dict[str, Any]) -> Dict[str, Any]:
     """Return the exact program fields shown in the model's capability directory."""
-    return {
+    entry: Dict[str, Any] = {
         "id": program.get("id", ""),
         "capability": program.get("capability", ""),
         "task_example": program.get("task_description", ""),
@@ -92,6 +102,10 @@ def program_prompt_entry(program: Dict[str, Any]) -> Dict[str, Any]:
         "outputs": program.get("outputs") or [],
         "side_effects": program.get("side_effects") or [],
     }
+    verified_runs = int(((program.get("feedback") or {}).get("business") or {}).get("verified") or 0)
+    if verified_runs > 0:
+        entry["verified_runs"] = verified_runs
+    return entry
 
 def _contract_key(program: Dict[str, Any]) -> tuple:
     capability = "".join(sorted(
@@ -150,7 +164,7 @@ def select_program_candidates(
                 fallback_groups[key] = (rank, 0.0, program, order)
 
     if groups:
-        chosen = sorted(groups.values(), key=lambda item: (-item[1], item[3]))
+        chosen = sorted(groups.values(), key=lambda item: (-round(item[1], 4), item[0], item[3]))
     elif fallback_groups:
         chosen = sorted(fallback_groups.values(), key=lambda item: (item[0], item[3]))
     else:

@@ -104,6 +104,7 @@ class Provenance(BaseModel):
     trace_ref: Optional[str] = None
     source_task: Optional[str] = None
     run_verified: bool = False
+    reuse_verified: bool = False
     recorded_tests: bool = False
     source_thread: Optional[str] = None
     environment: Dict[str, Any] = Field(default_factory=dict)
@@ -253,6 +254,7 @@ class ProgramArtifact(BaseModel):
                 "__program__": True,
                 "tool": n.tool,
                 "args": n.args,
+                "tier": n.tier,
                 "prompt": n.prompt,
                 "on_fail": n.on_fail,
                 "output_schema": n.output_schema,

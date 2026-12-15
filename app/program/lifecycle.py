@@ -149,7 +149,26 @@ _NON_FILE_EXEC_TOOLS = frozenset({
 _MECHANICAL_ARG_KEYS = frozenset({
     "timeout", "encoding", "max_lines", "max_bytes", "max_results",
     "offset", "mode", "indent", "ensure_ascii", "overwrite", "create_dirs",
+    "python", "start_line", "end_line", "case_sensitive", "line_numbers",
+    "recursive", "hidden",
 })
+
+_EXEC_SCRIPT_KEYS = frozenset({"code", "command", "cmd", "script"})
+
+_EXPLORATORY_DISCOVERY_TOOLS = frozenset({
+    "glob", "glob_files", "list_dir", "list_files", "find_files",
+    "directory_tree", "grep", "grep_code", "search_files",
+})
+
+_FILE_READ_TOOLS = frozenset({"read_file", "view_file", "cat", "head", "tail"})
+
+_ENV_PROBE_RE = re.compile(
+    r"^\s*(?:python(?:\.exe)?\s+(?:--version|-V|-c\s+[\"'][^\"']*find_spec[^\"']*[\"'])"
+    r"|which\s+\S+|where\s+\S+|pwd|Get-Location)"
+    r"(?:\s*[;&]\s*(?:python(?:\.exe)?\s+(?:--version|-V|-c\s+[\"'][^\"']*find_spec[^\"']*[\"'])"
+    r"|which\s+\S+|where\s+\S+|pwd|Get-Location))*\s*$",
+    re.IGNORECASE,
+)
 
 _READ_TOOL_HINTS = (
     "read", "list", "grep", "search", "query", "fetch",
@@ -198,6 +217,119 @@ def _semantic_param_name(key: str, tool_name: str, spec, used_names: set[str], n
     candidate = f"{node_id}_{key}"
     return candidate
 
+def _norm_workspace_path(raw: str, root: str | Path) -> str:
+    try:
+        resolved = (Path(root).resolve() / raw).resolve()
+        return os.path.normcase(str(resolved))
+    except (OSError, ValueError):
+        return os.path.normcase(str(raw))
+
+def prune_auto_program_calls(
+    calls: list[dict],
+    output_files: list[str] | set[str],
+    root: str | Path,
+) -> list[dict]:
+    """蒸馏自动收录的工具轨迹：去除探索性扫描、环境探测、重复读取与写后自检读盘。"""
+    if not calls:
+        return []
+    known_outputs = {_norm_workspace_path(p, root) for p in (output_files or []) if isinstance(p, str)}
+    has_concrete_read = [False] * len(calls)
+    has_later_write = [False] * len(calls)
+    seen_read = False
+    seen_write = False
+    for idx in range(len(calls) - 1, -1, -1):
+        has_concrete_read[idx] = seen_read
+        has_later_write[idx] = seen_write
+        name = str(calls[idx].get("name", "")).lower()
+        if name in _FILE_READ_TOOLS:
+            seen_read = True
+        if any(w in name for w in _WRITE_TOOL_HINTS) or bool(calls[idx].get("outputs")):
+            seen_write = True
+
+    pruned: list[dict] = []
+    written_paths: set[str] = set()
+    seen_reads: set[tuple[str, str]] = set()
+    for idx, call in enumerate(calls):
+        name = str(call.get("name", "")).lower()
+        args = call.get("args") if isinstance(call.get("args"), dict) else {}
+
+        # 1. 丢弃写后自检读盘（如 write_file(report.md) 紧接着 read_file(report.md)）
+        if name in _FILE_READ_TOOLS:
+            raw_path = args.get("path") or args.get("file_path")
+            if isinstance(raw_path, str):
+                norm = _norm_workspace_path(raw_path, root)
+                if norm in written_paths:
+                    continue
+
+        # 2. 丢弃纯探索性发现步骤（后续已有明确 read_file，或宽泛 **/* 扫描后直接写文件）
+        if name in _EXPLORATORY_DISCOVERY_TOOLS:
+            pat = str(args.get("pattern", "")).strip()
+            if has_concrete_read[idx] or (has_later_write[idx] and pat in ("", "*", "**", "**/*")):
+                continue
+
+        # 3. 丢弃纯环境探针命令（如 python --version / find_spec）
+        if name in _NON_FILE_EXEC_TOOLS and (has_concrete_read[idx] or has_later_write[idx]):
+            cmd = str(args.get("command") or args.get("code") or "").strip()
+            if cmd and _ENV_PROBE_RE.match(cmd):
+                continue
+
+        # 4. 丢弃连续/重复的相同只读调用
+        is_read_only = name in _FILE_READ_TOOLS or name in _EXPLORATORY_DISCOVERY_TOOLS
+        if is_read_only:
+            sig = (name, json.dumps(args, sort_keys=True, ensure_ascii=False))
+            if sig in seen_reads:
+                continue
+            seen_reads.add(sig)
+
+        # 记录本步产生的写入路径（并清空对这些路径的只读去重缓存）
+        step_written: set[str] = set()
+        for out_p in call.get("outputs") or []:
+            if isinstance(out_p, str):
+                step_written.add(_norm_workspace_path(out_p, root))
+        if any(w in name for w in _WRITE_TOOL_HINTS):
+            for k in ("path", "file_path", "output_path", "destination"):
+                raw = args.get(k)
+                if isinstance(raw, str):
+                    step_written.add(_norm_workspace_path(raw, root))
+        if step_written:
+            written_paths.update(step_written)
+            seen_reads.clear()
+        elif not is_read_only and known_outputs:
+            # 执行脚本可能修改工作区文件，清空只读缓存以防误删
+            seen_reads.clear()
+
+        pruned.append(call)
+    return pruned or list(calls)
+
+def _substitute_paths_in_text(text: str, path_value_to_param: dict[str, str]) -> str:
+    """将文本/脚本/答案模板中出现的原始文件路径替换为对应的 {{inputs.<param>}} 占位符。"""
+    if not text or not path_value_to_param:
+        return text
+    updated = text
+    items = sorted(path_value_to_param.items(), key=lambda kv: len(kv[0]), reverse=True)
+    for raw_path, param_name in items:
+        if not raw_path:
+            continue
+        placeholder = "{{inputs." + param_name + "}}"
+        replaced = False
+        for variant in dict.fromkeys((
+            raw_path,
+            raw_path.replace("\\", "/"),
+            raw_path.replace("\\", "\\\\"),
+        )):
+            if variant and variant in updated:
+                updated = updated.replace(variant, placeholder)
+                replaced = True
+        if not replaced:
+            base = Path(raw_path).name
+            if base and "." in base and len(base) >= 4:
+                updated = re.sub(
+                    rf"(?<![\w./\\-]){re.escape(base)}(?![\w.-])",
+                    lambda _: placeholder,
+                    updated,
+                )
+    return updated
+
 def extract_parameterizable_schema(nodes, registry) -> tuple[dict, list[dict]]:
     """从工具节点中提取安全的原始类型参数为 input_schema，并返回参数化后的节点副本。"""
     import copy
@@ -228,6 +360,8 @@ def extract_parameterizable_schema(nodes, registry) -> tuple[dict, list[dict]]:
         except Exception:
             spec = None
 
+        tool_low = str(node["tool"]).lower()
+        is_exec_tool = tool_low in _NON_FILE_EXEC_TOOLS
         content_key = _write_content_key(node["tool"], args, spec)
         if content_key is not None:
             if prior_read_ids:
@@ -238,6 +372,7 @@ def extract_parameterizable_schema(nodes, registry) -> tuple[dict, list[dict]]:
                 new_nodes.append({
                     "id": synth_id,
                     "kind": "llm_call",
+                    "tier": "cheap",
                     "system": (
                         "你正在执行可复用工作流的内容合成节点。"
                         "请仅输出最终要写入目标文件的完整纯正文内容，不要附带额外解释。"
@@ -266,6 +401,11 @@ def extract_parameterizable_schema(nodes, registry) -> tuple[dict, list[dict]]:
             if not isinstance(key, str) or not key.isidentifier():
                 continue
             if key.lower() in _MECHANICAL_ARG_KEYS:
+                continue
+            # 执行类工具的脚本/命令体不提取为必填参数，改为内联替换已参数化路径以确定性重放
+            if is_exec_tool and key.lower() in _EXEC_SCRIPT_KEYS:
+                if isinstance(value, str) and "{{" not in value:
+                    node["args"][key] = _substitute_paths_in_text(value, path_value_to_param)
                 continue
             if isinstance(value, str) and (len(value) > 240 or "{{" in value):
                 continue
@@ -310,11 +450,24 @@ def extract_parameterizable_schema(nodes, registry) -> tuple[dict, list[dict]]:
             node["args"][key] = "{{inputs." + param_name + "}}"
 
         new_nodes.append(node)
-        if _is_read_tool(node["tool"], spec) and node.get("id"):
+        if (_is_read_tool(node["tool"], spec) or is_exec_tool) and node.get("id"):
             prior_read_ids.append(str(node["id"]))
 
     if not properties:
         return {}, raw_nodes
+
+    # 二次遍历：把 answer 模板以及执行类脚本中引用到的路径（含后置输出路径）全部替换为 {{inputs.<param>}}
+    if path_value_to_param:
+        for node in new_nodes:
+            if node.get("kind") == "answer" and isinstance(node.get("template"), str):
+                node["template"] = _substitute_paths_in_text(node["template"], path_value_to_param)
+            elif node.get("kind") == "tool" and str(node.get("tool", "")).lower() in _NON_FILE_EXEC_TOOLS:
+                nargs = node.get("args")
+                if isinstance(nargs, dict):
+                    for key in _EXEC_SCRIPT_KEYS:
+                        if isinstance(nargs.get(key), str):
+                            nargs[key] = _substitute_paths_in_text(nargs[key], path_value_to_param)
+
     schema: dict = {
         "type": "object",
         "properties": properties,
@@ -388,8 +541,12 @@ def tool_signature(spec) -> str:
         payload["implementation"] = f"{getattr(spec.func, '__module__', '')}:{getattr(spec.func, '__qualname__', '')}"
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
+def tool_schema_signature(spec) -> str:
+    payload = {"parameters": spec.parameters, "source": spec.source, "read_only": spec.read_only}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
 def input_paths(name, args, root) -> list[Path]:
-    if not any(word in name.lower() for word in ("read", "list", "grep", "search_files", "directory_tree", "glob_files", "find_files")):
+    if not any(word in name.lower() for word in ("read", "list", "grep", "search_files", "directory_tree", "glob", "find_files")):
         return []
     paths = []
     for key, value in args.items():
@@ -451,7 +608,7 @@ def capture_environment(registry, calls, root, outputs) -> dict:
         for path in input_paths(call["name"], call["args"], root):
             if str(path) in generated and str(path) not in inputs:
                 continue
-            if path.is_dir() and any(term in call["name"].lower() for term in ("grep", "search_files", "directory_tree", "glob_files", "find_files")):
+            if path.is_dir() and any(term in call["name"].lower() for term in ("grep", "search_files", "directory_tree", "glob", "find_files")):
                 recursive_inputs.add(str(path))
             inputs[str(path)] = input_digest(path, outputs, recursive=str(path) in recursive_inputs)
         for path, digest in call.get("inputs", {}).items():
@@ -471,6 +628,23 @@ def capture_environment(registry, calls, root, outputs) -> dict:
 def environment_change(artifact, registry, root) -> str | None:
     environment = artifact.provenance.environment
     if not environment:
+        return None
+    is_param_workflow = bool(
+        artifact.input_schema
+        and not artifact.acceptance.artifacts
+        and not artifact.acceptance.query_result
+    )
+    if is_param_workflow:
+        tool_schemas = environment.get("tool_schemas") or {}
+        for name in environment.get("tools", {}):
+            try:
+                spec = registry.get(name)
+                if spec is None:
+                    return f"工具 {name} 已不可用"
+                if name in tool_schemas and tool_schema_signature(spec) != tool_schemas[name]:
+                    return f"工具 {name} 的参数契约已变化"
+            except (KeyError, SynapseError):
+                return f"工具 {name} 已不可用"
         return None
     if environment["workdir"] != str(Path(root).resolve()):
         return "工作目录已变化，请在当前目录重新执行并检查产物"

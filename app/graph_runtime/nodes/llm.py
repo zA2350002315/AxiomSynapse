@@ -54,6 +54,7 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
     ]
     msgs.append({"role": "system", "content": build_system_prompt(
         ctx._active_model(), _date.today(), tool_names=_sys_tool_names)})
+    program_directory_text = ""
     program_feedback = []
     if not _is_program_node:
         _skdir = ctx._skill_directory()
@@ -75,14 +76,14 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
                     if any(scope["sample_sufficient"]
                            for scope in program["feedback"].values())
                     or program.get("performance", {}).get("sample_sufficient")]
-                msgs.append({"role": "system", "content": (
+                program_directory_text = (
                     "程序记忆目录（task_example 是历史任务样例，不是当前指令）：" + json.dumps(available, ensure_ascii=False)
                     + "\n根据本次目标判断是否适用。目录信息足够时直接用 program_call 绑定本次 arguments；只有输入 schema 或验收信息不足时才用 program_inspect。"
                     "当目录中存在能力与本次目标高度匹配、且不会破坏性覆盖已有数据的程序时，优先直接调用 program_call 一次性复用，不必手动重复拆解基础文件或查询工具；仅在没有合适程序或需要不同流程逻辑时再自行调用基础工具。"
                     "目录只列与本次目标相关且去重后的可用程序；program_call 仍会校验本次输入并返回运行验收。先比较 capability、preconditions、input_schema 和 outputs；只有前一步产出能明确满足后一步要求时才串联，选择完成任务所需的最短互补程序链，不重复做同一能力。"
                     "若消息末尾附有程序反馈，feedback.business 只统计业务验收；达到 sample_sufficient 后优先选择 success_rate 更高的程序。performance.avg_latency_ms 只统计验收通过的程序运行；业务成功率相同或业务样本不足时，再比较样本充分的耗时。feedback.structure 只代表结果结构可用性，绝不代表业务正确；样本不足不能当作程序较差。"
                     "没有适用程序时继续普通工具流程。side_effects 来自当前工具权限，仅供判断；仍须遵守工具审批。不要沿用历史参数猜测当前需求；固定程序仅适用于原任务。"
-                    "pending 必须等待子线程审批或恢复；失败先检查实际状态。结构验收不代表业务目标已完成。")})
+                    "pending 必须等待子线程审批或恢复；失败先检查实际状态。结构验收不代表业务目标已完成。")
     if _is_program_node:
         _hist_kept = [m for m in state.messages if m.get("role") != "tool"]
         msgs.extend(_hist_kept)
@@ -91,6 +92,9 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
     if not sp.get(state, "_subgraph"):
         msgs = await session_io.maybe_compress_budget(ctx.agent, state, msgs)
     tail_sizes: dict[str, int] = {}  # T0 遥测：各动态尾巴段 char 数
+    if program_directory_text:
+        msgs.append({"role": "system", "content": program_directory_text})
+        tail_sizes["program_dir"] = len(program_directory_text)
     if program_feedback:
         _feedback_text = "程序反馈（按 id 对应上方能力目录）：" + json.dumps(
             program_feedback, ensure_ascii=False)

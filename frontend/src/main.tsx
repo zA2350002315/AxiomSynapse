@@ -10,10 +10,15 @@ import { initializeTheme } from "./lib/theme";
 
 initializeTheme();
 
-if ("serviceWorker" in navigator && import.meta.env.PROD) {
-  window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js").catch(() => {});
-  });
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.getRegistrations().then((regs) => {
+    regs.forEach((r) => { void r.unregister(); });
+  }).catch(() => {});
+}
+if ("caches" in window) {
+  caches.keys().then((keys) => {
+    keys.filter((k) => k.startsWith("synapse-offline")).forEach((k) => { void caches.delete(k); });
+  }).catch(() => {});
 }
 
 ReactDOM.createRoot(document.getElementById("root")!).render(

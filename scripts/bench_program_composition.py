@@ -204,8 +204,8 @@ def _tasks(day: str) -> dict[str, str]:
 
 def _make_agent(root: Path, db_path: Path, arm: str, model: str, adapter=None):
     from app.agent_engine import ToolAgent
-    from app.memory_store import MemoryStore
-    from app.structured import ToolContext, with_context
+    from app.memory.store import MemoryStore
+    from app.services.structured import ToolContext, with_context
     from app.tools_builtin.kernel import program_call, program_inspect
     from synapse_agent import ToolRegistry
 
