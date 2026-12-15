@@ -399,9 +399,11 @@ class ProgramRegistryService:
                 return False
             if art.provenance.environment and environment_change(art, _agent.registry, _workdir()):
                 return False
+            from app.program.lifecycle import lightweight_app_artifact_accepted
             if art.provenance.compiled_by == "auto" and not (
                     art.acceptance.tests or art.acceptance.query_result
-                    or (art.input_schema and art.provenance.run_verified and art.provenance.reuse_verified)):
+                    or (art.input_schema and art.provenance.run_verified and art.provenance.reuse_verified)
+                    or lightweight_app_artifact_accepted(art)):
                 return False
             if art.provenance.recorded_tests and not run_recorded_tests:
                 from app.program.lifecycle import check_artifacts
@@ -648,7 +650,9 @@ class ProgramRegistryService:
                                "run_verified": True, "recorded_tests": bool(test_commands), "environment": environment}})
             checks_passed = await asyncio.to_thread(
                 _agent._program_accepted, art, run_recorded_tests=not automatic)
-            accepted = bool(checks_passed and (not automatic or query or test_commands))
+            from app.program.lifecycle import lightweight_app_artifact_accepted
+            lightweight_ok = bool(automatic and selected_apps and lightweight_app_artifact_accepted(art))
+            accepted = bool(checks_passed and (not automatic or query or test_commands or lightweight_ok))
             if not accepted and not automatic:
                 raise ValueError("结果或测试检查未通过，程序未保存")
             if automatic and not accepted:

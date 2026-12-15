@@ -506,6 +506,37 @@ def check_artifacts(checks) -> list[dict]:
         details.append({"test": check.path, "ok": good, "output": reason, "kind": "artifact"})
     return details
 
+
+_HTML_OPEN_RE = re.compile(r"<(?:!doctype\s+html|html|body|canvas|div|svg)\b", re.IGNORECASE)
+_HTML_CLOSE_RE = re.compile(r"</(?:html|body|div|script|svg)>", re.IGNORECASE)
+
+
+def lightweight_app_artifact_accepted(art) -> bool:
+    """网页生成类程序（```app``` 落盘的 generated-apps/*.html）的轻量结构验收门。"""
+    if art is None or art.provenance.invalid_reason or not art.provenance.run_verified:
+        return False
+    artifacts = getattr(art.acceptance, "artifacts", None) or []
+    if not artifacts or art.input_schema:
+        return False
+    if not all(item["ok"] for item in check_artifacts(artifacts)):
+        return False
+    for check in artifacts:
+        p = Path(check.path)
+        if p.suffix.lower() not in (".html", ".htm"):
+            return False
+        if "generated-apps" not in {part.lower() for part in p.parts}:
+            return False
+        try:
+            raw = p.read_bytes()
+        except OSError:
+            return False
+        if len(raw) < 60 or b"\x00" in raw:
+            return False
+        text = raw.decode("utf-8", errors="replace")
+        if not (_HTML_OPEN_RE.search(text) and _HTML_CLOSE_RE.search(text)):
+            return False
+    return True
+
 def output_paths(name, args, result, root, *, include_missing=False) -> list[str]:
     from app.graph_runtime.artifacts import PATH_RE, WRITE_ACTIONS
     from app.services.write_ops import is_write_action

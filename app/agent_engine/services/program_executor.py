@@ -239,6 +239,132 @@ class ProgramExecutionService:
             return ProgramRouter.match(message, _pool)
         return ProgramRouter.decide(message, _agent._programs.values())
 
+    async def _llm_judge_program_reuse(
+        self,
+        message: str,
+        *,
+        model: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """轻量模型语义复用判断：在启发式未命中时，由模型判断是否应复用已有程序及提取参数。"""
+        _agent = self._agent
+        if os.environ.get("SA_LLM_PROGRAM_JUDGE", "1") == "0":
+            return None
+        if not getattr(_agent, "enable_llm_program_judge", True):
+            return None
+        msg = (message or "").strip()
+        if len(msg) < 2 or not _agent._programs:
+            return None
+        router = getattr(_agent, "router", None)
+        chat_fn = getattr(router, "chat", None)
+        if not callable(chat_fn):
+            return None
+
+        candidates = []
+        for pid, art in _agent._programs.items():
+            if art.provenance.invalid_reason:
+                continue
+            is_routable = pid in _agent._routable_programs
+            is_auto_param = bool(art.provenance.compiled_by == "auto" and art.input_schema)
+            if not (is_routable or is_auto_param):
+                continue
+            params = {}
+            if art.input_schema and isinstance(art.input_schema.get("properties"), dict):
+                for k, v in art.input_schema["properties"].items():
+                    params[k] = {
+                        "type": v.get("type", "string") if isinstance(v, dict) else "string",
+                        "description": (v.get("description") or "")[:60] if isinstance(v, dict) else "",
+                        "required": k in (art.input_schema.get("required") or []),
+                    }
+            candidates.append({
+                "id": pid,
+                "capability": (art.capability or (art.task or {}).get("description") or pid)[:140],
+                "outputs": list(art.outputs or [])[:4],
+                "params": params,
+            })
+        if not candidates:
+            return None
+        # 轻量预筛：仅当请求与候选存在词面/意图关联，或属于「再做个/用之前的」类复用追问时才唤起裁判模型，避免闲聊白耗一次 LLM 调用
+        _FOLLOWUP_RE = re.compile(r"(再做|再来|再跑|再执行|再用|上次|之前|同样|照样|复用|那个)")
+        if not _FOLLOWUP_RE.search(msg):
+            from app.program.selection import select_program_candidates
+            raw_items = [
+                {
+                    "id": c["id"],
+                    "capability": c["capability"],
+                    "task_description": c["capability"],
+                    "outputs": c["outputs"],
+                    "routed": c["id"] in _agent._routable_programs,
+                    "automatic_candidate": bool(
+                        _agent._programs[c["id"]].provenance.compiled_by == "auto"
+                        and not _agent._programs[c["id"]].provenance.invalid_reason
+                    ),
+                    "input_schema": _agent._programs[c["id"]].input_schema,
+                }
+                for c in candidates
+            ]
+            matched_ids = {p["id"] for p in select_program_candidates(msg, raw_items, include_candidates=True)}
+            if not matched_ids:
+                return None
+            candidates = [c for c in candidates if c["id"] in matched_ids]
+        candidates = candidates[:8]
+
+        sys_prompt = (
+            "你是程序复用裁判。判断用户请求是否适合直接复用下方候选程序之一。\n"
+            "规则：\n"
+            "1. 仅当用户目标与某个候选程序的核心能力一致，且若该程序有 required 参数、你能从请求中准确提取时，才返回 reuse=true。\n"
+            "2. 若用户明确要求「换一种风格/做个不同的/修改现有结果」或无匹配程序，返回 reuse=false。\n"
+            "3. 严格只输出单行 JSON，不要 markdown 代码块或多余文字：\n"
+            '{"reuse": true/false, "program_id": "id或null", "arguments": {}, "reason": "15字内原因"}'
+        )
+        user_payload = json.dumps({"request": msg, "candidates": candidates}, ensure_ascii=False)
+        _model = None
+        if hasattr(router, "resolve_tier"):
+            try:
+                _model = router.resolve_tier("cheap")
+            except Exception:
+                _model = None
+        _model = _model or model or getattr(_agent, "default_model", None)
+        try:
+            resp = await asyncio.wait_for(
+                chat_fn(
+                    [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_payload}],
+                    model=_model,
+                    temperature=0.0,
+                    max_tokens=200,
+                ),
+                timeout=6.0,
+            )
+            raw = getattr(resp, "content", None) or (resp if isinstance(resp, str) else "")
+            m = re.search(r"\{[\s\S]*\}", raw)
+            if not m:
+                return None
+            decision = json.loads(m.group(0))
+            if not isinstance(decision, dict) or not decision.get("reuse"):
+                return None
+            pid = str(decision.get("program_id") or "").strip()
+            valid_ids = {c["id"] for c in candidates}
+            if pid not in valid_ids:
+                return None
+            art = _agent._programs.get(pid)
+            if art is None:
+                return None
+            args = decision.get("arguments")
+            if not isinstance(args, dict):
+                args = {}
+            if art.input_schema:
+                req = art.input_schema.get("required") or []
+                if any(k not in args or args[k] in (None, "") for k in req):
+                    logger.info("[program:llm-judge] 候选 %s 缺少必填参数，回退主循环", pid)
+                    return None
+            else:
+                args = None
+            reason = str(decision.get("reason") or "")[:80]
+            logger.info("[program:llm-judge] 模型判定复用程序 %s (reason=%s)", pid, reason)
+            return {"program_id": pid, "arguments": args, "reason": reason}
+        except Exception as exc:  # noqa: BLE001 - 裁判失败不影响主流程
+            logger.debug("[program:llm-judge] skip: %s: %s", type(exc).__name__, exc)
+            return None
+
     async def run_program(self, pid: str, thread_id: str, user_message: str,
                           model: Optional[str] = None, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """显式运行某个程序（绕过路由，直接走编译路径）。"""

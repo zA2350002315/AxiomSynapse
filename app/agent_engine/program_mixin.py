@@ -105,6 +105,9 @@ class ProgramMixin:
     def _route_program(self, message: str) -> Optional[str]:
         return _exe(self)._route_program(message)
 
+    async def _llm_judge_program_reuse(self, message: str, *, model: Optional[str]=None) -> Optional[Dict[str, Any]]:
+        return await _exe(self)._llm_judge_program_reuse(message, model=model)
+
     async def run_program(self, pid: str, thread_id: str, user_message: str, model: Optional[str]=None, arguments: Optional[Dict[str, Any]]=None) -> Dict[str, Any]:
         return await _exe(self).run_program(pid, thread_id, user_message, model, arguments)
 
