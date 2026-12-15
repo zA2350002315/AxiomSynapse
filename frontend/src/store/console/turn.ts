@@ -4,7 +4,7 @@ import { notify } from "../../lib/notify";
 import { runTurn } from "../../lib/sse";
 import type { ChatMessage, Session, TraceEvent } from "../../types";
 import { useTrace } from "../trace";
-import { toast } from "../ui";
+import { toast, useUi } from "../ui";
 import { useUsage } from "../usage";
 import { syncAndBroadcast } from "./sync";
 
@@ -113,6 +113,17 @@ export async function executeConsoleTurn(
           useTrace.getState().ingestTrace(evs);
           turnTrace.push(...compactTurnTrace(evs, threadId));
           helpers.patchLast(threadId, { execution_trace: [...turnTrace] });
+          // 自动联动右侧工作台：AI 写入/编辑文件时实时在右侧打开或刷新预览
+          for (const ev of evs) {
+            if (ev.event === "node_end" && ev.tool?.ok) {
+              const tname = (ev.tool.name || "").toLowerCase();
+              if (tname === "write_file" || tname === "edit_file" || tname === "save_file") {
+                const args = ev.tool.args as Record<string, unknown> | undefined;
+                const p = typeof args?.path === "string" ? args.path : typeof args?.output_path === "string" ? args.output_path : "";
+                if (p) useUi.getState().openOrFocusDockTab("file", p);
+              }
+            }
+          }
         },
       },
       controller.signal,
@@ -183,6 +194,17 @@ export async function executeConsoleTurn(
         program: result.program,
         auto_program: result.auto_program,
       });
+      // 若本轮生成了 ```app 交互页面，自动在右侧工作台同步渲染预览
+      const appMatch = /```app[^\r\n]*\r?\n([\s\S]*?)```/i.exec(displayContent);
+      if (appMatch?.[1]?.trim()) {
+        const titleMatch = /<title[^>]*>(.*?)<\/title>/i.exec(appMatch[1]);
+        useUi.getState().openOrFocusDockTab("app-preview", appMatch[1].trim(), titleMatch?.[1]?.trim() || "应用预览");
+      } else if (result.auto_program) {
+        const uiState = useUi.getState();
+        if (uiState.dockOpen && uiState.dockTabs.some((t) => t.kind === "programs")) {
+          uiState.openOrFocusDockTab("programs");
+        }
+      }
       try {
         let promptTok = 0,
           compTok = 0,

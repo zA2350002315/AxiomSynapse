@@ -781,7 +781,7 @@ kbd { font: 9px var(--font-mono); border: 1px solid var(--line); border-radius: 
   background: transparent; color: var(--txt); font-size: 14px; font-family: inherit;
   cursor: pointer; text-align: left; transition: background .12s ease;
 }
-.dock-launcher-item:hover { background: var(--surface-hover); }
+.dock-launcher-item:hover, .dock-launcher-item.selected { background: var(--surface-hover); }
 .dock-launcher-item-ic { display: inline-flex; align-items: center; color: var(--txt2); flex-shrink: 0; }
 .dock-launcher-item-label { font-weight: 500; color: var(--txt); }
 .dock-launcher-item-sub { margin-left: auto; font-size: 12px; color: var(--txt3); }
