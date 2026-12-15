@@ -321,6 +321,7 @@ class ProgramRegistryService:
 
         parameterized = False
         if parameterize:
+            from app.program.lifecycle import tool_schema_signature
             schema, param_nodes = extract_parameterizable_schema(art.nodes, _agent.registry)
             if schema:
                 data["input_schema"] = schema
@@ -330,6 +331,14 @@ class ProgramRegistryService:
                 data["acceptance"]["artifacts"] = []
                 env = data["provenance"].get("environment")
                 if isinstance(env, dict) and env:
+                    used_tools = {n["tool"] for n in param_nodes if n.get("kind") == "tool" and n.get("tool")}
+                    if isinstance(env.get("tools"), dict):
+                        env["tools"] = {k: v for k, v in env["tools"].items() if k in used_tools}
+                    env["tool_schemas"] = {
+                        t: tool_schema_signature(_agent.registry.get(t))
+                        for t in sorted(used_tools)
+                        if _agent.registry.get(t) is not None
+                    }
                     env["inputs"] = {}
                     env["recursive_inputs"] = []
                 data["preconditions"] = ["按本次目标提供所需参数，且依赖工具可用"]
@@ -391,7 +400,8 @@ class ProgramRegistryService:
             if art.provenance.environment and environment_change(art, _agent.registry, _workdir()):
                 return False
             if art.provenance.compiled_by == "auto" and not (
-                    art.acceptance.tests or art.acceptance.query_result):
+                    art.acceptance.tests or art.acceptance.query_result
+                    or (art.input_schema and art.provenance.run_verified and art.provenance.reuse_verified)):
                 return False
             if art.provenance.recorded_tests and not run_recorded_tests:
                 from app.program.lifecycle import check_artifacts
@@ -412,8 +422,10 @@ class ProgramRegistryService:
                             and len(tools) == 1 and tools[0].tool == query.tool
                             and read_tool_allowed(query.tool, _agent.registry) and query_arguments_safe(tools[0].args)
                             and query.structure.get("type") in ("object", "array"))
-            if (art.provenance.compiled_by == "manual" and art.input_schema
+            if (art.input_schema
                     and art.provenance.run_verified
+                    and (art.provenance.compiled_by == "manual"
+                         or (art.provenance.compiled_by == "auto" and art.provenance.reuse_verified))
                     and not art.acceptance.tests and not art.acceptance.artifacts
                     and not art.acceptance.query_result):
                 tool_nodes = [node for node in art.nodes if node.kind == "tool" and node.tool]
@@ -640,8 +652,27 @@ class ProgramRegistryService:
             if not accepted and not automatic:
                 raise ValueError("结果或测试检查未通过，程序未保存")
             if automatic and not accepted:
-                from app.program.lifecycle import extract_parameterizable_schema
-                auto_schema, auto_nodes = extract_parameterizable_schema(art.nodes, _agent.registry)
+                from app.program.lifecycle import (
+                    extract_parameterizable_schema,
+                    prune_auto_program_calls,
+                    tool_schema_signature,
+                )
+                raw_tool_calls = [c for i, c in enumerate(calls) if i not in test_indices]
+                pruned_calls = prune_auto_program_calls(raw_tool_calls, [c["path"] for c in checks], root)
+                pruned_nodes = [
+                    {"id": f"step_{i}", "kind": "tool", "tool": c["name"], "args": copy.deepcopy(c["args"])}
+                    for i, c in enumerate(pruned_calls)
+                ]
+                pruned_nodes.append({
+                    "id": "done",
+                    "kind": "answer",
+                    "template": (
+                        "本次查询结果：\n{{step_0.output}}"
+                        if query
+                        else "已复用经过检查的步骤。产物：\n" + "\n".join(item["path"] for item in checks)
+                    ),
+                })
+                auto_schema, auto_nodes = extract_parameterizable_schema(pruned_nodes, _agent.registry)
                 art_data = art.model_dump(mode="json")
                 art_data["match"] = None
                 if auto_schema:
@@ -649,12 +680,45 @@ class ProgramRegistryService:
                     art_data["nodes"] = auto_nodes
                     art_data["edges"] = [[a["id"], b["id"]] for a, b in zip(auto_nodes, auto_nodes[1:])]
                     art_data["acceptance"]["artifacts"] = []
+                    used_tools = {n["tool"] for n in auto_nodes if n.get("kind") == "tool" and n.get("tool")}
                     env = art_data["provenance"].get("environment")
                     if isinstance(env, dict) and env:
+                        if isinstance(env.get("tools"), dict):
+                            env["tools"] = {k: v for k, v in env["tools"].items() if k in used_tools}
+                        env["tool_schemas"] = {
+                            t: tool_schema_signature(_agent.registry.get(t))
+                            for t in sorted(used_tools)
+                            if _agent.registry.get(t) is not None
+                        }
                         env["inputs"] = {}
                         env["recursive_inputs"] = []
                     art_data["preconditions"] = ["按本次目标提供所需参数，且依赖工具可用"]
-                if old and old.id in _agent._routable_programs:
+                    # 结构去重：同类（工具链 + 参数名集合一致）自动程序原地强化，避免堆积重复副本
+                    new_sig = (
+                        tuple(n["tool"] for n in auto_nodes if n.get("kind") == "tool"),
+                        tuple(sorted((auto_schema.get("properties") or {}).keys())),
+                    )
+                    dup = next(
+                        (
+                            a for a in _agent._programs.values()
+                            if a.provenance.compiled_by == "auto"
+                            and a.input_schema
+                            and not a.provenance.invalid_reason
+                            and (
+                                tuple(n.tool for n in a.nodes if n.kind == "tool"),
+                                tuple(sorted((a.input_schema.get("properties") or {}).keys())),
+                            ) == new_sig
+                        ),
+                        None,
+                    )
+                    if dup is not None and not (old and old.id in _agent._routable_programs and old.id != dup.id):
+                        art_data["id"] = dup.id
+                        art_data["version"] = dup.version
+                        if dup.provenance.reuse_verified:
+                            art_data["provenance"]["reuse_verified"] = True
+                            if dup.id in _agent._routable_programs:
+                                accepted = True
+                if old and old.id in _agent._routable_programs and old.provenance.compiled_by != "auto" and art_data["id"] == old.id:
                     art_data["id"] = "task-" + uuid.uuid4().hex[:12]
                     art_data["version"] = 1
                 art = ProgramArtifact.model_validate(art_data)

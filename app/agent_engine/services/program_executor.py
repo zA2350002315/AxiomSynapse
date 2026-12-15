@@ -139,21 +139,87 @@ class ProgramExecutionService:
                 if changed:
                     failure = f"测试期间执行环境发生变化：{changed}"
         elif not failure and art.input_schema and art.provenance.compiled_by in ("manual", "auto"):
+            from app.program.lifecycle import workspace_file
+            from app.infra.sandbox import _workdir
             calls = getattr(state, "tool_calls_log", [])
             executed = len(calls) >= sum(n.kind == "tool" for n in art.nodes) and all(c.get("ok") for c in calls)
-            report = {"passed": executed, "details": [{"kind": "parameterized_run", "ok": executed}]}
-            if not executed:
+            details = [{"kind": "parameterized_run", "ok": executed}]
+            output_checks_ok = True
+            expected_outputs: list[str] = []
+            for call in calls:
+                for p in call.get("outputs") or []:
+                    if isinstance(p, str) and p not in expected_outputs:
+                        expected_outputs.append(p)
+            _direct_file_writers = frozenset({"write_file", "append_file", "save_file", "export_file"})
+            for node in art.nodes:
+                if node.kind == "tool" and (node.tool or "").lower() in _direct_file_writers and isinstance(node.args, dict):
+                    for key in ("path", "output_path", "file_path"):
+                        raw_p = node.args.get(key)
+                        if isinstance(raw_p, str) and raw_p and "{{" not in raw_p and raw_p not in expected_outputs:
+                            expected_outputs.append(raw_p)
+            if executed and expected_outputs:
+                root = _workdir().resolve()
+                bad_outputs: list[str] = []
+                for raw_p in expected_outputs:
+                    try:
+                        verified = workspace_file(raw_p, root)
+                        details.append({
+                            "kind": "parameterized_output",
+                            "test": str(verified),
+                            "ok": True,
+                            "output": f"产物已生成（{verified.stat().st_size} 字节）",
+                        })
+                    except (OSError, ValueError) as exc:
+                        output_checks_ok = False
+                        bad_outputs.append(str(exc))
+                        details.append({
+                            "kind": "parameterized_output",
+                            "test": str(raw_p),
+                            "ok": False,
+                            "output": str(exc),
+                        })
+                if not output_checks_ok:
+                    failure = "参数化程序产物检查未通过：" + "；".join(bad_outputs[:3])
+            passed = bool(executed and output_checks_ok)
+            report = {"passed": passed, "details": details}
+            if not executed and not failure:
                 failure = "工具未完整成功执行"
+        graduated = False
         if failure:
             if art is not None and not art.input_schema:
                 _agent._invalidate_program(art, failure)
             result["error"] = failure
         elif report is None:
             return result
-        return _agent._record_program_result(thread_id, result, {
+        elif report.get("passed") and art is not None and art.input_schema:
+            # 自动收录的参数化程序通过首次真实复用验收后，自动毕业为正式可路由程序（重启保留）
+            live_art = _agent._programs.get(pid)
+            if (live_art is not None
+                    and live_art.provenance.compiled_by == "auto"
+                    and live_art.input_schema
+                    and not live_art.provenance.invalid_reason
+                    and (not live_art.provenance.reuse_verified or pid not in _agent._routable_programs)):
+                live_art.provenance.reuse_verified = True
+                _agent._routable_programs.add(pid)
+                graduated = True
+                try:
+                    _agent._persist_artifact(live_art)
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("[program] auto-graduate persist skip: %s", exc)
+                try:
+                    from app.program.runner import ProgramRegistry
+                    ProgramRegistry().promote(pid, live_art.version)
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("[program] auto-graduate db skip: %s", exc)
+                logger.info("[program] 自动程序 %s 经真实复用验收通过，已自动毕业为正式程序", pid)
+        info = {
             "id": pid, "version": art.version if art else None,
             "status": "failed" if failure else "verified", "reason": failure,
-            "reused": True, "acceptance": report})
+            "reused": True, "acceptance": report,
+        }
+        if graduated:
+            info["graduated"] = True
+        return _agent._record_program_result(thread_id, result, info)
 
     def _route_program(self, message: str) -> Optional[str]:
         """路由决策（纯启发，无 LLM）。"""

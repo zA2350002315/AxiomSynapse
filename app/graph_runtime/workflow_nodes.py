@@ -45,13 +45,22 @@ async def llm_call_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     prompt = _as_str(variables.render(cfg.get("prompt") or "", state))
     msgs.append({"role": "user", "content": prompt})
     max_tokens = int(cfg.get("max_tokens") or 1024)
-    r = await ctx.router.chat(msgs, model=ctx._active_model(), max_tokens=max_tokens)
+    tier = cfg.get("tier")
+    model = None
+    if tier:
+        try:
+            from app.config.models import model_for_tier
+            model = model_for_tier(str(tier))
+        except Exception:  # noqa: BLE001 - tier 解析失败安全回退主模型
+            model = None
+    model = model or ctx._active_model()
+    r = await ctx.router.chat(msgs, model=model, max_tokens=max_tokens)
     text = r.content or ""
     if r.usage:
         sp.set(state, LAST_USAGE_KEY, r.usage)
     state.messages.append({"role": "assistant", "content": text})
     variables.set_outputs(state, nid, {"text": text, "output": text})
-    sp.set(state, NODE_DETAIL_KEY, {"type": "llm_call", "chars": len(text)})
+    sp.set(state, NODE_DETAIL_KEY, {"type": "llm_call", "model": model, "tier": tier, "chars": len(text)})
     return state
 
 async def knowledge_node(state: SynapseState, ctx: NodeContext) -> SynapseState:

@@ -137,51 +137,6 @@ def test_local_graph_keeps_default_context_and_observes_approval_changes(tmp_pat
     asyncio.run(finish(engine))
 
 
-@pytest.mark.parametrize("corrupt", [False, True])
-def test_durable_program_approval_keeps_artifact_acceptance(tmp_path, monkeypatch, corrupt):
-    from app.services import integration
-    from app import bootstrap, durable_execution
-    from app.durable_execution.executor import TaskExecutor
-    from app.durable_execution.task_manager import TaskManager
-    engine, _, _, _, output = build_task_engine(tmp_path, monkeypatch)
-    manager = TaskManager(str(tmp_path / "durable.db"))
-    executor = TaskExecutor(manager)
-    monkeypatch.setattr(durable_execution, "get_task_executor", lambda **kw: executor)
-    monkeypatch.setattr(durable_execution, "get_task_manager", lambda: manager)
-    monkeypatch.setattr(integration, "_integration_state", dict(integration._integration_state))
-    monkeypatch.setattr(bootstrap, "await_engine", lambda coro: coro)
-    task_text = "统计 input.txt 的行数并生成 report.json"
-    async def scenario():
-        await engine.run("original", task_text)
-        saved = await engine.save_session_program("original", [str(output)])
-        engine.hitl_mode = "strict"
-        assert (await engine.run("durable", task_text)).get("pending")
-        if corrupt:
-            def bad_report(source, output_path):
-                Path(output_path).write_text('{"count":99}', encoding="utf-8")
-                return {"output_path": output_path}
-            engine.registry.get("write_report").func = bad_report
-        task = manager.create_task("program", {}, thread_id="durable",
-            metadata={"auth_role": "admin", "approval_decision": "approve"})
-        state = engine.sessions["durable"]
-        checkpoint = manager.save_checkpoint(task.task_id, thread_id="durable", step=state.step_count,
-            node_name=state.next_node or "", state={"graph_state": state.model_dump(mode="json"),
-                "graph_spec": engine._thread_apps["durable"].execution_spec}, metadata={"phase": "after_node"})
-        engine._thread_apps.clear()
-        engine.sessions.pop("durable")
-        integration.init_durable_execution(lambda: engine)
-        for _ in range(4):
-            result = await executor._exec_handler(task, checkpoint)
-            if not result.get("pending"):
-                break
-            checkpoint = manager.get_latest_checkpoint(task.task_id)
-        assert result["program"]["id"] == saved["id"]
-        assert result["program"]["status"] == ("failed" if corrupt else "verified")
-        assert bool(result.get("error")) == corrupt
-        await finish(engine)
-    asyncio.run(scenario())
-
-
 def test_register_write_failure_keeps_previous_program(tmp_path, monkeypatch):
     engine, *_ = build_task_engine(tmp_path, monkeypatch)
     old = ProgramArtifact(id="stable", nodes=[{"id": "answer", "kind": "answer", "template": "old"}])

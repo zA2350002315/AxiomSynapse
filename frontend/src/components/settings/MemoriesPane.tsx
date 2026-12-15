@@ -278,7 +278,7 @@ function MemoryAdvanced() {
       <div className="grp-card mem-card-item">
         <div className="g-name" style={{ marginBottom: 4 }}>🔗 重建关联图</div>
         <div className="g-desc" style={{ marginBottom: 12 }}>手动全量重建记忆间的共现语义关联。AI 会自动维护，一般无需手动触发。</div>
-        <button className="w-edit" onClick={() => void doRebuildLinks()} disabled={busy === "links"}>
+        <button className="mini-btn" onClick={() => void doRebuildLinks()} disabled={busy === "links"}>
           {busy === "links" ? "⏳ 重建中…" : "开始重建"}
         </button>
       </div>
@@ -286,7 +286,7 @@ function MemoryAdvanced() {
       <div className="grp-card mem-card-item">
         <div className="g-name" style={{ marginBottom: 4 }}>👤 重新合成画像</div>
         <div className="g-desc" style={{ marginBottom: 12 }}>从原子记忆重新派生用户画像缓存。画像是记忆的纯函数派生，随时可重建。</div>
-        <button className="w-edit" onClick={() => void doSynthesize()} disabled={busy === "synth"}>
+        <button className="mini-btn" onClick={() => void doSynthesize()} disabled={busy === "synth"}>
           {busy === "synth" ? "⏳ 合成中…" : "开始合成"}
         </button>
       </div>

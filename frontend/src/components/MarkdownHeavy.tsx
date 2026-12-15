@@ -2,7 +2,6 @@ import { memo, useState, useCallback, useEffect, useRef, useMemo } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
-import "highlight.js/styles/github-dark.css";
 import { useUi } from "../store/ui";
 import { AppRenderer } from "./AppRenderer";
 import { Copy, Check, Download } from "../lib/icons";
