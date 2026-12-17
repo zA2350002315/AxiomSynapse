@@ -270,6 +270,7 @@ _POST_EXACT = {
     "/api/models/test": api_models.handle_models_test,
     "/api/image-config": api_models.handle_image_config_post,
     "/api/browse": api_files.handle_browse_post,
+    "/api/file/write": api_files.handle_file_write,
     "/api/terminal/run": api_files.handle_terminal_run,
     "/api/skills": api_skills.handle_skill_create,
     "/api/skills/import": api_skills.handle_skill_import,

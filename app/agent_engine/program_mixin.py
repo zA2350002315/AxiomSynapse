@@ -25,12 +25,6 @@ def _exe(owner: Any) -> ProgramExecutionService:
     return svc
 
 class ProgramMixin:
-    _AC_STOP = ProgramExecutionService._AC_STOP
-    _AC_TASK_MARKS = ProgramExecutionService._AC_TASK_MARKS
-    _AC_TOOL_NAMES = ProgramExecutionService._AC_TOOL_NAMES
-    _AC_TOOL_GENERIC = ProgramExecutionService._AC_TOOL_GENERIC
-    _AC_CONSULT = ProgramExecutionService._AC_CONSULT
-
     @property
     def program_registry_service(self) -> ProgramRegistryService:
         return _reg(self)
@@ -143,9 +137,3 @@ class ProgramMixin:
 
     async def produce_and_run(self, task: str, *, tools=None, model: Optional[str]=None, run_thread_id: str, run_user_message: str, register: bool=False, register_verified: bool=False, max_retries: int=2) -> Dict[str, Any]:
         return await _exe(self).produce_and_run(task, tools=tools, model=model, run_thread_id=run_thread_id, run_user_message=run_user_message, register=register, register_verified=register_verified, max_retries=max_retries)
-
-    def _looks_programmable(self, message: str) -> bool:
-        return _exe(self)._looks_programmable(message)
-
-    async def _maybe_auto_compile(self, message: str, thread_id: str, model: Optional[str]=None) -> Optional[Dict[str, Any]]:
-        return await _exe(self)._maybe_auto_compile(message, thread_id, model)

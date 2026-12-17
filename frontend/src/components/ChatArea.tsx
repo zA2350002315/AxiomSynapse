@@ -284,12 +284,19 @@ export default function ChatArea() {
     if (!el || !content) return;
     scrollLayout.current = { width: el.clientWidth, progress: 1, restoring: false, user: false };
     let settleFrame = 0;
+    let pinFrame = 0;
     const observer = new ResizeObserver(() => {
       const resized = scrollLayout.current.width !== el.clientWidth;
       scrollLayout.current.width = el.clientWidth;
       if (resized) { scrollLayout.current.restoring = !isAtBottomRef.current; scrollLayout.current.user = false; }
-      if (isAtBottomRef.current) el.scrollTop = el.scrollHeight;
-      else if (scrollLayout.current.restoring) {
+      if (isAtBottomRef.current) {
+        if (!pinFrame) {
+          pinFrame = requestAnimationFrame(() => {
+            pinFrame = 0;
+            if (isAtBottomRef.current) el.scrollTop = el.scrollHeight;
+          });
+        }
+      } else if (scrollLayout.current.restoring) {
         el.scrollTop = scrollLayout.current.progress * Math.max(0, el.scrollHeight - el.clientHeight);
         cancelAnimationFrame(settleFrame);
         settleFrame = requestAnimationFrame(() => {
@@ -299,7 +306,7 @@ export default function ChatArea() {
     });
     observer.observe(content);
     observer.observe(el);
-    return () => { observer.disconnect(); cancelAnimationFrame(settleFrame); };
+    return () => { observer.disconnect(); cancelAnimationFrame(settleFrame); cancelAnimationFrame(pinFrame); };
   }, [active, allMsgs.length > 0]);
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() =>

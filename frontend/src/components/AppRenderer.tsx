@@ -1,5 +1,6 @@
-﻿import { useState, useRef, useMemo, useCallback } from "react";
-import { RefreshCw, Code, ExternalLink, Copy, Check } from "../lib/icons";
+﻿import { useMemo } from "react";
+import { ExternalLink, Zap } from "../lib/icons";
+import { useUi } from "../store/ui";
 
 interface AppRendererProps {
   html: string;
@@ -7,27 +8,22 @@ interface AppRendererProps {
 }
 
 /**
- * 可交互应用渲染器：把 AI 生成的 HTML 用 iframe 跑起来。
- * 用 srcDoc + allow-same-origin，允许加载外部图片/资源（如 ComfyUI）。
- * 自动高度：iframe onLoad 时读取 body scrollHeight 自适应。
+ * 交互应用极简入口条：不再在窄对话气泡里硬塞大 iframe，
+ * 统一交给右侧 Codex 分屏面板（app-preview）全高度沉浸渲染，点击可随时唤起/聚焦。
  */
 export function AppRenderer({ html, title }: AppRendererProps) {
-  const iframeRef = useRef<HTMLIFrameElement>(null);
-  const [loading, setLoading] = useState(true);
-  const [showCode, setShowCode] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [height, setHeight] = useState(400);
-  const [reloadKey, setReloadKey] = useState(0);
+  const openOrFocusDockTab = useUi((s) => s.openOrFocusDockTab);
 
   const appTitle = useMemo(() => {
     if (title) return title;
     const m = html.match(/<title[^>]*>([^<]+)<\/title>/i);
-    return m ? m[1].trim() : "可交互应用";
+    return m ? m[1].trim() : "交互应用预览";
   }, [html, title]);
 
   const fullHtml = useMemo(() => {
-    if (html.trim().toLowerCase().startsWith("<!doctype") || html.trim().toLowerCase().startsWith("<html")) {
-      return html;
+    const trimmed = html.trim();
+    if (trimmed.toLowerCase().startsWith("<!doctype") || trimmed.toLowerCase().startsWith("<html")) {
+      return trimmed;
     }
     return `<!DOCTYPE html>
 <html>
@@ -41,92 +37,23 @@ export function AppRenderer({ html, title }: AppRendererProps) {
 </style>
 </head>
 <body>
-${html}
+${trimmed}
 </body>
 </html>`;
   }, [html]);
 
-  const handleLoad = useCallback(() => {
-    setLoading(false);
-    const doc = iframeRef.current?.contentDocument;
-    if (doc) {
-      const h = Math.max(doc.body.scrollHeight, doc.documentElement.scrollHeight, 200);
-      setHeight(Math.min(h + 20, 1200));
-    }
-  }, []);
-
-  const handleReload = () => {
-    setLoading(true);
-    setReloadKey((k) => k + 1);
-  };
-
-  const handleOpenNewTab = () => {
-    const w = window.open();
-    if (w) {
-      w.document.write(fullHtml);
-      w.document.close();
-    }
-  };
-
-  const handleCopy = () => {
-    navigator.clipboard.writeText(html).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    }).catch(() => {});
-  };
-
   return (
-    <div className="app-renderer">
-      <div className="app-renderer-header">
-        <div className="app-renderer-title">
-          <span className="app-renderer-icon">⚡</span>
-          <span className="app-renderer-name" title={appTitle}>{appTitle}</span>
-        </div>
-        <div className="app-renderer-actions">
-          <button className="app-renderer-btn" onClick={handleCopy} title={copied ? "已复制源码" : "复制源码"}>
-            {copied ? <Check size={14} /> : <Copy size={14} />}
-          </button>
-          <button
-            className={"app-renderer-btn" + (showCode ? " active" : "")}
-            aria-pressed={showCode}
-            onClick={() => setShowCode(!showCode)}
-            title={showCode ? "返回应用预览" : "查看源码"}
-          >
-            <Code size={14} />
-          </button>
-          <button className="app-renderer-btn" onClick={handleReload} title="刷新应用">
-            <RefreshCw size={14} />
-          </button>
-          <button className="app-renderer-btn" onClick={handleOpenNewTab} title="在新标签页打开">
-            <ExternalLink size={14} />
-          </button>
-        </div>
-      </div>
-
-      {showCode && (
-        <div className="app-renderer-code">
-          <pre><code>{html}</code></pre>
-        </div>
-      )}
-
-      <div className="app-renderer-frame-wrap" style={{ height, display: showCode ? "none" : undefined }}>
-        {loading && (
-          <div className="app-renderer-loading">
-            <div className="app-renderer-spinner" />
-            <span>正在启动应用…</span>
-          </div>
-        )}
-        <iframe
-          key={reloadKey}
-          ref={iframeRef}
-          srcDoc={fullHtml}
-          className="app-renderer-frame"
-          style={{ height }}
-          sandbox="allow-scripts allow-same-origin"
-          onLoad={handleLoad}
-          title={appTitle}
-        />
-      </div>
-    </div>
+    <button
+      type="button"
+      className="app-dock-pill"
+      onClick={() => openOrFocusDockTab("app-preview", fullHtml, appTitle)}
+      title="在右侧面板打开交互预览"
+    >
+      <span className="app-dock-pill-ic"><Zap size={14} /></span>
+      <span className="app-dock-pill-title">{appTitle}</span>
+      <span className="app-dock-pill-cta">
+        右侧面板预览 <ExternalLink size={12} />
+      </span>
+    </button>
   );
 }

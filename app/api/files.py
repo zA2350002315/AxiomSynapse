@@ -14,13 +14,17 @@ async def handle_browse(request: Request, ctx=Depends(get_auth_ctx)):
     include_files = request.query_params.get("files") == "1"
     def _browse():
         try:
-            if not raw:
+            if not raw and not include_files:
                 if os.name == "nt":
                     roots = [f"{d}:\\" for d in "CDEFGH" if Path(f"{d}:\\").exists()]
                 else:
                     roots = ["/"]
                 return ok({"path": "", "parent": None, "dirs": roots, "files": [], "is_root": True})
-            p = Path(raw).expanduser()
+            if not raw and include_files:
+                from app.infra.sandbox import _workdir
+                p = _workdir().resolve()
+            else:
+                p = Path(raw).expanduser()
             if not p.is_dir():
                 return fail(404, f"目录不存在或不可访问：{raw}", "NOT_FOUND")
             dirs = sorted(
@@ -130,6 +134,38 @@ async def handle_file_read(request: Request, ctx=Depends(get_auth_ctx)):
             return fail(500, f"读取文件失败：{exc}", "INTERNAL_ERROR")
 
     return await asyncio.to_thread(_read)
+
+
+async def handle_file_write(request: Request, ctx=Depends(get_admin_ctx)):
+    """POST /api/file/write —— 安全写入当前工作区内的文本文件（供右侧 Open File 面板编辑保存）。"""
+    from app.infra.http_utils import body_json
+    from app.infra.sandbox import _workdir
+
+    body = await body_json(request)
+    raw = str(body.get("path") or "").strip().strip('"').strip("'")
+    content = body.get("content")
+    if not raw or not isinstance(content, str):
+        return fail(400, "缺少 path 或 content 参数", "INVALID_PARAM")
+
+    def _write():
+        root = _workdir().resolve()
+        try:
+            target = (root / raw).resolve() if not Path(raw).is_absolute() else Path(raw).resolve()
+        except (OSError, ValueError):
+            return fail(400, f"路径无效：{raw}", "INVALID_PARAM")
+        if not target.is_relative_to(root):
+            return fail(403, "仅允许写入当前工作目录内的文件", "FORBIDDEN")
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            data = content.encode("utf-8")
+            if len(data) > 512000:
+                return fail(400, "文件超过 500KB 限制", "INVALID_PARAM")
+            target.write_bytes(data)
+            return ok({"path": str(target), "name": target.name, "size": len(data)})
+        except OSError as exc:
+            return fail(500, f"写入文件失败：{exc}", "INTERNAL_ERROR")
+
+    return await asyncio.to_thread(_write)
 
 
 async def handle_terminal_run(request: Request, ctx=Depends(get_admin_ctx)):
