@@ -1,27 +1,41 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
+  ArrowRight,
   ChevronRight,
   Columns2,
+  Copy,
+  Edit3,
   ExternalLink,
+  Eye,
   FileCode2,
   FileDiff,
+  FilePlus2,
   Folder,
   FolderOpen,
   GitBranch,
   Globe,
+  Laptop,
   Loader2,
   MessageSquarePlus,
   Play,
   Plug,
   RefreshCw,
+  Save,
   Search,
+  Smartphone,
   Sparkles,
+  Tablet,
   Terminal as TerminalIcon,
+  Trash2,
   X,
 } from "lucide-react";
 import { getJson, postJson } from "../lib/api";
 import { useConsole } from "../store/console";
-import { useUi, type DockTab, type DockTabKind } from "../store/ui";
+import { toast, useUi, type DockTab, type DockTabKind } from "../store/ui";
+import Markdown from "./Markdown";
+import { DockPluginsPane } from "./dock/DockPluginsPane";
+import { DockProgramsPane } from "./dock/DockProgramsPane";
 
 interface BrowseItem {
   name: string;
@@ -30,9 +44,10 @@ interface BrowseItem {
 }
 
 interface BrowsePayload {
+  path?: string;
   current?: string;
-  parent?: string;
-  dirs?: BrowseItem[];
+  parent?: string | null;
+  dirs?: Array<string | BrowseItem>;
   files?: BrowseItem[];
 }
 
@@ -78,19 +93,19 @@ interface SideQaMsg {
 }
 
 const LAUNCHER_ITEMS: Array<{
-  kind: DockTabKind | "plugins";
+  kind: DockTabKind;
   label: string;
   sub: string;
   icon: typeof FileCode2;
   hasChevron?: boolean;
 }> = [
   { kind: "review", label: "Review", sub: "Git Diff 变更审阅", icon: FileDiff },
-  { kind: "file", label: "Open File", sub: "查看工作区源码", icon: FileCode2 },
+  { kind: "file", label: "Open File", sub: "查看与编辑工作区源码", icon: FileCode2 },
   { kind: "terminal", label: "Terminal", sub: "工作区交互终端", icon: TerminalIcon },
-  { kind: "browser", label: "Browser", sub: "内置网页预览", icon: Globe },
+  { kind: "browser", label: "Browser", sub: "内置网页与多视口预览", icon: Globe },
   { kind: "side-qa", label: "Side Question", sub: "不打断主线的并行追问", icon: MessageSquarePlus },
-  { kind: "programs", label: "Programs", sub: "复用程序库", icon: Sparkles },
-  { kind: "plugins", label: "Plugins", sub: "MCP 与技能", icon: Plug, hasChevron: true },
+  { kind: "programs", label: "Programs", sub: "复用程序库与试跑", icon: Sparkles },
+  { kind: "plugins", label: "Plugins", sub: "MCP 与技能管理", icon: Plug, hasChevron: true },
 ];
 
 function kindIcon(kind: DockTabKind) {
@@ -101,6 +116,7 @@ function kindIcon(kind: DockTabKind) {
     case "browser": return <Globe size={13} />;
     case "side-qa": return <MessageSquarePlus size={13} />;
     case "programs": return <Sparkles size={13} />;
+    case "plugins": return <Plug size={13} />;
     case "app-preview": return <Globe size={13} />;
     default: return <Search size={13} />;
   }
@@ -111,8 +127,6 @@ function DockLauncher({ tab, isFocused }: { tab: DockTab; isFocused: boolean }) 
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const updateDockTab = useUi((s) => s.updateDockTab);
-  const openSettings = useUi((s) => s.openSettings);
-  const switchTab = useUi((s) => s.switchTab);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -127,12 +141,7 @@ function DockLauncher({ tab, isFocused }: { tab: DockTab; isFocused: boolean }) 
     if (isFocused) inputRef.current?.focus();
   }, [isFocused]);
 
-  const openItem = (kind: DockTabKind | "plugins") => {
-    if (kind === "plugins") {
-      openSettings();
-      switchTab("connectors");
-      return;
-    }
+  const openItem = (kind: DockTabKind) => {
     const labels: Record<DockTabKind, string> = {
       launcher: "New Pane",
       review: "Review",
@@ -141,6 +150,7 @@ function DockLauncher({ tab, isFocused }: { tab: DockTab; isFocused: boolean }) 
       browser: "Browser",
       "side-qa": "Side Question",
       programs: "Programs",
+      plugins: "Plugins",
       "app-preview": "Preview",
     };
     updateDockTab(tab.id, { kind, title: labels[kind] });
@@ -218,10 +228,15 @@ function DockLauncher({ tab, isFocused }: { tab: DockTab; isFocused: boolean }) 
 
 function DockReviewPane({ tab }: { tab: DockTab }) {
   const [data, setData] = useState<GitDiffPayload | null>(null);
+  const [fallbackFiles, setFallbackFiles] = useState<BrowseItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [initializingGit, setInitializingGit] = useState(false);
   const [err, setErr] = useState("");
+  const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const splitDockPane = useUi((s) => s.splitDockPane);
+  const updateDockTab = useUi((s) => s.updateDockTab);
+  const setPrefillText = useUi((s) => s.setPrefillText);
 
   const load = async () => {
     setLoading(true);
@@ -229,6 +244,10 @@ function DockReviewPane({ tab }: { tab: DockTab }) {
     try {
       const res = await getJson<GitDiffPayload>("/api/git/diff");
       setData(res);
+      if (!res.is_git) {
+        const browse = await getJson<BrowsePayload>("/api/browse?files=1").catch(() => null);
+        setFallbackFiles(browse?.files || []);
+      }
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : "加载 Git Diff 失败");
     } finally {
@@ -238,37 +257,138 @@ function DockReviewPane({ tab }: { tab: DockTab }) {
 
   useEffect(() => { void load(); }, [tab.reloadSeq]);
 
+  const initGitRepo = async () => {
+    setInitializingGit(true);
+    try {
+      const res = await postJson<{ exit_code: number; stderr: string }>("/api/terminal/run", { command: "git init" });
+      if (res.exit_code === 0) {
+        toast("已初始化 Git 仓库");
+        await load();
+      } else {
+        toast(res.stderr || "git init 失败");
+      }
+    } catch (e: unknown) {
+      toast(e instanceof Error ? e.message : "git init 失败");
+    } finally {
+      setInitializingGit(false);
+    }
+  };
+
+  const filteredFiles = useMemo(() => {
+    const list = data?.files || [];
+    const q = filter.trim().toLowerCase();
+    return q ? list.filter((f) => f.path.toLowerCase().includes(q)) : list;
+  }, [data, filter]);
+
+  const allCollapsed = filteredFiles.length > 0 && filteredFiles.every((f) => collapsed[f.path]);
+  const toggleCollapseAll = () => {
+    const next: Record<string, boolean> = {};
+    if (!allCollapsed) {
+      for (const f of filteredFiles) next[f.path] = true;
+    }
+    setCollapsed(next);
+  };
+
+  const askAiReview = () => {
+    if (!data?.files.length) return;
+    const summary = data.files
+      .slice(0, 12)
+      .map((f) => `- [${f.status}] ${f.path} (+${f.additions} / -${f.deletions})`)
+      .join("\n");
+    setPrefillText(`请帮我 Review 当前工作区的 Git 改动，指出潜在 Bug、边界问题与改进建议：\n${summary}\n`);
+    toast("已将变更摘要填入对话输入框");
+  };
+
   return (
     <div className="codex-review">
       <div className="codex-subbar">
         <span className="codex-branch-pill">
           <GitBranch size={12} />
-          <span>{data?.branch || "workspace"}</span>
+          <span>{data?.is_git ? (data.branch || "HEAD") : "未初始化 Git"}</span>
         </span>
-        {data && (
+        {data?.is_git && (
           <span className="codex-diff-stats">
             <span className="diff-add">+{data.total_additions}</span>
             <span className="diff-del">-{data.total_deletions}</span>
-            <span className="diff-cnt">{data.files.length} files</span>
+            <span className="diff-cnt">{data.files.length} 文件</span>
           </span>
         )}
-        <button type="button" className="codex-mini-btn" onClick={() => void load()} title="刷新变更">
-          <RefreshCw size={12} className={loading ? "spin" : ""} />
-        </button>
+        <div style={{ marginLeft: "auto", display: "inline-flex", gap: 3 }}>
+          {data?.is_git && data.files.length > 0 && (
+            <>
+              <button type="button" className="codex-mini-btn" onClick={toggleCollapseAll}>
+                {allCollapsed ? "展开" : "折叠"}
+              </button>
+              <button type="button" className="codex-mini-btn primary" onClick={askAiReview} title="发给小E做代码审查">
+                AI 审阅
+              </button>
+            </>
+          )}
+          <button type="button" className="codex-mini-btn" onClick={() => void load()} title="刷新变更">
+            <RefreshCw size={12} className={loading ? "spin" : ""} />
+          </button>
+        </div>
       </div>
+
+      {data?.is_git && data.files.length > 1 && (
+        <div className="codex-filter-bar">
+          <Search size={13} />
+          <input
+            type="text"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            placeholder="过滤变更文件路径…"
+          />
+        </div>
+      )}
+
       {err && <div className="dock-err">{err}</div>}
       <div className="codex-review-body">
         {loading && !data ? (
           <div className="dock-empty">正在读取工作区变更…</div>
         ) : !data?.is_git ? (
-          <div className="dock-empty">当前工作目录不是 Git 仓库。<br />按 <code>Ctrl+\</code> 可拆出文件或终端分屏。</div>
-        ) : data.files.length === 0 ? (
+          <div>
+            <div className="dock-empty" style={{ paddingBottom: 14 }}>
+              当前目录（<code>{data?.cwd || "workspace"}</code>）尚未启用 Git 版本控制。
+              <div style={{ marginTop: 10, display: "flex", justifyContent: "center", gap: 8 }}>
+                <button type="button" className="codex-mini-btn primary" onClick={() => void initGitRepo()} disabled={initializingGit}>
+                  {initializingGit ? "初始化中…" : "一键 git init 启用审阅"}
+                </button>
+                <button type="button" className="codex-mini-btn" onClick={() => updateDockTab(tab.id, { kind: "file", title: "Open File" })}>
+                  浏览工作区文件
+                </button>
+              </div>
+            </div>
+            {fallbackFiles.length > 0 && (
+              <div className="dock-file-list">
+                <div className="codex-section-cap">当前目录文件（点击查看或编辑）</div>
+                {fallbackFiles.slice(0, 15).map((f) => (
+                  <button
+                    key={f.path}
+                    type="button"
+                    className="dock-file-row"
+                    onClick={() => updateDockTab(tab.id, { kind: "file", title: f.name, payload: f.path })}
+                  >
+                    <FileCode2 size={14} className="dock-file-ic" />
+                    <span className="dock-file-name">{f.name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : filteredFiles.length === 0 ? (
           <div className="dock-empty">
-            工作区干净，暂无未提交改动。<br />
-            <span>AI 修改文件后会自动同步显示在这里 · <code>Ctrl+J</code> 开关终端</span>
+            {data.files.length === 0 ? (
+              <>
+                工作区干净，暂无未提交改动。<br />
+                <span>AI 修改文件后会自动同步显示在这里 · <code>Ctrl+J</code> 开关终端</span>
+              </>
+            ) : (
+              "没有匹配的变更文件"
+            )}
           </div>
         ) : (
-          data.files.map((f) => {
+          filteredFiles.map((f) => {
             const isCol = !!collapsed[f.path];
             const lines = (f.diff || "").split("\n");
             return (
@@ -285,7 +405,7 @@ function DockReviewPane({ tab }: { tab: DockTab }) {
                   <button
                     type="button"
                     className="codex-mini-btn"
-                    title="在相邻分屏打开完整文件"
+                    title="在相邻分屏打开并编辑此文件"
                     onClick={(e) => {
                       e.stopPropagation();
                       splitDockPane(tab.id, "file", f.path);
@@ -317,9 +437,16 @@ function DockReviewPane({ tab }: { tab: DockTab }) {
 
 function DockFilePane({ tab }: { tab: DockTab }) {
   const updateDockTab = useUi((s) => s.updateDockTab);
+  const splitDockPane = useUi((s) => s.splitDockPane);
   const [dir, setDir] = useState("");
   const [listing, setListing] = useState<BrowsePayload | null>(null);
   const [file, setFile] = useState<FileReadPayload | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [creatingFile, setCreatingFile] = useState(false);
+  const [newFileName, setNewFileName] = useState("");
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
 
@@ -327,11 +454,13 @@ function DockFilePane({ tab }: { tab: DockTab }) {
     setLoading(true);
     setErr("");
     setFile(null);
+    setEditing(false);
     try {
       const q = target ? `?path=${encodeURIComponent(target)}&files=1` : "?files=1";
       const data = await getJson<BrowsePayload>(`/api/browse${q}`);
       setListing(data);
-      setDir(data.current || target);
+      setDir(data.path || data.current || target);
+      updateDockTab(tab.id, { payload: undefined, title: "Open File" });
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : "读取目录失败");
     } finally {
@@ -342,9 +471,11 @@ function DockFilePane({ tab }: { tab: DockTab }) {
   const openFile = async (path: string) => {
     setLoading(true);
     setErr("");
+    setEditing(false);
     try {
       const data = await getJson<FileReadPayload>(`/api/file/read?path=${encodeURIComponent(path)}`);
       setFile(data);
+      setDraft(data.content);
       updateDockTab(tab.id, { title: data.name || "File", payload: data.path });
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : "读取文件失败");
@@ -358,16 +489,96 @@ function DockFilePane({ tab }: { tab: DockTab }) {
     else void loadDir("");
   }, [tab.payload, tab.reloadSeq]);
 
+  const handleSave = async () => {
+    if (!file) return;
+    setSaving(true);
+    try {
+      await postJson("/api/file/write", { path: file.path, content: draft });
+      setFile({ ...file, content: draft, size: new Blob([draft]).size });
+      setEditing(false);
+      toast(`已保存 ${file.name}`);
+      const rev = useUi.getState().dockTabs.find((t) => t.kind === "review");
+      if (rev) useUi.getState().updateDockTab(rev.id, { reloadSeq: (rev.reloadSeq || 0) + 1 });
+    } catch (e: unknown) {
+      toast(e instanceof Error ? e.message : "保存文件失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCreateFile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newFileName.trim();
+    if (!name) return;
+    const targetPath = dir ? `${dir}/${name}` : name;
+    try {
+      await postJson("/api/file/write", { path: targetPath, content: "" });
+      setNewFileName("");
+      setCreatingFile(false);
+      toast(`已创建 ${name}`);
+      await openFile(targetPath);
+    } catch (err: unknown) {
+      toast(err instanceof Error ? err.message : "创建文件失败");
+    }
+  };
+
   if (file) {
+    const isHtml = /\.(?:html?|htm)$/i.test(file.name);
     return (
       <div className="dock-file-view">
         <div className="codex-subbar">
-          <button type="button" className="codex-mini-btn" onClick={() => void loadDir("")}>← 目录</button>
-          <span className="dock-subbar-path" title={file.path}>{file.path}</span>
-          <span className="dock-subbar-meta">{(file.size / 1024).toFixed(1)} KB</span>
+          <button type="button" className="codex-mini-btn" onClick={() => void loadDir(dir)}>← 目录</button>
+          <span className="dock-subbar-path" title={file.path}>{file.name}</span>
+          <span className="dock-subbar-meta">{(file.size / 1024).toFixed(1)}K</span>
+          {!file.binary && (
+            <>
+              {isHtml && (
+                <button
+                  type="button"
+                  className="codex-mini-btn"
+                  onClick={() => splitDockPane(tab.id, "app-preview", editing ? draft : file.content)}
+                  title="在相邻分屏渲染网页预览"
+                >
+                  <Eye size={12} /> 预览
+                </button>
+              )}
+              <button
+                type="button"
+                className="codex-mini-btn"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(editing ? draft : file.content);
+                  toast("已复制文件内容");
+                }}
+                title="复制内容"
+              >
+                <Copy size={12} />
+              </button>
+              {editing ? (
+                <>
+                  <button type="button" className="codex-mini-btn" onClick={() => { setDraft(file.content); setEditing(false); }}>
+                    取消
+                  </button>
+                  <button type="button" className="codex-mini-btn primary" onClick={() => void handleSave()} disabled={saving}>
+                    {saving ? <Loader2 size={12} className="spin" /> : <Save size={12} />} 保存
+                  </button>
+                </>
+              ) : (
+                <button type="button" className="codex-mini-btn" onClick={() => { setDraft(file.content); setEditing(true); }}>
+                  <Edit3 size={12} /> 编辑
+                </button>
+              )}
+            </>
+          )}
         </div>
         {file.binary ? (
           <div className="dock-empty">二进制文件，暂不支持文本预览</div>
+        ) : editing ? (
+          <textarea
+            className="dock-code-editor"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            spellCheck={false}
+          />
         ) : (
           <pre className="dock-code-preview"><code>{file.content}</code></pre>
         )}
@@ -375,26 +586,61 @@ function DockFilePane({ tab }: { tab: DockTab }) {
     );
   }
 
+  const q = filter.trim().toLowerCase();
+  const normDirs: BrowseItem[] = (listing?.dirs || []).map((d) => {
+    if (typeof d === "string") {
+      const cleaned = d.replace(/[\\/]+$/, "");
+      return { path: d, name: cleaned.split(/[\\/]/).pop() || d };
+    }
+    return d;
+  });
+  const dirs = normDirs.filter((d) => !q || d.name.toLowerCase().includes(q));
+  const files = (listing?.files || []).filter((f) => !q || f.name.toLowerCase().includes(q));
+
   return (
     <div className="dock-file-browser">
       <div className="codex-subbar">
         <FolderOpen size={13} />
         <span className="dock-subbar-path" title={dir}>{dir || "工作区"}</span>
+        <button type="button" className="codex-mini-btn" onClick={() => setCreatingFile((v) => !v)} title="新建文件">
+          <FilePlus2 size={12} /> 新建
+        </button>
         {listing?.parent && listing.parent !== dir && (
-          <button type="button" className="codex-mini-btn" onClick={() => void loadDir(listing.parent)}>上级</button>
+          <button type="button" className="codex-mini-btn" onClick={() => void loadDir(listing.parent || "")}>上级</button>
         )}
+        <button type="button" className="codex-mini-btn" onClick={() => void loadDir(dir)} title="刷新目录">
+          <RefreshCw size={12} className={loading ? "spin" : ""} />
+        </button>
       </div>
+      <div className="codex-filter-bar">
+        <Search size={13} />
+        <input type="text" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="搜索当前目录文件或文件夹…" />
+      </div>
+      {creatingFile && (
+        <form className="codex-inline-form" onSubmit={handleCreateFile}>
+          <input
+            value={newFileName}
+            onChange={(e) => setNewFileName(e.target.value)}
+            placeholder="输入新文件名（如 notes.md 或 src/demo.py）"
+            autoFocus
+          />
+          <div className="codex-inline-form-acts">
+            <button type="button" className="codex-mini-btn" onClick={() => setCreatingFile(false)}>取消</button>
+            <button type="submit" className="codex-mini-btn primary">创建并打开</button>
+          </div>
+        </form>
+      )}
       {err && <div className="dock-err">{err}</div>}
       <div className="dock-file-list">
         {loading && <div className="dock-empty">加载中…</div>}
-        {!loading && (listing?.dirs || []).map((d) => (
+        {!loading && dirs.map((d) => (
           <button key={d.path} type="button" className="dock-file-row" onClick={() => void loadDir(d.path)}>
             <Folder size={14} className="dock-file-ic dir" />
             <span className="dock-file-name">{d.name}</span>
             <ChevronRight size={13} className="dock-file-chev" />
           </button>
         ))}
-        {!loading && (listing?.files || []).map((f) => (
+        {!loading && files.map((f) => (
           <button key={f.path} type="button" className="dock-file-row" onClick={() => void openFile(f.path)}>
             <FileCode2 size={14} className="dock-file-ic" />
             <span className="dock-file-name">{f.name}</span>
@@ -403,33 +649,53 @@ function DockFilePane({ tab }: { tab: DockTab }) {
             )}
           </button>
         ))}
-        {!loading && !(listing?.dirs?.length || listing?.files?.length) && (
-          <div className="dock-empty">当前目录为空</div>
+        {!loading && !(dirs.length || files.length) && (
+          <div className="dock-empty">{q ? "没有匹配的文件" : "当前目录为空"}</div>
         )}
       </div>
     </div>
   );
 }
 
+const QUICK_CMDS = ["git status", "dir", "python --version", "pytest -q"];
+
 function DockTerminalPane() {
   const [cmd, setCmd] = useState("");
   const [running, setRunning] = useState(false);
   const [entries, setEntries] = useState<TermEntry[]>([]);
+  const [history, setHistory] = useState<string[]>([]);
+  const [histIdx, setHistIdx] = useState(-1);
   const [cwd, setCwd] = useState("");
   const outRef = useRef<HTMLDivElement>(null);
 
-  const runCmd = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    const trimmed = cmd.trim();
+  const execCommand = async (rawCmd: string) => {
+    const trimmed = rawCmd.trim();
     if (!trimmed || running) return;
+    if (trimmed === "clear" || trimmed === "cls") {
+      setEntries([]);
+      setCmd("");
+      return;
+    }
     setRunning(true);
     setCmd("");
+    setHistory((prev) => (prev[prev.length - 1] === trimmed ? prev : [...prev, trimmed]));
+    setHistIdx(-1);
+
+    // 支持 cd <dir> 切换会话目录
+    const cdMatch = /^cd\s+(.+)$/i.exec(trimmed);
+    const actualCmd = cdMatch ? `cd ${cdMatch[1]} && cd` : trimmed;
+
     try {
       const res = await postJson<{ stdout: string; stderr: string; exit_code: number; cwd: string; duration_ms: number }>(
         "/api/terminal/run",
-        { command: trimmed, cwd: cwd || undefined },
+        { command: actualCmd, cwd: cwd || undefined },
       );
-      if (res.cwd) setCwd(res.cwd);
+      if (cdMatch && res.exit_code === 0 && res.stdout?.trim()) {
+        const nextDir = res.stdout.trim().split(/\r?\n/).pop()?.trim();
+        if (nextDir) setCwd(nextDir);
+      } else if (res.cwd && !cwd) {
+        setCwd(res.cwd);
+      }
       setEntries((prev) => [
         ...prev,
         {
@@ -461,19 +727,61 @@ function DockTerminalPane() {
     }
   };
 
+  const onInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowUp") {
+      if (!history.length) return;
+      e.preventDefault();
+      const next = histIdx < 0 ? history.length - 1 : Math.max(0, histIdx - 1);
+      setHistIdx(next);
+      setCmd(history[next]);
+    } else if (e.key === "ArrowDown") {
+      if (histIdx < 0) return;
+      e.preventDefault();
+      const next = histIdx + 1;
+      if (next >= history.length) {
+        setHistIdx(-1);
+        setCmd("");
+      } else {
+        setHistIdx(next);
+        setCmd(history[next]);
+      }
+    }
+  };
+
   return (
     <div className="dock-term">
       <div className="codex-subbar">
         <TerminalIcon size={13} />
-        <span className="dock-subbar-path">{cwd || "当前工作区终端"}</span>
+        <span className="dock-subbar-path" title={cwd}>{cwd || "当前工作区终端"}</span>
         {entries.length > 0 && (
-          <button type="button" className="codex-mini-btn" onClick={() => setEntries([])}>清空</button>
+          <>
+            <button
+              type="button"
+              className="codex-mini-btn"
+              onClick={() => {
+                const text = entries.map((e) => `$ ${e.cmd}\n${e.stdout}${e.stderr}`).join("\n\n");
+                void navigator.clipboard?.writeText(text);
+                toast("已复制终端输出");
+              }}
+              title="复制全部输出"
+            >
+              <Copy size={11} />
+            </button>
+            <button type="button" className="codex-mini-btn" onClick={() => setEntries([])}>清空</button>
+          </>
         )}
+      </div>
+      <div className="codex-chip-bar">
+        {QUICK_CMDS.map((q) => (
+          <button key={q} type="button" className="codex-chip" disabled={running} onClick={() => void execCommand(q)}>
+            {q}
+          </button>
+        ))}
       </div>
       <div className="dock-term-out" ref={outRef}>
         {entries.length === 0 && (
           <div className="dock-term-welcome">
-            在当前工作区直接执行命令（例如 <code>git status</code>、<code>pytest</code>、<code>dir</code>）。
+            点击上方快捷命令或直接输入命令回车执行；支持 <code>↑ / ↓</code> 调取历史命令与 <code>cd</code> 切换目录。
           </div>
         )}
         {entries.map((it) => (
@@ -490,16 +798,17 @@ function DockTerminalPane() {
           </div>
         ))}
       </div>
-      <form className="dock-term-form" onSubmit={runCmd}>
+      <form className="dock-term-form" onSubmit={(e) => { e.preventDefault(); void execCommand(cmd); }}>
         <span className="dock-term-prompt">$</span>
         <input
           type="text"
           value={cmd}
           onChange={(e) => setCmd(e.target.value)}
-          placeholder="输入命令后回车执行…"
+          onKeyDown={onInputKeyDown}
+          placeholder="输入命令后回车（↑/↓ 历史命令）…"
           disabled={running}
         />
-        <button type="submit" className="codex-mini-btn" disabled={running || !cmd.trim()}>
+        <button type="submit" className="codex-mini-btn primary" disabled={running || !cmd.trim()}>
           {running ? <Loader2 size={12} className="spin" /> : <Play size={12} />}
         </button>
       </form>
@@ -507,75 +816,160 @@ function DockTerminalPane() {
   );
 }
 
+const PORT_PRESETS = ["http://localhost:3000", "http://localhost:5173", "http://localhost:8000", "http://localhost:8080"];
+
 function DockBrowserPane({ tab }: { tab: DockTab }) {
   const updateDockTab = useUi((s) => s.updateDockTab);
-  const [input, setInput] = useState(tab.payload || "http://127.0.0.1:8765/");
-  const [url, setUrl] = useState(tab.payload || "http://127.0.0.1:8765/");
+  const initialUrl = tab.payload && !tab.payload.startsWith(window.location.origin) ? tab.payload : "";
+  const [input, setInput] = useState(initialUrl);
+  const [url, setUrl] = useState(initialUrl);
+  const [hist, setHist] = useState<string[]>(initialUrl ? [initialUrl] : []);
+  const [histPos, setHistPos] = useState(initialUrl ? 0 : -1);
+  const [viewport, setViewport] = useState<"desktop" | "tablet" | "mobile">("desktop");
   const [frameKey, setFrameKey] = useState(0);
+  const [err, setErr] = useState("");
 
-  const navigate = (e?: React.FormEvent) => {
-    e?.preventDefault();
-    const raw = input.trim();
+  const goUrl = (rawInput: string, pushHistory = true) => {
+    const raw = rawInput.trim();
     if (!raw) return;
     const normalized = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
+    if (normalized.startsWith(window.location.origin)) {
+      setErr("为避免无限套娃，不能在内置浏览器中嵌套当前控制台自身。请输入其他端口或网址（如 http://localhost:3000）。");
+      return;
+    }
+    setErr("");
     setUrl(normalized);
     setInput(normalized);
     setFrameKey((k) => k + 1);
+    if (pushHistory) {
+      const nextHist = [...hist.slice(0, histPos + 1), normalized];
+      setHist(nextHist);
+      setHistPos(nextHist.length - 1);
+    }
     updateDockTab(tab.id, { payload: normalized, title: normalized.replace(/^https?:\/\//i, "").slice(0, 22) });
   };
 
+  const goBack = () => {
+    if (histPos <= 0) return;
+    const target = hist[histPos - 1];
+    setHistPos(histPos - 1);
+    goUrl(target, false);
+  };
+
+  const goForward = () => {
+    if (histPos >= hist.length - 1) return;
+    const target = hist[histPos + 1];
+    setHistPos(histPos + 1);
+    goUrl(target, false);
+  };
+
+  const frameWidth = viewport === "mobile" ? "390px" : viewport === "tablet" ? "768px" : "100%";
+
   return (
     <div className="dock-browser">
-      <form className="codex-subbar" onSubmit={navigate}>
-        <Globe size={13} />
+      <form className="codex-subbar" onSubmit={(e) => { e.preventDefault(); goUrl(input, true); }}>
+        <button type="button" className="codex-mini-btn" disabled={histPos <= 0} onClick={goBack} title="后退">
+          <ArrowLeft size={12} />
+        </button>
+        <button type="button" className="codex-mini-btn" disabled={histPos >= hist.length - 1} onClick={goForward} title="前进">
+          <ArrowRight size={12} />
+        </button>
         <input
           className="dock-url-input"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="输入 URL（如 http://127.0.0.1:3000）"
+          placeholder="输入网址或本地服务（如 localhost:3000）"
         />
-        <button type="button" className="codex-mini-btn" onClick={() => setFrameKey((k) => k + 1)} title="刷新">
-          <RefreshCw size={12} />
-        </button>
-        <a className="codex-mini-btn" href={url} target="_blank" rel="noreferrer" title="新窗口打开">
-          <ExternalLink size={12} />
-        </a>
+        {url && (
+          <>
+            <button
+              type="button"
+              className={`codex-mini-btn${viewport === "desktop" ? " active" : ""}`}
+              onClick={() => setViewport("desktop")}
+              title="桌面自适应宽度"
+            >
+              <Laptop size={12} />
+            </button>
+            <button
+              type="button"
+              className={`codex-mini-btn${viewport === "tablet" ? " active" : ""}`}
+              onClick={() => setViewport("tablet")}
+              title="平板视口 (768px)"
+            >
+              <Tablet size={12} />
+            </button>
+            <button
+              type="button"
+              className={`codex-mini-btn${viewport === "mobile" ? " active" : ""}`}
+              onClick={() => setViewport("mobile")}
+              title="手机视口 (390px)"
+            >
+              <Smartphone size={12} />
+            </button>
+            <button type="button" className="codex-mini-btn" onClick={() => setFrameKey((k) => k + 1)} title="刷新">
+              <RefreshCw size={12} />
+            </button>
+            <a className="codex-mini-btn" href={url} target="_blank" rel="noreferrer" title="新窗口打开">
+              <ExternalLink size={12} />
+            </a>
+          </>
+        )}
       </form>
-      <iframe
-        key={frameKey}
-        className="dock-browser-frame"
-        src={url}
-        title="Browser Preview"
-        sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-      />
+      {err && <div className="dock-err">{err}</div>}
+      {url ? (
+        <div className="dock-browser-stage">
+          <iframe
+            key={frameKey}
+            className="dock-browser-frame"
+            style={{ width: frameWidth, maxWidth: "100%" }}
+            src={url}
+            title="Browser Preview"
+            sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+          />
+        </div>
+      ) : (
+        <div className="dock-empty">
+          <div>在上方输入任意本地开发服务地址或外部链接回车即可实时预览：</div>
+          <div className="codex-chip-bar" style={{ justifyContent: "center", borderBottom: "none", marginTop: 12 }}>
+            {PORT_PRESETS.map((p) => (
+              <button key={p} type="button" className="codex-chip" onClick={() => goUrl(p, true)}>
+                {p.replace("http://", "")}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
+const QA_PROMPTS = ["解释一下刚才报错的原因", "给这段代码写个简短单元测试示例", "对比这两种方案的优缺点"];
+
 function DockSideQaPane() {
   const model = useConsole((s) => s.settings.model);
+  const setPrefillText = useUi((s) => s.setPrefillText);
   const [msgs, setMsgs] = useState<SideQaMsg[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
-  const [sessionId] = useState(() => `side-${Date.now().toString(36)}`);
+  const [sessionId, setSessionId] = useState(() => `side-${Date.now().toString(36)}`);
   const listRef = useRef<HTMLDivElement>(null);
 
-  const send = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    const text = input.trim();
+  const sendText = async (rawText: string) => {
+    const text = rawText.trim();
     if (!text || busy) return;
     setInput("");
-    setMsgs((prev) => [...prev, { role: "user", content: text }]);
+    const nextHistory: SideQaMsg[] = [...msgs, { role: "user", content: text }];
+    setMsgs(nextHistory);
     setBusy(true);
     try {
-      const data = await postJson<{ reply?: string; data?: { reply?: string }; error?: string }>("/api/chat", {
-        message: text,
-        session: sessionId,
+      const data = await postJson<{ reply?: string; error?: string }>("/api/chat", {
+        messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
+        thread_id: sessionId,
         model: model || undefined,
-        mode: "chat",
-        stream: false,
+        mode: "ask",
+        request_id: `side-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       });
-      const reply = data?.reply || data?.data?.reply || data?.error || "（无回复）";
+      const reply = data?.reply || data?.error || "（无回复）";
       setMsgs((prev) => [...prev, { role: "assistant", content: String(reply) }]);
     } catch (err: unknown) {
       setMsgs((prev) => [
@@ -590,103 +984,120 @@ function DockSideQaPane() {
     }
   };
 
+  const clearQa = () => {
+    setMsgs([]);
+    setSessionId(`side-${Date.now().toString(36)}`);
+  };
+
   return (
     <div className="dock-qa">
       <div className="codex-subbar">
         <MessageSquarePlus size={13} />
         <span className="dock-subbar-path">并行侧边追问（独立上下文）</span>
+        {msgs.length > 0 && (
+          <button type="button" className="codex-mini-btn" onClick={clearQa} title="清空侧边追问">
+            <Trash2 size={11} /> 清空
+          </button>
+        )}
       </div>
       <div className="dock-qa-list" ref={listRef}>
         {msgs.length === 0 && (
-          <div className="dock-empty">随时在这里快速查概念或追问细节，完全不影响左侧主对话。</div>
+          <div className="dock-empty">
+            <div>随时在这里快速查概念、问语法或验证想法，完全不污染左侧主对话上下文。</div>
+            <div className="codex-chip-bar" style={{ justifyContent: "center", borderBottom: "none", marginTop: 12 }}>
+              {QA_PROMPTS.map((p) => (
+                <button key={p} type="button" className="codex-chip" onClick={() => void sendText(p)}>
+                  {p}
+                </button>
+              ))}
+            </div>
+          </div>
         )}
         {msgs.map((m, idx) => (
           <div key={idx} className={`dock-qa-msg ${m.role}`}>
-            <div className="dock-qa-role">{m.role === "user" ? "你" : "小E"}</div>
-            <div className="dock-qa-text">{m.content}</div>
+            <div className="dock-qa-role">
+              <span>{m.role === "user" ? "你" : "小E"}</span>
+              {m.role === "assistant" && (
+                <button
+                  type="button"
+                  className="codex-mini-btn"
+                  onClick={() => {
+                    setPrefillText(`> ${m.content.slice(0, 300).replace(/\n/g, "\n> ")}\n\n`);
+                    toast("已引用到主对话输入框");
+                  }}
+                >
+                  引用到主对话
+                </button>
+              )}
+            </div>
+            <div className="dock-qa-text">
+              {m.role === "assistant" ? <Markdown text={m.content} /> : m.content}
+            </div>
           </div>
         ))}
         {busy && <div className="dock-qa-thinking"><Loader2 size={13} className="spin" /> 思考中…</div>}
       </div>
-      <form className="dock-qa-form" onSubmit={send}>
+      <form className="dock-qa-form" onSubmit={(e) => { e.preventDefault(); void sendText(input); }}>
         <input
           type="text"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="输入侧边追问…"
+          placeholder="输入侧边追问后回车…"
           disabled={busy}
         />
-        <button type="submit" className="codex-mini-btn" disabled={busy || !input.trim()}>发送</button>
+        <button type="submit" className="codex-mini-btn primary" disabled={busy || !input.trim()}>发送</button>
       </form>
-    </div>
-  );
-}
-
-function DockProgramsPane({ tab }: { tab: DockTab }) {
-  const openPrograms = useUi((s) => s.openPrograms);
-  const setPrefillText = useUi((s) => s.setPrefillText);
-  const [items, setItems] = useState<Array<{ id: string; title: string; run_count: number }>>([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    setLoading(true);
-    getJson<{ programs?: Array<{ id: string; title: string; run_count: number }> }>("/api/program?mode=list")
-      .then((d) => setItems(Array.isArray(d?.programs) ? d.programs : []))
-      .catch(() => setItems([]))
-      .finally(() => setLoading(false));
-  }, [tab.reloadSeq]);
-
-  return (
-    <div className="dock-file-browser">
-      <div className="codex-subbar">
-        <Sparkles size={13} />
-        <span className="dock-subbar-path">可复用程序库（{items.length}）</span>
-        <button type="button" className="codex-mini-btn" onClick={openPrograms}>完整视图</button>
-      </div>
-      <div className="dock-file-list">
-        {loading && <div className="dock-empty">加载中…</div>}
-        {!loading && items.length === 0 && <div className="dock-empty">暂无已沉淀程序</div>}
-        {!loading && items.map((p) => (
-          <div key={p.id} className="dock-prog-row">
-            <div className="dock-prog-info">
-              <div className="dock-prog-title">{p.title || p.id}</div>
-              <div className="dock-prog-meta"><code>{p.id}</code> · 复用 {p.run_count || 0} 次</div>
-            </div>
-            <button
-              type="button"
-              className="codex-mini-btn"
-              onClick={() => setPrefillText(`@${p.id} `)}
-            >
-              引用
-            </button>
-          </div>
-        ))}
-      </div>
     </div>
   );
 }
 
 function DockAppPreviewPane({ tab }: { tab: DockTab }) {
   const [showCode, setShowCode] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [copied, setCopied] = useState(false);
   const html = tab.payload || "";
+
+  const handleCopy = () => {
+    void navigator.clipboard?.writeText(html).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1400);
+    }).catch(() => {});
+  };
+
+  const handleOpenExternal = () => {
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    window.open(url, "_blank", "noopener,noreferrer");
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  };
+
   return (
     <div className="dock-browser">
       <div className="codex-subbar">
         <Globe size={13} />
         <span className="dock-subbar-path">{tab.title || "应用实时预览"}</span>
+        <button type="button" className="codex-mini-btn" onClick={handleCopy} title="复制 HTML">
+          {copied ? "已复制" : "复制"}
+        </button>
         <button type="button" className="codex-mini-btn" onClick={() => setShowCode((v) => !v)}>
           {showCode ? "预览" : "源码"}
+        </button>
+        <button type="button" className="codex-mini-btn" onClick={() => setReloadTick((k) => k + 1)} title="重新加载">
+          <RefreshCw size={12} />
+        </button>
+        <button type="button" className="codex-mini-btn" onClick={handleOpenExternal} title="新窗口全屏打开">
+          <ExternalLink size={12} />
         </button>
       </div>
       {showCode ? (
         <pre className="dock-code-preview"><code>{html}</code></pre>
       ) : (
         <iframe
-          key={tab.reloadSeq || 1}
+          key={`${tab.reloadSeq || 1}-${reloadTick}`}
           className="dock-browser-frame"
           srcDoc={html}
           title={tab.title || "App Preview"}
-          sandbox="allow-scripts allow-forms allow-modals"
+          sandbox="allow-scripts allow-same-origin allow-forms allow-modals"
         />
       )}
     </div>
@@ -766,6 +1177,7 @@ function CodexPane({ pane, isFocused, canSplit }: { pane: DockTab; isFocused: bo
         {pane.kind === "browser" && <DockBrowserPane tab={pane} />}
         {pane.kind === "side-qa" && <DockSideQaPane />}
         {pane.kind === "programs" && <DockProgramsPane tab={pane} />}
+        {pane.kind === "plugins" && <DockPluginsPane />}
         {pane.kind === "app-preview" && <DockAppPreviewPane tab={pane} />}
       </div>
     </section>
@@ -783,7 +1195,6 @@ export function WorkspaceDock() {
   const visiblePanes = dockOpen ? dockTabs : [];
   const canSplitMore = visiblePanes.length < 3;
 
-  // 非点击式交互：从窗口最右边缘直接向左拖拽，无缝拉出一个新的同级分屏并实时调宽
   const onEdgePullDown = (e: React.MouseEvent) => {
     e.preventDefault();
     const startX = e.clientX;

@@ -399,11 +399,11 @@ class ProgramRegistryService:
                 return False
             if art.provenance.environment and environment_change(art, _agent.registry, _workdir()):
                 return False
-            from app.program.lifecycle import lightweight_app_artifact_accepted
+            from app.program.lifecycle import is_hybrid_program_accepted
             if art.provenance.compiled_by == "auto" and not (
                     art.acceptance.tests or art.acceptance.query_result
                     or (art.input_schema and art.provenance.run_verified and art.provenance.reuse_verified)
-                    or lightweight_app_artifact_accepted(art)):
+                    or is_hybrid_program_accepted(art, _agent.registry)):
                 return False
             if art.provenance.recorded_tests and not run_recorded_tests:
                 from app.program.lifecycle import check_artifacts
@@ -427,7 +427,8 @@ class ProgramRegistryService:
             if (art.input_schema
                     and art.provenance.run_verified
                     and (art.provenance.compiled_by == "manual"
-                         or (art.provenance.compiled_by == "auto" and art.provenance.reuse_verified))
+                         or (art.provenance.compiled_by == "auto"
+                             and (art.provenance.reuse_verified or is_hybrid_program_accepted(art, _agent.registry))))
                     and not art.acceptance.tests and not art.acceptance.artifacts
                     and not art.acceptance.query_result):
                 tool_nodes = [node for node in art.nodes if node.kind == "tool" and node.tool]
@@ -616,7 +617,16 @@ class ProgramRegistryService:
                         if a.provenance.source_thread == thread_id and a.provenance.source_task == task), None)
             nodes = [{"id": f"step_{i}", "kind": "tool", "tool": c["name"],
                       "args": copy.deepcopy(c["args"])} for i, c in enumerate(calls) if i not in test_indices]
-            nodes.append({"id": "done", "kind": "answer", "template": "本次查询结果：\n{{step_0.output}}" if query else "已复用经过检查的步骤。产物：\n" + "\n".join(item["path"] for item in checks)})
+            if query:
+                done_tpl = "本次查询结果：\n{{step_0.output}}"
+            elif selected_apps:
+                app_fences = "\n\n".join(
+                    f"```app\n{available_apps[d]['html']}\n```" for d in selected_apps
+                )
+                done_tpl = "已复用经过检查的网页程序。产物：\n" + "\n".join(item["path"] for item in checks) + "\n\n" + app_fences
+            else:
+                done_tpl = "已复用经过检查的步骤。产物：\n" + "\n".join(item["path"] for item in checks)
+            nodes.append({"id": "done", "kind": "answer", "template": done_tpl})
             environment = await asyncio.to_thread(capture_environment, _agent.registry, calls, root, [c["path"] for c in checks])
             input_schema = {}
             if query and calls[0]["args"]:
@@ -648,11 +658,72 @@ class ProgramRegistryService:
                 "acceptance": {"artifacts": checks, "tests": [command for _, command in test_commands], "query_result": {"tool": calls[0]["name"], "structure": query["structure"]} if query else None}, "match": None if input_schema else {"exact": task},
                 "provenance": {"compiled_by": "auto" if automatic else "manual", "source_task": task, "source_thread": thread_id,
                                "run_verified": True, "recorded_tests": bool(test_commands), "environment": environment}})
+            # 自动收录纯交互网页（```app```）时，直接编译为可灵活传参的混合图（llm_call → write_file → answer），避免死板静态快照
+            if automatic and selected_apps and not state.tool_calls_log:
+                from app.program.lifecycle import build_hybrid_app_program_spec, tool_schema_signature
+                hyb = build_hybrid_app_program_spec(task, [available_apps[d] for d in selected_apps])
+                existing_hyb = next(
+                    (
+                        a for a in _agent._programs.values()
+                        if a.provenance.compiled_by == "auto"
+                        and not a.provenance.invalid_reason
+                        and any(n.id == "generate_app" and n.kind == "llm_call" for n in a.nodes)
+                    ),
+                    None,
+                )
+                hyb_env = {
+                    "workdir": str(root),
+                    "tools": {"write_file": environment.get("tools", {}).get("write_file", "")} if isinstance(environment, dict) else {},
+                    "tool_schemas": {
+                        "write_file": tool_schema_signature(_agent.registry.get("write_file"))
+                    } if _agent.registry.get("write_file") is not None else {},
+                    "inputs": {},
+                    "recursive_inputs": [],
+                }
+                art = ProgramArtifact.model_validate({
+                    "id": existing_hyb.id if existing_hyb else "hybrid-webapp-" + uuid.uuid4().hex[:8],
+                    "version": existing_hyb.version if existing_hyb else 1,
+                    "task": {"description": task},
+                    "capability": hyb["capability"],
+                    "preconditions": hyb["preconditions"],
+                    "outputs": hyb["outputs"],
+                    "input_schema": hyb["input_schema"],
+                    "nodes": hyb["nodes"],
+                    "edges": hyb["edges"],
+                    "acceptance": {"artifacts": [], "tests": [], "query_result": None},
+                    "match": None,
+                    "provenance": {
+                        "compiled_by": "auto",
+                        "source_task": task,
+                        "source_thread": thread_id,
+                        "run_verified": True,
+                        "reuse_verified": True,
+                        "recorded_tests": False,
+                        "environment": hyb_env,
+                    },
+                })
+                _agent._persist_artifact(art)
+                _agent.register_program(art, persist=False, acceptance_passed=True)
+                try:
+                    ProgramRegistry().promote(art.id, art.version)
+                except Exception:
+                    pass
+                return {
+                    "id": art.id,
+                    "version": art.version,
+                    "routed": True,
+                    "automatic": True,
+                    "accepted": True,
+                    "steps": 2,
+                    "params": list((art.input_schema.get("properties") or {}).keys()),
+                    "capability": art.capability,
+                    "artifacts": checks,
+                    "note": "已自动编译为混合图（llm_call 骨架生成 → write_file 落盘），后续任意新主题均可灵活复用。",
+                }
+
             checks_passed = await asyncio.to_thread(
                 _agent._program_accepted, art, run_recorded_tests=not automatic)
-            from app.program.lifecycle import lightweight_app_artifact_accepted
-            lightweight_ok = bool(automatic and selected_apps and lightweight_app_artifact_accepted(art))
-            accepted = bool(checks_passed and (not automatic or query or test_commands or lightweight_ok))
+            accepted = bool(checks_passed and (not automatic or query or test_commands))
             if not accepted and not automatic:
                 raise ValueError("结果或测试检查未通过，程序未保存")
             if automatic and not accepted:

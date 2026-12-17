@@ -711,6 +711,24 @@ kbd { font: 9px var(--font-mono); border: 1px solid var(--line); border-radius: 
   border: none !important;
   border-radius: 0 !important;
   box-shadow: none !important;
+  container-type: inline-size;
+  container-name: chat;
+}
+
+@container chat (max-width: 720px) {
+  .chat-top { padding: 10px 14px !important; gap: 8px !important; min-height: 58px !important; }
+  .chat-top-actions { gap: 4px !important; flex-wrap: nowrap; }
+  .chat-top-actions > .ui-btn { min-width: 32px; padding: 0 7px; }
+  .chat-top-actions > .ui-btn .ui-btn-label { display: none; }
+  .command-trigger > span, .command-trigger kbd { display: none; }
+  .command-trigger { min-width: 32px; padding: 0 8px; }
+}
+@container chat (max-width: 540px) {
+  .chat-top-actions .cost-pill,
+  .chat-top-actions .ctx-bar-wrap,
+  .chat-title > .xe-wrap { display: none !important; }
+  #msgArea { padding: 12px 12px !important; }
+  #inputArea { padding: 8px 10px 12px !important; }
 }
 .task-drawer {
   border: none !important;
@@ -981,6 +999,136 @@ kbd { font: 9px var(--font-mono); border: 1px solid var(--line); border-radius: 
 .dock-prog-meta code { font-family: var(--font-mono); }
 
 @media (max-width: 900px) {
-  .codex-pane { position: fixed; right: 0; top: 0; bottom: 0; z-index: 60; max-width: 92vw; }
+  .codex-pane {
+    position: fixed; right: 0; top: 0; bottom: 0; z-index: 60;
+    width: min(100vw, 560px) !important; max-width: 100vw;
+    box-shadow: -12px 0 36px rgba(0, 0, 0, .14);
+  }
+  .codex-pane:not(.focused) { display: none; }
   .codex-edge-pull { display: none; }
 }
+
+/* Compact inline trigger pill for ```app``` blocks (full preview lives in right-hand Codex pane) */
+.app-dock-pill {
+  display: inline-flex; align-items: center; gap: 8px;
+  max-width: 100%; margin: 6px 0; padding: 8px 12px;
+  border-radius: 10px; border: 1px solid var(--line);
+  background: var(--surface-2); color: var(--txt);
+  font-size: 13px; font-family: inherit; cursor: pointer;
+  transition: background .14s ease, border-color .14s ease;
+}
+.app-dock-pill:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+.app-dock-pill-ic { display: inline-flex; align-items: center; color: #f97316; flex-shrink: 0; }
+.app-dock-pill-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-dock-pill-cta {
+  display: inline-flex; align-items: center; gap: 4px; margin-left: 6px;
+  font-size: 12px; color: var(--txt3); flex-shrink: 0;
+}
+.app-dock-pill:hover .app-dock-pill-cta { color: var(--txt); }
+
+/* Global overlay z-index hierarchy: ConfirmDialog & Toast must ALWAYS sit above all modals/drawers */
+#imgLightbox { z-index: 11000 !important; }
+.confirm-mask { z-index: 12000 !important; }
+#toast { z-index: 13000 !important; }
+
+/* Full-featured 7-pane Codex controls */
+.codex-mini-btn.primary {
+  background: var(--txt); color: var(--surface); font-weight: 500;
+}
+.codex-mini-btn.primary:hover:not(:disabled) { opacity: .88; background: var(--txt); color: var(--surface); }
+.codex-mini-btn.danger:hover:not(:disabled) { color: var(--red); background: color-mix(in srgb, var(--red) 10%, transparent); }
+.codex-mini-btn.active { background: var(--surface-2); color: var(--txt); font-weight: 600; }
+
+.codex-filter-bar {
+  display: flex; align-items: center; gap: 7px; padding: 6px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+  color: var(--txt3); flex-shrink: 0;
+}
+.codex-filter-bar input {
+  flex: 1; min-width: 0; border: none; outline: none; background: transparent;
+  color: var(--txt); font-size: 12px; font-family: inherit;
+}
+.codex-filter-bar input:focus, .codex-filter-bar input:focus-visible { outline: none !important; box-shadow: none !important; }
+
+.codex-seg {
+  display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+  border-radius: 7px; background: var(--surface-2);
+}
+.codex-seg button {
+  display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px;
+  border: none; border-radius: 5px; background: transparent; color: var(--txt3);
+  font-size: 11.5px; font-family: inherit; cursor: pointer;
+}
+.codex-seg button.active { background: var(--surface); color: var(--txt); font-weight: 500; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+
+.codex-inline-form {
+  display: flex; flex-direction: column; gap: 6px; padding: 8px 10px;
+  margin: 6px 8px 0; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--surface-2); flex-shrink: 0;
+}
+.codex-inline-form input {
+  height: 28px; padding: 0 9px; border-radius: 6px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--txt); font-size: 12px; font-family: inherit; outline: none;
+}
+.codex-inline-form-acts { display: flex; justify-content: flex-end; gap: 6px; margin-top: 2px; }
+
+.dock-code-editor {
+  flex: 1; min-height: 0; width: 100%; resize: none; border: none; outline: none;
+  padding: 14px 16px; background: var(--code-block-bg); color: var(--code-block-text);
+  font-family: var(--font-mono); font-size: 12.5px; line-height: 1.6; tab-size: 4;
+}
+.dock-code-editor:focus, .dock-code-editor:focus-visible { outline: none !important; box-shadow: none !important; }
+
+.codex-chip-bar {
+  display: flex; align-items: center; gap: 5px; padding: 6px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+  overflow-x: auto; scrollbar-width: none; flex-shrink: 0;
+}
+.codex-chip-bar::-webkit-scrollbar { display: none; }
+.codex-chip {
+  display: inline-flex; align-items: center; height: 22px; padding: 0 8px;
+  border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2);
+  color: var(--txt2); font-size: 11px; font-family: var(--font-mono);
+  cursor: pointer; white-space: nowrap; flex-shrink: 0;
+  transition: background .12s ease, color .12s ease;
+}
+.codex-chip:hover:not(:disabled) { background: var(--surface-hover); color: var(--txt); }
+.codex-port-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 12px; }
+
+.dock-browser-stage {
+  flex: 1; min-height: 0; display: flex; justify-content: center;
+  background: var(--surface-2); overflow: auto;
+}
+.dock-browser-stage .dock-browser-frame { height: 100%; }
+.dock-browser-stage.vp-full .dock-browser-frame { width: 100%; height: 100%; }
+.dock-browser-stage.vp-tablet .dock-browser-frame { width: 768px; max-width: 100%; height: 100%; border-inline: 1px solid var(--line); box-shadow: 0 4px 20px rgba(0,0,0,.08); }
+.dock-browser-stage.vp-mobile .dock-browser-frame { width: 390px; max-width: 100%; height: 100%; border-inline: 1px solid var(--line); box-shadow: 0 4px 20px rgba(0,0,0,.08); }
+
+.dock-qa-role { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.dock-prog-card {
+  padding: 9px 10px; border-radius: 9px; border: 1px solid var(--line);
+  background: var(--surface); margin-bottom: 6px;
+}
+.codex-row-acts { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; }
+.codex-dot {
+  display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: middle;
+}
+.codex-dot.on { background: #16a34a; }
+.codex-dot.off { background: var(--txt3); opacity: .5; }
+.codex-tag {
+  display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 400; background: var(--surface-2); color: var(--txt3);
+}
+.codex-runner-out {
+  margin: 6px 0 0; padding: 8px; border-radius: 6px; max-height: 150px; overflow: auto;
+  background: var(--code-block-bg); color: var(--code-block-text);
+  font-family: var(--font-mono); font-size: 11.5px; white-space: pre-wrap; word-break: break-word;
+}
+.codex-nongit-box { display: flex; flex-direction: column; gap: 8px; }
+.codex-fallback-files {
+  border: 1px solid var(--line); border-radius: 8px; padding: 6px; background: var(--surface);
+}
+.codex-sec-title, .codex-section-cap { font-size: 11.5px; font-weight: 500; color: var(--txt3); padding: 4px 8px 6px; }

@@ -151,6 +151,11 @@ def select_program_candidates(
         )
         if not is_routed and not is_auto:
             continue
+        # 无参固定快照不能用于不同任务（kernel.py 会直接拒回 program_not_applicable），避免注入目录诱捕主模型踩坑
+        if not program.get("input_schema"):
+            src = str(program.get("task_description") or "").strip()
+            if src and src != (query or "").strip():
+                continue
         key = _contract_key(program)
         rank = (0 if is_routed else 1, *_quality_speed_rank(program, order))
         score = relevance(query, _candidate_text(program))

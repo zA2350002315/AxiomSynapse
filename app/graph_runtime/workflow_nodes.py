@@ -56,6 +56,11 @@ async def llm_call_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
     model = model or ctx._active_model()
     r = await ctx.router.chat(msgs, model=model, max_tokens=max_tokens)
     text = r.content or ""
+    if nid == "generate_app" and text.strip().startswith("```"):
+        import re as _re
+        _m = _re.match(r"^\s*```(?:html|app|htm)?\s*\r?\n([\s\S]*?)\r?\n```\s*$", text.strip(), _re.IGNORECASE)
+        if _m and _m.group(1).strip():
+            text = _m.group(1).strip()
     if r.usage:
         sp.set(state, LAST_USAGE_KEY, r.usage)
     state.messages.append({"role": "assistant", "content": text})

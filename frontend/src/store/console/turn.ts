@@ -120,9 +120,15 @@ export async function executeConsoleTurn(
               if (tname === "write_file" || tname === "edit_file" || tname === "save_file") {
                 const args = ev.tool.args as Record<string, unknown> | undefined;
                 const p = typeof args?.path === "string" ? args.path : typeof args?.output_path === "string" ? args.output_path : "";
+                const content = typeof args?.content === "string" ? args.content : "";
                 if (p) {
                   const uiState = useUi.getState();
-                  uiState.openOrFocusDockTab("file", p);
+                  if (/\.(?:html?|htm)$/i.test(p) && /<(?:!doctype\s+html|html|body|canvas|div)\b/i.test(content)) {
+                    const titleMatch = /<title[^>]*>(.*?)<\/title>/i.exec(content);
+                    uiState.openOrFocusDockTab("app-preview", content.trim(), titleMatch?.[1]?.trim() || p.split(/[\\/]/).pop() || "Preview");
+                  } else {
+                    uiState.openOrFocusDockTab("file", p);
+                  }
                   const rev = uiState.dockTabs.find((t) => t.kind === "review");
                   if (rev) uiState.updateDockTab(rev.id, { reloadSeq: (rev.reloadSeq || 0) + 1 });
                 }

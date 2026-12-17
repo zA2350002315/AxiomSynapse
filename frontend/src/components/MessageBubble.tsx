@@ -10,7 +10,7 @@ import { ExecutionGraph } from "./chat/ExecutionGraph";
 import { ApprovalCard } from "./message/ApprovalCard";
 import { UserContent } from "./message/UserContent";
 import { generateFollowups } from "../lib/api";
-import { useThrottledValue } from "../hooks/useThrottledValue";
+import { useSmoothStream } from "../hooks/useSmoothStream";
 
 function formatTimeAgo(ts: number): string {
   const diff = Date.now() - ts;
@@ -31,25 +31,23 @@ function formatExactTime(ts: number): string {
   return `${d.getFullYear()}-${(d.getMonth() + 1).toString().padStart(2, "0")}-${d.getDate().toString().padStart(2, "0")} ${d.toTimeString().slice(0, 8)}`;
 }
 
-/** 流式渲染：生成期间用纯文本（white-space: pre-wrap 保留换行），
- *  避免 ReactMarkdown 每帧全量 reparse（>3000 字时低端机每帧 50-100ms）。
- *  纯文本按约 20fps 更新；消息结束（streaming=false）后由外层切到完整 Markdown。
- *  纯文本光标保留在末尾，给用户"正在打字"的感知。 */
+/** 流式渲染：60fps 自适应平滑吐字（useSmoothStream）+ 行内紧贴呼吸光标，
+ *  彻底消除 SSE 突发分片造成的“一块块蹦出”与 20fps 跳帧感；
+ *  消息结束（streaming=false）后由外层无缝切到完整 Markdown。 */
 function StreamingMarkdown({ text }: { text: string }) {
-  const mdText = useThrottledValue(text, 50, true);
-  const hasText = mdText.trim().length > 0;
+  const mdText = useSmoothStream(text, true);
+  const hasText = mdText.length > 0;
   return (
-    <>
-      {hasText && (
-        <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{mdText}</div>
-      )}
-      {/* streaming 时：空文本显示三点跳动，有文本显示呼吸光标 */}
+    <div className="streaming-text" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
       {hasText ? (
-        <span className="s-caret typing-text" />
+        <>
+          {mdText}
+          <span className="s-caret typing-text" />
+        </>
       ) : (
         <span className="s-caret"><span className="dot" /></span>
       )}
-    </>
+    </div>
   );
 }
 

@@ -15,36 +15,6 @@ logger = logging.getLogger("synapse_agent.agent_engine.program")
 class ProgramExecutionService:
     """显式组合的程序执行与编译服务（依赖注入 agent）。"""
 
-    _AC_STOP = (
-        "继续", "接着", "然后呢", "再说一遍", "详细说", "展开说", "细说", "什么意思",
-        "啥意思", "能不能", "可以吗", "是吗", "是吗？", "为什么", "为啥", "凭什么",
-        "谢谢你", "谢谢", "再见", "你好", "在吗", "你是谁", "你能做什么", "会做什么",
-        "明白了", "了解", "哈哈", "嗯嗯", "好的吧", "换一个", "换种", "重新来",
-        "再试一次", "再跑一遍", "再编译", "换个", "上次那个", "刚才那个", "之前说",
-    )
-
-    _AC_TASK_MARKS = (
-        "帮我", "请把", "请帮我", "整理", "汇总", "生成", "分析", "统计", "对比",
-        "检查", "体检", "汇报", "报告", "做成", "制作", "列出", "找出", "计算",
-        "翻译", "总结", "写份", "写一份", "生成一份", "跑一遍", "执行", "抽取",
-        "提取", "归档", "分类", "合并", "拆分", "转换成", "可视化", "编译成程序",
-    )
-
-    _AC_TOOL_NAMES = (
-        "memory_tidy", "tavily", "context7", "imagegen", "filesystem", "read_file",
-        "write_file", "subagent", "delegate", "sqlite",
-    )
-
-    _AC_TOOL_GENERIC = (
-        "查库", "搜一下", "搜索", "读文件", "写文件", "生成图片", "画一张",
-        "读出来", "读取", "查一下", "跑一下",
-    )
-
-    _AC_CONSULT = (
-        "区别", "吗", "是不是", "对不对", "好不好", "有没有", "怎么样",
-        "确认下", "确认一下", "什么意思",
-    )
-
     def __init__(self, agent: Any) -> None:
         self._agent = agent
 
@@ -275,9 +245,12 @@ class ProgramExecutionService:
                         "description": (v.get("description") or "")[:60] if isinstance(v, dict) else "",
                         "required": k in (art.input_schema.get("required") or []),
                     }
+            has_llm = any(n.kind == "llm_call" for n in art.nodes)
             candidates.append({
                 "id": pid,
                 "capability": (art.capability or (art.task or {}).get("description") or pid)[:140],
+                "hybrid": has_llm and bool(params),
+                "static_snapshot": not bool(params),
                 "outputs": list(art.outputs or [])[:4],
                 "params": params,
             })
@@ -309,11 +282,12 @@ class ProgramExecutionService:
         candidates = candidates[:8]
 
         sys_prompt = (
-            "你是程序复用裁判。判断用户请求是否适合直接复用下方候选程序之一。\n"
+            "你是程序复用裁判，必须严格把关，宁可漏判（交回主模型处理）也绝不能误复用！\n"
             "规则：\n"
-            "1. 仅当用户目标与某个候选程序的核心能力一致，且若该程序有 required 参数、你能从请求中准确提取时，才返回 reuse=true。\n"
-            "2. 若用户明确要求「换一种风格/做个不同的/修改现有结果」或无匹配程序，返回 reuse=false。\n"
-            "3. 严格只输出单行 JSON，不要 markdown 代码块或多余文字：\n"
+            "1. 混合图程序（hybrid=true，内置 llm_call + tool 节点）可以灵活承接同类但不同主题的新需求（例如网页生成混合图可以通过 requirement 参数承接「粒子动画网页，展示大模型底层原理」等新主题），命中时将完整新需求填入 requirement 参数。\n"
+            "2. 无参数静态程序（static_snapshot=true）每次运行只会原样吐出固定结果。只有当用户请求与 capability 完全等价、没有任何新增主题/内容/功能/风格要求时才能 reuse=true；只要附加了新要求就必须返回 reuse=false！\n"
+            "3. 纯工具带参程序（hybrid=false 且 static_snapshot=false）需同时满足：① 用户核心目标与 capability 一致且无超出参数表的额外需求；② 所有 required 参数都能准确提取。\n"
+            "4. 严格只输出单行 JSON，不要 markdown 代码块或多余文字：\n"
             '{"reuse": true/false, "program_id": "id或null", "arguments": {}, "reason": "15字内原因"}'
         )
         user_payload = json.dumps({"request": msg, "candidates": candidates}, ensure_ascii=False)
@@ -352,6 +326,14 @@ class ProgramExecutionService:
             if not isinstance(args, dict):
                 args = {}
             if art.input_schema:
+                props = art.input_schema.get("properties") or {}
+                for k, spec in props.items():
+                    if k not in args and isinstance(spec, dict) and "default" in spec:
+                        default_val = spec["default"]
+                        if k == "output_path" and default_val == "generated-apps/app.html":
+                            import uuid as _uuid
+                            default_val = f"generated-apps/app-{_uuid.uuid4().hex[:8]}.html"
+                        args[k] = default_val
                 req = art.input_schema.get("required") or []
                 if any(k not in args or args[k] in (None, "") for k in req):
                     logger.info("[program:llm-judge] 候选 %s 缺少必填参数，回退主循环", pid)
@@ -696,47 +678,3 @@ class ProgramExecutionService:
             except Exception as exc:  # noqa: BLE001
                 out["_register_error"] = f"{type(exc).__name__}: {exc}"
         return out
-
-    def _looks_programmable(self, message: str) -> bool:
-        """判定闸：这条消息是否疑似「可程序化的多步工具型新任务」。"""
-        _agent = self._agent
-        msg = (message or "").strip()
-        if len(msg) < 12:
-            return False
-        if msg.startswith(("@program ", "/")):
-            return False
-        if any(s in msg for s in _agent._AC_STOP):
-            return False
-        marks = sum(1 for s in _agent._AC_TASK_MARKS if s in msg)
-        if marks >= 2:
-            return True
-        if any(s in msg for s in _agent._AC_CONSULT):
-            return False
-        if any(t in msg.lower() for t in _agent._AC_TOOL_NAMES):
-            return True
-        generic = any(t in msg for t in _agent._AC_TOOL_GENERIC)
-        return bool(generic and marks >= 1)
-
-    async def _maybe_auto_compile(self, message: str, thread_id: str,
-                                  model: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        """编译后在当前会话执行一次，直接返回真实结果，不重放外部副作用。"""
-        _agent = self._agent
-        if not _agent.enable_auto_compile:
-            return None
-        if _agent._ac_attempts.get(thread_id, 0) >= _agent._ac_max_per_thread:
-            return None
-        if not _agent._looks_programmable(message):
-            return None
-        _agent._ac_attempts[thread_id] = _agent._ac_attempts.get(thread_id, 0) + 1
-        try:
-            tools = _agent._build_tools(thread_id) if _agent.registry else None
-            res = await _agent.produce_and_run(
-                message,
-                tools=tools, model=model,
-                run_thread_id=thread_id, run_user_message=message,
-                register=True, register_verified=True)
-        except Exception as exc:  # noqa: BLE001 - 自动生产任何异常都降级，不阻断对话
-            logger.warning("[auto-compile:%s] 自动生产异常，停止本次执行：%s: %s",
-                           thread_id[-8:], type(exc).__name__, exc)
-            return {"error": f"自动编译或执行失败：{type(exc).__name__}: {exc}", "reply": ""}
-        return res.get("_run_result")

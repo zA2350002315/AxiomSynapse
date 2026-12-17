@@ -507,35 +507,107 @@ def check_artifacts(checks) -> list[dict]:
     return details
 
 
-_HTML_OPEN_RE = re.compile(r"<(?:!doctype\s+html|html|body|canvas|div|svg)\b", re.IGNORECASE)
-_HTML_CLOSE_RE = re.compile(r"</(?:html|body|div|script|svg)>", re.IGNORECASE)
-
-
-def lightweight_app_artifact_accepted(art) -> bool:
-    """网页生成类程序（```app``` 落盘的 generated-apps/*.html）的轻量结构验收门。"""
+def is_hybrid_program_accepted(art, registry=None) -> bool:
+    """混合图程序（llm_call + tool + input_schema）的轻量验收门。"""
     if art is None or art.provenance.invalid_reason or not art.provenance.run_verified:
         return False
-    artifacts = getattr(art.acceptance, "artifacts", None) or []
-    if not artifacts or art.input_schema:
+    if not art.input_schema:
         return False
-    if not all(item["ok"] for item in check_artifacts(artifacts)):
+    has_llm = any(n.kind == "llm_call" for n in art.nodes)
+    tool_nodes = [n for n in art.nodes if n.kind == "tool" and n.tool]
+    if not (has_llm and tool_nodes):
         return False
-    for check in artifacts:
-        p = Path(check.path)
-        if p.suffix.lower() not in (".html", ".htm"):
-            return False
-        if "generated-apps" not in {part.lower() for part in p.parts}:
-            return False
-        try:
-            raw = p.read_bytes()
-        except OSError:
-            return False
-        if len(raw) < 60 or b"\x00" in raw:
-            return False
-        text = raw.decode("utf-8", errors="replace")
-        if not (_HTML_OPEN_RE.search(text) and _HTML_CLOSE_RE.search(text)):
-            return False
+    if registry is not None and not all(registry.get(n.tool) is not None for n in tool_nodes):
+        return False
     return True
+
+
+def _extract_html_blueprint(html: str) -> str:
+    """从首次成功生成的交互网页中提取精炼结构/视觉骨架摘要（<= 700 字），供混合图 llm_call 节点灵活复用。"""
+    parts: list[str] = []
+    title_m = re.search(r"<title[^>]*>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
+    if title_m:
+        parts.append(f"参考标题风格：{title_m.group(1).strip()[:60]}")
+    root_m = re.search(r":root\s*\{([^}]{10,360})\}", html)
+    if root_m:
+        vars_txt = re.sub(r"\s+", " ", root_m.group(1)).strip()
+        parts.append(f"配色与变量骨架：:root {{ {vars_txt[:240]} }}")
+    tags = []
+    for tag in ("canvas", "svg", "input", "button", "header", "section"):
+        if re.search(rf"<{tag}\b", html, re.IGNORECASE):
+            tags.append(f"<{tag}>")
+    if tags:
+        parts.append("交互与布局元素：" + " ".join(tags))
+    if "requestAnimationFrame" in html:
+        parts.append("动画循环：requestAnimationFrame + DPR 自适应全屏画布")
+    if "pointermove" in html or "mousemove" in html:
+        parts.append("交互模式：支持鼠标/指针实时交互与控制面板调参")
+    summary = "\n".join(parts)
+    return summary[:700]
+
+
+def build_hybrid_app_program_spec(task: str, apps: list[dict]) -> dict:
+    """将交互网页生成任务编译为可灵活传参的混合图（llm_call 骨架生成 → write_file 落盘 → answer 实时预览）。"""
+    sample_html = apps[0]["html"] if apps else ""
+    blueprint = _extract_html_blueprint(sample_html)
+    system_prompt = (
+        "你是单文件交互网页生成器。必须输出完整、可直接运行的单文件 HTML5（内联 CSS 与 JS，无外部未加载依赖，"
+        "全屏响应式、视觉精致、支持交互）。只输出纯 HTML 代码（以 <!DOCTYPE html> 开头、</html> 结尾），不要任何额外解释或 markdown 代码块。"
+    )
+    if blueprint:
+        system_prompt += "\n\n可复用的已验证网页骨架与风格参考（按本次新需求自由重构主题与内容，切勿照抄旧主题）：\n" + blueprint
+
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "requirement": {
+                "type": "string",
+                "description": "本次要生成的交互网页具体主题、原理/内容与交互要求",
+            },
+            "output_path": {
+                "type": "string",
+                "description": "保存 HTML 的相对路径（默认 generated-apps/app.html）",
+                "default": "generated-apps/app.html",
+            },
+        },
+        "required": ["requirement"],
+        "additionalProperties": False,
+    }
+    nodes = [
+        {
+            "id": "generate_app",
+            "kind": "llm_call",
+            "system": system_prompt,
+            "prompt": (
+                "请严格按照以下用户需求，生成完整可运行的单文件交互网页 HTML：\n"
+                "{{inputs.requirement}}\n\n"
+                "注意：紧扣上述具体主题和内容，确保核心概念、视觉动画与交互控件都围绕该主题设计。"
+            ),
+            "max_tokens": 6000,
+        },
+        {
+            "id": "save_app",
+            "kind": "tool",
+            "tool": "write_file",
+            "args": {
+                "path": "{{inputs.output_path}}",
+                "content": "{{generate_app.output}}",
+            },
+        },
+        {
+            "id": "done",
+            "kind": "answer",
+            "template": "已通过混合图生成并落盘交互网页：{{inputs.output_path}}\n\n```app\n{{generate_app.output}}\n```",
+        },
+    ]
+    return {
+        "capability": "交互式单文件网页生成与预览（支持任意主题与可视化需求，复用已验证画布与交互骨架）",
+        "input_schema": input_schema,
+        "nodes": nodes,
+        "edges": [["generate_app", "save_app"], ["save_app", "done"]],
+        "outputs": ["交互 HTML 网页（实时预览 + 落盘文件）"],
+        "preconditions": ["提供本次网页主题 requirement，write_file 工具可用"],
+    }
 
 def output_paths(name, args, result, root, *, include_missing=False) -> list[str]:
     from app.graph_runtime.artifacts import PATH_RE, WRITE_ACTIONS

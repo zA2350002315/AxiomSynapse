@@ -31,12 +31,28 @@ export function EmptyState() {
   const modelLabel = useConsole((s) => s.modelLabel);
   const settingsModel = useConsole((s) => s.settings.model);
   const openDirPicker = useUi((s) => s.openDirPicker);
+  const prefillText = useUi((s) => s.prefillText);
+  const prefillSeq = useUi((s) => s.prefillSeq);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const { isConnected } = useConnectionStatus();
 
   useEffect(() => {
     void fetchSettings().catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!prefillSeq || !prefillText) return;
+    setText(prefillText);
+    requestAnimationFrame(() => {
+      const el = taRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(prefillText.length, prefillText.length);
+        el.style.height = "auto";
+        el.style.height = Math.min(el.scrollHeight, 260) + "px";
+      }
+    });
+  }, [prefillSeq, prefillText]);
 
   const loadModels = () => {
     setMLoading(true); setMError("");

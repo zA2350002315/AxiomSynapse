@@ -26,16 +26,20 @@ export function genMsgId(): string {
   return "m" + Date.now().toString(36) + _msgIdSeq.toString(36);
 }
 
-/** persist 写盘防抖：流式输出时每秒数十次状态变更，每次都 JSON.stringify
- *  整个 sessions（可能几百 KB）写 localStorage 会阻塞主线程。300ms 防抖
- *  合并高频写入，只落最新一次；页面卸载前 flush 确保不丢数据。 */
+/** persist 写盘防抖 + 空闲调度：流式输出时避免每 300ms 同步 JSON.stringify
+ *  阻塞 60fps 渲染帧；合并写入至 800ms 后在 requestIdleCallback 空闲期落盘，页面卸载前同步 flush。 */
 let _lsWriteTimer: number | null = null;
+let _lsIdleId: number | null = null;
 let _lsPendingWrite: { name: string; value: PersistedState } | null = null;
 
 function _flushLsWrite() {
   if (_lsWriteTimer !== null) {
     clearTimeout(_lsWriteTimer);
     _lsWriteTimer = null;
+  }
+  if (_lsIdleId !== null && typeof cancelIdleCallback === "function") {
+    cancelIdleCallback(_lsIdleId);
+    _lsIdleId = null;
   }
   if (!_lsPendingWrite) return;
   try {
@@ -66,8 +70,15 @@ export const legacyStorage: PersistStorage<PersistedState> = {
     if (_lsWriteTimer !== null) return;
     _lsWriteTimer = window.setTimeout(() => {
       _lsWriteTimer = null;
-      _flushLsWrite();
-    }, 300);
+      if (typeof requestIdleCallback === "function") {
+        _lsIdleId = requestIdleCallback(() => {
+          _lsIdleId = null;
+          _flushLsWrite();
+        }, { timeout: 1500 });
+      } else {
+        _flushLsWrite();
+      }
+    }, 800);
   },
   removeItem: (name) => {
     _flushLsWrite();

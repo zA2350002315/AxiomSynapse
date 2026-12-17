@@ -327,42 +327,6 @@ def test_selection_aliases_synonyms_and_llm_call_tier_routing(monkeypatch):
     assert called_models[-1] == "main-heavy-model"
 
 
-def test_lightweight_app_artifact_acceptance_gate(tmp_path):
-    from app.program.lifecycle import file_digest, lightweight_app_artifact_accepted
-    from app.program.schema import ProgramArtifact
-
-    apps_dir = tmp_path / "generated-apps"
-    apps_dir.mkdir()
-    good_html = apps_dir / "particles.html"
-    good_html.write_text(
-        "<!DOCTYPE html><html><body><canvas id='c'></canvas><script>console.log(1)</script></body></html>",
-        encoding="utf-8",
-    )
-    good_art = ProgramArtifact.model_validate({
-        "id": "task-app-good",
-        "capability": "粒子动画网页",
-        "nodes": [
-            {"id": "step_0", "kind": "tool", "tool": "write_file", "args": {"path": "generated-apps/particles.html", "content": "..."}},
-            {"id": "done", "kind": "answer", "template": "ok"},
-        ],
-        "edges": [["step_0", "done"]],
-        "acceptance": {"artifacts": [{"path": str(good_html), "sha256": file_digest(good_html)}]},
-        "provenance": {"compiled_by": "auto", "run_verified": True},
-    })
-    assert lightweight_app_artifact_accepted(good_art) is True
-
-    bad_html = apps_dir / "broken.html"
-    bad_html.write_text("hello world", encoding="utf-8")
-    bad_art = ProgramArtifact.model_validate({
-        "id": "task-app-bad",
-        "capability": "broken",
-        "nodes": [{"id": "done", "kind": "answer", "template": "ok"}],
-        "acceptance": {"artifacts": [{"path": str(bad_html), "sha256": file_digest(bad_html)}]},
-        "provenance": {"compiled_by": "auto", "run_verified": True},
-    })
-    assert lightweight_app_artifact_accepted(bad_art) is False
-
-
 def test_llm_judge_program_reuse_and_fallback():
     from app.agent_engine.services.program_executor import ProgramExecutionService
     from app.program.schema import ProgramArtifact
@@ -414,5 +378,62 @@ def test_llm_judge_program_reuse_and_fallback():
         # Explicit reuse=false -> fallback to main loop
         declined = await svc._llm_judge_program_reuse("换个完全不同的风格做个新网页")
         assert declined is None
+
+    asyncio.run(scenario())
+
+
+def test_hybrid_webapp_program_compile_and_flexible_reuse(tmp_path):
+    from app.program.lifecycle import build_hybrid_app_program_spec, is_hybrid_program_accepted
+    from app.program.schema import ProgramArtifact
+    from app.agent_engine.services.program_executor import ProgramExecutionService
+
+    sample_html = (
+        "<!DOCTYPE html><html><head><title>粒子星云</title>"
+        "<style>:root{--bg:#050816;--accent:#55e7ff;}</style></head>"
+        "<body><canvas id='c'></canvas><script>requestAnimationFrame(()=>{})</script></body></html>"
+    )
+    spec = build_hybrid_app_program_spec("帮我做个粒子动画网页", [{"html": sample_html}])
+    assert [n["id"] for n in spec["nodes"]] == ["generate_app", "save_app", "done"]
+    assert spec["nodes"][0]["kind"] == "llm_call"
+    assert spec["nodes"][1]["kind"] == "tool" and spec["nodes"][1]["tool"] == "write_file"
+    assert "requirement" in spec["input_schema"]["required"]
+    assert "粒子星云" in spec["nodes"][0]["system"]
+
+    art = ProgramArtifact.model_validate({
+        "id": "hybrid-webapp-demo",
+        "capability": spec["capability"],
+        "input_schema": spec["input_schema"],
+        "nodes": spec["nodes"],
+        "edges": spec["edges"],
+        "outputs": spec["outputs"],
+        "provenance": {"compiled_by": "auto", "run_verified": True, "reuse_verified": True},
+    })
+    assert is_hybrid_program_accepted(art) is True
+
+    class FakeHybridJudgeRouter:
+        def resolve_tier(self, tier):
+            return "cheap-judge"
+
+        async def chat(self, msgs, **kwargs):
+            return SimpleNamespace(
+                content='{"reuse": true, "program_id": "hybrid-webapp-demo", "arguments": {"requirement": "粒子动画网页，展示大模型底层原理"}, "reason": "混合图支持任意新主题网页"}'
+            )
+
+    fake_agent = SimpleNamespace(
+        _programs={"hybrid-webapp-demo": art},
+        _routable_programs={"hybrid-webapp-demo"},
+        router=FakeHybridJudgeRouter(),
+        enable_llm_program_judge=True,
+        default_model="main",
+    )
+    svc = ProgramExecutionService(fake_agent)
+
+    async def scenario():
+        hit = await svc._llm_judge_program_reuse("帮我做个粒子动画网页，展示大模型底层原理")
+        assert hit is not None
+        assert hit["program_id"] == "hybrid-webapp-demo"
+        assert hit["arguments"]["requirement"] == "粒子动画网页，展示大模型底层原理"
+        assert hit["arguments"]["output_path"].startswith("generated-apps/app-")
+        assert hit["arguments"]["output_path"].endswith(".html")
 
     asyncio.run(scenario())
