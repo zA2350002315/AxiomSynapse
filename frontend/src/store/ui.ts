@@ -3,7 +3,7 @@ import { create } from "zustand";
 
 export type SettingsTab = "model" | "connectors" | "memory" | "system";
 
-export type DockTabKind = "launcher" | "review" | "file" | "terminal" | "browser" | "side-qa" | "programs" | "plugins" | "app-preview";
+export type DockTabKind = "launcher" | "review" | "file" | "terminal" | "browser" | "side-qa" | "plugins" | "app-preview";
 
 export interface DockTab {
   id: string;
@@ -28,7 +28,6 @@ function _makeDockTab(kind: DockTabKind = "launcher", payload?: string, titleOve
     terminal: "Terminal",
     browser: "Browser",
     "side-qa": "Side Question",
-    programs: "Programs",
     plugins: "Plugins",
     "app-preview": "Preview",
   };
@@ -86,6 +85,8 @@ interface UiState {
   toggleShortcutsHelp: () => void;
 
   workdir: string;
+  hitlMode: "default" | "full" | "strict";
+  setHitlMode: (mode: "default" | "full" | "strict") => void;
   dirPickerOpen: boolean;
   openDirPicker: () => void;
   closeDirPicker: () => void;
@@ -97,10 +98,6 @@ interface UiState {
   artifactsOpen: boolean;
   openArtifacts: () => void;
   closeArtifacts: () => void;
-
-  programsOpen: boolean;
-  openPrograms: () => void;
-  closePrograms: () => void;
 
   dockOpen: boolean;
   dockWidth: number;
@@ -115,14 +112,15 @@ interface UiState {
   toggleDockPaneKind: (kind: DockTabKind) => void;
   setDockTabWidth: (id: string, width: number) => void;
   openOrFocusDockTab: (kind: DockTabKind, payload?: string, title?: string) => void;
+  openFileInDock: (path: string) => void;
   closeDockTab: (id: string) => void;
   selectDockTab: (id: string) => void;
   updateDockTab: (id: string, patch: Partial<DockTab>) => void;
 
   executionOpen: boolean;
-  executionTab: "task-tools" | "task-files" | "task-programs";
+  executionTab: "task-tools" | "task-files";
   setExecutionOpen: (open: boolean) => void;
-  openExecutionTab: (tab: "task-tools" | "task-files" | "task-programs") => void;
+  openExecutionTab: (tab: "task-tools" | "task-files") => void;
 
   focusMode: boolean;
   toggleFocusMode: () => void;
@@ -133,8 +131,8 @@ interface UiState {
   showErr: (msg: string, detail?: string) => void;
   clearErr: () => void;
 
-  rightView: "trace" | "artifacts" | "programs";
-  setRightView: (v: "trace" | "artifacts" | "programs") => void;
+  rightView: "trace" | "artifacts";
+  setRightView: (v: "trace" | "artifacts") => void;
   toggleBottomLog: () => void;
 
   sbOpen: boolean;
@@ -206,6 +204,8 @@ export const useUi = create<UiState>((set, get) => ({
   toggleShortcutsHelp: () => set((s) => ({ shortcutsHelpOpen: !s.shortcutsHelpOpen })),
 
   workdir: "",
+  hitlMode: "default",
+  setHitlMode: (mode) => set({ hitlMode: mode }),
   dirPickerOpen: false,
   openDirPicker: () => set({ dirPickerOpen: true }),
   closeDirPicker: () => set({ dirPickerOpen: false }),
@@ -217,9 +217,6 @@ export const useUi = create<UiState>((set, get) => ({
   artifactsOpen: false,
   openArtifacts: () => set({ artifactsOpen: true }),
   closeArtifacts: () => set({ artifactsOpen: false }),
-  programsOpen: false,
-  openPrograms: () => set({ programsOpen: true }),
-  closePrograms: () => set({ programsOpen: false }),
 
   dockOpen: false,
   dockWidth: _savedDockWidth(),
@@ -313,7 +310,7 @@ export const useUi = create<UiState>((set, get) => ({
   openOrFocusDockTab: (kind, payload, title) => set((s) => {
     _persistDockOpen(true);
     const existing = s.dockTabs.find((t) =>
-      t.kind === kind && (kind === "app-preview" || kind === "programs" || kind === "plugins" || kind === "review" || t.payload === payload),
+      t.kind === kind && (kind === "app-preview" || kind === "plugins" || kind === "review" || t.payload === payload),
     );
     if (existing) {
       return {
@@ -328,6 +325,34 @@ export const useUi = create<UiState>((set, get) => ({
     }
     const base = s.dockOpen ? s.dockTabs : [];
     const newTab = _makeDockTab(kind, payload, title, _defaultPaneWidth(base.length + 1));
+    const launcherIdx = base.findIndex((t) => t.kind === "launcher");
+    if (launcherIdx >= 0) {
+      const next = [...base];
+      next[launcherIdx] = newTab;
+      return { dockOpen: true, dockTabs: next, activeDockTabId: newTab.id };
+    }
+    const nextTabs = base.length >= MAX_TILED_PANES ? [...base.slice(1), newTab] : [...base, newTab];
+    return { dockOpen: true, dockTabs: nextTabs, activeDockTabId: newTab.id };
+  }),
+  openFileInDock: (rawPath) => set((s) => {
+    const cleaned = rawPath.trim().replace(/^file:\/\/\/?/i, "");
+    const normalized = /^\/[A-Za-z]:/.test(cleaned) ? cleaned.slice(1) : cleaned;
+    const title = normalized.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "Open File";
+    _persistDockOpen(true);
+    const existing = s.dockTabs.find((t) => t.kind === "file");
+    if (existing) {
+      return {
+        dockOpen: true,
+        activeDockTabId: existing.id,
+        dockTabs: s.dockTabs.map((t) =>
+          t.id === existing.id
+            ? { ...t, payload: normalized, title, reloadSeq: (t.reloadSeq || 0) + 1 }
+            : t,
+        ),
+      };
+    }
+    const base = s.dockOpen ? s.dockTabs : [];
+    const newTab = _makeDockTab("file", normalized, title, _defaultPaneWidth(base.length + 1));
     const launcherIdx = base.findIndex((t) => t.kind === "launcher");
     if (launcherIdx >= 0) {
       const next = [...base];
@@ -369,8 +394,6 @@ export const useUi = create<UiState>((set, get) => ({
       set({ artifactsOpen: true });
     } else if (v === "trace") {
       set({ executionOpen: true, executionTab: "task-tools" });
-    } else if (v === "programs") {
-      set({ executionOpen: true, executionTab: "task-programs" });
     }
   },
   toggleBottomLog: () => {

@@ -62,7 +62,6 @@ def test_route_approval_reject_clears_all_batch_residue():
     sp.set(state, TOOL_CALL_KEY, {"action": "write_file", "args": {"path": "a.txt"}})
     sp.set(state, KEY_DEFERRED_CALLS, [{"action": "http_get", "args": {"url": "http://x"}}])
     sp.set(state, KEY_PENDING_APPROVAL_NODE, "save")
-    sp.set(state, KEY_PROGRAM_CALL_PENDING, True)
 
     nxt = run(route_approval(state, None))
 
@@ -70,7 +69,6 @@ def test_route_approval_reject_clears_all_batch_residue():
     assert sp.get(state, TOOL_CALL_KEY) is None
     assert sp.get(state, KEY_DEFERRED_CALLS) is None
     assert sp.get(state, KEY_PENDING_APPROVAL_NODE) is None
-    assert sp.get(state, KEY_PROGRAM_CALL_PENDING) is None
 
 
 def test_reject_end_to_end_clears_residue_via_real_graph():
@@ -113,7 +111,6 @@ def test_clear_pending_approval_helper_clears_full_keyset():
     sp.set(state, TOOL_CALL_KEY, {"action": "db_execute"})
     sp.set(state, KEY_DEFERRED_CALLS, [{"action": "x"}])
     sp.set(state, KEY_PENDING_APPROVAL_NODE, "n1")
-    sp.set(state, KEY_PROGRAM_CALL_PENDING, True)
     state.tool_calls = [{"action": "x"}]
 
     agent._clear_pending_approval(state)
@@ -122,7 +119,6 @@ def test_clear_pending_approval_helper_clears_full_keyset():
     assert sp.get(state, TOOL_CALL_KEY) is None
     assert sp.get(state, KEY_DEFERRED_CALLS) is None
     assert sp.get(state, KEY_PENDING_APPROVAL_NODE) is None
-    assert sp.get(state, KEY_PROGRAM_CALL_PENDING) is None
     assert state.tool_calls is None
 
 

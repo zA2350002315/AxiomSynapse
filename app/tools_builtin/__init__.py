@@ -18,7 +18,6 @@ from .code import (
 from .shell import shell
 from .subagent import make_subagent_tool, subagent_needs_approval
 from .exec import code_exec, estimate_tokens, powershell
-from .kernel import program_inspect, program_call
 from .db import db_query, db_execute
 from .extras import (
     session_info, _offload_tool_output, read_tool_output,

@@ -70,15 +70,19 @@ export const testConnection = (p: {
 export const fetchSettings = async () => {
   const previousWorkdir = useUi.getState().workdir;
   const settings = await getJson<RuntimeSettings>("/api/settings");
-  if (useUi.getState().workdir === previousWorkdir) {
-    useUi.setState({ workdir: settings.workdir || "" });
-  }
+  useUi.setState((s) => ({
+    workdir: s.workdir === previousWorkdir ? (settings.workdir || "") : s.workdir,
+    hitlMode: settings.hitl_mode || s.hitlMode || "default",
+  }));
   return settings;
 };
 
 export const saveSettings = (patch: Partial<RuntimeSettings>) =>
   postJson<RuntimeSettings>("/api/settings", patch).then((r) => {
-    useUi.setState({ workdir: r.workdir || "" });
+    useUi.setState((s) => ({
+      workdir: r.workdir || s.workdir,
+      hitlMode: r.hitl_mode || s.hitlMode,
+    }));
     return r;
   });
 

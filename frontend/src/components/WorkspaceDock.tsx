@@ -24,7 +24,6 @@ import {
   Save,
   Search,
   Smartphone,
-  Sparkles,
   Tablet,
   Terminal as TerminalIcon,
   Trash2,
@@ -35,7 +34,6 @@ import { useConsole } from "../store/console";
 import { toast, useUi, type DockTab, type DockTabKind } from "../store/ui";
 import Markdown from "./Markdown";
 import { DockPluginsPane } from "./dock/DockPluginsPane";
-import { DockProgramsPane } from "./dock/DockProgramsPane";
 
 interface BrowseItem {
   name: string;
@@ -56,6 +54,7 @@ interface FileReadPayload {
   name: string;
   size: number;
   ext: string;
+  is_dir?: boolean;
   binary: boolean;
   truncated: boolean;
   content: string;
@@ -104,7 +103,6 @@ const LAUNCHER_ITEMS: Array<{
   { kind: "terminal", label: "Terminal", sub: "工作区交互终端", icon: TerminalIcon },
   { kind: "browser", label: "Browser", sub: "内置网页与多视口预览", icon: Globe },
   { kind: "side-qa", label: "Side Question", sub: "不打断主线的并行追问", icon: MessageSquarePlus },
-  { kind: "programs", label: "Programs", sub: "复用程序库与试跑", icon: Sparkles },
   { kind: "plugins", label: "Plugins", sub: "MCP 与技能管理", icon: Plug, hasChevron: true },
 ];
 
@@ -115,7 +113,6 @@ function kindIcon(kind: DockTabKind) {
     case "terminal": return <TerminalIcon size={13} />;
     case "browser": return <Globe size={13} />;
     case "side-qa": return <MessageSquarePlus size={13} />;
-    case "programs": return <Sparkles size={13} />;
     case "plugins": return <Plug size={13} />;
     case "app-preview": return <Globe size={13} />;
     default: return <Search size={13} />;
@@ -149,7 +146,6 @@ function DockLauncher({ tab, isFocused }: { tab: DockTab; isFocused: boolean }) 
       terminal: "Terminal",
       browser: "Browser",
       "side-qa": "Side Question",
-      programs: "Programs",
       plugins: "Plugins",
       "app-preview": "Preview",
     };
@@ -442,6 +438,7 @@ function DockFilePane({ tab }: { tab: DockTab }) {
   const [listing, setListing] = useState<BrowsePayload | null>(null);
   const [file, setFile] = useState<FileReadPayload | null>(null);
   const [editing, setEditing] = useState(false);
+  const [mdPreview, setMdPreview] = useState(true);
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [filter, setFilter] = useState("");
@@ -474,8 +471,13 @@ function DockFilePane({ tab }: { tab: DockTab }) {
     setEditing(false);
     try {
       const data = await getJson<FileReadPayload>(`/api/file/read?path=${encodeURIComponent(path)}`);
+      if (data.is_dir) {
+        await loadDir(data.path);
+        return;
+      }
       setFile(data);
       setDraft(data.content);
+      setMdPreview(/\.(?:md|markdown|mdx)$/i.test(data.name || ""));
       updateDockTab(tab.id, { title: data.name || "File", payload: data.path });
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : "读取文件失败");
@@ -524,6 +526,7 @@ function DockFilePane({ tab }: { tab: DockTab }) {
 
   if (file) {
     const isHtml = /\.(?:html?|htm)$/i.test(file.name);
+    const isMd = /\.(?:md|markdown|mdx)$/i.test(file.name);
     return (
       <div className="dock-file-view">
         <div className="codex-subbar">
@@ -532,6 +535,16 @@ function DockFilePane({ tab }: { tab: DockTab }) {
           <span className="dock-subbar-meta">{(file.size / 1024).toFixed(1)}K</span>
           {!file.binary && (
             <>
+              {isMd && !editing && (
+                <button
+                  type="button"
+                  className="codex-mini-btn"
+                  onClick={() => setMdPreview((v) => !v)}
+                  title={mdPreview ? "切换到 Markdown 源码" : "切换到 Markdown 渲染预览"}
+                >
+                  <Eye size={12} /> {mdPreview ? "源码" : "预览"}
+                </button>
+              )}
               {isHtml && (
                 <button
                   type="button"
@@ -579,6 +592,10 @@ function DockFilePane({ tab }: { tab: DockTab }) {
             onChange={(e) => setDraft(e.target.value)}
             spellCheck={false}
           />
+        ) : isMd && mdPreview ? (
+          <div className="dock-md-preview">
+            <Markdown text={file.content} />
+          </div>
         ) : (
           <pre className="dock-code-preview"><code>{file.content}</code></pre>
         )}
@@ -1176,7 +1193,6 @@ function CodexPane({ pane, isFocused, canSplit }: { pane: DockTab; isFocused: bo
         {pane.kind === "terminal" && <DockTerminalPane />}
         {pane.kind === "browser" && <DockBrowserPane tab={pane} />}
         {pane.kind === "side-qa" && <DockSideQaPane />}
-        {pane.kind === "programs" && <DockProgramsPane tab={pane} />}
         {pane.kind === "plugins" && <DockPluginsPane />}
         {pane.kind === "app-preview" && <DockAppPreviewPane tab={pane} />}
       </div>

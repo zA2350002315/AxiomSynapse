@@ -67,9 +67,7 @@ class FinalizeMixin:
         session_io.persist_session(self, thread_id, state)  # 落盘 SQLite（长程任务跨重启恢复）
         try:
             from app.memory import session_checkpoint as _sc
-            contract = (sp.get(state, "_program_artifact") or {}).get("acceptance") or {}
-            awaiting_acceptance = bool(contract.get("tests") or contract.get("artifacts"))
-            if not sp.get(state, INTERRUPT_KEY) and not state.error and not sp.get(state, "_truncated") and not awaiting_acceptance:
+            if not sp.get(state, INTERRUPT_KEY) and not state.error and not sp.get(state, "_truncated"):
                 _sc.mark_completed(thread_id, state)
             elif not sp.get(state, INTERRUPT_KEY) and (state.error or sp.get(state, "_truncated")):
                 _sc.mark_interrupted(thread_id, state)
@@ -105,7 +103,7 @@ class FinalizeMixin:
                 self._bg_tasks.add(_tp)
                 _tp.add_done_callback(self._bg_tasks.discard)
         mem_ids = state.used_memories or []
-        if mem_ids and not intr and not sp.get(state, "_program_artifact"):
+        if mem_ids and not intr:
             has_reply = bool(state.final_output) or any(
                 m.get("role") == "assistant" and m.get("content") for m in state.messages
             )
@@ -126,8 +124,6 @@ class FinalizeMixin:
             _tools_seq = " → ".join((state.tools_used or [])[:6]) or "无工具"
             _outcome = "完成" if state.final_output and not state.error and not sp.get(state, "_truncated") else (
                 "中断" if state.error or sp.get(state, "_truncated") else "无产出")
-            if sp.get(state, "_program_artifact") and _outcome == "完成":
-                _outcome = "待验收"
             self._memory.add_scene(thread_id, f"请求：{_last_req[:120]}｜工具：{_tools_seq}｜结果：{_outcome}")
         except Exception as exc:  # noqa: BLE001 - 情景落盘失败不影响交付
             logger.warning("finalize 兜底吞异常: %s: %s", type(exc).__name__, exc, exc_info=True)

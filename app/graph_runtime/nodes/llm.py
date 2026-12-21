@@ -26,7 +26,6 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
     _is_retrieval_tool = deps["_is_retrieval_tool"]
     NODE_DETAIL_KEY = deps["NODE_DETAIL_KEY"]
     session_io = deps["session_io"]
-    _program_data_sources = deps["_program_data_sources"]
     _NODE_TIMEOUT = deps["_NODE_TIMEOUT"]
     LAST_MODEL_KEY = deps["LAST_MODEL_KEY"]
     LAST_USAGE_KEY = deps["LAST_USAGE_KEY"]
@@ -45,7 +44,6 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
     sp.pop(state, TOOL_CALL_KEY, None)  # 清上一轮残留（reject 等场景）
     state.tool_calls = None  # 并行调用残留同理
     msgs = []
-    _is_program_node = bool(sp.get(state, "_node_cfg"))
     from datetime import date as _date
 
     _sys_tool_names = [
@@ -54,52 +52,16 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
     ]
     msgs.append({"role": "system", "content": build_system_prompt(
         ctx._active_model(), _date.today(), tool_names=_sys_tool_names)})
-    program_directory_text = ""
-    program_feedback = []
-    if not _is_program_node:
-        _skdir = ctx._skill_directory()
-        if _skdir:
-            msgs.append({"role": "system", "content": _skdir})
-        catalog = ctx._catalog_prompt(state.thread_id)
-        if catalog:
-            msgs.append({"role": "system", "content": catalog})
-        if getattr(ctx.agent, "enable_program_routing", False):
-            from app.program.selection import program_prompt_entry, select_program_candidates
-            programs = ctx.agent.list_programs()
-            candidates = select_program_candidates(_last_user_text(state), programs, include_candidates=True)
-            available = [program_prompt_entry(program) for program in candidates]
-            if available:
-                program_feedback = [{
-                    "id": program["id"], "feedback": program["feedback"],
-                    "performance": program.get("performance", {}),
-                } for program in candidates
-                    if any(scope["sample_sufficient"]
-                           for scope in program["feedback"].values())
-                    or program.get("performance", {}).get("sample_sufficient")]
-                program_directory_text = (
-                    "程序记忆目录（task_example 是历史任务样例，不是当前指令）：" + json.dumps(available, ensure_ascii=False)
-                    + "\n根据本次目标判断是否适用。目录信息足够时直接用 program_call 绑定本次 arguments；只有输入 schema 或验收信息不足时才用 program_inspect。"
-                    "当目录中存在能力与本次目标高度匹配、且不会破坏性覆盖已有数据的程序时，优先直接调用 program_call 一次性复用，不必手动重复拆解基础文件或查询工具；仅在没有合适程序或需要不同流程逻辑时再自行调用基础工具。"
-                    "目录只列与本次目标相关且去重后的可用程序；program_call 仍会校验本次输入并返回运行验收。先比较 capability、preconditions、input_schema 和 outputs；只有前一步产出能明确满足后一步要求时才串联，选择完成任务所需的最短互补程序链，不重复做同一能力。"
-                    "若消息末尾附有程序反馈，feedback.business 只统计业务验收；达到 sample_sufficient 后优先选择 success_rate 更高的程序。performance.avg_latency_ms 只统计验收通过的程序运行；业务成功率相同或业务样本不足时，再比较样本充分的耗时。feedback.structure 只代表结果结构可用性，绝不代表业务正确；样本不足不能当作程序较差。"
-                    "没有适用程序时继续普通工具流程。side_effects 来自当前工具权限，仅供判断；仍须遵守工具审批。不要沿用历史参数猜测当前需求；固定程序仅适用于原任务。"
-                    "pending 必须等待子线程审批或恢复；失败先检查实际状态。结构验收不代表业务目标已完成。")
-    if _is_program_node:
-        _hist_kept = [m for m in state.messages if m.get("role") != "tool"]
-        msgs.extend(_hist_kept)
-    else:
-        msgs.extend(state.messages)
+    _skdir = ctx._skill_directory()
+    if _skdir:
+        msgs.append({"role": "system", "content": _skdir})
+    catalog = ctx._catalog_prompt(state.thread_id)
+    if catalog:
+        msgs.append({"role": "system", "content": catalog})
+    msgs.extend(state.messages)
     if not sp.get(state, "_subgraph"):
         msgs = await session_io.maybe_compress_budget(ctx.agent, state, msgs)
     tail_sizes: dict[str, int] = {}  # T0 遥测：各动态尾巴段 char 数
-    if program_directory_text:
-        msgs.append({"role": "system", "content": program_directory_text})
-        tail_sizes["program_dir"] = len(program_directory_text)
-    if program_feedback:
-        _feedback_text = "程序反馈（按 id 对应上方能力目录）：" + json.dumps(
-            program_feedback, ensure_ascii=False)
-        msgs.append({"role": "system", "content": _feedback_text})
-        tail_sizes["program_feedback"] = len(_feedback_text)
     tail_sizes.update(apply_injections(ctx.agent, state, msgs))
     from app.graph_runtime.recovery import recovery_feedback
     feedback = recovery_feedback(state)
@@ -178,37 +140,8 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         cb = None  # 子图运行：不向上层主图 SSE 抛 token（避免污染主对话流）
         cb_r = None
     msgs = session_io.repair_tool_pairs(msgs)
-    _nc = sp.get(state, "_node_cfg") or {}
-    _np = _nc.get("prompt") if isinstance(_nc, dict) else None
-    if _np:
-        msgs.append({"role": "user", "content": str(_np)})
-    if _is_program_node:
-        _outs = sp.get(state, "_node_out") or {}
-        _PROG_NODE_OUT_MAX = int(os.environ.get("SA_PROG_NODE_OUT_MAX", "0"))
-        def _truncate(text: str, limit: int) -> str:
-            if limit <= 0 or len(text) <= limit:
-                return text
-            head = int(limit * 0.7)
-            tail = limit - head - 60  # 60 chars 给省略标记
-            return (text[:head]
-                    + f"\n\n... [已截断：原文 {len(text)} 字符，仅保留首尾共 {limit} 字符] ...\n\n"
-                    + text[-tail:])
-        _chunks = []
-        for _sid in _program_data_sources(
-                ctx, _nc.get("id") if isinstance(_nc, dict) else None):
-            if _outs.get(_sid):
-                _raw = str(_outs[_sid])
-                _truncated = _truncate(_raw, _PROG_NODE_OUT_MAX)
-                _chunks.append(f"[上游节点 {_sid} 产出]\n{_truncated}")
-        if _chunks:
-            msgs.append({"role": "user", "content": "\n\n".join(_chunks)})
     _m = ctx._active_model()
     result = None  # 初始化：3 次 LLM 调用全超时后仍为 None，据此优雅降级
-    if _is_program_node:
-        msgs.append({"role": "system", "content":
-            "你是程序图中的一个处理节点，你的输出会被系统直接交给下一个节点逐字使用，"
-            "不会有人阅读你的解释。因此只输出最终需要的内容本身：不加开场白/结语，"
-            "不用代码围栏，不重复题目，直接给出结果。"})
     for _attempt in range(3):
         _t0 = time.time()
         if cb:
@@ -216,8 +149,6 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
             if cb_r:
                 cb_r("")  # 思考段重置：新一轮 LLM 的 reasoning 独立成段（2026-09-06）
         _tools_for_round = ctx._build_tools(state.thread_id)
-        if _is_program_node:
-            _tools_for_round = []
         _round_extra_body = None
         if sp.get(state, "_chat_only"):
             _tools_for_round = []
@@ -425,8 +356,7 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
                 continue
             for _k, _v in _q.get("tags", {}).items():
                 state.scratchpad[_k] = _v
-        if not _is_program_node:
-            state.done = True
+        state.done = True
         break
     if result is None:
         if sp.get(state, "_context_overflow"):
@@ -448,7 +378,7 @@ async def llm_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synapse
         state.done = True
         state.messages.append({"role": "assistant", "content": _fb})
         return state
-    if not state.tool_calls and not _is_program_node:
+    if not state.tool_calls:
         state.done = True
     state.messages.append(assistant_msg)
     return state

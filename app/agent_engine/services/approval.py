@@ -12,7 +12,6 @@ from app.services.state_schema import (
     sp,
     KEY_DEFERRED_CALLS,
     KEY_PENDING_APPROVAL_NODE,
-    KEY_PROGRAM_CALL_PENDING,
 )
 from app.config import get_config
 
@@ -74,6 +73,4 @@ class ApprovalService:
         sp.pop(state, TOOL_CALL_KEY, None)
         sp.pop(state, KEY_DEFERRED_CALLS, None)
         sp.pop(state, KEY_PENDING_APPROVAL_NODE, None)
-        sp.pop(state, KEY_PROGRAM_CALL_PENDING, None)
-        sp.pop(state, "_program_child_wait", None)
         state.tool_calls = None

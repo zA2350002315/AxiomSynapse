@@ -10,14 +10,8 @@ const bundle = await build({
   entryPoints: [fileURLToPath(new URL("../src/lib/execution.ts", import.meta.url))],
   bundle: true, write: false, platform: "node", format: "esm",
 });
-const { currentExecution, executionContext, programOutcome, taskNoticeAction } = await import(
+const { currentExecution, executionContext, taskNoticeAction } = await import(
   `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`);
-
-test("query structure checks do not claim business acceptance", () => {
-  const outcome = programOutcome({ status: "verified", acceptance: { scope: "query_structure" } });
-  assert.match(outcome.title, /结构/);
-  assert.match(outcome.description, /仍需/);
-});
 
 test("execution progress uses only the current conversation and latest run", () => {
   const event = (thread_id, event, node, step) => ({ thread_id, event, node, step, ts: "now" });
@@ -77,14 +71,6 @@ test("task context stays equal across streaming text updates but changes at task
   assert.equal(executionContext(store.getState()).task, "next task");
   assert.equal(executionContext(store.getState()).messageId, "u2");
   unsubscribe();
-});
-
-test("explicit invalidated program never claims a fallback ran", () => {
-  assert.deepEqual(programOutcome({ status: "invalidated", fallback: false }), {
-    title: "原程序已失效", description: "请检查失效原因后重新执行任务。",
-  });
-  assert.equal(programOutcome({ status: "invalidated", fallback: true }).title, "原程序失效，已改用普通执行");
-  assert.equal(programOutcome({ status: "unknown" }).title, "程序状态待确认");
 });
 
 test("approval takes precedence over recovery when both are present", () => {

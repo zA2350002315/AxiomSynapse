@@ -231,7 +231,6 @@ _GET_EXACT = {
     "/api/trace": api_chat.handle_trace,
     "/api/memory/brief": api_memory.handle_memory_brief,
     "/api/artifacts": api_artifacts.handle_list,
-    "/api/program": api_chat.handle_program,
     "/api/memories": api_memory.handle_memories_get,
     "/api/feedback": api_memory.handle_feedback_get,
     "/api/sessions": api_sessions.handle_sessions_list,
@@ -276,7 +275,6 @@ _POST_EXACT = {
     "/api/skills/import": api_skills.handle_skill_import,
     "/api/mcp": api_mcp.handle_mcp_add,
     "/api/mcp/toggle": api_mcp.handle_mcp_toggle,
-    "/api/program": api_chat.handle_program_post,
     "/api/snapshots/restore": api_snapshots.handle_snapshot_restore,
     "/api/client-log": api_observability.handle_client_log,
 }

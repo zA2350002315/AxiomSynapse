@@ -72,16 +72,6 @@ from .quality_gate import (
     SOURCE_DECLARATION as _SOURCE_DECLARATION,
     CITE_SEP as _CITE_SEP,
 )
-from .program_bridge import (
-    trigger_program_budget as _trigger_program_budget,
-    program_predecessor as _program_predecessor,
-    program_successor as _program_successor,
-    program_route_or as _program_route_or,
-    program_node_cfg as _program_node_cfg,
-    program_data_sources as _program_data_sources,
-    approval_target as _approval_target,
-    wrap_program_node as _wrap_program_node,
-)
 from .cmd_circuit import (
     is_cmd_exec_tool as _is_cmd_exec_tool,
     cmd_circuit_fails as _cmd_circuit_fails,
@@ -242,7 +232,6 @@ def build_graph(agent, *, spec: Optional[Dict[str, Any]] = None,
             "_is_retrieval_tool": _is_retrieval_tool,
             "NODE_DETAIL_KEY": NODE_DETAIL_KEY,
             "session_io": session_io,
-            "_program_data_sources": _program_data_sources,
             "_NODE_TIMEOUT": _node_timeout(),
             "LAST_MODEL_KEY": LAST_MODEL_KEY,
             "LAST_USAGE_KEY": LAST_USAGE_KEY,
@@ -264,8 +253,6 @@ def build_graph(agent, *, spec: Optional[Dict[str, Any]] = None,
             "TOOL_CALL_KEY": TOOL_CALL_KEY,
             "FORCE_APPROVE": FORCE_APPROVE,
             "skills_lib": skills_lib,
-            "_program_route_or": _program_route_or,
-            "_approval_target": _approval_target,
         })
 
     async def tool_node(state: SynapseState) -> SynapseState:
@@ -305,14 +292,12 @@ def build_graph(agent, *, spec: Optional[Dict[str, Any]] = None,
 
     async def route_tool(state: SynapseState) -> str:
         return await _route_tool_impl(state, ctx, {
-            "_approval_target": _approval_target,
-            "_program_route_or": _program_route_or,
             "LAST_TOOL_CALL_KEY": LAST_TOOL_CALL_KEY,
             "FORCE_APPROVE": FORCE_APPROVE,
         })
 
     async def verify_node(state: SynapseState) -> SynapseState:
-        return await _verify_node_impl(state, ctx, program_predecessor=_program_predecessor)
+        return await _verify_node_impl(state, ctx)
 
     async def route_verify(state: SynapseState) -> str:
         return await _route_verify_impl(state, ctx, verify_circuit_break=_verify_circuit_break)
@@ -345,19 +330,6 @@ def build_graph(agent, *, spec: Optional[Dict[str, Any]] = None,
         if getattr(agent, "graph_spec", None) is None:
             agent.graph_spec = agent._load_graph_spec()
         spec = agent.graph_spec
-    if any(n.get("__program__") and n.get("handler") == "tool_node" for n in spec["nodes"]):
-        import copy
-        spec = copy.deepcopy(spec)
-        if not any(n.get("__tool_approval_gate__") for n in spec["nodes"]):
-            ids = {n["id"] for n in spec["nodes"]}
-            gate_id = "_program_approval"
-            while gate_id in ids:
-                gate_id += "_"
-            spec["nodes"].append({"id": gate_id, "handler": "approval_node", "router": "route_approval",
-                                  "__tool_approval_gate__": True})
-        for node in spec["nodes"]:
-            if node.get("__program__") and node.get("handler") == "tool_node":
-                node["router"] = "route_tool"
     ctx.graph_spec = spec  # 与装配消费的拓扑同源（局部图不污染 agent 全局）
     _HANDLERS = {
         "llm_node": llm_node,
@@ -378,8 +350,6 @@ def build_graph(agent, *, spec: Optional[Dict[str, Any]] = None,
         h = _HANDLERS.get(n["handler"])
         if h is None:
             continue
-        if n.get("__program__"):
-            h = _wrap_program_node(h, n)
         opts = {k: n[k] for k in ("max_retries", "compress") if k in n}
         app.add_node(n["id"], h, **opts)
         rk = n.get("router")
@@ -418,29 +388,6 @@ def build_graph(agent, *, spec: Optional[Dict[str, Any]] = None,
     _node_ids = {n["id"] for n in spec.get("nodes", [])}
     _edges_next = {e["from"]: e["to"] for e in spec.get("edges", [])}
     _has_out = set(_edges_next)
-    for _n in spec["nodes"]:
-        if _n.get("handler") != "llm_node" or not _n.get("__program__"):
-            continue
-        _tn = f"_tools_of_{_n['id']}"
-        if _tn in _node_ids:
-            continue
-        app.add_node(_tn, tool_node)
-
-        def _prog_route_llm(state: SynapseState, _back: str = _n["id"],
-                            _tn: str = _tn,
-                            _next: Optional[str] = _edges_next.get(_n["id"])) -> str:
-            if state.tool_calls and not state.done:
-                return _tn                      # 有待执行工具调用 → 执行后回本节点
-            if state.done or _next is None:
-                return "final_node"             # 收尾（含"无出边"的尽头 llm）
-            return _next                        # 正常前进：走工件声明的边
-
-        app.add_router(_n["id"], _prog_route_llm)
-        def _prog_route_tool_exec(state: SynapseState, _back: str = _n["id"]) -> str:
-            return "final_node" if state.done else _back
-        app.add_router(_tn, _prog_route_tool_exec)
-        _node_ids.add(_tn)
-        _has_out.add(_tn)
     if "final_node" not in _node_ids:
         app.add_node("final_node", final_node)
         for _nid in sorted(_node_ids):
@@ -481,17 +428,6 @@ def _verify_circuit_break(carrier, state: SynapseState) -> str:
         state.messages.append({"role": "assistant", "content": reason})
         return "final_node"
 
-    cur = sp.get(state, "_program_current")
-    if cur is not None:
-        if not issue:
-            return _program_successor(carrier, cur) or "final_node"
-        _cfg = _program_node_cfg(carrier, cur)
-        _on_fail = (_cfg or {}).get("on_fail") or "retry"
-        if _on_fail == "retry":
-            attempts = sp.get(state, "_verify_attempts", 0)
-            if max_verifications <= 0 or attempts <= max_verifications:
-                return _program_predecessor(carrier, cur) or "final_node"
-        return _abort(sp.get(state, "_verify_attempts", 0))
     if not issue:
         return "llm_node"  # 验证通过：继续（回到 llm 决定下一步或收尾）
     attempts = sp.get(state, "_verify_attempts", 0)

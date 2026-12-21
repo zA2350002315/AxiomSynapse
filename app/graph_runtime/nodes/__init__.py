@@ -7,7 +7,6 @@ from .routing import (
     route_tool,
     _thirdparty_skill_call,
 )
-from app.graph_runtime.program_bridge import _render_program_args
 from .llm import llm_node
 from .tools import _exec_one, tool_node
 
@@ -19,7 +18,6 @@ __all__ = [
     "route_llm",
     "route_tool",
     "_thirdparty_skill_call",
-    "_render_program_args",
     "llm_node",
     "_exec_one",
     "tool_node",

@@ -53,32 +53,10 @@ async def final_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
         )
     return state
 
-async def verify_node(state: SynapseState, ctx: NodeContext,
-                       program_predecessor: Optional[callable] = None) -> SynapseState:
-    """记录完整工具批次的确定性验收；程序节点遵守显式条件契约。"""
-    cfg = sp.get(state, "_node_cfg")
-    if cfg and cfg.get("condition") and cfg["condition"] != "verification":
-        from app.program.schema import evaluate_condition
-        pred = program_predecessor(ctx, cfg.get("id")) if program_predecessor else None
-        text = (sp.get(state, "_node_out", {}) or {}).get(pred, "") if pred else ""
-        ok, reason = evaluate_condition(cfg["condition"], text)
-        if not ok:
-            sp.set(state, "_verify_issue", reason or "未通过验证契约")
-            sp.set(state, "_verify_attempts", sp.get(state, "_verify_attempts", 0) + 1)
-        else:
-            sp.pop(state, "_verify_issue", None)
-            sp.set(state, "_verify_attempts", 0)
-        return state
+async def verify_node(state: SynapseState, ctx: NodeContext) -> SynapseState:
+    """记录完整工具批次的确定性验收。"""
     if sp.get(state, "_execution_strategy") is not None:
         summary = execution_summary(state)
-        if sp.get(state, "_program_current") is not None:
-            issues = [check["issue"] for check in summary["verification"]["checks"] if check["issue"]]
-            if issues:
-                sp.set(state, "_verify_issue", "；".join(issues))
-                sp.set(state, "_verify_attempts", sp.get(state, "_verify_attempts", 0) + 1)
-            else:
-                sp.pop(state, "_verify_issue", None)
-                sp.set(state, "_verify_attempts", 0)
         sp.set(state, NODE_DETAIL_KEY, {"type": "verification", **summary})
         return state
     call = sp.get(state, LAST_TOOL_CALL_KEY) or {}

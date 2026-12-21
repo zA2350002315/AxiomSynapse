@@ -465,10 +465,6 @@ def ensure_agent() -> str:
                 bus.publish("agent", {"status": "ready", "tools": len(names), "ts": time.time()})
             except Exception as e:
                 logger.warning("发布 agent ready WS 事件失败: %s", e)
-            try:
-                AGENT.scan_programs_dir()
-            except Exception as exc:  # noqa: BLE001 - 程序扫描失败不影响主引擎
-                logger.info(f"[agent] 程序目录扫描失败: {exc}")
             return ""
         except Exception as exc:  # noqa: BLE001
             AGENT_START_ERROR = f"{type(exc).__name__}: {exc}"
