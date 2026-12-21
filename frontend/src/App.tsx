@@ -5,7 +5,6 @@ import ExecutionPanel from "./components/chat/ExecutionPanel";
 const WorkspaceDock = lazy(() => import("./components/WorkspaceDock"));
 const SettingsModal = lazy(() => import("./components/SettingsModal"));
 const ArtifactsView = lazy(() => import("./components/ArtifactsView"));
-const ProgramsView = lazy(() => import("./components/ProgramsView"));
 import StarField from "./components/StarField";
 import Toast from "./components/Toast";
 import ConfirmDialog from "./components/ConfirmDialog";
@@ -180,7 +179,6 @@ export default function App() {
         if (ui.dirPickerOpen) { ui.closeDirPicker(); e.preventDefault(); return; }
         if (ui.commandPaletteOpen) { ui.closeCommandPalette(); e.preventDefault(); return; }
         if (ui.settingsOpen) { ui.closeSettings(); e.preventDefault(); return; }
-        if (ui.programsOpen) { ui.closePrograms(); e.preventDefault(); return; }
         if (ui.artifactsOpen) { ui.closeArtifacts(); e.preventDefault(); return; }
         if (ui.executionOpen) { ui.setExecutionOpen(false); e.preventDefault(); return; }
         const tag = (e.target as HTMLElement)?.tagName;
@@ -237,11 +235,6 @@ export default function App() {
       <ErrorBoundary name="ArtifactsView">
         <Suspense fallback={<div style={{ padding: 40, display: "flex", justifyContent: "center" }}><Loading text="加载中…" /></div>}>
           <ArtifactsView />
-        </Suspense>
-      </ErrorBoundary>
-      <ErrorBoundary name="ProgramsView">
-        <Suspense fallback={<div style={{ padding: 40, display: "flex", justifyContent: "center" }}><Loading text="加载中…" /></div>}>
-          <ProgramsView />
         </Suspense>
       </ErrorBoundary>
       <DirPicker />

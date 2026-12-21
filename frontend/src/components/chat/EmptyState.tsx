@@ -4,6 +4,7 @@ import { toast, useUi } from "../../store/ui";
 import { XiaoE } from "../XiaoE";
 import { ModelSelector } from "../input/ModelSelector";
 import { ContextSettings } from "../input/ContextSettings";
+import { ApprovalModeSelector } from "../input/ApprovalModeSelector";
 import { fetchModelsConfig, fetchSettings, saveDefaultModel } from "../../lib/api";
 import type { ModelsConfig } from "../../types";
 import { ArrowUp, Brain, Code, FolderOpen, Layers, MessageSquare, Sparkles } from "../../lib/icons";
@@ -141,6 +142,7 @@ export function EmptyState() {
             onPick={(m) => { void pickModel(m); }}
           />
           <ContextSettings key={settingsModel} model={settingsModel} />
+          <ApprovalModeSelector compact />
           <button className="task-capsule" title={`选择工作目录：${workdir || "默认 workspace"}`} onClick={openDirPicker}>
             <FolderOpen size={13} /><b>{workdir ? workdir.replace(/\\/g, "/").split("/").filter(Boolean).pop() : "工作目录"}</b>
           </button>

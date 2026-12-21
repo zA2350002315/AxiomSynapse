@@ -3,10 +3,9 @@ import type { ChatMessage } from "../types";
 import { useUi } from "../store/ui";
 import { useConsole } from "../store/console";
 import Markdown from "./Markdown";
-import { Clock, Wrench, BookOpen, AlertTriangle, XCircle, Zap, Database, Sparkles } from "../lib/icons";
+import { Clock, Wrench, BookOpen, AlertTriangle, XCircle, Zap, Database } from "../lib/icons";
 import { MsgActions } from "./message/MsgActions";
 import { ExecutionTimeline } from "./message/ExecutionTimeline";
-import { ExecutionGraph } from "./chat/ExecutionGraph";
 import { ApprovalCard } from "./message/ApprovalCard";
 import { UserContent } from "./message/UserContent";
 import { generateFollowups } from "../lib/api";
@@ -82,8 +81,7 @@ export default memo(function MessageBubble({
     const cancelEdit = () => setEditing(false);
 
     return (
-      <div className={"msg user" + (highlight ? " search-highlight" : "")} data-latest={isLast}>
-        <div className="avatar">🐾</div>
+      <div className={"msg user codex-msg-user" + (highlight ? " search-highlight" : "")} data-latest={isLast}>
         <div className="msg-col">
           <div className={"bubble" + (editing ? " editing" : "")}>
             {editing ? (
@@ -130,11 +128,11 @@ export default memo(function MessageBubble({
 
   if (msg.pending) {
     return (
-      <div className={"msg bot" + (highlight ? " search-highlight" : "")}>
-        <div className="avatar">🌸</div>
-        <div className="bubble">
-          <ExecutionGraph events={msg.execution_trace} />
-          <ApprovalCard messageId={msg.id} approvalId={msg.approval_id} toolCall={msg.tool_call} />
+      <div className={"msg bot codex-msg-bot" + (highlight ? " search-highlight" : "")}>
+        <div className="msg-col">
+          <div className="bubble">
+            <ApprovalCard messageId={msg.id} approvalId={msg.approval_id} toolCall={msg.tool_call} />
+          </div>
         </div>
       </div>
     );
@@ -143,24 +141,14 @@ export default memo(function MessageBubble({
   const text = typeof msg.content === "string" ? msg.content : "";
   const hasImages = Array.isArray(msg.images) && msg.images.length > 0;
   const hasTools = Array.isArray(msg.tools) && msg.tools.length > 0;
-  const programCallTool = hasTools
-    ? msg.tools!.find((t) => t.name === "program_call" && t.ok)
-    : undefined;
-  const reusedProgramId =
-    (msg.program?.reused && msg.program.status === "verified" ? msg.program.id : null) ||
-    ((programCallTool?.args as Record<string, unknown> | undefined)?.program_id as string | undefined) ||
-    null;
-  const openPrograms = useUi((s) => s.openPrograms);
 
   return (
-    <div className={"msg bot" + (highlight ? " search-highlight" : "")} data-latest={isLast}>
-      <div className="avatar">🌸</div>
+    <div className={"msg bot codex-msg-bot" + (highlight ? " search-highlight" : "")} data-latest={isLast}>
       <div className="msg-col">
         <div className="bubble">
-          <ExecutionGraph events={msg.execution_trace} streaming={!!msg.streaming} onOpenArtifacts={() => useUi.getState().openArtifacts()} />
           <ExecutionTimeline
             thinking={Array.isArray(msg.thinking) ? msg.thinking : []}
-            tools={msg.tools as { name: string; ok?: boolean; dur?: number }[]}
+            tools={msg.tools as { name: string; ok?: boolean; dur?: number; args?: unknown; error?: string }[]}
             isLast={isLast}
             streaming={!!msg.streaming}
           />
@@ -186,20 +174,8 @@ export default memo(function MessageBubble({
           )}
 
           {((msg.step_count && !msg.execution_trace?.length) || hasTools || msg.degraded || msg.stopped || msg.total_tokens || msg.cache_hit_rate || msg.duration_s ||
-            msg.skills_used?.length || msg.engine_warns?.length || reusedProgramId) && (
+            msg.skills_used?.length || msg.engine_warns?.length) && (
             <div className="meta">
-              {reusedProgramId ? (
-                <button
-                  type="button"
-                  className="prog-reuse-pill"
-                  onClick={openPrograms}
-                  title="点击打开程序库查看复用流程与统计"
-                >
-                  <Zap size={11} />
-                  <span>程序复用 · {reusedProgramId}</span>
-                  {msg.program?.graduated ? <em>已自动毕业</em> : null}
-                </button>
-              ) : null}
               {msg.step_count && !msg.execution_trace?.length ? <span><Clock size={11} /> {msg.step_count} 步</span> : null}
               {msg.total_tokens ? <span title="本轮总 token（输入+输出）"><Zap size={11} /> {msg.total_tokens.toLocaleString()} tok</span> : null}
               {msg.cache_hit_rate ? <span title="缓存命中率（本地与 API 同口径）"><Database size={11} /> 缓存 {Math.round(msg.cache_hit_rate * 100)}%</span> : null}
@@ -213,22 +189,6 @@ export default memo(function MessageBubble({
                   <AlertTriangle size={11} /> {msg.engine_warns!.length} 条运行提示
                 </span>
               ) : null}
-            </div>
-          )}
-
-          {msg.auto_program && !msg.streaming && (
-            <div className="prog-learned-bar">
-              <Sparkles size={12} />
-              <span className="prog-learned-text">
-                已自动沉淀可复用程序
-                {msg.auto_program.steps ? ` · ${msg.auto_program.steps} 步` : ""}
-                {msg.auto_program.params?.length
-                  ? ` · 参数：${msg.auto_program.params.slice(0, 4).join(", ")}`
-                  : ""}
-              </span>
-              <button type="button" className="prog-learned-btn" onClick={openPrograms}>
-                查看程序库
-              </button>
             </div>
           )}
         </div>

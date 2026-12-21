@@ -18,7 +18,9 @@ const DEBOUNCE_MS = 500;
 export default function GeneralPane() {
   const [data, setData] = useState<RuntimeSettings | null>(null);
   const [workdir, setWorkdir] = useState("");
-  const [hitl, setHitl] = useState<HitlMode>("default");
+  const uiHitlMode = useUi((s) => s.hitlMode);
+  const [hitl, setHitl] = useState<HitlMode>(uiHitlMode);
+  useEffect(() => { setHitl(uiHitlMode); }, [uiHitlMode]);
   const [maxSteps, setMaxSteps] = useState(0);
   const [lockTier, setLockTier] = useState<"weak" | "medium" | "strict">("medium");
   const [saving, setSaving] = useState(false);

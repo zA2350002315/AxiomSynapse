@@ -202,19 +202,12 @@ export async function executeConsoleTurn(
         cache_read_tokens: result.cache_read_tokens,
         cache_hit_rate: result.cache_hit_rate,
         duration_s: result.duration_s,
-        program: result.program,
-        auto_program: result.auto_program,
       });
       // 若本轮生成了 ```app 交互页面，自动在右侧工作台同步渲染预览
       const appMatch = /```app[^\r\n]*\r?\n([\s\S]*?)```/i.exec(displayContent);
       if (appMatch?.[1]?.trim()) {
         const titleMatch = /<title[^>]*>(.*?)<\/title>/i.exec(appMatch[1]);
         useUi.getState().openOrFocusDockTab("app-preview", appMatch[1].trim(), titleMatch?.[1]?.trim() || "应用预览");
-      } else if (result.auto_program) {
-        const uiState = useUi.getState();
-        if (uiState.dockOpen && uiState.dockTabs.some((t) => t.kind === "programs")) {
-          uiState.openOrFocusDockTab("programs");
-        }
       }
       try {
         let promptTok = 0,

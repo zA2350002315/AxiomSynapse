@@ -9,8 +9,8 @@ test("connection fields and close action are locked during requests", async () =
   assert.ok(source.indexOf("</fieldset>") > source.indexOf("测试连接"));
 });
 
-test("task tabs only show counts from the current loaded execution", async () => {
+test("task tabs show execution and artifact tabs cleanly", async () => {
   const source = await readFile(new URL("../src/components/chat/ExecutionPanel.tsx", import.meta.url), "utf8");
-  assert.match(source, /label: view \? `产物 \$\{view\.artifacts\.length \+ apps\.length\}` : "产物"/);
-  assert.match(source, /label: view \? `程序 \$\{programs\.length\}` : "程序"/);
+  assert.match(source, /label: artifacts\.length \? `产物 \$\{artifacts\.length\}` : "产物"/);
+  assert.doesNotMatch(source, /task-programs/);
 });

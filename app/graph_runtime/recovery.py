@@ -15,14 +15,59 @@ def fingerprint(value) -> str:
         text = repr(value)
     return hashlib.sha256(text.encode()).hexdigest()
 
+def file_digest(path) -> str:
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+def output_paths(name, args, result, root, *, include_missing=False) -> list[str]:
+    from app.graph_runtime.artifacts import PATH_RE, WRITE_ACTIONS
+    from app.services.write_ops import is_write_action
+    if not (name in WRITE_ACTIONS or is_write_action(name)
+            or name.split("_")[0] in ("save", "generate", "export", "build")):
+        return []
+    candidates = [args.get(key) for key in ("path", "file_path", "output_path", "destination")]
+    candidates.extend(match.group(1) for match in PATH_RE.finditer(str(result)))
+    paths = set()
+    base = Path(root).resolve()
+    for value in candidates:
+        if isinstance(value, str) and value.strip():
+            try:
+                target = (base / value).resolve()
+                if target.is_relative_to(base) and not target.is_dir():
+                    if include_missing or (target.is_file() and target.stat().st_size > 0):
+                        paths.add(str(target))
+            except (OSError, ValueError):
+                continue
+    return sorted(paths)
+
+def input_paths(name, args, root) -> list[Path]:
+    if not any(word in name.lower() for word in ("read", "list", "grep", "search_files", "directory_tree", "glob", "find_files")):
+        return []
+    paths = []
+    for key, value in args.items():
+        lower = str(key).lower()
+        if lower not in ("path", "paths", "file", "filename", "directory", "dir", "folder", "root", "source") and not lower.endswith(
+                ("_path", "_paths", "_file", "_filename", "_directory", "_dir", "_folder")):
+            continue
+        for item in value if isinstance(value, list) else [value]:
+            if isinstance(item, str):
+                try:
+                    path = (Path(root) / item).resolve()
+                    if path.exists():
+                        paths.append(path)
+                except (OSError, ValueError):
+                    continue
+    return paths
+
 def snapshot_outputs(paths) -> dict:
-    from app.program.lifecycle import input_digest
     snapshots = {}
     for raw in paths:
         path = Path(raw)
         try:
-            path.stat()
-            snapshots[str(path)] = input_digest(path)
+            if path.is_file():
+                snapshots[str(path)] = file_digest(path)
+            else:
+                snapshots[str(path)] = None
         except FileNotFoundError:
             snapshots[str(path)] = None
         except OSError:
@@ -94,8 +139,6 @@ def assess_batch(state, start: int) -> None:
         if recovery:
             entry["recovery"] = recovery
             strategy["latest"].append(recovery)
-    if sp.get(state, "_program_current") is not None:
-        return
     issues = [(entry.get("verification") or {}).get("issue") for entry in state.tool_calls_log[start:]]
     issues = [issue for issue in issues if issue]
     if issues:
@@ -129,16 +172,7 @@ def execution_summary(state) -> dict:
               for item in batch]
     status = ("failed" if any(check["status"] == "failed" for check in checks) else
               "passed" if checks and all(check["status"] == "passed" for check in checks) else "not_configured")
-    program = sp.get(state, "_program_result") or {}
-    acceptance = program.get("acceptance")
     task_acceptance = {"status": "not_configured"}
-    if (acceptance or {}).get("scope") == "query_structure" and program.get("status") == "verified":
-        task_acceptance = {"status": "not_configured", "reason": "查询结构通过，业务结果仍需检查",
-                           "checks": acceptance.get("details", [])}
-    elif acceptance is not None or program.get("status") == "failed":
-        task_acceptance = {"status": "passed" if program.get("status") == "verified" else "failed",
-                           "source": "program_contract", "reason": program.get("reason"),
-                           "checks": (acceptance or {}).get("details", [])}
     return {"progress_events": strategy.get("progress_events", 0),
             "unchanged_results": strategy.get("unchanged_results", 0),
             "recovery": strategy.get("latest", []),

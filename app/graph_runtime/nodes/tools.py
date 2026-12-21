@@ -12,11 +12,11 @@ from app.graph_runtime.context import NodeContext, _ACTIVE_STATE
 from app.services.state_schema import sp
 from app.config import get_config
 from synapse_agent.keys import LAST_TOOL_CALL_KEY, TOOL_CALL_KEY
-from app.graph_runtime.recovery import assess_batch, fingerprint, snapshot_outputs
+from app.graph_runtime.recovery import (
+    assess_batch, file_digest, fingerprint, input_paths, output_paths, snapshot_outputs,
+)
 from app.graph_runtime.loop_guard import RETRIEVAL_COUNT
 from synapse_agent.tools import tool_error
-
-from app.graph_runtime.program_bridge import _render_program_args  # noqa: F401
 
 logger = logging.getLogger("synapse_agent.graph_runtime.nodes")
 
@@ -125,7 +125,6 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
     note = sp.pop(state, APPROVAL_NOTE_KEY, None)  # 人类修正意见（dict 时覆盖参数）
     if isinstance(note, dict):
         args.update(note)
-    from app.program.lifecycle import file_digest, input_paths, output_paths
     from app.infra.sandbox import _workdir
     _planned_outputs = output_paths(call["action"], args, "", _workdir(), include_missing=True)
     _before_outputs = await asyncio.to_thread(snapshot_outputs, _planned_outputs)
@@ -140,7 +139,6 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
     _t0 = time.time()
     _spec = ctx.registry.get(call["action"])
     _cacheable = (ctx._tool_cache_ttl > 0 and not lock
-                  and not sp.get(state, "_program_id")
                   and _spec.read_only is not False
                   and (not _spec.source or _spec.read_only is True)
                   and not any(path.is_dir() for path in _read_paths)
@@ -188,9 +186,6 @@ async def _exec_one(state: SynapseState, call: Dict[str, Any], ctx: NodeContext,
                 result = ToolResult(
                     ok=False, name=call["action"],
                     error=tool_error("timeout", f"工具「{call['action']}」执行超时（>{_tool_timeout:g}s），请先核对执行现状。", retryable=_spec is not None and _spec.read_only is True))
-        waiting = sp.get(state, "_program_child_wait")
-        if call["action"] == "program_call" and waiting and "result" not in waiting:
-            return state
         _dur = time.time() - _t0
         if _cacheable and result.ok:
             _now = time.time()
@@ -384,8 +379,6 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
     calls = state.tool_calls
     state.tool_calls = None
     single = sp.pop(state, TOOL_CALL_KEY, None)
-    if "result" in (sp.get(state, "_program_child_wait") or {}):
-        sp.pop(state, "human_decision", None)
 
     _anomaly_log_n = len(state.tool_calls_log or [])
 
@@ -413,19 +406,6 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
             sp.set(state, "_deferred_calls", _deferred[1:])
     elif _deferred and (calls or single):
         sp.set(state, "_deferred_calls", _deferred)
-    _pcfg = sp.get(state, "_node_cfg")
-    sp.pop(state, "_program_call_pending", None)  # 审批放行后的重入：清待审批标记
-    if _pcfg and _pcfg.get("tool") and not calls and not single and not _deferred:
-        _syn = {"id": f"prog_{_pcfg.get('id')}", "action": str(_pcfg["tool"]),
-                "args": _render_program_args(
-                    dict(_pcfg.get("args") or {}), sp.get(state, "_node_out") or {})}
-        from .routing import requires_approval
-        if requires_approval(_syn, ctx, FORCE_APPROVE):
-            sp.set(state, TOOL_CALL_KEY, _syn)
-            sp.set(state, "_program_call_pending", True)
-            sp.set(state, "_pending_approval_node", _pcfg.get("id"))
-            return state  # 首次：交 route_tool 分流审批，不执行
-        single = _syn  # 免审批：直接走既有单调用执行机器
     if not calls and not single:
         return state
     async def _maybe_persist() -> None:
@@ -437,20 +417,6 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
                 logger.warning(
                     "中途 SQLite 落盘失败：重启后将丢失最近进度（不影响本轮执行）",
                     exc_info=True)
-
-    def _suspend_child(call, remaining=()):
-        waiting = sp.get(state, "_program_child_wait")
-        if not waiting or "result" in waiting:
-            return
-        from synapse_agent import InterruptSignal
-        _finish_tool_batch()
-        sp.set(state, TOOL_CALL_KEY, call)
-        sp.set(state, "_approved_call", call)
-        sp.set(state, "_deferred_calls", list(remaining) + list(sp.get(state, "_deferred_calls") or []))
-        raise InterruptSignal(task="program_approval", thread_id=state.thread_id,
-                              payload={"tool_call": waiting["pending"].get("tool_call"),
-                                       "child_thread_id": waiting["thread_id"],
-                                       "program_id": waiting["program_id"]})
 
     if calls:
         _LIST_KEYS = ("tools_used", "tool_calls_log", "generated_images",
@@ -571,13 +537,11 @@ async def tool_node(state: SynapseState, ctx: NodeContext, deps: dict) -> Synaps
                 await _run_batch(batch)
                 batch = []
                 await _run_batch([call])
-                _suspend_child(call, calls[index + 1:])
         await _run_batch(batch)
         _finish_tool_batch()  # 全部合并后检查进展、验收与异常。
         await _maybe_persist()  # 状态已完整，可安全落盘
         return state
     await _exec_one(state, single)
-    _suspend_child(single)
     _finish_tool_batch()
     await _maybe_persist()
     return state

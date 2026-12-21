@@ -12,7 +12,6 @@ from app.services.state_schema import (
     sp,
     KEY_DEFERRED_CALLS,
     KEY_PENDING_APPROVAL_NODE,
-    KEY_PROGRAM_CALL_PENDING,
 )
 from app.infra.errors import SynapseError
 from synapse_agent import (
@@ -33,7 +32,6 @@ logger = logging.getLogger("synapse_agent.agent_engine")
 
 _TRANSIENT_SCRATCHPAD_KEYS = frozenset({
     "generated_images", "tools_used", "tool_calls_log", "thinking_logs",
-    "_auto_program_result",
     "skills_used", "_engine_warns",
     "_truncated", "_empty_yield_streak",
     "_execution_strategy",
@@ -46,12 +44,12 @@ _TRANSIENT_SCRATCHPAD_KEYS = frozenset({
     "_unverified_answer", "plan_incomplete",
     "_tool_cache_hits", "_explore_reads",
     "_budget_hit",
-    "_program_id", "_approved_call", "_program_budget", "_program_deadline", "_program_result", "_program_artifact", "_program_call_chain", "_program_child_wait",
+    "_approved_call",
     LAST_USAGE_KEY, LAST_MODEL_KEY, LAST_TOOL_CALL_KEY,
     "_recent_tool_sigs", "_dup_sig",
     TOOL_CALL_KEY, KEY_DEFERRED_CALLS, "_approval_receipt",
     "_chat_only", "_chat_only_hinted",
-    KEY_PENDING_APPROVAL_NODE, KEY_PROGRAM_CALL_PENDING,
+    KEY_PENDING_APPROVAL_NODE,
 })
 
 class RunMixin:
@@ -130,15 +128,11 @@ class RunMixin:
     ) -> Dict[str, Any]:
         """处理一轮用户消息。返回 {reply} / {pending} / {error}。"""
         async with self._lock_for(thread_id):
-            result = await self._run_impl(
+            return await self._run_impl(
                 thread_id, user_message, stream=stream,
                 on_token=on_token, on_reasoning=on_reasoning, model=model,
                 mode=mode,
             )
-            if (mode not in ("ask", "inspect") and self.scene_hint != "dialogue"
-                    and isinstance(result, dict)):
-                result = await self._capture_auto_program_result(thread_id, result)
-            return result
 
     async def _run_impl(
         self,
@@ -200,9 +194,6 @@ class RunMixin:
             state = await session_io.restore_session(self, thread_id)
         if sp.get(state, INTERRUPT_KEY):
             if self._approval_timed_out(state):
-                waiting = sp.get(state, "_program_child_wait")
-                if waiting and "result" not in waiting:
-                    await self.resume(waiting["thread_id"], decision="reject", note="父任务审批已超时")
                 _ttl = int(float(get_config().hitl.approval_timeout_s or 0))
                 self._clear_pending_approval(state)
                 state.max_steps = self.max_steps
@@ -236,15 +227,9 @@ class RunMixin:
         state.next_node = None
         state.tool_calls = None
         state.parallel_groups = []
-        if program:
-            reconnect_sources = {
-                source for node in program.get("artifact", {}).get("nodes", [])
-                if node.get("tool") and (source := self.registry.tool_source(node["tool"]))
-            }
-        else:
-            lookup = thread_id.rsplit(":sub:", 1)[0] if ":sub:" in thread_id else thread_id
-            groups = self._thread_tool_groups.get(lookup, self.active_groups)
-            reconnect_sources = set(groups) if groups is not None else None
+        lookup = thread_id.rsplit(":sub:", 1)[0] if ":sub:" in thread_id else thread_id
+        groups = self._thread_tool_groups.get(lookup, self.active_groups)
+        reconnect_sources = set(groups) if groups is not None else None
         await self._try_reconnect_dead_adapters(reconnect_sources)
         sp.set(state, "_replan_count", 0)
         sp.set(state, "_tool_fail_streak", 0)
@@ -256,13 +241,6 @@ class RunMixin:
             sp.pop(state, _turn_key, None)
         for _sk in [k for k in state.scratchpad if k.startswith("_sem_hits_")]:
             sp.pop(state, _sk, None)
-        if program:
-            sp.set(state, "_program_id", program["program_id"])
-            if program.get("artifact"):
-                sp.set(state, "_program_artifact", program["artifact"])
-            sp.set(state, "_program_call_chain", program.get("call_chain", []))
-        elif baseline_pid:
-            sp.set(state, "_program_id", "loop:" + baseline_pid)
         try:
             from app.memory import session_checkpoint as _sc
             _sc.mark_running(thread_id, state, summary=user_message[:120])
@@ -289,11 +267,6 @@ class RunMixin:
             await self._prepare_history(state)
 
             self._apply_run_params(state, mode, program)
-            program_result = None if mode in ("ask","inspect") else await self._check_program_routing(
-                user_message, thread_id, model, program, baseline_pid
-            )
-            if program_result is not None:
-                return program_result
 
             self._handle_user_message(state, thread_id, user_message)
 
@@ -327,35 +300,6 @@ class RunMixin:
             logger.warning("[engine] 历史摘要压缩失败: %s", exc)
             logger.debug("swallowed exception: %s: %s", type(exc).__name__, exc)
 
-    async def _check_program_routing(
-        self,
-        user_message: str,
-        thread_id: str,
-        model: Optional[str],
-        program: Optional[Dict[str, Any]],
-        baseline_pid: Optional[str],
-    ) -> Optional[Dict[str, Any]]:
-        """程序路由判断：命中已注册程序或可自动编译的任务则走编译路径。"""
-        if not (self.enable_program_routing and not program and not baseline_pid
-                and self.scene_hint != "dialogue"):
-            return None
-
-        _pid = self._route_program(user_message)
-        if _pid:
-            return await self._exec_program(_pid, thread_id, user_message, model=model)
-
-        _judged = await self._llm_judge_program_reuse(user_message, model=model)
-        if _judged and _judged.get("program_id"):
-            return await self._exec_program(
-                _judged["program_id"],
-                thread_id,
-                user_message,
-                model=model,
-                arguments=_judged.get("arguments"),
-            )
-
-        return None
-
     def _handle_user_message(
         self, state: "SynapseState", thread_id: str, user_message: str
     ) -> None:
@@ -382,28 +326,13 @@ class RunMixin:
             logger.warning("[engine] 产物捕获失败: %s", exc)
 
     def _apply_run_params(
-        self, state: "SynapseState", mode: str, program: Optional[Dict[str, Any]]
+        self, state: "SynapseState", mode: str, program: Optional[Dict[str, Any]] = None
     ) -> None:
-        """应用运行参数：程序预算 + 对话模式 + 墙钟时间限制。"""
-        if program:
-            _b = program["budget"]
-            if _b.get("max_steps"):
-                state.max_steps = min(state.max_steps, int(_b["max_steps"])) if state.max_steps > 0 else int(_b["max_steps"])
-            if _b.get("max_tokens") or _b.get("deadline_s"):
-                sp.set(state, "_program_budget", {
-                    "max_tokens": int(_b.get("max_tokens", 0) or 0),
-                    "deadline_s": int(_b.get("deadline_s", 0) or 0),
-                })
-            if _b.get("deadline_s"):
-                sp.set(state, "_program_deadline", time.monotonic() + int(_b["deadline_s"]))
-
+        """应用运行参数：对话模式 + 墙钟时间限制。"""
         if mode == "ask":
             sp.set(state, "_chat_only", True)
 
         _wall = float(os.environ.get("SA_RUN_WALL_LIMIT", "0"))
-        if program and program.get("budget", {}).get("deadline_s"):
-            _program_wall = float(program["budget"]["deadline_s"])
-            _wall = min(_wall, _program_wall) if _wall > 0 else _program_wall
         state.deadline_ts = time.monotonic() + _wall if _wall > 0 else None
 
     async def _run_graph(
@@ -575,56 +504,7 @@ class RunMixin:
             current_approval = self._pending_approval_result(state)
             if approval_id != current_approval["approval_id"]:
                 return current_approval
-        if intr.get("task") == "program_approval":
-            waiting = sp.get(state, "_program_child_wait")
-            if not waiting:
-                return {"error": "缺少待审批子程序记录，请检查执行状态"}
-            child_id = waiting["thread_id"]
-            expired = self._approval_timed_out(state)
-            if expired:
-                decision, note = "reject", "父任务审批已超时"
-            if "result" not in waiting:
-                child = self.sessions.get(child_id) or await self.saver.load(child_id)
-                if child is None:
-                    return {"error": "子程序检查点不可用，审批未执行"}
-                if sp.get(child, INTERRUPT_KEY):
-                    child_result = await self.resume(
-                        child_id, decision=decision, note=note, model=model,
-                        approval_id=waiting.get("pending", {}).get("approval_id"),
-                    )
-                else:
-                    if not child.error and (child.next_node or not child.final_output or sp.get(child, "_truncated")):
-                        return {"error": "子程序尚未完成，需先检查执行状态，不能重复放行或重放"}
-                    child_result = {"reply": child.final_output or "", "error": child.error,
-                                    "program": sp.get(child, "_program_result"),
-                                    "step_count": child.step_count, "total_tokens": child.total_tokens}
-                if child_result.get("pending"):
-                    waiting["pending"] = child_result
-                    intr["payload"]["tool_call"] = child_result.get("tool_call")
-                    intr["approval_id"] = child_result["approval_id"]
-                    intr["requested_at"] = child_result.get("requested_at")
-                    await self.saver.save(thread_id, state)
-                    return self._finalize(thread_id, state)
-                waiting["result"] = child_result
-                await self.saver.save(thread_id, state)
-            if decision == "reject":
-                self._clear_pending_approval(state)
-                self._thread_apps.pop(thread_id, None)
-                state.error = f"Human rejected (program_approval): {note or '用户拒绝子程序执行'}"
-                return self._finalize(thread_id, state)
-        _app = self._thread_apps.get(thread_id)
-        if _app is None and sp.get(state, "_program_artifact"):
-            from app.program.schema import ProgramArtifact
-            try:
-                artifact = ProgramArtifact.model_validate(sp.get(state, "_program_artifact"))
-                changed = await asyncio.to_thread(self._check_program_rot, artifact)
-                if changed:
-                    return {"error": f"程序恢复前环境已变化：{changed}"}
-                _app = build_graph(self, spec=artifact.to_graph_spec(), assign_global=False)
-            except Exception as exc:
-                return {"error": f"无法恢复程序执行快照：{exc}"}
-            self._thread_apps[thread_id] = _app
-        _app = _app or self.app
+        _app = self._thread_apps.get(thread_id) or self.app
         if _app is None:
             return {"error": "引擎未初始化"}
         if self._approval_timed_out(state):
@@ -648,13 +528,7 @@ class RunMixin:
             final = await _app.resume(state, decision=decision, note=note)
             if sp.get(final, INTERRUPT_KEY) is None:
                 self._thread_apps.pop(thread_id, None)  # 挂起链结束
-            result = self._finalize(thread_id, final)
-            pid = sp.get(final, "_program_id")
-            if pid and not pid.startswith("loop:") and decision != "reject":
-                return await self._verify_program_run(pid, thread_id, result)
-            if decision != "reject":
-                return await self._capture_auto_program_result(thread_id, result)
-            return result
+            return self._finalize(thread_id, final)
         finally:
             self._run_model_ctx.set(None)
             self._stream_cb_ctx.set(None)

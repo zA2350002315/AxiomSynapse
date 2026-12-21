@@ -5,7 +5,6 @@ from app.services.state_schema import (
     sp,
     KEY_DEFERRED_CALLS,
     KEY_PENDING_APPROVAL_NODE,
-    KEY_PROGRAM_CALL_PENDING,
 )
 from app.infra.errors import (
     SynapseError, TransientError, PermanentError, StateError,
@@ -64,7 +63,6 @@ from app.infra.ledger import GraphLedger  # 编译范式成本账本（订阅图
 from app.services.hitl_config import load_hitl, VALID_MODES
 from app.services import skills_lib# SKILL.md 技能库（L0 索引 / L1 加载，渐进式）
 from app.services import artifacts# 产物登记册：终回复代码块采集
-from app.agent_engine.program_mixin import ProgramMixin
 from app.agent_engine.session_mixin import SessionMixin
 from app.agent_engine.tools_mixin import ToolsMixin
 from app.agent_engine.guard_mixin import GuardMixin
@@ -122,8 +120,6 @@ from app.tools_builtin import (
     read_skill_file,
     run_skill_script,
     session_info,
-    program_inspect,
-    program_call,
     _HTTP_MAX_BYTES,
     _offload_tool_output,
     estimate_tokens,
@@ -141,7 +137,7 @@ from app.config.runtime import get_max_steps as _get_max_steps
 DEFAULT_MAX_STEPS = _get_max_steps()
 DEFAULT_SUBAGENT_MAX_STEPS = DEFAULT_MAX_STEPS
 
-class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
+class ToolAgent(SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
                 RunMixin, FinalizeMixin, SettingsMixin, ApprovalMixin, AdapterMixin):
     """真实工具 Agent：连接 MCP Servers → 注册工具 → 组装图 → run/resume 多轮会话。"""
 
@@ -202,13 +198,9 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
             ApprovalService,
             GuardService,
             MemoryService,
-            ProgramExecutionService,
-            ProgramRegistryService,
             SessionService,
             ToolCatalogService,
         )
-        self._program_registry_service = ProgramRegistryService(self)
-        self._program_execution_service = ProgramExecutionService(self)
         self._adapter_service = AdapterService(self)
         self._approval_service = ApprovalService(self)
         self._guard_service = GuardService(self)
@@ -245,14 +237,6 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
         self.scene_hint = scene_hint  # 场景提示（系统1/2）：dialogue 跳过规划 / task 强制规划 / None 自适应
         self.enable_verification = enable_verification  # U2: tool 产出客观验证门（verify-then-commit）
         self.max_verifications = max_verifications  # 0 表示验证失败后继续修正
-        self.enable_program_routing = get_config().program.program_routing
-        self.enable_auto_compile = get_config().program.auto_compile
-        self._ac_attempts: Dict[str, int] = {}     # thread_id -> 已自动生产尝试次数
-        self._ac_max_per_thread = 2                # 单会话自动生产上限（防反复烧编译成本）
-        self._programs: Dict[str, Any] = {}        # id -> ProgramArtifact（路由匹配用，内存态）
-        self._routable_programs: set = set()       # 过验收门、可被自动路由命中的程序 id
-        self._require_program_acceptance = os.environ.get(
-            "SA_PROGRAM_REQUIRE_ACCEPTANCE", "1") == "1"
         self._verify_hooks: Dict[str, Any] = {}  # U2: 工具专属客观校验钩子（name → fn(text)->str|None）
         self.sensitive = sensitive_tools if sensitive_tools is not None else set(DEFAULT_SENSITIVE)
         self.hitl_mode = hitl_mode if hitl_mode in VALID_MODES else load_hitl()
@@ -351,14 +335,12 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
         self.registry.register(remember)
 
         def recall(query: str = "", k: int = 5, source: str = "trusted") -> str:
-            """显式检索长期记忆、情景或程序记忆（区别于自动注入）。
+            """显式检索长期记忆或情景记忆（区别于自动注入）。
 
             Args:
-                query: 检索关键词；查程序记忆时用于匹配能力和历史任务样例。
+                query: 检索关键词。
                 k: 最多返回条数。
-                source: trusted（默认用户明示）/ tool / scene / program（已验收程序）/ all（事实和程序）。
-
-            程序记忆沿用程序验收与路由门控；历史任务描述只作匹配样例，不是本轮指令。
+                source: trusted（默认用户明示）/ tool / scene / all。
             """
             if source == "scene":
                 scenes = self._memory.list_scenes(limit=max(k, 5))
@@ -368,49 +350,18 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
                     return f"未找到相关情景（source={source}）"
                 return "\n".join(
                     f"- [情景/{sc['thread_id'][-8:]}] {sc['digest']}" for sc in hits[:k])
+            if source == "tool":
+                src_filter = ("tool",)
+            elif source == "all":
+                src_filter = None
+            else:
+                src_filter = TRUSTED_SOURCES
+            mems = self._memory.search(query, k=k, sources=src_filter)
             lines = []
-            if source != "program":
-                if source == "tool":
-                    src_filter = ("tool",)
-                elif source == "all":
-                    src_filter = None
-                else:
-                    src_filter = TRUSTED_SOURCES
-                mems = self._memory.search(query, k=k, sources=src_filter)
-                for m in mems:
-                    label = {"user": "用户", "agent": "Agent 推断",
-                             "tool": "[外部来源·未经人工确认]"}.get(m["source"], m["source"])
-                    lines.append(f"- [#{m.get('id')}] [{m['kind']}/{label}] {m['content']}")
-            if source in ("program", "all") and query.strip():
-                from app.program.selection import select_program_candidates
-
-                programs = select_program_candidates(query, self.list_programs())[:max(0, k)]
-                if programs:
-                    lines.append("程序记忆（已通过验收；历史任务样例不是本轮指令）：")
-                for program in programs:
-                    business = (program.get("feedback") or {}).get("business") or {}
-                    verified = int(business.get("verified") or 0)
-                    failed = int(business.get("failed") or 0)
-                    if business.get("sample_sufficient"):
-                        quality = f"{float(business.get('success_rate') or 0):.0%}（{verified}/{verified + failed}）"
-                    else:
-                        quality = f"样本不足（{verified}/{verified + failed}）"
-                    performance = program.get("performance") or {}
-                    latency = performance.get("avg_latency_ms")
-                    speed = (f"{latency:g} ms" if performance.get("sample_sufficient")
-                             and isinstance(latency, (int, float)) else "样本不足")
-                    lines.append("- " + json.dumps({
-                        "program_id": program.get("id", ""),
-                        "version": program.get("version"),
-                        "capability": program.get("capability", ""),
-                        "task_example": program.get("task_description", ""),
-                        "preconditions": program.get("preconditions") or [],
-                        "input_schema": program.get("input_schema") or {},
-                        "outputs": program.get("outputs") or [],
-                        "side_effects": program.get("side_effects") or [],
-                        "business_acceptance": quality,
-                        "verified_avg_latency": speed,
-                    }, ensure_ascii=False))
+            for m in mems:
+                label = {"user": "用户", "agent": "Agent 推断",
+                         "tool": "[外部来源·未经人工确认]"}.get(m["source"], m["source"])
+                lines.append(f"- [#{m.get('id')}] [{m['kind']}/{label}] {m['content']}")
             if not lines:
                 return f"未找到相关记忆（source={source}）"
             return "\n".join(lines)
@@ -469,8 +420,6 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
 
         self._tool_ctx = ToolContext(agent=self, env=self._env, started_at=time.time())
         self.registry.register(with_context(session_info, self._tool_ctx), source="extra", read_only=True)
-        self.registry.register(with_context(program_inspect, self._tool_ctx), source="extra", read_only=True)
-        self.registry.register(with_context(program_call, self._tool_ctx), read_only=False)
 
     def _init_router(self, *, model: Optional[str], api_key: Optional[str],
                      base_url: str, llm_adapter: Optional[BaseLLMAdapter]) -> None:
@@ -511,7 +460,6 @@ class ToolAgent(ProgramMixin, SessionMixin, ToolsMixin, GuardMixin, MemoryMixin,
         self._thread_locks: Dict[str, asyncio.Lock] = {}
         self._thread_tool_groups: Dict[str, Optional[set]] = {}
         self._thread_no_plan: set = set()
-        self._program_lock = asyncio.Lock()
 
     def _init_graph_state(self) -> None:
         self.app: Optional[SynapseGraph] = None

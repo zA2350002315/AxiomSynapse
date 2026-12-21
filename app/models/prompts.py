@@ -123,7 +123,7 @@ def build_system_prompt(model_name: str = "", today=None, workspace: str = "", *
         "【执行】shell(command, cwd, timeout, python=False)：本机 Shell 命令（默认工作区，>8KB 自动落盘给 read_file 指针）；python=True 走安全 Python 沙箱。\n"
         "【联网】web_search() 实时检索；web_fetch() 抓取网页正文。\n"
         "【子代理】subagent(tasks=[{role, prompt, mode}])：隔离上下文子代理；readonly 多路并发免审，write 父层审批一次后串行执行。\n"
-        "【记忆与程序】remember() / recall() 长期记忆与已验收程序检索；program_call() 确定性复用已验收程序。\n"
+        "【记忆】remember() / recall() 长期记忆与情景检索。\n"
         "【按需扩展】activate_tools(group)：按会话按需激活 skills（技能库）/ image（生图）/ extra（HTTP/SQLite/记忆图谱）以及外部 MCP 服务器，禁止编造未加载工具名。\n"
         "\n"
         + sec3 +

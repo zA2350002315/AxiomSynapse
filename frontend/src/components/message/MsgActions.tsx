@@ -1,6 +1,5 @@
 import { useConsole } from "../../store/console";
 import { toast, askConfirm } from "../../store/ui";
-import { Button } from "../ui";
 import { Copy, ThumbsUp, ThumbsDown, RotateCcw, Trash2, Pencil } from "../../lib/icons";
 import type { ChatMessage } from "../../types";
 
@@ -32,6 +31,7 @@ async function copyText(t: string) {
   }
 }
 
+/** Codex-style quiet icon-only action strip (revealed cleanly on hover or on the latest message) */
 export function MsgActions({
   msg,
   index,
@@ -55,38 +55,58 @@ export function MsgActions({
   const hasFb = msg.fb === "up" || msg.fb === "down";
 
   return (
-    <div className={"msg-acts" + (hasFb ? " stay" : "")}>
-      <Button variant="ghost" size="sm" icon={<Copy />} onClick={() => void copyText(msgText(msg))} title="复制">复制</Button>
+    <div className={"codex-msg-acts" + (hasFb || isLast ? " stay" : "")}>
+      <button type="button" className="codex-act-ic" onClick={() => void copyText(msgText(msg))} title="复制" aria-label="复制">
+        <Copy size={13} />
+      </button>
       {isUser && onEdit && (
-        <Button variant="ghost" size="sm" icon={<Pencil />} onClick={onEdit} title="编辑后重新发送">编辑</Button>
+        <button type="button" className="codex-act-ic" onClick={onEdit} title="编辑并重发" aria-label="编辑并重发">
+          <Pencil size={13} />
+        </button>
       )}
       {!isUser && (
         <>
-          <Button variant="ghost" size="sm" icon={<ThumbsUp />}
-            onClick={() => setFeedback(index, "up")} title="点赞"
-            className={msg.fb === "up" ? "act-on-up" : ""}>
-            {msg.fb === "up" ? "已赞" : "赞"}
-          </Button>
-          <Button variant="ghost" size="sm" icon={<ThumbsDown />}
-            onClick={() => setFeedback(index, "down")} title="点踩"
-            className={msg.fb === "down" ? "act-on-down" : ""}>
-            {msg.fb === "down" ? "已踩" : "踩"}
-          </Button>
+          <button
+            type="button"
+            className={"codex-act-ic" + (msg.fb === "up" ? " on-up" : "")}
+            onClick={() => setFeedback(index, "up")}
+            title={msg.fb === "up" ? "已赞" : "点赞"}
+            aria-label="点赞"
+          >
+            <ThumbsUp size={13} />
+          </button>
+          <button
+            type="button"
+            className={"codex-act-ic" + (msg.fb === "down" ? " on-down" : "")}
+            onClick={() => setFeedback(index, "down")}
+            title={msg.fb === "down" ? "已踩" : "点踩"}
+            aria-label="点踩"
+          >
+            <ThumbsDown size={13} />
+          </button>
         </>
       )}
       {showRegen && (
-        <Button variant="ghost" size="sm" icon={<RotateCcw />}
+        <button
+          type="button"
+          className="codex-act-ic"
           onClick={() => canRegen && void regenerate()}
           disabled={!canRegen}
-          title={canRegen ? "基于原上下文重新生成" : "仅最后一条回复可重新生成"}>
-          重新生成
-        </Button>
+          title={canRegen ? "重新生成" : "仅最后一条回复可重新生成"}
+          aria-label="重新生成"
+        >
+          <RotateCcw size={13} />
+        </button>
       )}
-      <Button variant="ghost" size="sm" icon={<Trash2 />}
+      <button
+        type="button"
+        className="codex-act-ic danger"
         onClick={() => askConfirm(isUser ? "删除这条消息及其回复？" : "删除这条消息？", () => deleteMessage(index))}
-        title="删除消息">
-        删除
-      </Button>
+        title="删除"
+        aria-label="删除"
+      >
+        <Trash2 size={13} />
+      </button>
     </div>
   );
 }

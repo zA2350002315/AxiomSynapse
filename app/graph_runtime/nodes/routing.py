@@ -11,7 +11,6 @@ from app.services.state_schema import (
     sp,
     KEY_DEFERRED_CALLS,
     KEY_PENDING_APPROVAL_NODE,
-    KEY_PROGRAM_CALL_PENDING,
 )
 from synapse_agent.keys import LAST_TOOL_CALL_KEY, TOOL_CALL_KEY
 
@@ -30,19 +29,12 @@ async def route_approval(state: SynapseState, ctx: NodeContext) -> str:
         sp.pop(state, TOOL_CALL_KEY, None)
         sp.pop(state, KEY_DEFERRED_CALLS, None)
         sp.pop(state, KEY_PENDING_APPROVAL_NODE, None)
-        sp.pop(state, KEY_PROGRAM_CALL_PENDING, None)
         return "__END__"
     sp.set(state, "_approved_call", sp.get(state, TOOL_CALL_KEY))
     _pn = sp.get(state, "_pending_approval_node")
     if _pn is not None:
         sp.pop(state, "_pending_approval_node", None)
         return _pn
-    from app.graph_runtime.program_bridge import program_node_cfg, program_successor
-    current = sp.get(state, "_program_current")
-    node = program_node_cfg(ctx, current)
-    if node and node.get("handler") == "approval_node":
-        return program_successor(ctx, current) or "__END__"
-    sp.set(state, "_approved_call", sp.get(state, TOOL_CALL_KEY))
     _ids = {n.get("id") for n in (ctx.graph_spec or {}).get("nodes", [])
             if isinstance(n, dict)}
     if "tool_node" not in _ids:
@@ -81,21 +73,15 @@ def requires_approval(call, ctx, force_approve):
             or (mode != "full" and action in ctx.sensitive))
 
 async def route_llm(state: SynapseState, ctx: NodeContext, deps: dict) -> str:
-    """LLM 路由：根据 tool_calls / 审批模式 / 程序预算决定下一步。"""
+    """LLM 路由：根据 tool_calls / 审批模式决定下一步。"""
     TOOL_CALL_KEY = deps["TOOL_CALL_KEY"]
     FORCE_APPROVE = deps["FORCE_APPROVE"]
-    _program_route_or = deps["_program_route_or"]
-    _approval_target = deps["_approval_target"]
 
     calls = state.tool_calls
     call = sp.get(state, TOOL_CALL_KEY)
     if sp.get(state, "_budget_hit"):
         state.done = True
         return "final_node"
-    if not (calls or call):
-        _pr = _program_route_or(ctx, state, "final_node")
-        if _pr is not None:
-            return _pr
     if calls:
         pending = list(calls)
         if not any(requires_approval(c, ctx, FORCE_APPROVE) for c in pending):
@@ -106,30 +92,23 @@ async def route_llm(state: SynapseState, ctx: NodeContext, deps: dict) -> str:
         call = pending[0]
     if call:
         if requires_approval(call, ctx, FORCE_APPROVE) and not sp.get(state, "_subgraph"):
-            return _approval_target(ctx, state)
+            return "approval_node"
         return "tool_node"
     if state.done:
         return "final_node"
     return "__END__"
 
 async def route_tool(state: SynapseState, ctx: NodeContext, deps: dict) -> str:
-    """工具路由：根据审批队列/程序边/失败重规划/验证门决定下一步。"""
-    _approval_target = deps["_approval_target"]
-    _program_route_or = deps["_program_route_or"]
+    """工具路由：根据审批队列/失败重规划/验证门决定下一步。"""
     LAST_TOOL_CALL_KEY = deps["LAST_TOOL_CALL_KEY"]
 
-    if sp.get(state, "_program_call_pending"):
-        return _approval_target(ctx, state)
     pending = sp.get(state, "_deferred_calls")
     if pending:
         sp.set(state, TOOL_CALL_KEY, pending[0])
         sp.set(state, "_deferred_calls", pending[1:])
         if requires_approval(pending[0], ctx, deps.get("FORCE_APPROVE", {"a2a_delegate"})) and not sp.get(state, "_subgraph"):
-            return _approval_target(ctx, state)
+            return "approval_node"
         return "tool_node"
-    _pr = _program_route_or(ctx, state, "final_node")
-    if _pr is not None:
-        return _pr
     if not sp.get(state, "_subgraph"):
         decisions = (sp.get(state, "_execution_strategy") or {}).get("latest") or []
         if any(item.get("action") == "switch_strategy" for item in decisions):

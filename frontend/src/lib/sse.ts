@@ -33,8 +33,6 @@ export interface TurnDone {
   cache_read_tokens?: number;
   cache_hit_rate?: number;
   duration_s?: number;
-  program?: ChatJsonResponse["program"];
-  auto_program?: ChatJsonResponse["auto_program"];
 }
 
 export interface TurnPending {
@@ -104,8 +102,6 @@ export async function runTurn(
       cache_read_tokens: data.cache_read_tokens,
       cache_hit_rate: data.cache_hit_rate,
       duration_s: data.duration_s,
-      program: data.program,
-      auto_program: data.auto_program,
     };
   }
 
@@ -221,7 +217,5 @@ export async function runTurn(
     cache_read_tokens: doneEvt?.cache_read_tokens,
     cache_hit_rate: doneEvt?.cache_hit_rate,
     duration_s: doneEvt?.duration_s,
-    program: doneEvt?.program,
-    auto_program: doneEvt?.auto_program,
   };
 }

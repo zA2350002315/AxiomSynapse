@@ -358,8 +358,6 @@ def _done_fields(result: dict) -> dict:
         "input_tokens": result.get("input_tokens"),
         "cache_read_tokens": result.get("cache_read_tokens"),
         "cache_hit_rate": result.get("cache_hit_rate"),
-        "program": result.get("program"),
-        "auto_program": result.get("auto_program"),
     }
 
 async def handle_resume(request: Request, ctx=Depends(get_auth_ctx)):
@@ -388,8 +386,4 @@ from app.api.chat_control import (  # noqa: E402, F401
     handle_stop,
     handle_tools,
     handle_trace,
-)
-from app.api.program import (  # noqa: E402, F401
-    handle_program,
-    handle_program_post,
 )

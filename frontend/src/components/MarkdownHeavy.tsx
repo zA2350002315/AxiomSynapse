@@ -5,6 +5,51 @@ import rehypeHighlight from "rehype-highlight";
 import { useUi } from "../store/ui";
 import { AppRenderer } from "./AppRenderer";
 import { Copy, Check, Download } from "../lib/icons";
+import { FileText, Folder } from "lucide-react";
+
+const FILE_EXT_RE = /\.(?:md|markdown|mdx|html?|css|scss|less|js|jsx|mjs|cjs|ts|tsx|py|json|jsonl|ya?ml|toml|txt|log|csv|sql|sh|bash|zsh|bat|cmd|ps1|xml|ini|cfg|conf|env|rs|go|java|kt|c|cpp|cc|h|hpp|vue|svelte|svg|png|jpe?g|gif|webp|pdf)$/i;
+
+/** 判断 href 是否为本地文件/目录链接（file:// 或相对本地路径），拦截后在右侧工作台直接打开 */
+export function isLocalFileHref(href?: string): boolean {
+  if (!href) return false;
+  const trimmed = href.trim();
+  if (!trimmed || trimmed.startsWith("#")) return false;
+  if (/^file:\/\//i.test(trimmed)) return true;
+  if (/^(?:https?|mailto|tel|data|javascript|blob):/i.test(trimmed)) return false;
+  if (/^[A-Za-z]:[\\/]/.test(trimmed)) return true;
+  const clean = trimmed.split(/[?#]/)[0];
+  return FILE_EXT_RE.test(clean) || /[\\/]/.test(clean);
+}
+
+/** 规范化本地链接路径（解码 URI、去除 file:/// 前缀和行号锚点） */
+export function normalizeLocalPath(href: string): string {
+  let s = href.trim().split(/[?#]/)[0];
+  try {
+    s = decodeURIComponent(s);
+  } catch { /* keep raw */ }
+  s = s.replace(/^file:\/\/\/?/i, "");
+  if (/^\/[A-Za-z]:/.test(s)) s = s.slice(1);
+  return s;
+}
+
+/** 判断行内 code 文本是否像本地文件或目录路径（如 `C:\AMS\workspace_audit.md`、`agent-loop.html`、`.scratch\render`） */
+export function looksLikeFilePath(raw: string): "file" | "dir" | null {
+  const s = raw.trim();
+  if (!s || s.length > 220 || /\s/.test(s)) return null;
+  if (/^(?:https?|ftp|mailto|ws|wss):\/\//i.test(s)) return null;
+  if (/^[0-9]+(?:[/.][0-9]+)+$/.test(s)) return null; // 排除版本号/比例如 1/2、3.14
+  if (/^\.[a-z0-9]{1,8}$/i.test(s)) return null; // 排除纯扩展名如 .py / .html / .md
+  if (/^[A-Za-z]:[\\/][^\s<>"'|?*]+$/.test(s)) {
+    return FILE_EXT_RE.test(s) ? "file" : "dir";
+  }
+  if (FILE_EXT_RE.test(s) && /^[\w.@\-\\/]+$/.test(s)) {
+    return "file";
+  }
+  if (/^(?:\.\.?[\\/])?\.?[\w@\-]+(?:[\\/][\w.@\-]+)+$/.test(s) && !s.startsWith("v")) {
+    return FILE_EXT_RE.test(s) ? "file" : "dir";
+  }
+  return null;
+}
 
 let mermaidPromise: Promise<any> | null = null;
 function loadMermaid(): Promise<any> {
@@ -194,6 +239,28 @@ const MarkdownComponents = {
     if (!inline && mermaidMatch) {
       return <MermaidBlock code={extractCodeText(children)} />;
     }
+    const rawText = extractCodeText(children);
+    const isInlineCode = inline === true || (!className && !rawText.includes("\n"));
+    if (isInlineCode) {
+      const pathKind = looksLikeFilePath(rawText);
+      if (pathKind) {
+        const targetPath = normalizeLocalPath(rawText);
+        return (
+          <button
+            type="button"
+            className="md-file-chip"
+            title={`点击在右侧工作台打开：${targetPath}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              useUi.getState().openFileInDock(targetPath);
+            }}
+          >
+            {pathKind === "dir" ? <Folder size={11} className="md-file-chip-ic" /> : <FileText size={11} className="md-file-chip-ic" />}
+            <code>{children}</code>
+          </button>
+        );
+      }
+    }
     return <code className={className}>{children}</code>;
   },
   pre: ({ children, className }: { children?: React.ReactNode; className?: string }) => {
@@ -215,11 +282,30 @@ const MarkdownComponents = {
       />
     );
   },
-  a: ({ href, children }: { href?: string; children?: React.ReactNode }) => (
-    <a href={href} target="_blank" rel="noreferrer">
-      {children}
-    </a>
-  ),
+  a: ({ href, children }: { href?: string; children?: React.ReactNode }) => {
+    if (isLocalFileHref(href)) {
+      const targetPath = normalizeLocalPath(href!);
+      return (
+        <a
+          href={href}
+          className="md-file-link"
+          title={`点击在右侧工作台打开：${targetPath}`}
+          onClick={(e) => {
+            e.preventDefault();
+            useUi.getState().openFileInDock(targetPath);
+          }}
+        >
+          <FileText size={12} className="md-file-link-ic" />
+          <span>{children}</span>
+        </a>
+      );
+    }
+    return (
+      <a href={href} target="_blank" rel="noreferrer">
+        {children}
+      </a>
+    );
+  },
 };
 
 /** 助手消息的 Markdown 渲染：GFM 表格/列表/代码块 + 语法高亮 + 图片点击放大 + 代码复制

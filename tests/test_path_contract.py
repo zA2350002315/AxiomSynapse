@@ -21,6 +21,7 @@ class TestPathContract:
 
     def test_relative_path_absolutized_for_input_tool(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)  # 引擎 cwd = tmp
+        monkeypatch.setenv("SA_WORKDIR", str(tmp_path))
         real = tmp_path / "wf.json"
         real.write_text("{}", encoding="utf-8")
         args = {"workflow_path": "wf.json"}
@@ -54,6 +55,7 @@ class TestPathContract:
 
     def test_paths_list_normalized(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("SA_WORKDIR", str(tmp_path))
         real = tmp_path / "img.png"
         real.write_bytes(b"x")
         args = {"paths": ["img.png", "https://x.com/a"]}

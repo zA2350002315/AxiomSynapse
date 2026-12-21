@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Brain, Wrench, Check, X, ChevronDown, ChevronRight, Clock } from "../../lib/icons";
+import { Check, X, ChevronDown, ChevronRight } from "../../lib/icons";
 import { useTrace } from "../../store/trace";
 import { currentExecution } from "../../lib/execution";
 
@@ -16,6 +16,12 @@ type Step = {
 
 const EMPTY_EVENTS: never[] = [];
 
+/**
+ * Codex-style minimalist execution disclosure:
+ * - Zero heavy box border or card chrome
+ * - Quiet single-line muted trigger ("已思考 · 调用 3 次工具 · 4.2s ›")
+ * - Expands into a clean left-rail list of tool & thinking steps
+ */
 export function ExecutionTimeline({
   thinking,
   tools,
@@ -48,7 +54,7 @@ export function ExecutionTimeline({
             id: `tool-${idx++}`,
             type: "tool",
             title: t?.name || e.tool.name,
-            preview: open ? previewArgs(t?.args ?? e.tool?.args) : "",
+            preview: previewArgs(t?.args ?? e.tool?.args),
             detail: open ? formatArgs(t?.args ?? e.tool?.args) : "",
             ok: t?.ok ?? e.status === "ok",
             dur: t?.dur ?? e.duration_ms,
@@ -57,21 +63,21 @@ export function ExecutionTimeline({
         } else if (e.node === "think_node" || e.node === "reasoning" || e.node === "planner") {
           if (thinkIdx < thinkArr.length) {
             const text = thinkArr[thinkIdx++];
-            result.push({ id: `think-${idx++}`, type: "thinking", title: "思考", preview: (text || "").slice(0, 60), detail: text });
+            result.push({ id: `think-${idx++}`, type: "thinking", title: "思考", preview: (text || "").slice(0, 72), detail: text });
           }
         }
       }
       while (thinkIdx < thinkArr.length) {
         const text = thinkArr[thinkIdx++];
-        result.push({ id: `think-${idx++}`, type: "thinking", title: "思考", preview: (text || "").slice(0, 60), detail: text });
+        result.push({ id: `think-${idx++}`, type: "thinking", title: "思考", preview: (text || "").slice(0, 72), detail: text });
       }
       while (toolIdx < toolArr.length) {
         const t = toolArr[toolIdx++];
-        result.push({ id: `tool-${idx++}`, type: "tool", title: t?.name || "unknown", preview: open ? previewArgs(t?.args) : "", detail: open ? formatArgs(t?.args) : "", ok: t?.ok, dur: t?.dur, error: t?.error });
+        result.push({ id: `tool-${idx++}`, type: "tool", title: t?.name || "unknown", preview: previewArgs(t?.args), detail: open ? formatArgs(t?.args) : "", ok: t?.ok, dur: t?.dur, error: t?.error });
       }
     } else {
       for (const text of thinkArr) {
-        result.push({ id: `think-${idx++}`, type: "thinking", title: "思考", preview: (text || "").slice(0, 60), detail: text });
+        result.push({ id: `think-${idx++}`, type: "thinking", title: "思考", preview: (text || "").slice(0, 72), detail: text });
       }
       for (const t of toolArr) {
         result.push({ id: `tool-${idx++}`, type: "tool", title: t?.name || "unknown", preview: previewArgs(t?.args), detail: formatArgs(t?.args), ok: t?.ok, dur: t?.dur, error: t?.error });
@@ -85,83 +91,82 @@ export function ExecutionTimeline({
   const failCount = steps.filter((s) => s.ok === false).length;
   const totalDur = toolSteps.reduce((sum, s) => sum + (s.dur || 0), 0);
 
-  const toolGroups = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const t of toolSteps) {
-      const key = friendlyToolLabel(t.title);
-      map.set(key, (map.get(key) || 0) + 1);
-    }
-    return Array.from(map.entries()).slice(0, 3);
-  }, [toolSteps]);
-
   if (steps.length === 0) {
     if (!streaming) return null;
     return (
-      <div className="exec-process">
-        <div className="exec-process-header" style={{ cursor: "default" }}>
-          <span className="exec-process-summary">
-            <span className="exec-process-live">思考中…</span>
-          </span>
+      <div className="codex-trace">
+        <div className="codex-trace-live">
+          <span className="codex-trace-dot" />
+          <span>思考中…</span>
         </div>
       </div>
     );
   }
 
-  const toolSummary = toolGroups.length > 0
-    ? toolGroups.map(([name, count]) => count > 1 ? `${name}${count}` : name).join(" · ")
-    : "";
+  const parts: string[] = [];
+  if (streaming) {
+    const latest = steps[steps.length - 1];
+    parts.push(latest.type === "tool" ? `正在执行 ${friendlyToolLabel(latest.title)}…` : "思考中…");
+  } else {
+    if (thinkCount > 0) parts.push(`思考 ${thinkCount} 段`);
+    if (toolSteps.length > 0) parts.push(`调用 ${toolSteps.length} 次工具`);
+    if (totalDur > 0) parts.push(fmtDur(totalDur));
+  }
 
   return (
-    <div className="exec-process">
-      <button className="exec-process-header" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span className="exec-process-summary">
-          {toolSummary && <span className="exec-process-chip"><Wrench size={11} /> {toolSummary}</span>}
-          {thinkCount > 0 && <span className="exec-process-chip"><Brain size={11} /> 思考{thinkCount}段</span>}
-          {totalDur > 0 && !streaming && (
-            <span className="exec-process-chip dur"><Clock size={10} /> {totalDur < 1000 ? `${totalDur}ms` : `${(totalDur / 1000).toFixed(1)}s`}</span>
-          )}
-          {failCount > 0 && <span className="exec-process-chip err"><X size={11} /> {failCount}失败</span>}
-
-        </span>
-        <span className="exec-process-toggle">
-          {open ? "收起" : "过程"} {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+    <div className={`codex-trace${open ? " is-open" : ""}`}>
+      <button
+        type="button"
+        className="codex-trace-trigger"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        {streaming && <span className="codex-trace-dot" />}
+        <span className="codex-trace-summary">{parts.join(" · ")}</span>
+        {failCount > 0 && <span className="codex-trace-fail">{failCount} 项失败</span>}
+        <span className="codex-trace-chev">
+          {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
         </span>
       </button>
 
       {open && (
-        <div className="exec-process-list">
+        <div className="codex-trace-rail">
           {steps.map((s) => {
             const isStepOpen = expandedStep === s.id;
-            const hasDetail = !!(s.detail && s.detail.length > 60);
+            const hasDetail = !!(s.detail && s.detail.trim());
             return (
-              <div key={s.id} className={"exec-proc-step" + (s.ok === false ? " err" : "") + (s.ok === undefined ? " active" : "")}>
-                <div className="exec-proc-step-head">
-                  <span className={"exec-proc-icon " + s.type}>
-                    {s.type === "thinking" ? <Brain size={10} /> : <Wrench size={10} />}
+              <div key={s.id} className={`codex-trace-step${s.ok === false ? " err" : ""}`}>
+                <button
+                  type="button"
+                  className="codex-trace-row"
+                  disabled={!hasDetail}
+                  onClick={() => hasDetail && setExpandedStep(isStepOpen ? null : s.id)}
+                >
+                  <span className={`codex-trace-st ${s.type === "thinking" ? "think" : s.ok === false ? "err" : "ok"}`}>
+                    {s.type === "thinking" ? "·" : s.ok === false ? <X size={11} /> : <Check size={11} />}
                   </span>
-                  <span className="exec-proc-name">{s.type === "tool" ? friendlyToolLabel(s.title) : "思考"}</span>
-                  {s.dur !== undefined && (
-                    <span className="exec-proc-dur"><Clock size={9} />{s.dur < 1000 ? `${s.dur}ms` : `${(s.dur / 1000).toFixed(1)}s`}</span>
+                  <span className="codex-trace-name">
+                    {s.type === "tool" ? friendlyToolLabel(s.title) : "思考"}
+                  </span>
+                  {!isStepOpen && s.preview && (
+                    <span className="codex-trace-preview">{s.preview}</span>
                   )}
-                  {s.ok !== undefined && (
-                    <span className={"exec-proc-status " + (s.ok ? "ok" : "err")}>
-                      {s.ok ? <Check size={10} /> : <X size={10} />}
-                    </span>
+                  {s.dur !== undefined && (
+                    <span className="codex-trace-dur">{fmtDur(s.dur)}</span>
                   )}
                   {hasDetail && (
-                    <button className="exec-proc-expand" onClick={() => setExpandedStep(isStepOpen ? null : s.id)}>
+                    <span className="codex-trace-row-chev">
                       {isStepOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-                    </button>
+                    </span>
                   )}
-                </div>
-                {!isStepOpen && s.preview && <div className="exec-proc-preview">{s.preview}…</div>}
-                {s.error && <div className="exec-proc-error">{s.error}</div>}
+                </button>
+                {s.error && <div className="codex-trace-err-line">{s.error}</div>}
                 {isStepOpen && s.detail && (
-                  <div className="exec-proc-detail">
+                  <div className="codex-trace-detail">
                     {s.type === "thinking" ? (
-                      <div className="exec-proc-thinking">{s.detail}</div>
+                      <div className="codex-trace-thinking">{s.detail}</div>
                     ) : (
-                      <pre className="exec-proc-args"><code>{s.detail}</code></pre>
+                      <pre className="codex-trace-code"><code>{s.detail}</code></pre>
                     )}
                   </div>
                 )}
@@ -174,31 +179,40 @@ export function ExecutionTimeline({
   );
 }
 
+function fmtDur(ms: number): string {
+  return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
 function friendlyToolLabel(name: string): string {
   const n = name.toLowerCase();
   if (n.includes("search") || n.includes("tavily") || n.includes("web") || n.includes("http")) return "联网搜索";
-  if (n.includes("scan") || n.includes("disk") || n.includes("junk")) return "扫描磁盘";
   if (n.includes("read")) return "读取文件";
   if (n.includes("write") || n.includes("save")) return "写入文件";
   if (n.includes("bash") || n.includes("shell") || n.includes("cmd") || n.includes("powershell") || n.includes("exec")) return "执行命令";
-  if (n.includes("edit") || n.includes("code")) return "编辑代码";
-  if (n.includes("db") || n.includes("database") || n.includes("sql")) return "查询数据库";
-  if (n.includes("git")) return "Git 操作";
-  if (n.includes("remember") || n.includes("memory")) return "写入记忆";
+  if (n.includes("edit")) return "编辑代码";
+  if (n.includes("glob") || n.includes("grep")) return "检索文件";
+  if (n.includes("db") || n.includes("sql")) return "查询数据库";
+  if (n.includes("git")) return "Git";
+  if (n.includes("remember") || n.includes("memory") || n.includes("recall")) return "记忆";
   return name.replace(/[_-]+/g, " ");
 }
 
 function previewArgs(args: unknown): string {
   if (!args) return "";
   if (typeof args === "object") {
+    const obj = args as Record<string, unknown>;
+    const primary = obj.path ?? obj.command ?? obj.pattern ?? obj.query ?? obj.url;
+    if (typeof primary === "string" && primary.trim()) {
+      return primary.length > 56 ? primary.slice(0, 56) + "…" : primary;
+    }
     try {
-      return Object.entries(args as Record<string, unknown>)
+      return Object.entries(obj)
         .slice(0, 2)
-        .map(([k, v]) => `${k}=${typeof v === "string" ? (v.length > 20 ? v.slice(0, 20) + "…" : v) : JSON.stringify(v)}`)
+        .map(([k, v]) => `${k}=${typeof v === "string" ? (v.length > 24 ? v.slice(0, 24) + "…" : v) : JSON.stringify(v)}`)
         .join(" ");
-    } catch { return String(args).slice(0, 40); }
+    } catch { return String(args).slice(0, 48); }
   }
-  return String(args).slice(0, 40);
+  return String(args).slice(0, 48);
 }
 
 function formatArgs(args: unknown): string {

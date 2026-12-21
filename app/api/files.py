@@ -110,12 +110,25 @@ async def handle_file_read(request: Request, ctx=Depends(get_auth_ctx)):
 
     def _read():
         root = _workdir().resolve()
+        cwd_root = Path.cwd().resolve()
+        allowed_roots = [root] if cwd_root == root else [root, cwd_root]
         try:
-            target = (root / raw).resolve() if not Path(raw).is_absolute() else Path(raw).resolve()
+            if Path(raw).is_absolute():
+                target = Path(raw).resolve()
+            else:
+                target = (root / raw).resolve()
+                if not target.exists() and cwd_root != root:
+                    alt = (cwd_root / raw).resolve()
+                    if alt.exists():
+                        target = alt
         except (OSError, ValueError):
             return fail(400, f"路径无效：{raw}", "INVALID_PARAM")
-        if not target.is_relative_to(root):
+        if not any(target.is_relative_to(r) for r in allowed_roots):
             return fail(403, "仅允许预览当前工作目录内的文件", "FORBIDDEN")
+        if target.is_dir():
+            return ok({"path": str(target), "name": target.name or str(target),
+                       "size": 0, "ext": "", "is_dir": True,
+                       "binary": False, "truncated": False, "content": ""})
         if not target.is_file():
             return fail(404, f"文件不存在：{raw}", "NOT_FOUND")
         try:
@@ -124,11 +137,11 @@ async def handle_file_read(request: Request, ctx=Depends(get_auth_ctx)):
             truncated = size > 204800
             if b"\x00" in raw_bytes:
                 return ok({"path": str(target), "name": target.name, "size": size,
-                           "ext": target.suffix.lstrip(".").lower(),
+                           "ext": target.suffix.lstrip(".").lower(), "is_dir": False,
                            "binary": True, "truncated": False, "content": ""})
             text = raw_bytes[:204800].decode("utf-8", errors="replace")
             return ok({"path": str(target), "name": target.name, "size": size,
-                       "ext": target.suffix.lstrip(".").lower(),
+                       "ext": target.suffix.lstrip(".").lower(), "is_dir": False,
                        "binary": False, "truncated": truncated, "content": text})
         except OSError as exc:
             return fail(500, f"读取文件失败：{exc}", "INTERNAL_ERROR")
