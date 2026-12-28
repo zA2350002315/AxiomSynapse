@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { useConsole } from "../../store/console";
 import { toast, useUi } from "../../store/ui";
-import { XiaoE } from "../XiaoE";
 import { ModelSelector } from "../input/ModelSelector";
 import { ContextSettings } from "../input/ContextSettings";
 import { ApprovalModeSelector } from "../input/ApprovalModeSelector";
 import { fetchModelsConfig, fetchSettings, saveDefaultModel } from "../../lib/api";
 import type { ModelsConfig } from "../../types";
-import { ArrowUp, Brain, Code, FolderOpen, Layers, MessageSquare, Sparkles } from "../../lib/icons";
+import { ArrowUp, Brain, Code, FolderOpen, Layers, MessageSquare } from "../../lib/icons";
 import { useConnectionStatus } from "../../hooks/useConnectionStatus";
 
 const QUICK_STARTS = [
@@ -103,23 +102,15 @@ export function EmptyState() {
   };
 
   return (
-    <div className="hello">
-      <div className="workspace-kicker"><span className="workspace-status-dot" />工作空间</div>
-      <div className="hello-mascot">
-        <span className="mascot-orbit" aria-hidden="true" />
-        <span className="mascot-orbit mascot-orbit-secondary" aria-hidden="true" />
-        <XiaoE state="idle" size={72} />
-        <span className="mascot-spark" aria-hidden="true"><Sparkles size={14} /></span>
-      </div>
+    <div className="hello hello-minimal">
       <h1 className="hello-title">今天想完成什么？</h1>
-      <p className="hello-description">描述你的目标，小 E 会和你一起推进。</p>
       <div className="task-composer">
         <textarea
           id="msgInput"
           ref={taRef}
           className="task-input"
           aria-label="描述你的任务"
-          placeholder="有什么想一起完成的？"
+          placeholder="描述你的任务或问题…"
           value={text}
           onChange={(e) => { setText(e.target.value); autoSize(); }}
           onKeyDown={(e) => {
@@ -156,17 +147,16 @@ export function EmptyState() {
           </button>
         </div>
       </div>
-      <div className="composer-help"><span><kbd>Enter</kbd> 发送 · <kbd>Shift + Enter</kbd> 换行</span><span className={isConnected ? "workspace-online" : "workspace-offline"}><i />{isConnected ? "工作空间已连接" : "等待服务连接"}</span></div>
-      {!settingsModel && <div className="workspace-setup"><Brain size={16} /><span>连接一个聊天模型，开始你的第一个任务。</span><button onClick={() => useUi.getState().openSettings()}>配置模型 <ArrowUp size={13} /></button></div>}
-      <div className="quick-starts" aria-label="快捷任务">
-        {QUICK_STARTS.map(({ icon: Icon, title, description, mode: nextMode, prompt }) => (
-          <button className="quick-start" key={title} onClick={() => {
+      {!settingsModel && <div className="workspace-setup"><Brain size={16} /><span>连接一个聊天模型以开始对话。</span><button onClick={() => useUi.getState().openSettings()}>配置模型 <ArrowUp size={13} /></button></div>}
+      <div className="quick-starts quick-starts-pills" aria-label="快捷任务">
+        {QUICK_STARTS.map(({ icon: Icon, title, mode: nextMode, prompt }) => (
+          <button className="quick-pill" key={title} onClick={() => {
             setText(prompt);
             setMode(nextMode);
             requestAnimationFrame(() => { autoSize(); taRef.current?.focus(); });
           }}>
-            <span className="quick-start-icon"><Icon size={18} /></span>
-            <strong>{title}</strong><small>{description}</small><ArrowUp size={15} className="quick-start-arrow" />
+            <Icon size={13} />
+            <span>{title}</span>
           </button>
         ))}
       </div>

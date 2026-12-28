@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from "react";
+import { MoreHorizontal } from "lucide-react";
 import { Button } from "../ui";
-import { XiaoE, XIAOE_STATE_LABEL } from "../XiaoE";
+import { XIAOE_STATE_LABEL } from "../XiaoE";
 import { Menu, Trash2, Sun, Moon, Zap, Database, Download, HardDrive, ChevronDown, AlertTriangle, Terminal, Search, ListTodo, Layers } from "../../lib/icons";
 import { useUi } from "../../store/ui";
 import type { XiaoEState } from "../XiaoE";
@@ -40,59 +41,52 @@ export function ChatTop({
   const setExecutionOpen = useUi((s) => s.setExecutionOpen);
   const dockOpen = useUi((s) => s.dockOpen);
   const toggleDock = useUi((s) => s.toggleDock);
-  const stateLabel =
-    xeState === "idle" ? "准备就绪" : xeState === "error"
-      ? XIAOE_STATE_LABEL[xeState]
-      : XIAOE_STATE_LABEL[xeState] + "…";
-  const fmtTok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 
+  const fmtTok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
   const pct = ctxStats?.usage_pct ?? 0;
   const ctxLevel = pct >= 90 ? "hot" : pct >= 70 ? "warm" : pct >= 40 ? "cool" : "ok";
   const ctxTitle = ctxStats
-    ? `上下文用量：${ctxStats.current_tokens.toLocaleString()} / ${ctxStats.budget.toLocaleString()} token（${pct}%）` +
-      (ctxStats.compress_count > 0 ? `\n已压缩 ${ctxStats.compress_count} 次` : "") +
-      (ctxStats.last_compress ? `\n上次压缩：${ctxStats.last_compress.before_tokens.toLocaleString()}→${ctxStats.last_compress.after_tokens.toLocaleString()} token` : "")
+    ? `上下文用量：${ctxStats.current_tokens.toLocaleString()} / ${ctxStats.budget.toLocaleString()} token（${pct}%）`
     : "上下文用量";
 
   const [showCompress, setShowCompress] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const moreRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
-    if (!showCompress) return;
+    if (!showCompress && !moreOpen) return;
     const handler = (e: MouseEvent) => {
-      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+      if (showCompress && popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
         setShowCompress(false);
+      }
+      if (moreOpen && moreRef.current && !moreRef.current.contains(e.target as Node)) {
+        setMoreOpen(false);
       }
     };
     document.addEventListener("mousedown", handler);
     return () => document.removeEventListener("mousedown", handler);
-  }, [showCompress]);
-
-  const [pulseKey, setPulseKey] = useState(0);
-  const prevCompress = useRef(0);
-  useEffect(() => {
-    const cur = ctxStats?.compress_count ?? 0;
-    if (cur > prevCompress.current && prevCompress.current > 0) {
-      setPulseKey((k) => k + 1);
-    }
-    prevCompress.current = cur;
-  }, [ctxStats?.compress_count]);
+  }, [showCompress, moreOpen]);
 
   const history = ctxStats?.compress_history ?? [];
+  const showActiveDot = xeState !== "idle";
 
   return (
-    <div className="chat-top" data-agent-state={xeState}>
+    <div className="chat-top chat-top-minimal" data-agent-state={xeState}>
       <div className="chat-title">
-        <Button variant="ghost" size="icon" icon={<Menu />} onClick={onToggleSb} title="会话列表" />
-        <XiaoE state={xeState} size={48} />
+        <Button variant="ghost" size="icon" icon={<Menu />} onClick={onToggleSb} title="侧边栏" />
         <div className="chat-title-txt">
           <div className="chat-title-name">{title}</div>
-          <div className={"xe-state-label" + (xeState === "error" ? " err" : "")}>{stateLabel}</div>
+          {showActiveDot && (
+            <span className={"chat-status-chip" + (xeState === "error" ? " err" : "")}>
+              <i />
+              {XIAOE_STATE_LABEL[xeState]}
+            </span>
+          )}
         </div>
       </div>
+
       <div className="chat-top-actions">
-        <button className="command-trigger" onClick={openCommandPalette} title="搜索命令（Ctrl+K）">
-          <Search size={14} /><span>搜索命令</span><kbd>Ctrl K</kbd>
-        </button>
         {busyTitle && (
           <button
             className="busy-pill"
@@ -100,37 +94,31 @@ export function ChatTop({
             title={`点击跳回「${busyTitle}」查看生成进度`}
           >
             <span className="busy-dot" />
-            「{busyTitle}」生成中…
+            {busyTitle}
           </button>
         )}
-        {/* 上下文用量进度条 */}
+
         {ctxStats && ctxStats.current_tokens > 0 && (
           <div className="ctx-bar-wrap" ref={popoverRef}>
             <div className={"ctx-bar " + ctxLevel} title={ctxTitle}>
-              <HardDrive size={12} />
-              <div className="ctx-bar-track">
-                <div className="ctx-bar-fill" style={{ width: `${Math.min(pct, 100)}%` }} />
-              </div>
+              <HardDrive size={11} />
               <span className="ctx-bar-text">{pct}%</span>
               {ctxStats.near_budget && (
-                <span className="ctx-bar-warn" title="接近预算上限，即将触发压缩">
+                <span className="ctx-bar-warn" title="接近预算上限">
                   <AlertTriangle size={11} />
                 </span>
               )}
               {ctxStats.compress_count > 0 && (
                 <button
-                  className={"ctx-bar-compress" + (pulseKey > 0 ? " pulse" : "")}
-                  key={pulseKey}
+                  className="ctx-bar-compress"
                   aria-expanded={showCompress}
                   onClick={(e) => { e.stopPropagation(); setShowCompress((v) => !v); }}
-                  title={`已压缩 ${ctxStats.compress_count} 次，点击查看详情`}
                 >
-                  🗜{ctxStats.compress_count}
+                  {ctxStats.compress_count}
                   <ChevronDown size={9} />
                 </button>
               )}
             </div>
-            {/* 压缩历史弹层 */}
             {showCompress && (
               <div className="ctx-compress-popover">
                 <div className="ctx-compress-header">
@@ -141,68 +129,99 @@ export function ChatTop({
                   <div className="ctx-compress-empty">暂无压缩记录</div>
                 ) : (
                   <div className="ctx-compress-list">
-                    {history.slice().reverse().slice(0, 10).map((h, i) => {
-                      const saved = h.before_tokens - h.after_tokens;
-                      const savedPct = h.before_tokens > 0 ? Math.round((saved / h.before_tokens) * 100) : 0;
-                      return (
-                        <div key={i} className="ctx-compress-item">
-                          <div className="ctx-compress-item-top">
-                            <span className="ctx-compress-time">
-                              {new Date(h.ts * 1000).toLocaleTimeString()}
-                            </span>
-                            <span className="ctx-compress-saved">-{savedPct}%</span>
-                          </div>
-                          <div className="ctx-compress-item-bar">
-                            <div className="ctx-compress-item-before" style={{ width: "100%" }} />
-                            <div
-                              className="ctx-compress-item-after"
-                              style={{ width: `${Math.max(5, (h.after_tokens / Math.max(h.before_tokens, 1)) * 100)}%` }}
-                            />
-                          </div>
-                          <div className="ctx-compress-item-detail">
-                            {fmtTok(h.before_tokens)} → {fmtTok(h.after_tokens)} tok
-                            {h.dropped_msgs > 0 && ` · 丢弃 ${h.dropped_msgs} 条`}
-                            {h.summary_len > 0 && ` · 摘要 ${fmtTok(h.summary_len)} tok`}
-                          </div>
+                    {history.slice().reverse().slice(0, 10).map((h, i) => (
+                      <div key={i} className="ctx-compress-item">
+                        <div className="ctx-compress-item-detail">
+                          {fmtTok(h.before_tokens)} → {fmtTok(h.after_tokens)} tok
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
-                {ctxStats.last_compress && (
-                  <div className="ctx-compress-footer">
-                    上次压缩：{fmtTok(ctxStats.last_compress.before_tokens)} → {fmtTok(ctxStats.last_compress.after_tokens)} tok
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
             )}
           </div>
         )}
+
         {cost.tok > 0 && (
           <span
             className="cost-pill"
             title={
               cost.pct != null
-                ? `本对话累计消耗：${cost.tok.toLocaleString()} tok · ${cost.rounds} 轮 LLM 调用 · 缓存命中 ${cost.pct}%`
-                : cost.warming
-                  ? `本对话累计消耗：${cost.tok.toLocaleString()} tok · 首轮冷启动已写入 Prompt 缓存，下轮起命中`
-                  : `本对话累计消耗：${cost.tok.toLocaleString()} tok · ${cost.rounds} 轮 LLM 调用`
+                ? `累计消耗 ${cost.tok.toLocaleString()} tok · 缓存命中 ${cost.pct}%`
+                : `累计消耗 ${cost.tok.toLocaleString()} tok`
             }
           >
-            <Zap size={12} /> {fmtTok(cost.tok)}
-            {cost.pct != null ? (
-              <> · <Database size={12} /> {cost.pct}%</>
-            ) : cost.warming ? (
-              <> · <Database size={12} /> 预热</>
-            ) : null}
+            <Zap size={11} /> {fmtTok(cost.tok)}
+            {cost.pct != null && <> · <Database size={11} /> {cost.pct}%</>}
           </span>
         )}
-        <Button variant="ghost" size="sm" icon={<Layers />} onClick={toggleDock} title="右侧同级工作台（Ctrl+\）" ariaExpanded={dockOpen} className={dockOpen ? "dock-toggle-btn active" : "dock-toggle-btn"}>工作台</Button>
-        <Button variant="ghost" size="sm" icon={<ListTodo />} onClick={() => setExecutionOpen(!executionOpen)} title="查看本轮任务与产物" ariaExpanded={executionOpen} disabled={!canClear} className="task-panel-trigger">任务</Button>
-        <Button variant="ghost" size="sm" icon={<Terminal />} onClick={onToggleLog} title="运行日志（Ctrl+`）" />
-        <Button variant="ghost" size="sm" icon={theme === 'dark' ? <Moon /> : <Sun />} onClick={onToggleTheme} title={theme === 'dark' ? '切换到亮色' : '切换到暗色'} />
-        <Button variant="ghost" size="sm" icon={<Download />} onClick={onExport} disabled={!canClear} title="导出为 Markdown">导出</Button>
-        <Button variant="ghost" size="sm" icon={<Trash2 />} onClick={onClear} disabled={!canClear} title="清空">清空</Button>
+
+        <Button variant="ghost" size="icon" icon={<Search />} onClick={openCommandPalette} title="命令面板（Ctrl+K）" />
+        <Button
+          variant="ghost"
+          size="icon"
+          icon={<Layers />}
+          onClick={toggleDock}
+          title="工作台（Ctrl+\）"
+          ariaExpanded={dockOpen}
+          className={dockOpen ? "dock-toggle-btn active" : "dock-toggle-btn"}
+        />
+        <Button
+          variant="ghost"
+          size="icon"
+          icon={theme === "dark" ? <Moon /> : <Sun />}
+          onClick={onToggleTheme}
+          title={theme === "dark" ? "切换到亮色" : "切换到暗色"}
+        />
+
+        <div className="chat-more-wrap" ref={moreRef}>
+          <Button
+            variant="ghost"
+            size="icon"
+            icon={<MoreHorizontal size={16} />}
+            onClick={() => setMoreOpen((v) => !v)}
+            title="更多操作"
+            ariaExpanded={moreOpen}
+          />
+          {moreOpen && (
+            <div className="chat-more-menu" role="menu">
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!canClear}
+                onClick={() => { setExecutionOpen(!executionOpen); setMoreOpen(false); }}
+              >
+                <ListTodo size={14} /> <span>{executionOpen ? "收起任务详情" : "本轮任务详情"}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => { onToggleLog?.(); setMoreOpen(false); }}
+              >
+                <Terminal size={14} /> <span>运行日志</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!canClear}
+                onClick={() => { onExport?.(); setMoreOpen(false); }}
+              >
+                <Download size={14} /> <span>导出 Markdown</span>
+              </button>
+              <div className="chat-more-sep" />
+              <button
+                type="button"
+                role="menuitem"
+                className="danger"
+                disabled={!canClear}
+                onClick={() => { onClear(); setMoreOpen(false); }}
+              >
+                <Trash2 size={14} /> <span>清空当前会话</span>
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

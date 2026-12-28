@@ -1,209 +1,154 @@
 ﻿# AxiomSynapse
 
-**会自己写「固化程序」的个人智能体工作台（Self-Compiling Agent Workbench）。**
+**Rust 原生核心 + 对话/文件双时间线分叉实验室 + Codex 式多栏工作台。**
 
-*Compile verified AI-agent runs into reusable, parameterized, checkable workflows.*
+*A native Rust (`axum` + `tokio` + `rusqlite`) self-hosted Agent workbench with Conversation + Filesystem Dual-Timeline Time-Travel, Concurrent A/B Forking, and a Codex-style multi-pane UI.*
 
-> [快速开始](#快速开始) | [工作原理](#核心机制run-to-program) | [实测基准](#实测基准) | [任务交付与程序复用](./docs/task-lifecycle.md) | [API 参考](./docs/api/README.md) | [贡献指南](./CONTRIBUTING.md)
-
----
-
-## 为什么做 AxiomSynapse？
-
-当前的开源 Agent 工具大多落在两个极端：
-- **纯 ReAct Agent**：每次遇到同类任务都从零探索、反复调用工具、重复消耗大量 Token，且结果不稳定；
-- **静态工作流平台**：必须人工提前拖拽编排好每个节点，无法从日常对话中自然生长。
-
-**AxiomSynapse 走中间路线（Run-to-Program）**：
-1. 第一次你像平常一样自然对话让 Agent 把事做完；
-2. 任务成功且产物校验通过后，引擎自动**蒸馏工具轨迹**（剔除探索性扫描、环境探针、写后自检等噪声）、**提取参数 Schema** 并内联替换脚本路径，沉淀为可复用的确定性程序；
-3. 下次遇到同类需求（即使换了新文件或新参数），模型通过 Prompt 尾部的程序记忆目录自主调用 `program_call` 一次性复用，**动态校验新产物**，首次复用通过后自动毕业为正式可路由程序。
-
-![AxiomSynapse 离线程序复用流程演示，使用脚本模型](docs/assets/program-reuse-demo.gif)
-
-```bash
-python scripts/run_golden.py --demo
-```
+> [核心亮点](#核心亮点) | [双时间线分叉实验室](#双时间线分叉对比实验室) | [快速开始](#快速开始) | [架构设计](#架构设计) | [开发路线](#路线图)
 
 ---
 
-## 核心机制：Run-to-Program
+## 核心亮点
+
+### 1. 对话 + 文件双时间线「分叉对比实验室」（Fork Lab）
+大多数 AI 编码工具只能“单线往前跑”，改歪了只能重来，想比对两种方案或多模型效果只能串行试错。
+
+AxiomSynapse 在 Rust 引擎层内置了**内容寻址文件快照（SHA-256 Blob Store）与 SQLite 会话检查点联动机制**：
+- **双时间线自动快照**：每轮对话前后自动记录「当前对话历史 + 当前工作区文件清单」，也支持随时手动打快照。
+- **一键时间旅行还原**：任选历史快照，**对话上下文与本地工作区文件原子同步回滚**到那一刻。
+- **双分支并发赛马（A/B Fork）**：从任意快照分叉出 2 个独立隔离沙箱（可分别指定不同模型或不同思路提示词），由 `tokio::spawn` 真正并发执行。
+- **同屏 Diff 对比 & 一键采纳**：右侧 `Fork Lab` 面板并排展示两套方案的回答、耗时、Token、以及逐文件 Unified Diff，点一下「采纳此方案到工作区」即可直接落盘。
+
+### 2. 纯 Rust 原生 Agent 引擎（`rust-core/`）
+不套壳 LangChain / LangGraph，纯 Rust 编写（`axum` + `tokio` + `reqwest` + `rusqlite`）：
+- **极速启动、低内存、可嵌桌面端**：毫秒级启动，内置 SQLite（零外部数据库依赖），同时作为库 crate（`synapse_core`）可直接嵌入 `src-tauri/` 打包为单文件桌面应用。
+- **原生异步工具集**：内置 `read_file`、`write_file`、`edit_file`、`glob`、`grep`、`shell`，支持 SSE 逐字流式与思考过程（reasoning）流式输出。
+- **三档实时审批权限（HITL）**：输入区底部直接切换，即时生效：
+  - `始终审批`（`strict`）：每次工具调用前均暂停确认
+  - `默认权限`（`default`）：只读自动放行，敏感写入/命令前审批
+  - `完全控制`（`full`）：免审批直接执行，适合受信任的本地工作区
+
+### 3. Codex 式极简多栏工作台
+- **极简对话区**：无边框平铺正文、静默左侧细竖线执行过程折叠条、悬停纯图标操作栏。
+- **聊天路径直达右侧面板**：对话中出现的本地文件路径与目录（如 `workspace_audit.md`、`src/main.rs`）自动识别为可点击链接，点一下直接在右侧 `Open File` 面板打开（`.md` 文件默认 Markdown 渲染预览，支持源码/编辑一键切换）。
+- **平铺多栏 Workspace Dock**：支持右边缘拖出分屏与快捷键，内置 7 个原生面板：`Review`（Git Diff）、`Open File`、`Terminal`、`Browser`、`Side Question`、`Fork Lab`、`Plugins`。
+
+---
+
+## 双时间线分叉对比实验室
 
 ```text
-用户需求 ──▶ 首次执行（标准 Agent 主循环：探索 + 工具执行 + 产出文件）
-                │
-                ▼ 自动轨迹蒸馏 & 智能参数化（零手动保存）
-         剔除探索性 glob / 环境探针 / 写后自检 read_file
-         提取 input_schema · 内联替换 shell/python 脚本路径 · 参数化 done 模板
-         按 (工具链, 参数集合) 结构去重，原地强化
-                │
-                ▼ 下次同类任务（Prompt 尾部注入程序记忆目录，不破坏前缀缓存）
-         模型调用 program_call(program_id, arguments={...})
-                │
-                ├─▶ 动态产物验收（校验新文件存在且非空）──▶ 首次通过自动毕业（重启保留）
-                └─▶ 工具契约变化 / 验收失败 ──▶ 安全停用并回退主循环，绝不盲目重放写入
+当前工作区 + 会话历史
+        │
+        ▼ 自动/手动双时间线快照 (SQLite Checkpoint + SHA-256 Blob Store)
+  [cp-xxxxxxxx] ──▶ 随时「时间旅行还原」（对话 + 本地文件同步回滚）
+        │
+        ├──▶ Branch A (隔离沙箱 A · 模型/提示词 A) ─┐
+        │                                          ├─▶ tokio 并发执行
+        └──▶ Branch B (隔离沙箱 B · 模型/提示词 B) ─┘
+                                                   │
+                                                   ▼
+                            Fork Lab 同屏对比回复 + 文件 Unified Diff
+                                                   │
+                                                   ▼
+                                       「一键采纳方案到工作区」
 ```
 
-### 关键工程能力
+### 双时间线 API（`rust-core`）
 
-- **全自动程序编译与复用**：零手动“保存/填关键词”步骤；自动蒸馏噪声步骤、参数化路径与脚本、合成节点支持 `tier="cheap"` 低成本模型路由。
-- **程序库与复用可见化**：
-  - 对话气泡内实时展示 **`⚡ 程序复用`** 徽章与 **`✦ 自动沉淀可复用程序`** 提示；
-  - 侧边栏独立 **「程序库」** 视图，集中展示已沉淀程序、自动毕业状态、参数胶囊、累计验收次数、平均耗时及节点拓扑步骤流，支持一键复用、启停与删除。
-- **精准代码与文件执行原语**：统一工作区路径解析、`read_file`、原子多处 `edit_file`（内置 `.py`/`.json` 语法校验）、`glob`、`grep`、统一 `shell`（大输出自动落盘）、轻量隔离 `subagent`（只读并行、写入串行）。
-- **按需工具与 MCP 接入**：默认仅挂载核心工具（≤15 个），零 MCP 启动开销，通过 `activate_tools` 按需激活工具组或挂载外部 MCP Server。
-- **三层长期记忆 & 人机协同安全**：原子事实/偏好 + 语义关联图 + 自动蒸馏摘要；敏感写操作与命令支持 HITL 审批门控。
-
----
-
-## 实测基准
-
-### 1. 真实业务验证（真实模型 + 真实账本）
-
-高频场景采用「AxiomSynapse 真实运行质量日报」：读取真实 `data/ledger.db`，汇总 `2026-11-04` 的 268 条事件。普通 Agent 与程序复用各运行 10 次，失败与离群值均未剔除：
-
-| 指标 | 普通 Agent | 程序复用 | 变化 |
-|------|-----------:|---------:|-----:|
-| 正确率 | 90% | **100%** | +10% |
-| 中位耗时 | 65.258s | **53.516s** | -17.99% |
-| P95 耗时 | 146.044s | **63.802s** | -56.31% |
-| 平均 Token | 21,175.1 | **0** | -100% |
-| 耗时变异系数 | 0.5123 | **0.0986** | 波动降 80.8% |
-
-- 计入 1 次程序创作成本后，10 次复用的总耗时降低 **27.27%**，总 Token 降低 **87.35%**。
-- 修复“每轮等待无关 MCP 重连”后，同一程序回归 3 次耗时 **0.810s / 0.528s / 0.674s**（全部正确、0 Token）。
-- 公开复现：`python scripts/bench_real_ops_report.py --day 2026-11-04 --rounds 10 --demo-data`（调用已配置的真实模型）。
-
-### 2. 五场景自编译参数化复用基准（零 API Key 可复现）
-
-使用 `scripts/bench_self_compiling.py` 在 5 类高频文件/数据任务上端到端验证「ReAct 探索 → 自动轨迹蒸馏与去重 → 新文件参数化 `program_call` 复用 → 动态产物验收 → 自动毕业」完整闭环（每场景 5 轮，采用确定性脚本适配器模拟工具探索与复用轮次，用于验证机制正确性与轮次/Token 降幅）：
-
-```bash
-python scripts/bench_self_compiling.py --rounds 5
-```
-
-| 场景 | 原始工具步 → 蒸馏节点 | 自动毕业 | ReAct LLM 轮次 → 复用 | ReAct 均耗 Token → 复用 | Token 节省 | 通过率 |
-|------|------------------------|----------|-----------------------|-------------------------|------------|--------|
-| 文本行数与字数报告 | 4 → 2 | ✓ | 5.0 → 2.0 | 12,270 → 2,140 | **-82.6%** | 5/5 |
-| 应用日志错误聚合 | 4 → 2 | ✓ | 5.0 → 2.0 | 14,020 → 2,525 | **-82.0%** | 5/5 |
-| CSV 销售汇总报表 | 4 → 2 | ✓ | 5.0 → 2.0 | 13,270 → 2,360 | **-82.2%** | 5/5 |
-| JSON 数据清洗转换 | 4 → 2 | ✓ | 5.0 → 2.0 | 12,770 → 2,250 | **-82.4%** | 5/5 |
-| 结构化指标查询 | 4 → 2 | ✓ | 5.0 → 2.0 | 11,020 → 1,865 | **-83.1%** | 5/5 |
-
-> 平均 Token 节省 **82.5%**，LLM 往返轮次从 5 轮降至 2 轮，5/5 场景均自动去重并在首次真实复用验收后自动毕业。
+| 接口 | 说明 |
+|------|------|
+| `GET /api/timeline/checkpoints?thread_id=...` | 查询会话的双时间线快照列表 |
+| `POST /api/timeline/checkpoint` | 手动创建当前对话 + 工作区文件快照 |
+| `POST /api/timeline/restore` | 原子时间旅行还原（对话 + 本地文件） |
+| `POST /api/timeline/fork` | 从指定快照拉起双分支隔离并发 A/B 实验 |
+| `GET /api/timeline/experiments?thread_id=...` | 查询分叉实验记录与文件级 Diff |
+| `POST /api/timeline/adopt` | 将胜出分支的沙箱文件写入当前工作区 |
 
 ---
 
 ## 快速开始
 
-### 本地启动（推荐）
+### 环境要求
+- **Rust 1.77+**（`cargo`，唯一后端运行时依赖——**零 Python 依赖**）
+- **Node.js 20+**（仅修改前端时需要重新构建；仓库已内置编译好的 `web/`）
+
+### 1. 启动原生 Rust 后端（推荐）
 
 ```bash
-# 1. 克隆并创建虚拟环境
-git clone https://github.com/zA2350002315/AxiomSynapse.git
-cd AxiomSynapse
-python -m venv .venv
-.venv\Scripts\activate      # Windows（Linux/macOS: source .venv/bin/activate）
-
-# 2. 安装依赖
-pip install --require-hashes -r requirements-lock.txt
-pip install --no-deps -e .
-
-# 3. 启动 Web 控制台（FastAPI + WebSocket）
-python -m app.fastapi_server
-
-# 4. 浏览器打开
-# http://127.0.0.1:8765
+cd rust-core
+# 默认监听 http://127.0.0.1:8765，自动读取根目录 .env 与 models.json
+cargo run --bin synapse-server
 ```
 
-首次接入模型：点击左下角 **「设置 → 模型列表 → + 新增模型」**，选择服务商并填入 API Key 与模型 ID 即可完成实测接入；也可直接运行 CLI：
+Windows PowerShell：
 
-```bash
-ax "读取 demo.txt，统计行数和字数并写入 report.md"
-ax --session cli-12345678 "继续上次的任务"
-ax --list-sessions
-ax   # 交互式 REPL
+```powershell
+Set-Location rust-core
+$env:SA_PROJECT_ROOT = (Resolve-Path ..).Path
+cargo run --bin synapse-server
 ```
 
-### Docker 启动
+启动后浏览器访问 **`http://127.0.0.1:8765`** 即可使用：
+1. 在「设置 → 模型」中配置任意 OpenAI 兼容模型（或直接沿用根目录 `models.json`）。
+2. 打开右侧 `工作台 → Fork Lab` 即可体验双时间线快照、时间旅行还原与双分支并发 A/B 对比。
+
+### 2. 前端开发与构建
 
 ```bash
-docker compose up -d
+cd frontend
+npm install
+npm run build        # 编译至 ../web/
+node --test tests/*.test.mjs
+```
+
+### 3. 运行 Rust 单元测试 & 桌面端编译校验
+
+```bash
+cd rust-core && cargo test
+cd ../src-tauri && cargo check
 ```
 
 ---
 
-## 精简架构
-
-整体采用**三层单核架构**（核心代码约 4.2 万行，前后端边界清晰）：
-
-```text
-┌─────────────────────────────────────────────────────────┐
-│  frontend/          React 18 + TypeScript + Zustand     │
-│  对话工作台 · 程序库 · 产物库 · 双列设置 · 浅/深双主题      │
-└───────────────────────────┬─────────────────────────────┘
-                            │ HTTP / SSE / WebSocket
-┌───────────────────────────▼─────────────────────────────┐
-│  app/api/ & app/agent_engine/                           │
-│  ToolAgent · ProgramRegistry/Executor · Memory · MCP    │
-└───────────────────────────┬─────────────────────────────┘
-                            │ build_graph()
-┌───────────────────────────▼─────────────────────────────┐
-│  app/graph_runtime/ & synapse_agent/                    │
-│  SynapseGraph 异步图内核 · 节点执行 · 审批门控 · 检查点    │
-└─────────────────────────────────────────────────────────┘
-```
-
-### 目录结构
+## 架构设计
 
 ```text
 AxiomSynapse/
-├── synapse_agent/              # 零业务逻辑的异步图执行内核（SynapseGraph / LLM / Tools / Checkpoint）
-├── app/
-│   ├── program/                # 核心：程序工件 Schema、轨迹蒸馏/参数化、路由、相关性选型、执行器
-│   ├── agent_engine/           # ToolAgent 编排、ProgramRegistryService、ProgramExecutionService
-│   ├── graph_runtime/          # 图构建、LLM/Tool/Workflow 节点、上下文压缩与恢复
-│   ├── tools_builtin/          # 精准代码/文件/Shell/Subagent/Program 内建原语
-│   ├── mcp/                    # 按需挂载的外部 MCP Server 适配器
-│   ├── memory/                 # 三层记忆（原子事实、语义关联图、蒸馏摘要）与会话检查点
-│   ├── config/                 # 模型配置（models.json 单一真相源）与档位路由
-│   ├── api/                    # FastAPI 模块化路由（chat / program / memory / mcp / models / artifacts）
-│   └── fastapi_server.py       # 唯一 Web 入口
-├── frontend/                   # React 18 + Vite + TypeScript 控制台（含程序库 / 产物库 / 双主题代码高亮）
-├── scripts/                    # 基准评测（bench_self_compiling.py / bench_real_ops_report.py / run_golden.py）
-├── deploy/                     # Docker / Helm 部署模板
-└── tests/                      # 单元、集成与端到端回归测试
+├── rust-core/              # 原生 Rust 核心引擎 (synapse-core crate + synapse-server)
+│   └── src/
+│       ├── lib.rs          # 库入口（供 CLI 与 src-tauri 直接进程内嵌入）
+│       ├── main.rs         # 独立 HTTP/SSE/WS 服务入口
+│       ├── timeline.rs     # 双时间线引擎（SHA-256 文件快照 / 回滚 / A/B Diff）
+│       ├── agent.rs        # 异步 ReAct 循环 + 三档 HITL + 并发分叉执行器
+│       ├── llm.rs          # 流式 LLM 客户端（token / reasoning / tool_calls / usage）
+│       ├── tools.rs        # 原生工具集（read/write/edit/glob/grep/shell/remember/recall）
+│       ├── memory.rs       # 原生 SQLite 长期记忆与摘要存储
+│       ├── skills.rs       # 原生 SKILL.md 技能库管理
+│       ├── mcp.rs          # 原生 MCP 服务器配置管理
+│       ├── routes.rs       # Axum HTTP / SSE / WebSocket 路由
+│       └── config.rs       # .env / models.json / hitl_config.json 配置层
+├── src-tauri/              # Tauri 2 桌面壳（进程内直嵌 synapse-core，零外部 sidecar）
+├── frontend/               # React + TypeScript + Vite Codex 式极简多栏工作台
+│   └── src/components/
+│       ├── MessageBubble.tsx           # Codex 极简平铺对话
+│       ├── WorkspaceDock.tsx           # 平铺多栏工作台
+│       ├── dock/DockForkLabPane.tsx    # 双时间线分叉对比实验室面板
+│       └── input/ApprovalModeSelector.tsx  # 输入区三档审批选择器
+└── web/                    # 前端构建产物（由 rust-core 直接托管）
 ```
 
 ---
 
-## 安全模型
+## 路线图
 
-默认面向**单机个人工作台**（`SA_HOST=127.0.0.1`）：
-- **HITL 审批**：写文件、删除、Shell 命令等敏感操作默认挂起等待确认，可按需调整审批策略。
-- **凭据隔离**：参数中疑似包含 API Key / Token / Cookie 的调用自动跳过程序收录，避免凭据落盘。
-- **公网部署**：开启 `SA_SECURITY__ENABLE_AUTH=true` 并通过 `ax --create-admin` 创建管理员，配合 `.env.prod.example` 与反向代理 TLS 使用。详见 [SECURITY.md](./SECURITY.md)。
-
----
-
-## 测试
-
-```bash
-# 后端核心与程序复用测试
-python -m pytest tests/test_program_reuse_v2.py tests/test_program_selection.py tests/test_program_inputs.py tests/test_program_lifecycle.py -q
-
-# 前端单测与生产构建
-cd frontend && npm run build
-node --test src/**/*.test.mjs
-
-# 5 场景自编译复用对比基准（离线可跑）
-python scripts/bench_self_compiling.py --rounds 5
-```
+- [x] **阶段 1**：`rust-core/` 独立 `axum` + `tokio` 引擎、流式 LLM、原生工具集、三档审批权限、双时间线快照/还原/并发 A/B 分叉实验室 + 前端 `Fork Lab` 面板
+- [x] **阶段 2**：在 `rust-core/` 中完成原生模型增删/发现/测连、SQLite 长期记忆（`remember`/`recall`）、`SKILL.md` 技能库与 MCP 配置管理
+- [x] **阶段 3**：将 `synapse-core` 直接进程内嵌入 `src-tauri/`，彻底移除全部 Python 后端代码与依赖，实现零 Python 纯 Rust 核心 + Tauri 桌面架构
+- [ ] **阶段 4**：真 PTY 交互终端（`portable-pty` + `xterm.js`）、`tree-sitter` 毫秒级符号索引与跨平台 Release 安装包发布
 
 ---
 
-## 技术栈 & 许可证
+## License
 
-- **后端**：Python 3.11+ · FastAPI · Pydantic · LiteLLM · Official MCP SDK · SQLite
-- **前端**：React 18 · TypeScript · Zustand · Vite
-- **许可证**：[MIT](./LICENSE)
+MIT

@@ -14,6 +14,7 @@ import {
   Folder,
   FolderOpen,
   GitBranch,
+  GitFork,
   Globe,
   Laptop,
   Loader2,
@@ -21,6 +22,7 @@ import {
   Play,
   Plug,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
   Smartphone,
@@ -31,9 +33,10 @@ import {
 } from "lucide-react";
 import { getJson, postJson } from "../lib/api";
 import { useConsole } from "../store/console";
-import { toast, useUi, type DockTab, type DockTabKind } from "../store/ui";
+import { askConfirm, toast, useUi, type DockTab, type DockTabKind } from "../store/ui";
 import Markdown from "./Markdown";
 import { DockPluginsPane } from "./dock/DockPluginsPane";
+import { DockForkLabPane } from "./dock/DockForkLabPane";
 
 interface BrowseItem {
   name: string;
@@ -103,6 +106,7 @@ const LAUNCHER_ITEMS: Array<{
   { kind: "terminal", label: "Terminal", sub: "工作区交互终端", icon: TerminalIcon },
   { kind: "browser", label: "Browser", sub: "内置网页与多视口预览", icon: Globe },
   { kind: "side-qa", label: "Side Question", sub: "不打断主线的并行追问", icon: MessageSquarePlus },
+  { kind: "fork-lab", label: "Fork Lab", sub: "双时间线回滚与 A/B 分叉对比", icon: GitFork },
   { kind: "plugins", label: "Plugins", sub: "MCP 与技能管理", icon: Plug, hasChevron: true },
 ];
 
@@ -113,6 +117,7 @@ function kindIcon(kind: DockTabKind) {
     case "terminal": return <TerminalIcon size={13} />;
     case "browser": return <Globe size={13} />;
     case "side-qa": return <MessageSquarePlus size={13} />;
+    case "fork-lab": return <GitFork size={13} />;
     case "plugins": return <Plug size={13} />;
     case "app-preview": return <Globe size={13} />;
     default: return <Search size={13} />;
@@ -146,6 +151,7 @@ function DockLauncher({ tab, isFocused }: { tab: DockTab; isFocused: boolean }) 
       terminal: "Terminal",
       browser: "Browser",
       "side-qa": "Side Question",
+      "fork-lab": "Fork Lab",
       plugins: "Plugins",
       "app-preview": "Preview",
     };
@@ -230,6 +236,10 @@ function DockReviewPane({ tab }: { tab: DockTab }) {
   const [err, setErr] = useState("");
   const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [commitOpen, setCommitOpen] = useState(false);
+  const [commitMsg, setCommitMsg] = useState("");
+  const [committing, setCommitting] = useState(false);
+  const [revertingPath, setRevertingPath] = useState<string | null>(null);
   const splitDockPane = useUi((s) => s.splitDockPane);
   const updateDockTab = useUi((s) => s.updateDockTab);
   const setPrefillText = useUi((s) => s.setPrefillText);
@@ -295,6 +305,39 @@ function DockReviewPane({ tab }: { tab: DockTab }) {
     toast("已将变更摘要填入对话输入框");
   };
 
+  const handleRevertFile = (path: string) => {
+    askConfirm(`确定撤销文件「${path}」的未提交改动吗？未跟踪文件将被删除。`, async () => {
+      setRevertingPath(path);
+      try {
+        await postJson("/api/git/revert", { path });
+        toast(`已撤销 ${path}`);
+        await load();
+      } catch (e: unknown) {
+        toast(e instanceof Error ? e.message : "撤销失败");
+      } finally {
+        setRevertingPath(null);
+      }
+    });
+  };
+
+  const handleCommit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const msg = commitMsg.trim();
+    if (!msg || committing) return;
+    setCommitting(true);
+    try {
+      await postJson("/api/git/commit", { message: msg });
+      setCommitMsg("");
+      setCommitOpen(false);
+      toast("✓ 已提交当前工作区改动");
+      await load();
+    } catch (e: unknown) {
+      toast(e instanceof Error ? e.message : "提交失败");
+    } finally {
+      setCommitting(false);
+    }
+  };
+
   return (
     <div className="codex-review">
       <div className="codex-subbar">
@@ -315,7 +358,10 @@ function DockReviewPane({ tab }: { tab: DockTab }) {
               <button type="button" className="codex-mini-btn" onClick={toggleCollapseAll}>
                 {allCollapsed ? "展开" : "折叠"}
               </button>
-              <button type="button" className="codex-mini-btn primary" onClick={askAiReview} title="发给小E做代码审查">
+              <button type="button" className={`codex-mini-btn${commitOpen ? " active" : ""}`} onClick={() => setCommitOpen((v) => !v)} title="一键提交全部改动">
+                提交
+              </button>
+              <button type="button" className="codex-mini-btn primary" onClick={askAiReview} title="发给 AI 做代码审查">
                 AI 审阅
               </button>
             </>
@@ -325,6 +371,23 @@ function DockReviewPane({ tab }: { tab: DockTab }) {
           </button>
         </div>
       </div>
+
+      {commitOpen && data?.is_git && data.files.length > 0 && (
+        <form className="codex-inline-form" onSubmit={handleCommit}>
+          <input
+            value={commitMsg}
+            onChange={(e) => setCommitMsg(e.target.value)}
+            placeholder="输入 Commit Message（如 feat: optimize rust core）"
+            autoFocus
+          />
+          <div className="codex-inline-form-acts">
+            <button type="button" className="codex-mini-btn" onClick={() => setCommitOpen(false)}>取消</button>
+            <button type="submit" className="codex-mini-btn primary" disabled={committing || !commitMsg.trim()}>
+              {committing ? "提交中…" : "确认提交"}
+            </button>
+          </div>
+        </form>
+      )}
 
       {data?.is_git && data.files.length > 1 && (
         <div className="codex-filter-bar">
@@ -400,6 +463,18 @@ function DockReviewPane({ tab }: { tab: DockTab }) {
                   </span>
                   <button
                     type="button"
+                    className="codex-mini-btn danger"
+                    title="撤销此文件的未提交改动"
+                    disabled={revertingPath === f.path}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleRevertFile(f.path);
+                    }}
+                  >
+                    <RotateCcw size={11} />
+                  </button>
+                  <button
+                    type="button"
                     className="codex-mini-btn"
                     title="在相邻分屏打开并编辑此文件"
                     onClick={(e) => {
@@ -431,12 +506,24 @@ function DockReviewPane({ tab }: { tab: DockTab }) {
   );
 }
 
+function parsePathAndLine(raw: string): { cleanPath: string; line: number | null } {
+  const mHash = raw.match(/^(.*)#L(\d+)(?:-L?\d+)?$/i);
+  if (mHash) return { cleanPath: mHash[1], line: Number(mHash[2]) || null };
+  const mColon = raw.match(/^(.*):(\d+)(?::\d+)?$/);
+  if (mColon && !/^[A-Za-z]$/.test(mColon[1])) {
+    return { cleanPath: mColon[1], line: Number(mColon[2]) || null };
+  }
+  return { cleanPath: raw, line: null };
+}
+
 function DockFilePane({ tab }: { tab: DockTab }) {
   const updateDockTab = useUi((s) => s.updateDockTab);
   const splitDockPane = useUi((s) => s.splitDockPane);
   const [dir, setDir] = useState("");
   const [listing, setListing] = useState<BrowsePayload | null>(null);
   const [file, setFile] = useState<FileReadPayload | null>(null);
+  const [highlightLine, setHighlightLine] = useState<number | null>(null);
+  const codeViewRef = useRef<HTMLDivElement>(null);
   const [editing, setEditing] = useState(false);
   const [mdPreview, setMdPreview] = useState(true);
   const [draft, setDraft] = useState("");
@@ -465,26 +552,36 @@ function DockFilePane({ tab }: { tab: DockTab }) {
     }
   };
 
-  const openFile = async (path: string) => {
+  const openFile = async (rawPath: string) => {
+    const { cleanPath, line } = parsePathAndLine(rawPath);
     setLoading(true);
     setErr("");
     setEditing(false);
+    setHighlightLine(line);
     try {
-      const data = await getJson<FileReadPayload>(`/api/file/read?path=${encodeURIComponent(path)}`);
+      const data = await getJson<FileReadPayload>(`/api/file/read?path=${encodeURIComponent(cleanPath)}`);
       if (data.is_dir) {
         await loadDir(data.path);
         return;
       }
       setFile(data);
       setDraft(data.content);
-      setMdPreview(/\.(?:md|markdown|mdx)$/i.test(data.name || ""));
-      updateDockTab(tab.id, { title: data.name || "File", payload: data.path });
+      setMdPreview(/\.(?:md|markdown|mdx)$/i.test(data.name || "") && !line);
+      updateDockTab(tab.id, { title: data.name || "File", payload: line ? `${data.path}:${line}` : data.path });
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : "读取文件失败");
     } finally {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (!highlightLine || !file || editing) return;
+    requestAnimationFrame(() => {
+      const el = codeViewRef.current?.querySelector(`[data-line="${highlightLine}"]`);
+      if (el) el.scrollIntoView({ block: "center", behavior: "smooth" });
+    });
+  }, [highlightLine, file, editing]);
 
   useEffect(() => {
     if (tab.payload) void openFile(tab.payload);
@@ -597,7 +694,17 @@ function DockFilePane({ tab }: { tab: DockTab }) {
             <Markdown text={file.content} />
           </div>
         ) : (
-          <pre className="dock-code-preview"><code>{file.content}</code></pre>
+          <div className="dock-code-lines" ref={codeViewRef}>
+            {file.content.split("\n").map((ln, idx) => {
+              const num = idx + 1;
+              return (
+                <div key={num} data-line={num} className={`dock-code-row${highlightLine === num ? " hl" : ""}`}>
+                  <span className="dock-code-ln">{num}</span>
+                  <span className="dock-code-txt">{ln || " "}</span>
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
     );
@@ -638,7 +745,7 @@ function DockFilePane({ tab }: { tab: DockTab }) {
           <input
             value={newFileName}
             onChange={(e) => setNewFileName(e.target.value)}
-            placeholder="输入新文件名（如 notes.md 或 src/demo.py）"
+            placeholder="输入新文件名（如 notes.md 或 src/demo.rs）"
             autoFocus
           />
           <div className="codex-inline-form-acts">
@@ -674,7 +781,7 @@ function DockFilePane({ tab }: { tab: DockTab }) {
   );
 }
 
-const QUICK_CMDS = ["git status", "dir", "python --version", "pytest -q"];
+const QUICK_CMDS = ["git status", "dir", "cargo test", "git diff --stat"];
 
 function DockTerminalPane() {
   const [cmd, setCmd] = useState("");
@@ -1193,6 +1300,7 @@ function CodexPane({ pane, isFocused, canSplit }: { pane: DockTab; isFocused: bo
         {pane.kind === "terminal" && <DockTerminalPane />}
         {pane.kind === "browser" && <DockBrowserPane tab={pane} />}
         {pane.kind === "side-qa" && <DockSideQaPane />}
+        {pane.kind === "fork-lab" && <DockForkLabPane />}
         {pane.kind === "plugins" && <DockPluginsPane />}
         {pane.kind === "app-preview" && <DockAppPreviewPane tab={pane} />}
       </div>

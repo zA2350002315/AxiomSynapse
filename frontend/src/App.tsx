@@ -5,7 +5,6 @@ import ExecutionPanel from "./components/chat/ExecutionPanel";
 const WorkspaceDock = lazy(() => import("./components/WorkspaceDock"));
 const SettingsModal = lazy(() => import("./components/SettingsModal"));
 const ArtifactsView = lazy(() => import("./components/ArtifactsView"));
-import StarField from "./components/StarField";
 import Toast from "./components/Toast";
 import ConfirmDialog from "./components/ConfirmDialog";
 import Lightbox from "./components/Lightbox";
@@ -211,7 +210,6 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      <StarField />
       <div id="app">
         <Sidebar />
         {sbOpen && <div className="sb-mask show" onClick={closeSb} />}

@@ -1,6 +1,7 @@
 import { useConsole } from "../../store/console";
-import { toast, askConfirm } from "../../store/ui";
+import { toast, askConfirm, useUi } from "../../store/ui";
 import { Copy, ThumbsUp, ThumbsDown, RotateCcw, Trash2, Pencil } from "../../lib/icons";
+import { GitFork } from "lucide-react";
 import type { ChatMessage } from "../../types";
 
 function msgText(m: ChatMessage): string {
@@ -85,6 +86,17 @@ export function MsgActions({
             <ThumbsDown size={13} />
           </button>
         </>
+      )}
+      {!isUser && (
+        <button
+          type="button"
+          className="codex-act-ic"
+          onClick={() => useUi.getState().openOrFocusDockTab("fork-lab")}
+          title="双时间线分叉对比（Fork Lab）"
+          aria-label="双时间线分叉对比"
+        >
+          <GitFork size={13} />
+        </button>
       )}
       {showRegen && (
         <button

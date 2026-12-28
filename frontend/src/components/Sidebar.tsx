@@ -1,9 +1,9 @@
 import { useCallback, useMemo, useState } from "react";
+import { SquarePen } from "lucide-react";
 import { useConsole } from "../store/console";
 import { useUi, askConfirm } from "../store/ui";
-import { XiaoE, useXiaoEState } from "./XiaoE";
 import { Button, Empty } from "./ui";
-import { Plus, X, Pin, Settings, Archive, ICON_SIZE_SM } from "../lib/icons";
+import { X, Pin, Settings, ICON_SIZE_SM } from "../lib/icons";
 import type { Session } from "../types";
 import { SessionItemMemo as SessionItem } from "./sidebar/SessionItem";
 import { SearchBar } from "./sidebar/SearchBar";
@@ -51,7 +51,6 @@ export default function Sidebar() {
   const busyThreads = useConsole((s) => s.busyThreads);
   const model = useConsole((s) => s.settings.model);
   const modelLabel = useConsole((s) => s.modelLabel);
-  const xeState = useXiaoEState();
   const newSession = useConsole((s) => s.newSession);
   const switchSession = useConsole((s) => s.switchSession);
   const delSession = useConsole((s) => s.delSession);
@@ -60,7 +59,6 @@ export default function Sidebar() {
   const setSessionTag = useConsole((s) => s.setSessionTag);
   const batchDel = useConsole((s) => s.batchDel);
   const openSettings = useUi((s) => s.openSettings);
-  const openArtifacts = useUi((s) => s.openArtifacts);
 
   const [query, setQuery] = useState("");
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -161,20 +159,28 @@ export default function Sidebar() {
     <aside id="sidebar" className={"panel" + (sbOpen ? " open" : "")} aria-label="会话列表">
       <SidebarResizer />
       <div className="sb-head">
-        <div className="logo xe-logo">
-          <XiaoE state={xeState} size={34} />
+        <div className="sb-brand">
+          <span className="sb-brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 3L4 9l8 6 8-6-8-6z" />
+              <path d="M4 15l8 6 8-6" />
+            </svg>
+          </span>
+          <span className="sb-title">Synapse</span>
         </div>
-        <div className="sb-title">
-          Synapse<span className="brand-dot">.</span>
-          <small>AXIOM AI WORKSPACE</small>
+        <div className="sb-head-acts">
+          {selectMode ? (
+            <button type="button" className="sb-ic-btn" title="退出批量选择"
+              onClick={() => { setSelectMode(false); setSelected(new Set()); }}>
+              <X size={15} />
+            </button>
+          ) : (
+            <button type="button" className="sb-ic-btn" title="新会话（Ctrl+N）" onClick={tap(() => newSession())}>
+              <SquarePen size={15} strokeWidth={1.8} />
+            </button>
+          )}
         </div>
-        {selectMode && (
-          <Button variant="ghost" size="icon" icon={<X />} title="退出批量选择"
-            onClick={() => { setSelectMode(false); setSelected(new Set()); }} />
-        )}
       </div>
-
-      <Button variant="primary" icon={<Plus />} onClick={tap(() => newSession())}>新会话</Button>
 
       <SearchBar
         query={query}
@@ -245,7 +251,6 @@ export default function Sidebar() {
       )}
       </div>
       <div className="sb-foot">
-        <Button variant="ghost" icon={<Archive />} onClick={tap(openArtifacts)}>产物库</Button>
         <Button variant="ghost" icon={<Settings />} onClick={tap(openSettings)}>设置</Button>
       </div>
     </aside>
