@@ -22,7 +22,6 @@ export default function GeneralPane() {
   const [hitl, setHitl] = useState<HitlMode>(uiHitlMode);
   useEffect(() => { setHitl(uiHitlMode); }, [uiHitlMode]);
   const [maxSteps, setMaxSteps] = useState(0);
-  const [lockTier, setLockTier] = useState<"weak" | "medium" | "strict">("medium");
   const [saving, setSaving] = useState(false);
   const dirOpen = useUi((s) => s.dirPickerOpen);
   const openDir = useUi((s) => s.openDirPicker);
@@ -85,7 +84,6 @@ export default function GeneralPane() {
     setWorkdir(d.workdir || "");
     setHitl(d.hitl_mode || "default");
     setMaxSteps(d.max_steps ?? 0);
-    setLockTier((d.tool_lock_tier as "weak" | "medium" | "strict") || "medium");
   }).catch(() => setData({}));
   useEffect(() => { void load(); }, []);
   useEffect(() => { if (!dirOpen) void load(); }, [dirOpen]);
@@ -178,10 +176,21 @@ export default function GeneralPane() {
 
       <div className="grp-card plain">
         <div className="g-head">
+          <span className="g-ic">🦀</span>
+          <div className="g-info">
+            <div className="g-name">运行引擎 · Rust Core</div>
+            <div className="g-desc">原生 Axum + Tokio + SQLite 双时间线引擎，零 Python 依赖</div>
+          </div>
+          <Button variant="ghost" size="sm" onClick={() => { useUi.getState().closeSettings(); useUi.getState().openOrFocusDockTab("fork-lab"); }}>打开 Fork Lab</Button>
+        </div>
+      </div>
+
+      <div className="grp-card plain">
+        <div className="g-head">
           <span className="g-ic">📂</span>
           <div className="g-info">
             <div className="g-name">工作目录</div>
-            <div className="g-desc">code_exec / 沙箱 / 文件上传的落盘根目录（任意磁盘路径，跨调用持久）</div>
+            <div className="g-desc">本地文件读写、终端命令与双时间线快照的工作区根目录</div>
           </div>
         </div>
         <div className="set-row">
@@ -238,42 +247,6 @@ export default function GeneralPane() {
               debouncedSave("max_steps", { max_steps: value });
             }}
           />
-        </div>
-      </div>
-
-      <div className="grp-card plain">
-        <div className="g-head">
-          <span className="g-ic">🔒</span>
-          <div className="g-info">
-            <div className="g-name">工具保护</div>
-            <div className="g-desc">工具反复出错或原地打转时自动暂停，避免白烧资源。模型反应慢选宽松，反应快可选严格</div>
-          </div>
-        </div>
-        <div className="set-row" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          {(["weak", "medium", "strict"] as const).map((tier) => {
-            const labels: Record<string, string> = { weak: "宽松", medium: "推荐", strict: "严格" };
-            const descs: Record<string, string> = {
-              weak: "容错更高",
-              medium: "推荐设置",
-              strict: "快速止损",
-            };
-            const desc = descs[tier];
-            return (
-              <button
-                key={tier}
-                className={"btn " + (lockTier === tier ? "primary" : "")}
-                style={{ flex: 1, minWidth: 100, padding: "8px 12px", display: "flex", flexDirection: "column", gap: 2, alignItems: "center" }}
-                onClick={() => {
-                  setLockTier(tier);
-                  void saveSettings({ tool_lock_tier: tier });
-                  toast(`已切换为${labels[tier]}模式`);
-                }}
-              >
-                <span style={{ fontWeight: 600 }}>{labels[tier]}</span>
-                <span style={{ fontSize: 10, opacity: 0.7 }}>{desc}</span>
-              </button>
-            );
-          })}
         </div>
       </div>
 
@@ -396,7 +369,7 @@ export default function GeneralPane() {
         当前：{hitl === "default" ? "默认权限" : hitl === "full" ? "完全控制" : "始终审批"}
         {" · "}工作目录：{workdir || "（默认）"}
         {" · "}最大步数：{maxSteps}
-        {" · "}工具保护：{lockTier === "weak" ? "宽松" : lockTier === "strict" ? "严格" : "推荐"}
+        {" · "}引擎：Rust Core
         {" · "}v{__APP_VERSION__}（{new Date(__APP_BUILD_AT__).toLocaleDateString()} 构建）
       </div>
     </div>

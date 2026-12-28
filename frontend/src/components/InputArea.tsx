@@ -513,9 +513,7 @@ export default function InputArea() {
           {workdir ? workdir.split(/[\\/]/).filter(Boolean).pop() || workdir : "工作目录"}
         </Button>
         <div ref={tplRef} style={{ display: "contents" }}>
-          <Button variant="ghost" size="sm" icon={<Sparkles />} onClick={() => { if (!tplOpen) setMOpen(false); setTplOpen(!tplOpen); }} title="Prompt 模板" ariaExpanded={tplOpen}>
-            模板
-          </Button>
+          <Button variant="ghost" size="icon" icon={<Sparkles />} onClick={() => { if (!tplOpen) setMOpen(false); setTplOpen(!tplOpen); }} title="Prompt 模板" ariaExpanded={tplOpen} />
           {tplOpen && (
           <div className="prompt-tpl-panel">
             <div className="tpl-section-title">内置模板</div>
@@ -568,7 +566,7 @@ export default function InputArea() {
         <textarea
           id="msgInput"
           ref={taRef}
-          placeholder={isConnected ? "发消息…（Enter 发送，/ 命令，Ctrl+V 粘贴图片，拖文件到此）" : "服务连接中…请稍候再发送"}
+          placeholder={isConnected ? "输入消息…（/ 呼出命令）" : "服务连接中…"}
           aria-label="消息输入框"
           onInput={(e) => {
             const target = e.target as HTMLTextAreaElement;

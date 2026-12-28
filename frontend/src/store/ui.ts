@@ -3,7 +3,7 @@ import { create } from "zustand";
 
 export type SettingsTab = "model" | "connectors" | "memory" | "system";
 
-export type DockTabKind = "launcher" | "review" | "file" | "terminal" | "browser" | "side-qa" | "plugins" | "app-preview";
+export type DockTabKind = "launcher" | "review" | "file" | "terminal" | "browser" | "side-qa" | "fork-lab" | "plugins" | "app-preview";
 
 export interface DockTab {
   id: string;
@@ -28,6 +28,7 @@ function _makeDockTab(kind: DockTabKind = "launcher", payload?: string, titleOve
     terminal: "Terminal",
     browser: "Browser",
     "side-qa": "Side Question",
+    "fork-lab": "Fork Lab",
     plugins: "Plugins",
     "app-preview": "Preview",
   };
@@ -310,7 +311,7 @@ export const useUi = create<UiState>((set, get) => ({
   openOrFocusDockTab: (kind, payload, title) => set((s) => {
     _persistDockOpen(true);
     const existing = s.dockTabs.find((t) =>
-      t.kind === kind && (kind === "app-preview" || kind === "plugins" || kind === "review" || t.payload === payload),
+      t.kind === kind && (kind === "app-preview" || kind === "fork-lab" || kind === "plugins" || kind === "review" || t.payload === payload),
     );
     if (existing) {
       return {
@@ -337,7 +338,8 @@ export const useUi = create<UiState>((set, get) => ({
   openFileInDock: (rawPath) => set((s) => {
     const cleaned = rawPath.trim().replace(/^file:\/\/\/?/i, "");
     const normalized = /^\/[A-Za-z]:/.test(cleaned) ? cleaned.slice(1) : cleaned;
-    const title = normalized.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "Open File";
+    const pathWithoutLine = normalized.replace(/(?:#L\d+(?:-L?\d+)?|:\d+(?::\d+)?)$/i, "");
+    const title = pathWithoutLine.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "Open File";
     _persistDockOpen(true);
     const existing = s.dockTabs.find((t) => t.kind === "file");
     if (existing) {

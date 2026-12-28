@@ -127,9 +127,12 @@ function FieldBadges({ f, onThreadClick }: { f?: Record<string, unknown>; onThre
 
 function HealthOverview({ data, onRefresh }: { data: HealthData | null; onRefresh: () => void }) {
   if (!data) return <div style={{ padding: 24, textAlign: "center", color: "var(--txt-dim)" }}>加载中…</div>;
-  const lc = data.log_counts;
-  const ts = data.tool_stats;
-  const ls = data.llm_stats;
+  const lc = data.log_counts ?? { error: 0, warn: 0, ok: 0, info: 0, total: 0 };
+  const ts = data.tool_stats ?? { calls: 0, failures: 0, failure_rate: 0, avg_dur_ms: 0 };
+  const ls = data.llm_stats ?? { calls: 0, total_tokens: 0, cache_hit_rate: 0 };
+  const recentErrors = data.recent_errors ?? [];
+  const slowRequests = data.slow_requests ?? [];
+  const uptime = data.uptime_sec ?? (data as unknown as { uptime_s?: number }).uptime_s ?? null;
 
   return (
     <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 14 }}>
@@ -138,8 +141,8 @@ function HealthOverview({ data, onRefresh }: { data: HealthData | null; onRefres
           <span style={{ width: 8, height: 8, borderRadius: "50%", background: "var(--log-ok)", animation: "pulse 2s infinite" }} />
           运行中
         </span>
-        <span style={{ fontSize: 12, color: "var(--txt-dim)" }}><Clock size={11} style={{ verticalAlign: -1, marginRight: 3 }} />运行 {fmtUptime(data.uptime_sec)}</span>
-        <span style={{ fontSize: 12, color: "var(--txt-dim)" }}><Zap size={11} style={{ verticalAlign: -1, marginRight: 3 }} />{data.current_model}</span>
+        <span style={{ fontSize: 12, color: "var(--txt-dim)" }}><Clock size={11} style={{ verticalAlign: -1, marginRight: 3 }} />运行 {fmtUptime(uptime)}</span>
+        <span style={{ fontSize: 12, color: "var(--txt-dim)" }}><Zap size={11} style={{ verticalAlign: -1, marginRight: 3 }} />{data.current_model || "Rust Core"}</span>
         <button onClick={onRefresh} style={{ marginLeft: "auto", ...badgeStyle("var(--log-info)"), cursor: "pointer" }}>
           <RefreshCw size={11} /> 刷新
         </button>
@@ -152,8 +155,8 @@ function HealthOverview({ data, onRefresh }: { data: HealthData | null; onRefres
         <StatCard icon={<Zap size={16} />} label="缓存命中率" value={`${ls.cache_hit_rate}%`} sub={`工具均耗 ${ts.avg_dur_ms}ms`} color="var(--log-warn)" />
       </div>
 
-      <Section title="最近错误/警告" icon={<AlertTriangle size={13} />} empty={data.recent_errors.length === 0 ? "最近1小时无错误" : undefined}>
-        {data.recent_errors.map((e, i) => (
+      <Section title="最近错误/警告" icon={<AlertTriangle size={13} />} empty={recentErrors.length === 0 ? "最近1小时无错误" : undefined}>
+        {recentErrors.map((e, i) => (
           <div key={i} style={{ display: "flex", gap: 8, padding: "6px 8px", borderRadius: 5, background: e.level === "error" ? "color-mix(in srgb, var(--log-err) 8%, transparent)" : "color-mix(in srgb, var(--log-warn) 8%, transparent)", fontSize: 12 }}>
             <span style={{ color: e.level === "error" ? "var(--log-err)" : "var(--log-warn)", flexShrink: 0, fontWeight: 700, fontSize: 10 }}>{e.level.toUpperCase()}</span>
             <span style={{ color: "var(--txt-dim)", flexShrink: 0, fontSize: 10 }}>{fmtTime(e.ts)}</span>
@@ -162,8 +165,8 @@ function HealthOverview({ data, onRefresh }: { data: HealthData | null; onRefres
         ))}
       </Section>
 
-      <Section title="慢请求 (>2s)" icon={<Clock size={13} />} empty={data.slow_requests.length === 0 ? "最近1小时无慢请求" : undefined}>
-        {data.slow_requests.map((r, i) => (
+      <Section title="慢请求 (>2s)" icon={<Clock size={13} />} empty={slowRequests.length === 0 ? "最近1小时无慢请求" : undefined}>
+        {slowRequests.map((r, i) => (
           <div key={i} style={{ display: "flex", gap: 8, padding: "6px 8px", borderRadius: 5, background: "color-mix(in srgb, var(--log-warn) 8%, transparent)", fontSize: 12, fontFamily: "monospace" }}>
             <span style={{ color: "var(--log-warn)", fontWeight: 700, flexShrink: 0 }}>{(r.ms / 1000).toFixed(1)}s</span>
             <span style={{ color: "var(--txt-dim)", flexShrink: 0, fontSize: 10 }}>{fmtTime(r.ts)}</span>

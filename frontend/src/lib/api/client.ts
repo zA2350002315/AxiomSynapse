@@ -10,7 +10,7 @@ export function friendlyError(err: unknown): string {
     return '请求超时，请稍后重试';
   }
   if (lower.includes('401') || lower.includes('unauthorized')) {
-    return '登录已过期，请重新登录';
+    return msg.includes(':') ? `鉴权失败（请检查 API Key）：${msg}` : '鉴权失败（HTTP 401），请检查 API Key 是否正确或该接口是否支持拉取模型列表';
   }
   if (lower.includes('403') || lower.includes('forbidden')) {
     return '没有权限执行此操作';
@@ -101,7 +101,7 @@ export function unwrap<T>(json: unknown): T {
     throw new Error(friendlyError(msg));
   }
   if (d.data === undefined || d.data === null) {
-    throw new Error("服务器响应格式错误：缺少 data 字段");
+    return json as unknown as T;
   }
   return d.data as T;
 }

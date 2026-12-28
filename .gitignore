@@ -174,12 +174,15 @@ data/bench_*.txt
 # 历史迁移一次性备份
 chat_history.json.premigrate-*
 
-# ===== Tauri / PyInstaller 构建产物（2026-09-13） =====
+# ===== Tauri / Rust 构建产物 =====
 build/
 dist/
+rust-core/target/
 src-tauri/target/
 src-tauri/gen/
 src-tauri/binaries/*.exe
+data/timeline_blobs/
+data/forks/
 
 !src-tauri/icons/*.png
 
